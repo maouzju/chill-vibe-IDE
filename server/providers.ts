@@ -4819,20 +4819,11 @@ const launchClaudeKeepaliveRun = async (
     let turnSerial = -1
     managedChild.setInterruptHandler(() => pool.interruptTurn(cardId, child, turnSerial))
     managedChild.setInjectHandler(async (message) => {
-      const paths = await resolveAttachmentPaths(message.attachments)
-      const text = getClaudePrompt(
-        { ...currentRequest, prompt: message.prompt, attachments: message.attachments, sessionId: undefined },
-        paths,
-      )
-      if (!text) {
+      const frame = await buildClaudeMidTurnUserFrame(message)
+      if (!frame) {
         return false
       }
-      return pool.injectUserMessage(
-        cardId,
-        JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] } }),
-        child,
-        turnSerial,
-      )
+      return pool.injectUserMessage(cardId, frame, child, turnSerial)
     })
     pool.updateMeta(cardId, { backgroundWorkPending: false }, child)
     clearClaudeCompletionBoundarySnapshot(completionBoundaryPath)
@@ -5082,7 +5073,21 @@ export const buildCodexArgs = (request: ChatRequest, attachmentPaths: string[]) 
   return args
 }
 
-const getClaudePrompt = (request: ChatRequest, attachmentPaths: string[]) => {
+// 回合中插话用的 user 帧（stream-json 一行）。普通轮次与后台任务唤醒的自发轮次共用同一份，
+// 图片壳子与正常发送一致；没有正文也没有图片时返回 null，调用方按「插不进」处理。
+export const buildClaudeMidTurnUserFrame = async (message: MidTurnMessage) => {
+  const paths = await resolveAttachmentPaths(message.attachments)
+  const text = getClaudePrompt({ prompt: message.prompt, sessionId: undefined }, paths)
+  if (!text) {
+    return null
+  }
+  return JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] } })
+}
+
+const getClaudePrompt = (
+  request: Pick<ChatRequest, 'prompt' | 'sessionId'>,
+  attachmentPaths: string[],
+) => {
   const prompt = request.prompt.trim()
 
   if (attachmentPaths.length === 0) {

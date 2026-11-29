@@ -38,8 +38,10 @@ import {
   isClaudeSidechainLine,
   isClaudeTurnStartLine,
   launchProviderRun,
+  buildClaudeMidTurnUserFrame,
   tryInterruptProviderTurn,
   tryInjectProviderTurnMessage,
+  type MidTurnMessage,
 } from './providers.js'
 
 type StreamName = keyof StreamEventMap
@@ -74,6 +76,8 @@ type StreamRecord = {
   // 自发 turn 没有 managed child；返回 true = 进程与会话原样保留（软中断成功，或这一轮
   // 早已结束无需中断），false = 已硬杀兜底、会话可能是脏的。
   stopHook?: () => boolean
+  // 自发 turn 的回合中插话：同样没有 managed child，只能直接走池子（见 handleUnsolicitedClaudeTurn）。
+  injectHook?: (message: MidTurnMessage) => Promise<boolean>
   // 流的创建时刻，只用来在 [chat-stop] 日志里给出「这一轮跑了多久就被停下」。
   startedAt: number
   latestSessionId?: string
@@ -539,10 +543,25 @@ export class ChatManager {
   // 返回 false 时调用方必须退回原有的排队路径，消息不能丢。
   async injectMessage(streamId: string, message: { prompt: string; attachments: ImageAttachment[] }) {
     const stream = this.streams.get(streamId)
-    if (!stream || stream.terminal || stream.stopRequested || stream.stopHook) {
+    if (!stream || stream.terminal || stream.stopRequested) {
       return { injected: false }
     }
-    const injected = await tryInjectProviderTurnMessage(stream.child, message)
+    // 症状：2026-11-29 用户——「发消息还是会把会话的子 agent 全停掉，子 agent 列表 UI 直接没了」。
+    // 根因：后台任务完成通知唤醒的自发轮次没有 managed child，这里过去见 stopHook 就回 false，
+    //   渲染端退回「排队 + 软打断」，CLI 的 interrupt 杀光在跑的子代理（现场卡 916f71c1，
+    //   09:38:11 通知唤醒、09:39:43 发消息即 [Request interrupted by user]，同类 3 例/2 天）。
+    // 为什么不能换写法：派了后台子代理的会话，之后几乎每一轮都是这种通知唤醒的轮次，
+    //   恰好是最需要「不打断」的场景；自发轮次只能靠池里的轮次序号定位，所以走 injectHook。
+    let injected = false
+    if (stream.stopHook) {
+      try {
+        injected = (await stream.injectHook?.(message)) === true
+      } catch {
+        injected = false
+      }
+    } else {
+      injected = await tryInjectProviderTurnMessage(stream.child, message)
+    }
     void writeServerLog('INFO', '[chat-inject]', {
       streamId,
       cardId: stream.cardId,
@@ -692,6 +711,19 @@ export class ChatManager {
         // 这一轮还在跑、控制通道却写不进去：软中断的前提不成立，才退回硬杀兜底。
         pool.releaseEntry(entry.key, entry.child)
         return false
+      },
+      // 回合中插话（不打断）。还没 attach（序号未知）或这一轮已被顶掉 / 回到 idle 时如实回 false：
+      // 空闲进程收到 user 帧会被 CLI 当成新回合跑，渲染端不在听（见 ClaudeSessionPool.injectUserMessage）。
+      injectHook: async (message) => {
+        const pool = this.claudePool
+        if (!pool || turnSerial === null) {
+          return false
+        }
+        const frame = await buildClaudeMidTurnUserFrame(message)
+        if (!frame || record.terminal || record.stopRequested) {
+          return false
+        }
+        return pool.injectUserMessage(entry.key, frame, entry.child, turnSerial)
       },
       latestSessionId: normalizeSessionId(entry.sessionId),
       terminal: false,

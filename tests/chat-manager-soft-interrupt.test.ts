@@ -422,3 +422,33 @@ test('进行中的自发轮次：控制通道写不进去时仍退回硬杀兜�
   assert.equal(result.interrupted, false)
   assert.equal(h.isKilled(), true, '当前轮的控制通道真坏了，硬杀兜底必须保留')
 })
+
+// 症状：2026-11-29 用户——「现在发消息还是会把那个会话的子 agent 全停掉，子 agent 列表 UI 直接没了」。
+// 根因：后台任务完成通知唤醒的那一轮（自发轮次）没有 provider child，injectMessage 见 stopHook
+//   直接回 false；渲染端退回「排队 + 软打断」，CLI 的 interrupt 把还在跑的子代理全杀了
+//   （现场卡 916f71c1：09:38:11 通知唤醒，09:39:43 发消息 → [Request interrupted by user]，
+//   子代理转录同一秒断笔）。
+test('进行中的自发轮次：插话直接写 user 帧，不打断也不杀进程', async (t) => {
+  const h = await setupUnsolicitedTurn(t)
+  assert.equal(h.pool.isTurnActive(UNSOLICITED_KEY), true)
+
+  const result = await h.manager.injectMessage(h.streamId, { prompt: '再加一个参赛的', attachments: [] })
+
+  assert.equal(result.injected, true)
+  assert.equal(h.stdinChunks.length, 1)
+  const frame = JSON.parse(h.stdinChunks[0] ?? '{}')
+  assert.equal(frame.type, 'user')
+  assert.equal(frame.message?.content?.[0]?.text, '再加一个参赛的')
+  assert.equal(h.isKilled(), false)
+  assert.equal(h.pool.isTurnActive(UNSOLICITED_KEY), true, '这一轮必须原样继续')
+})
+
+test('已收尾的自发轮次：插话必须如实回 false，不能把消息写进空闲进程', async (t) => {
+  const h = await setupUnsolicitedTurn(t)
+  await h.finishTurn()
+
+  const result = await h.manager.injectMessage(h.streamId, { prompt: '迟到的消息', attachments: [] })
+
+  assert.equal(result.injected, false)
+  assert.equal(h.stdinChunks.length, 0)
+})

@@ -2,6 +2,7 @@ import crypto from 'node:crypto'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
+import type { GeminiThinkingConfig } from '../shared/reasoning.js'
 import { getAppDataDir } from './app-paths.js'
 import { resolveGeminiSystemSettingsPath } from './codex-safety.js'
 
@@ -44,11 +45,37 @@ export const mergeGeminiInternalModelPins = (settings: Record<string, unknown>, 
   }
 }
 
+// 卡上选的思考档位：同样走 customOverrides，按主模型匹配，只覆盖 generateContentConfig.thinkingConfig
+// （CLI deepMerge 合并，别名里的 includeThoughts / temperature 等保留）。Gemini CLI 没有档位参数，
+// 这是唯一能把档位送进请求的入口（shared/reasoning.ts toGeminiThinkingConfig）。
+export const mergeGeminiThinkingOverride = (
+  settings: Record<string, unknown>,
+  model: string,
+  thinkingConfig: GeminiThinkingConfig,
+) => {
+  const modelConfigs = isRecord(settings.modelConfigs) ? settings.modelConfigs : {}
+  const existingOverrides = Array.isArray(modelConfigs.customOverrides) ? modelConfigs.customOverrides : []
+  return {
+    ...settings,
+    modelConfigs: {
+      ...modelConfigs,
+      customOverrides: [
+        ...existingOverrides,
+        { match: { model }, modelConfig: { generateContentConfig: { thinkingConfig } } },
+      ],
+    },
+  }
+}
+
 // 叠在当前生效的 system 设置之上（安全钩子层或用户原有 system 设置），派生文件按内容哈希命名：
-// 同一份底层设置 + 同一型号复用同一个文件，数量只随型号数增长。
-export const pinGeminiInternalModels = async (env: NodeJS.ProcessEnv, model: string | undefined) => {
+// 同一份底层设置 + 同一型号 + 同一档位复用同一个文件，数量只随组合数增长。
+export const applyGeminiModelSettings = async (
+  env: NodeJS.ProcessEnv,
+  model: string | undefined,
+  options: { pinInternalModels: boolean; thinkingConfig?: GeminiThinkingConfig },
+) => {
   const pinnedModel = model?.trim()
-  if (!pinnedModel) {
+  if (!pinnedModel || (!options.pinInternalModels && !options.thinkingConfig)) {
     return
   }
   const currentSettingsPath = resolveGeminiSystemSettingsPath(env)
@@ -67,7 +94,10 @@ export const pinGeminiInternalModels = async (env: NodeJS.ProcessEnv, model: str
     }
   }
 
-  const content = `${JSON.stringify(mergeGeminiInternalModelPins(current, pinnedModel), null, 2)}\n`
+  let derived: Record<string, unknown> = current
+  if (options.pinInternalModels) derived = mergeGeminiInternalModelPins(derived, pinnedModel)
+  if (options.thinkingConfig) derived = mergeGeminiThinkingOverride(derived, pinnedModel, options.thinkingConfig)
+  const content = `${JSON.stringify(derived, null, 2)}\n`
   const digest = crypto.createHash('sha256').update(content).digest('hex').slice(0, 16)
   const dir = path.join(getAppDataDir(), 'gemini-model-pins')
   await mkdir(dir, { recursive: true })
@@ -80,3 +110,6 @@ export const pinGeminiInternalModels = async (env: NodeJS.ProcessEnv, model: str
   env.GEMINI_CLI_SYSTEM_SETTINGS_PATH = settingsPath
   env.GEMINI_CLI_SYSTEM_DEFAULTS_PATH = defaultsPath
 }
+
+export const pinGeminiInternalModels = (env: NodeJS.ProcessEnv, model: string | undefined) =>
+  applyGeminiModelSettings(env, model, { pinInternalModels: true })

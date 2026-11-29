@@ -16,7 +16,7 @@ Chill Vibe 只支持 `codex` / `claude` 两个本地 CLI。用户要求接入 Go
 8. 旧存档（没有 gemini 键）必须无损升级：缺键补默认值。
 
 ## 非目标（首版）
-- 图片附件、跨 CLI fork/换模型无损手术、keepalive 进程池、超管/浏览器控制/JEV MCP 注入、思考档位、本地模型条目（harness 仍只允许 codex/claude）、slash 原生命令列表。
+- 图片附件、跨 CLI fork/换模型无损手术、keepalive 进程池、超管/浏览器控制/JEV MCP 注入、本地模型条目（harness 仍只允许 codex/claude）、slash 原生命令列表。
 
 ## 补充（2026-10-15）：环境一键配置
 - 环境检查新增 `gemini`，标记 `optional`：缺失不计入 `environment.ready`、不进「缺少工具」提示、不触发引导弹窗。

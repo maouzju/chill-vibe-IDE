@@ -2,7 +2,14 @@ import {
   CLAUDE_EMPTY_CONTINUE_PROMPT,
   CLAUDE_EMPTY_CONTINUE_PROMPT_ZH,
 } from '../shared/claude-prompt-markers.js'
-import type { ChatRequest, ProviderTurnUsage, StreamCommandActivity } from '../shared/schema.js'
+import type {
+  AppLanguage,
+  ChatRequest,
+  ProviderTurnUsage,
+  StreamActivity,
+  StreamTodoItem,
+} from '../shared/schema.js'
+import { buildClaudeEditedFiles, extractToolInput, summarizeClaudeToolUse } from './claude-structured-output.js'
 
 // Gemini CLI headless 运行（docs/specs/gemini-cli-provider）。
 // 纯函数部分独立成模块：providers.ts 只负责起进程，参数与 stream-json 事件映射在这里可单测。
@@ -83,7 +90,7 @@ type GeminiSink = {
   onSession: (sessionId: string) => void
   onDelta: (content: string, itemId?: string) => void
   onLog: (message: string) => void
-  onActivity: (activity: StreamCommandActivity) => void
+  onActivity: (activity: StreamActivity) => void
   onDone: (payload?: { usage?: ProviderTurnUsage }) => void
   onError: (message: string) => void
 }
@@ -152,16 +159,104 @@ const unwrapGeminiApiError = (raw: string, depth = 0): string => {
 
 const isStackTraceLine = (line: string) => /^at\s/.test(line)
 
+// 症状：Gemini 卡改文件只显示一串「终端 Write_File 命令」，看不到改动卡片（2026-11-29 用户截图）。
+// 根因：解析器把 stream-json 的每个 tool_use 都当 shell 命令发 command 活动。
+// 做法：按 gemini-cli 0.24.5 的工具名翻成 Claude 同义工具，复用 Claude 那套改动 / 工具 / 待办渲染；
+//   只有 run_shell_command 和不认识的工具才走终端命令。改动等 tool_result 成功才发，失败按失败命令显示。
+const geminiToolAliases: Record<string, string> = {
+  read_file: 'Read',
+  read_many_files: 'Read',
+  glob: 'Glob',
+  search_file_content: 'Grep',
+  list_directory: 'Glob',
+  web_fetch: 'WebFetch',
+  google_web_search: 'WebSearch',
+}
+
+const readParamString = (params: Record<string, unknown>, ...keys: string[]) => {
+  for (const key of keys) {
+    const value = params[key]
+    if (typeof value === 'string' && value) return value
+  }
+  return undefined
+}
+
+// 把 Gemini 的参数名换成 Claude 同义工具的参数名，好让摘要 / 详情一致。
+const toClaudeToolInput = (geminiTool: string, params: Record<string, unknown>): Record<string, unknown> => {
+  switch (geminiTool) {
+    case 'read_file':
+      return { file_path: readParamString(params, 'file_path', 'absolute_path', 'path'), offset: params.offset, limit: params.limit }
+    case 'read_many_files': {
+      const paths = Array.isArray(params.paths) ? params.paths.filter((entry) => typeof entry === 'string') : []
+      return { file_path: paths.length === 1 ? paths[0] : paths.join(', ') }
+    }
+    case 'glob':
+      return { pattern: readParamString(params, 'pattern'), path: readParamString(params, 'dir_path', 'path') }
+    case 'list_directory':
+      return { pattern: readParamString(params, 'dir_path', 'path') ?? '.', path: readParamString(params, 'dir_path', 'path') }
+    case 'search_file_content':
+      return {
+        pattern: readParamString(params, 'pattern'),
+        glob: readParamString(params, 'include'),
+        path: readParamString(params, 'dir_path', 'path'),
+      }
+    case 'web_fetch':
+      return { url: readParamString(params, 'url', 'prompt') }
+    case 'google_web_search':
+      return { query: readParamString(params, 'query') }
+    default:
+      return params
+  }
+}
+
+const buildGeminiEditedFiles = (toolName: string, params: Record<string, unknown>) => {
+  const filePath = readParamString(params, 'file_path', 'absolute_path', 'path')
+  if (!filePath) return []
+  if (toolName === 'write_file') {
+    return buildClaudeEditedFiles('Write', { file_path: filePath, content: params.content })
+  }
+  if (toolName === 'replace') {
+    return buildClaudeEditedFiles('Edit', {
+      file_path: filePath,
+      old_string: params.old_string,
+      new_string: params.new_string,
+    })
+  }
+  return []
+}
+
+const geminiTodoStatuses = new Set(['pending', 'in_progress', 'completed'])
+
+const parseGeminiTodos = (params: Record<string, unknown>): StreamTodoItem[] | null => {
+  if (!Array.isArray(params.todos)) return null
+  return params.todos.flatMap((entry, index): StreamTodoItem[] => {
+    if (!isRecord(entry)) return []
+    const content = readParamString(entry, 'description', 'content')?.trim()
+    if (!content) return []
+    const rawStatus = readString(entry, 'status')
+    // cancelled 在界面上没有对应状态，算作已结束。
+    const status = geminiTodoStatuses.has(rawStatus)
+      ? (rawStatus as StreamTodoItem['status'])
+      : rawStatus === 'cancelled'
+        ? 'completed'
+        : 'pending'
+    return [{ id: `todo-${index + 1}`, content, status }]
+  })
+}
+
 export const createGeminiStreamParser = (
   sink: GeminiSink,
   options: {
     formatExit?: (code: number | null) => string
     describeAuthMissing?: (raw: string) => string
+    language?: AppLanguage
   } = {},
 ) => {
+  const language = options.language ?? 'zh-CN'
   let settled = false
   const stderrLines: string[] = []
   const tools = new Map<string, string>()
+  const pendingEdits = new Map<string, { toolName: string; params: Record<string, unknown> }>()
 
   const settle = (finish: () => void) => {
     if (settled) {
@@ -188,8 +283,35 @@ export const createGeminiStreamParser = (
         return
       }
       case 'tool_use': {
-        const itemId = readString(event, 'tool_id') || `gemini-tool-${tools.size + 1}`
-        const command = describeToolCall(readString(event, 'tool_name'), event.parameters)
+        const itemId = readString(event, 'tool_id') || `gemini-tool-${tools.size + pendingEdits.size + 1}`
+        const toolName = readString(event, 'tool_name')
+        const params = isRecord(event.parameters) ? event.parameters : {}
+        if (toolName === 'write_file' || toolName === 'replace') {
+          pendingEdits.set(itemId, { toolName, params })
+          return
+        }
+        if (toolName === 'write_todos') {
+          const items = parseGeminiTodos(params)
+          if (items) {
+            sink.onActivity({ itemId, kind: 'todo', status: 'completed', items })
+            return
+          }
+        }
+        const alias = geminiToolAliases[toolName]
+        if (alias) {
+          const input = toClaudeToolInput(toolName, params)
+          const toolInput = extractToolInput(alias, input)
+          sink.onActivity({
+            itemId,
+            kind: 'tool',
+            status: 'completed',
+            toolName: alias,
+            summary: summarizeClaudeToolUse(language, alias, input),
+            ...(toolInput ? { toolInput } : {}),
+          })
+          return
+        }
+        const command = describeToolCall(toolName, event.parameters)
         tools.set(itemId, command)
         sink.onActivity({ itemId, kind: 'command', status: 'in_progress', command, output: '', exitCode: null })
         return
@@ -201,6 +323,28 @@ export const createGeminiStreamParser = (
         }
         const failed = event.status !== 'success'
         const errorMessage = isRecord(event.error) ? readString(event.error, 'message') : ''
+        const edit = pendingEdits.get(itemId)
+        if (edit) {
+          pendingEdits.delete(itemId)
+          const files = failed ? [] : buildGeminiEditedFiles(edit.toolName, edit.params)
+          if (files.length > 0) {
+            sink.onActivity({ itemId, kind: 'edits', status: 'completed', files })
+          } else {
+            sink.onActivity({
+              itemId,
+              kind: 'command',
+              status: failed ? 'failed' : 'completed',
+              command: describeToolCall(edit.toolName, { file_path: edit.params.file_path }),
+              output: readString(event, 'output') || errorMessage,
+              exitCode: failed ? 1 : 0,
+            })
+          }
+          return
+        }
+        // 只读类工具已作为 tool 活动发完，结果不再补一条终端命令。
+        if (!tools.has(itemId)) {
+          return
+        }
         sink.onActivity({
           itemId,
           kind: 'command',

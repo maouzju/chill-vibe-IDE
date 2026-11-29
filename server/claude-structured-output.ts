@@ -49,7 +49,7 @@ const extractClaudeLocalCommandOutput = (content: string) => {
   return output || null
 }
 
-const summarizeClaudeToolUse = (
+export const summarizeClaudeToolUse = (
   language: AppLanguage,
   toolName: string,
   input: Record<string, unknown>,
@@ -139,7 +139,7 @@ const summarizeClaudeToolUse = (
   }
 }
 
-const extractToolInput = (
+export const extractToolInput = (
   toolName: string,
   input: Record<string, unknown>,
 ): Record<string, string> | undefined => {
@@ -304,7 +304,7 @@ const parseClaudeTodoItems = (input: Record<string, unknown>): StreamTodoItem[] 
   return items
 }
 
-const buildClaudeEditedFiles = (
+export const buildClaudeEditedFiles = (
   toolName: string,
   input: Record<string, unknown>,
 ): Extract<StreamActivity, { kind: 'edits' }>['files'] => {

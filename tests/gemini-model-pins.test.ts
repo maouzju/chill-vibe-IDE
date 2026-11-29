@@ -4,7 +4,12 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 
-import { mergeGeminiInternalModelPins, pinGeminiInternalModels } from '../server/gemini-model-pins.ts'
+import {
+  applyGeminiModelSettings,
+  mergeGeminiInternalModelPins,
+  mergeGeminiThinkingOverride,
+  pinGeminiInternalModels,
+} from '../server/gemini-model-pins.ts'
 
 // 症状：Gemini 卡走中转站，长会话里先报「Model "gemini-2.5-pro" is not supported by any configured
 //   account in this group」，之后每轮读完文件就静默结束（同一报错被连续去重藏掉）。2026-11-27 用户报。
@@ -96,4 +101,43 @@ test('pin is a no-op without a model', async () => {
   const env: NodeJS.ProcessEnv = {}
   await pinGeminiInternalModels(env, '  ')
   assert.equal(env.GEMINI_CLI_SYSTEM_SETTINGS_PATH, undefined)
+})
+
+// 思考档位：CLI 没有档位参数，按主模型加一条只含 thinkingConfig 的 override。
+test('thinking override targets the card model and keeps existing overrides', () => {
+  const merged = mergeGeminiThinkingOverride(
+    { modelConfigs: { customOverrides: [{ match: { model: 'x' }, modelConfig: { model: 'y' } }] } },
+    'gemini-4-neon',
+    { thinkingLevel: 'LOW' },
+  ) as { modelConfigs: { customOverrides: unknown[] } }
+  assert.deepEqual(merged.modelConfigs.customOverrides, [
+    { match: { model: 'x' }, modelConfig: { model: 'y' } },
+    { match: { model: 'gemini-4-neon' }, modelConfig: { generateContentConfig: { thinkingConfig: { thinkingLevel: 'LOW' } } } },
+  ])
+})
+
+test('apply writes the thinking override even without a relay (no internal pins)', async () => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'chill-vibe-gemini-thinking-'))
+  const previousDataDir = process.env.CHILL_VIBE_DATA_DIR
+  process.env.CHILL_VIBE_DATA_DIR = dataDir
+  try {
+    const env: NodeJS.ProcessEnv = { GEMINI_CLI_SYSTEM_SETTINGS_PATH: path.join(dataDir, 'missing.json') }
+    await applyGeminiModelSettings(env, 'gemini-4-neon', {
+      pinInternalModels: false,
+      thinkingConfig: { thinkingLevel: 'HIGH' },
+    })
+    const written = JSON.parse(await readFile(env.GEMINI_CLI_SYSTEM_SETTINGS_PATH!, 'utf8'))
+    assert.deepEqual(written.modelConfigs.customOverrides, [
+      { match: { model: 'gemini-4-neon' }, modelConfig: { generateContentConfig: { thinkingConfig: { thinkingLevel: 'HIGH' } } } },
+    ])
+    assert.equal(written.experimental, undefined)
+
+    const untouched: NodeJS.ProcessEnv = {}
+    await applyGeminiModelSettings(untouched, 'gemini-4-neon', { pinInternalModels: false })
+    assert.equal(untouched.GEMINI_CLI_SYSTEM_SETTINGS_PATH, undefined)
+  } finally {
+    if (previousDataDir === undefined) delete process.env.CHILL_VIBE_DATA_DIR
+    else process.env.CHILL_VIBE_DATA_DIR = previousDataDir
+    await rm(dataDir, { recursive: true, force: true })
+  }
 })

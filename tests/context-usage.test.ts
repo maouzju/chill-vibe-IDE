@@ -29,6 +29,8 @@ import {
   settleRunEndMessages,
   shouldAutoCompactBeforeSend,
   summarizeAutoCompactFailureDetail,
+  supportsAutoCompact,
+  supportsContextUsage,
   type AutoCompactDecisionInput,
 } from '../src/components/context-usage.ts'
 import {
@@ -1156,4 +1158,11 @@ test('the settings reducer accepts the auto compaction switch and threshold', ()
   })
   assert.equal(tuned.settings.autoCompactThresholdPercent, 95)
   assert.equal(tuned.settings.autoCompactEnabled, false)
+})
+
+// Gemini 卡显示占用圈（2026-11-29 用户报缺），但无头模式没有 /compact，不能替用户发压缩。
+test('gemini shows context usage but never auto-compacts', () => {
+  assert.equal(supportsContextUsage('gemini'), true)
+  assert.equal(supportsAutoCompact('gemini'), false)
+  assert.equal(supportsAutoCompact('claude'), true)
 })

@@ -9,7 +9,9 @@
 - `createGeminiStreamParser(sink)`：逐行 JSON；
   - `init` → `sink.onSession(session_id)`
   - `message(role=assistant)` → `sink.onDelta(content)`
-  - `tool_use` / `tool_result` → `sink.onActivity`（command 类活动，状态 in_progress → completed/failed）
+  - `tool_use` / `tool_result` → `sink.onActivity`：`run_shell_command` 与不认识的工具是 command 活动（in_progress → completed/failed）；`write_file` / `replace` 成功后发 edits；`read_file` / `glob` / `search_file_content` / `list_directory` / `web_fetch` / `google_web_search` 翻成 Claude 同义 tool 活动；`write_todos` 发 todo（2026-11-29，pitfall #502）
+  - 上下文占用：回合结束前读 CLI 会话文件最后一条 gemini 消息的 tokens，发 `context_usage`（`server/gemini-session-usage.ts`）
+  - 思考档位：自动/低/中/高，经派生 system settings 的 `modelConfigs.customOverrides` 写 thinkingConfig（`applyGeminiModelSettings`）
   - `error(severity=error)` → `sink.onLog`
   - `result` → success: `sink.onDone()`（带 stats）；error: `sink.onError(message)`
   - 进程退出但无 result → 非 0 时 onError(stderr 摘要)，0 时 onDone。

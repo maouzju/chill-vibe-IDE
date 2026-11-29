@@ -276,6 +276,7 @@ export const installMockElectronBridge = async (page: Page) => {
           'log',
           'assistant_message',
           'activity',
+          'context_usage',
           'done',
           'error',
         ]

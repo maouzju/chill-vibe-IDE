@@ -3990,8 +3990,10 @@ const ChatCardView = ({
   // 旧 Astra / GPT-6.1 Sol 卡的 false 在请求层落 low；界面必须显示同一档位。
   // 选深度仍要清掉旧 false，否则用户选了 Ultra，请求却继续发 low。
   // 不在渲染期间迁移存量状态，见 gpt-6-astra-support / gpt-6-1-sol-support。
+  // Gemini 3.x 以后关不掉思考（minimal 被拒，见 shared/reasoning.ts），只能调深浅。
   const alwaysThinkingModel =
     (effectiveProvider === 'claude' && isClaudeAlwaysThinkingModel(reasoningModel)) ||
+    effectiveProvider === 'gemini' ||
     noneUnsupportedModel
   const storedReasoningValue = noneUnsupportedModel && card.thinkingEnabled === false ? 'low' : normalizeReasoningEffortForModel(
     effectiveProvider,
@@ -4014,7 +4016,7 @@ const ChatCardView = ({
     [effectiveProvider, language, reasoningModel],
   )
   // 模型有多档可调时，设置按钮变成档位旋钮：图标显示当前档，悬停滚轮一格一档。
-  // 只有一档（Gemini）时仍是普通设置图标。React 的 onWheel 是 passive，
+  // 只有一档时仍是普通设置图标。React 的 onWheel 是 passive，
   // preventDefault 无效会顺带滚动消息区，所以必须原生非 passive 监听。
   // 「自动」不占刻度（见 stepReasoningEffort），刻度只列明确档位，自动时 index = -1。
   const reasoningDialOptions = useMemo(

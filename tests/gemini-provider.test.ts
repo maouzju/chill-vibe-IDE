@@ -12,6 +12,7 @@ import {
 } from '../shared/models.ts'
 import { appSettingsSchema } from '../shared/schema.ts'
 import { buildGeminiArgs, buildGeminiPrompt, createGeminiStreamParser } from '../server/gemini-runtime.ts'
+import { extractGeminiSessionContextUsage, GEMINI_CLI_TOKEN_LIMIT } from '../server/gemini-session-usage.ts'
 
 const baseRequest = {
   provider: 'gemini' as const,
@@ -235,5 +236,87 @@ describe('gemini runtime', () => {
     const message = String(crashed.calls.at(-1)?.[1])
     assert.doesNotMatch(message, /Invalid hook event name|Hook registry initialized/)
     assert.match(message, /^Gemini 还没登录。\nPlease set an Auth method/)
+  })
+})
+
+// 症状：Gemini 卡改文件只显示一串「终端 Write_File 命令」，没有改动卡片（2026-11-29 用户截图）。
+describe('gemini tool activities', () => {
+  const tool = (tool_name: string, tool_id: string, parameters: Record<string, unknown>) =>
+    JSON.stringify({ type: 'tool_use', tool_name, tool_id, parameters })
+  const result = (tool_id: string, status: 'success' | 'error', output = '') =>
+    JSON.stringify({ type: 'tool_result', tool_id, status, output, ...(status === 'error' ? { error: { type: 'x', message: 'boom' } } : {}) })
+
+  it('turns write_file / replace into edits once the tool succeeds', () => {
+    const { calls, sink } = createSink()
+    const parser = createGeminiStreamParser(sink)
+    parser.handleLine(tool('write_file', 'w1', { file_path: 'D:/repo/a.ts', content: 'one\ntwo\n' }))
+    assert.equal(calls.length, 0)
+    parser.handleLine(result('w1', 'success', 'ok'))
+    parser.handleLine(tool('replace', 'r1', { file_path: 'D:/repo/b.ts', old_string: 'x', new_string: 'y', instruction: 'i' }))
+    parser.handleLine(result('r1', 'success'))
+    const activities = calls.map(([, activity]) => activity as { kind: string; files?: Array<{ path: string; kind: string; addedLines: number; removedLines: number }> })
+    assert.deepEqual(activities.map((activity) => activity.kind), ['edits', 'edits'])
+    assert.equal(activities[0]!.files![0]!.path, 'D:/repo/a.ts')
+    assert.equal(activities[0]!.files![0]!.kind, 'added')
+    assert.equal(activities[0]!.files![0]!.addedLines, 2)
+    assert.equal(activities[1]!.files![0]!.kind, 'modified')
+    assert.equal(activities[1]!.files![0]!.removedLines, 1)
+  })
+
+  it('shows a failed write as a failed command instead of a fake edit', () => {
+    const { calls, sink } = createSink()
+    const parser = createGeminiStreamParser(sink)
+    parser.handleLine(tool('write_file', 'w1', { file_path: 'D:/repo/a.ts', content: 'x' }))
+    parser.handleLine(result('w1', 'error'))
+    const [, activity] = calls[0] as [string, { kind: string; status: string; output: string }]
+    assert.equal(activity.kind, 'command')
+    assert.equal(activity.status, 'failed')
+    assert.equal(activity.output, 'boom')
+  })
+
+  it('maps read/search tools to tool activities and write_todos to a todo list', () => {
+    const { calls, sink } = createSink()
+    const parser = createGeminiStreamParser(sink, { language: 'zh-CN' })
+    parser.handleLine(tool('read_file', 'a', { file_path: 'D:/repo/src/app.ts', offset: 1, limit: 5 }))
+    parser.handleLine(result('a', 'success', 'content'))
+    parser.handleLine(tool('search_file_content', 'b', { pattern: 'foo', dir_path: 'src' }))
+    parser.handleLine(tool('write_todos', 'c', { todos: [{ description: '改文件', status: 'in_progress' }, { description: '跑测试', status: 'cancelled' }] }))
+    const activities = calls.map(([, activity]) => activity as Record<string, unknown>)
+    assert.equal(activities.length, 3)
+    assert.equal(activities[0]!.kind, 'tool')
+    assert.equal(activities[0]!.toolName, 'Read')
+    assert.equal(activities[0]!.summary, '读取 app.ts')
+    assert.equal(activities[1]!.toolName, 'Grep')
+    assert.equal(activities[1]!.summary, '搜索文本: foo')
+    assert.deepEqual(activities[2], {
+      itemId: 'c',
+      kind: 'todo',
+      status: 'completed',
+      items: [
+        { id: 'todo-1', content: '改文件', status: 'in_progress' },
+        { id: 'todo-2', content: '跑测试', status: 'completed' },
+      ],
+    })
+  })
+})
+
+// 症状：Gemini 卡没有上下文占用圈。result.stats 是整轮累加，真实占用只在 CLI 会话文件里。
+describe('gemini session context usage', () => {
+  it('reads the last gemini message tokens from the CLI session file', () => {
+    const session = {
+      sessionId: 'abcdef12-3456',
+      messages: [
+        { type: 'user', content: 'hi' },
+        { type: 'gemini', tokens: { input: 1000, output: 10 } },
+        { type: 'gemini', tokens: { input: 91259, output: 461, cached: 73585 } },
+        { type: 'gemini', content: 'tail without tokens' },
+      ],
+    }
+    assert.deepEqual(extractGeminiSessionContextUsage(session, 'abcdef12-3456'), {
+      used: 91720,
+      size: GEMINI_CLI_TOKEN_LIMIT,
+    })
+    assert.equal(extractGeminiSessionContextUsage(session, 'other'), undefined)
+    assert.equal(extractGeminiSessionContextUsage({ sessionId: 'x', messages: [] }, 'x'), undefined)
   })
 })

@@ -75,8 +75,10 @@ const reasoningOptionsByProvider = {
     { value: 'max' },
     { value: 'ultracode' },
   ],
-  // Gemini CLI 没有思考档位参数，只保留「自动」一档。
-  gemini: [{ value: 'auto' }],
+  // Gemini CLI 没有思考档位命令行参数，档位经 settings 的 modelConfigs.customOverrides 注入
+  // thinkingConfig（server/gemini-model-pins.ts、toGeminiThinkingConfig）。不提供 minimal：
+  // 2026-11-29 实测中转站 gemini-4-neon / 3.8-flash 对 MINIMAL 回 400「use low」，LOW/MEDIUM/HIGH 都收。
+  gemini: [{ value: 'auto' }, { value: 'low' }, { value: 'medium' }, { value: 'high' }],
 } satisfies Record<Provider, readonly Omit<ReasoningOption, 'label'>[]>
 
 const reasoningAliasesByProvider: Record<Provider, Partial<Record<string, ReasoningEffort>>> = {
@@ -350,4 +352,25 @@ export const getReasoningLabel = (
 ) => {
   const normalized = normalizeReasoningEffort(provider, effort)
   return getReasoningOptions(provider, language).find((option) => option.value === normalized)?.label ?? normalized
+}
+
+export type GeminiThinkingConfig = { thinkingLevel: 'LOW' | 'MEDIUM' | 'HIGH' } | { thinkingBudget: number }
+
+// Gemini 档位 → 请求里的 thinkingConfig。auto（或不认识的值）返回 undefined = 不覆盖，跟随 CLI 默认。
+// 2.x 型号只认 thinkingBudget（与 CLI 自带 chat-base-2.5 一致），3.x 及以后认 thinkingLevel。
+// high 取 24576：2.5-flash 的预算上限，也落在 2.5-pro 的 128–32768 区间内。
+const geminiThinkingBudgets = { low: 1024, medium: 8192, high: 24576 } as const
+
+export const toGeminiThinkingConfig = (
+  model: string | null | undefined,
+  effort: string | null | undefined,
+): GeminiThinkingConfig | undefined => {
+  const normalized = normalizeReasoningEffort('gemini', effort)
+  if (normalized !== 'low' && normalized !== 'medium' && normalized !== 'high') {
+    return undefined
+  }
+  if (/^gemini-[12]\./i.test(model?.trim() ?? '')) {
+    return { thinkingBudget: geminiThinkingBudgets[normalized] }
+  }
+  return { thinkingLevel: normalized === 'low' ? 'LOW' : normalized === 'medium' ? 'MEDIUM' : 'HIGH' }
 }

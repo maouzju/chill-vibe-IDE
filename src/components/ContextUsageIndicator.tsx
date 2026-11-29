@@ -4,6 +4,7 @@ import type { AppLanguage, ChatMessage, Provider } from '../../shared/schema'
 import {
   describeContextUsage,
   readPersistedContextUsage,
+  supportsAutoCompact,
   supportsContextUsage,
 } from './context-usage'
 import { getContextUsageSnapshot, subscribeContextUsage } from './context-usage-store'
@@ -58,7 +59,7 @@ export const ContextUsageIndicator = memo(function ContextUsageIndicator({
     return describeContextUsage({
       snapshot: liveForTurn ?? readPersistedContextUsage(messages, provider),
       language,
-      autoCompactEnabled,
+      autoCompactEnabled: autoCompactEnabled && supportsAutoCompact(provider),
       autoCompactThresholdPercent,
     })
   }, [

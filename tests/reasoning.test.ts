@@ -15,6 +15,7 @@ import {
   stepReasoningEffort,
   toClaudeEffortFlagValue,
   toCodexEffortValue,
+  toGeminiThinkingConfig,
 } from '../shared/reasoning.ts'
 
 describe('reasoning helpers', () => {
@@ -296,7 +297,9 @@ describe('reasoning helpers', () => {
     assert.equal(stepReasoningEffort(options, 'max', 1), null)
     // 当前值不在列表里（存量脏值）时从最近的合法档位起步，而不是卡死。
     assert.equal(stepReasoningEffort(options, 'ultra', -1), 'max')
-    assert.equal(stepReasoningEffort(getReasoningOptionsForModel('gemini', ''), 'auto', 1), null)
+    // Gemini 有 低/中/高 三档（2026-11-29 起），自动出发向上一格落到「高」。
+    assert.equal(stepReasoningEffort(getReasoningOptionsForModel('gemini', ''), 'auto', 1), 'high')
+    assert.equal(stepReasoningEffort(getReasoningOptionsForModel('gemini', ''), 'high', 1), null)
     // auto = 跟随 CLI 默认（比 low 深），不能是刻度最左端：滚轮永不进入 auto。
     const claude = getReasoningOptionsForModel('claude', 'claude-opus-5-5')
     assert.equal(stepReasoningEffort(claude, 'low', -1), null)
@@ -320,5 +323,24 @@ describe('reasoning helpers', () => {
       assert.equal(getReasoningShortLabel(effort as keyof typeof expected), code)
     }
     assert.equal(new Set(Object.values(expected)).size, Object.keys(expected).length)
+  })
+})
+
+// 症状：Gemini 卡没有思考档位可选（2026-11-29 用户报）。CLI 无档位参数，档位经 settings 覆盖 thinkingConfig；
+// 中转站实测 MINIMAL 被拒（400 use low），所以只开 低/中/高。
+describe('gemini reasoning tiers', () => {
+  it('offers auto/low/medium/high and maps them to thinkingConfig', () => {
+    assert.deepEqual(
+      getReasoningOptionsForModel('gemini', 'gemini-4-neon').map((option) => option.value),
+      ['auto', 'low', 'medium', 'high'],
+    )
+    assert.equal(normalizeReasoningEffort('gemini', 'xhigh'), 'auto')
+    assert.equal(toGeminiThinkingConfig('gemini-4-neon', 'auto'), undefined)
+    assert.deepEqual(toGeminiThinkingConfig('gemini-4-neon', 'low'), { thinkingLevel: 'LOW' })
+    assert.deepEqual(toGeminiThinkingConfig('gemini-3.8-flash', 'medium'), { thinkingLevel: 'MEDIUM' })
+    assert.deepEqual(toGeminiThinkingConfig('gemini-3.1-pro-preview', 'high'), { thinkingLevel: 'HIGH' })
+    // 2.x 只认 thinkingBudget。
+    assert.deepEqual(toGeminiThinkingConfig('gemini-2.5-pro', 'low'), { thinkingBudget: 1024 })
+    assert.deepEqual(toGeminiThinkingConfig('gemini-2.5-flash', 'high'), { thinkingBudget: 24576 })
   })
 })

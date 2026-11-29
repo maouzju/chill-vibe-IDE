@@ -33,8 +33,12 @@ export const EMPTY_CONTEXT_USAGE: ContextUsageSnapshot = Object.freeze({})
 
 export type ContextUsageLevel = 'normal' | 'warning' | 'danger'
 
-/** 只有 Claude / Codex 的 CLI 报占用，也只有它们有 /compact。 */
-export const supportsContextUsage = (provider: Provider) => provider === 'claude' || provider === 'codex'
+/** 三家 CLI 都报占用（Gemini 从它自己的会话文件读，server/gemini-session-usage.ts）。 */
+export const supportsContextUsage = (provider: Provider) =>
+  provider === 'claude' || provider === 'codex' || provider === 'gemini'
+
+/** 只有 Claude / Codex 有 /compact；Gemini 无头模式没有压缩命令，只显示占用、不替用户压缩。 */
+export const supportsAutoCompact = (provider: Provider) => provider === 'claude' || provider === 'codex'
 
 const isValidTokenCount = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0
@@ -418,7 +422,7 @@ export type AutoCompactDecisionInput = {
  * 真实占用）——压不下去的会话（系统提示 + 工具定义本身就超阈值）不会每条消息都压一遍。
  */
 export const shouldAutoCompactBeforeSend = (input: AutoCompactDecisionInput): boolean => {
-  if (!input.enabled || input.origin !== 'user' || !supportsContextUsage(input.provider)) {
+  if (!input.enabled || input.origin !== 'user' || !supportsAutoCompact(input.provider)) {
     return false
   }
 

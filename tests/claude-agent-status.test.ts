@@ -1087,3 +1087,80 @@ test('synthetic sub-agent fallback keeps the dispatched model when CLI only send
   tracker.beginSynthetic(syntheticClaudeAgentId('t1'), 'Agent')
   assert.equal(tracker.snapshot().agents[0]?.model, 'haiku')
 })
+
+// 2026-11-29 用户反馈：Fable 派 Codex 子 agent 面板不显示。转录实测 Claude 用后台 Bash 跑 `codex exec`。
+const codexShellDispatch = (command: string, runInBackground = true) => ({
+  type: 'assistant',
+  message: { id: 'msg_codex', content: [{
+    type: 'tool_use',
+    id: 'toolu_codex',
+    name: 'Bash',
+    input: { command, description: '让 GPT-6.2 Astra 造两关', run_in_background: runInBackground },
+  }] },
+})
+
+const codexCommand = 'cd /d/Git/_wt/trial-astra && codex exec -m gpt-6.2-astra -c model_reasoning_effort="high" --sandbox danger-full-access -o tmp/last.md - < tmp/BRIEF.md > tmp/codex-run.log 2>&1'
+
+test('a backgrounded `codex exec` shell shows up as a Codex sub-agent and survives the turn end until its notification', () => {
+  const tracker = createClaudeAgentStatusTracker()
+  const dispatched = tracker.handleEvent(codexShellDispatch(codexCommand))
+  assert.equal(dispatched.activity?.agents.length, 1)
+  const entry = dispatched.activity?.agents[0]
+  assert.equal(entry?.role, 'Codex')
+  assert.equal(entry?.nickname, '让 GPT-6.2 Astra 造两关')
+  assert.equal(entry?.model, 'gpt-6.2-astra')
+
+  tracker.handleEvent({ type: 'system', subtype: 'task_started', task_id: 'bv6eie1b9', tool_use_id: 'toolu_codex', description: '让 GPT-6.2 Astra 造两关', task_type: 'local_bash' })
+  tracker.handleEvent({ type: 'user', message: { content: [
+    { type: 'tool_result', tool_use_id: 'toolu_codex', content: 'Command running in background with ID: bv6eie1b9. Output is being written to: C:\tmp\bv6eie1b9.output' },
+  ] } })
+  assert.equal(tracker.snapshot().agents.length, 1)
+  assert.equal(tracker.hasBackgroundAgents(), true)
+
+  tracker.finishTurn(true)
+  assert.equal(tracker.hasRunningAgents(), true, '根回合结束后后台 codex 仍在跑')
+
+  tracker.handleEvent({ type: 'user', message: { content: '<task-notification>\n<task-id>bv6eie1b9</task-id>\n<tool-use-id>toolu_codex</tool-use-id>\n<status>completed</status>\n</task-notification>' } })
+  assert.equal(tracker.hasRunningAgents(), false)
+})
+
+test('tool_result before task_started still binds the background codex shell to one entry', () => {
+  const tracker = createClaudeAgentStatusTracker()
+  tracker.handleEvent(codexShellDispatch(codexCommand))
+  tracker.handleEvent({ type: 'user', message: { content: [
+    { type: 'tool_result', tool_use_id: 'toolu_codex', content: 'Command running in background with ID: bx1. Output is being written to: x' },
+  ] } })
+  tracker.handleEvent({ type: 'system', subtype: 'task_started', task_id: 'bx1', tool_use_id: 'toolu_codex', description: 'd', task_type: 'local_bash' })
+  assert.equal(tracker.snapshot().agents.length, 1)
+  tracker.handleEvent({ type: 'system', subtype: 'task_notification', task_id: 'bx1', status: 'completed' })
+  assert.equal(tracker.hasRunningAgents(), false)
+})
+
+test('a foreground `codex exec` shell settles on its tool_result', () => {
+  const tracker = createClaudeAgentStatusTracker()
+  tracker.handleEvent(codexShellDispatch(codexCommand, false))
+  assert.equal(tracker.hasRunningAgents(), true)
+  tracker.handleEvent({ type: 'user', message: { content: [
+    { type: 'tool_result', tool_use_id: 'toolu_codex', content: 'exit=0\ndone' },
+  ] } })
+  assert.equal(tracker.hasRunningAgents(), false)
+})
+
+test('shells that merely mention an agent CLI are not promoted', () => {
+  for (const command of [
+    'codex exec --help',
+    'codex --version',
+    'grep -rn "codex exec" server',
+    'claude --version',
+    'echo hi',
+  ]) {
+    const tracker = createClaudeAgentStatusTracker()
+    const update = tracker.handleEvent(codexShellDispatch(command))
+    assert.equal(update.activity, undefined, command)
+    assert.equal(tracker.snapshot().agents.length, 0, command)
+  }
+  const claude = createClaudeAgentStatusTracker()
+  claude.handleEvent(codexShellDispatch('claude -p --model haiku "do it"'))
+  assert.equal(claude.snapshot().agents[0]?.role, 'Claude')
+  assert.equal(claude.snapshot().agents[0]?.model, 'haiku')
+})

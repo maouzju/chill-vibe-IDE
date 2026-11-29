@@ -140,6 +140,29 @@ const looksLikeSubAgentTask = (event: JsonRecord) => {
   return readString(event, 'subagent_type') !== undefined
 }
 
+// 症状：让 Fable 派 Codex 子 agent，面板一个子代理都不显示（2026-11-29 用户反馈）。
+// 根因：2026-11-29 翻转录实测：Claude 没有「派 Codex」的原生工具，它用 Bash/PowerShell
+//   `run_in_background` 跑 `codex exec -m gpt-6.2-astra … - < BRIEF.md`；CLI 只把它当 local_bash 上报，
+//   被上面的 looksLikeSubAgentTask 正确地排除了（普通后台命令不该冒充子代理）。
+// 做法：只认"命令本身就是另一个 agent CLI 的无头调用"这一种 shell，按派发时的 tool_use 建条目，
+//   之后的 task_* / task-notification 照原生子代理那套结算。命令前一位必须是行首/空白/分隔符，
+//   `grep "codex exec"` 这种引号里的提及不算；--help/--version 不算。
+const shellAgentPatterns: Array<{ role: string; pattern: RegExp }> = [
+  { role: 'Codex', pattern: /(?:^|[\s;&|(])codex(?:\.cmd|\.exe)?\s+(?:exec|e)(?:\s|$)/u },
+  { role: 'Claude', pattern: /(?:^|[\s;&|(])claude(?:\.cmd|\.exe)?\s+(?:[^|;&\n]*\s)?(?:-p|--print)(?:\s|$)/u },
+  { role: 'Gemini', pattern: /(?:^|[\s;&|(])gemini(?:\.cmd)?\s+(?:[^|;&\n]*\s)?(?:-p|--prompt)(?:\s|$)/u },
+]
+
+export const detectShellAgentDispatch = (command: string): { role: string; model?: string } | undefined => {
+  if (/\s--(?:help|version)\b/u.test(command)) return undefined
+  const match = shellAgentPatterns.find(({ pattern }) => pattern.test(command))
+  if (!match) return undefined
+  const model = /(?:^|\s)(?:-m|--model)(?:\s+|=)["']?([^\s"';&|]+)/u.exec(command)?.[1]
+  return { role: match.role, ...(model ? { model } : {}) }
+}
+
+const shellToolNames = new Set(['Bash', 'PowerShell'])
+
 const formatDuration = (durationMs: number | undefined) => {
   if (durationMs === undefined || durationMs < 0) {
     return undefined
@@ -521,6 +544,20 @@ export const createClaudeAgentStatusTracker = ({
     if (!Array.isArray(content)) return false
     let changed = false
     for (const block of content) {
+      if (isRecord(block) && block.type === 'tool_use' && typeof block.name === 'string' && shellToolNames.has(block.name)) {
+        const id = readString(block, 'id')
+        const input = readRecord(block, 'input')
+        const dispatch = detectShellAgentDispatch(readString(input, 'command') ?? '')
+        if (!id || !dispatch || agents.has(resolveTask(syntheticClaudeAgentId(id)))) continue
+        ensureAgent(syntheticClaudeAgentId(id), {
+          nickname: readString(input, 'description') ?? dispatch.role,
+          role: dispatch.role,
+          status: 'running',
+          model: dispatch.model,
+        })
+        changed = true
+        continue
+      }
       if (!isRecord(block) || block.type !== 'tool_use' || (block.name !== 'Agent' && block.name !== 'Task')) continue
       const id = readString(block, 'id')
       const model = readString(readRecord(block, 'input'), 'model')
@@ -572,6 +609,13 @@ export const createClaudeAgentStatusTracker = ({
         // 被否决：改读 tool_use 的 input.run_in_background——turn parser 与 runtime 都只把 toolName
         //   传进 beginSynthetic，而这份回执是 CLI 对后台派发的唯一稳定确认（前台 Agent 的回执晚于终态）。
         const asyncLaunch = /^Async agent launched/u.test(result.text)
+        // 后台 shell 派发的 agent CLI（见 detectShellAgentDispatch）：回执只是派发确认，终态等 task-notification。
+        const shellTask = /^Command running in background with ID:\s*([^\s.]+)/u.exec(result.text)
+        if (shellTask && !result.isError) {
+          if (shellTask[1] !== id) aliases.set(shellTask[1], id)
+          background.add(id)
+          continue
+        }
         if (result.isError || /^<tool_use_error>/u.test(result.text)) {
           setStatus(agent, 'errored')
         } else if (task) {
@@ -638,7 +682,7 @@ export const createClaudeAgentStatusTracker = ({
     if (known && !isRunningStatus(known.status)) return { handled: true }
 
     if (subtype === 'task_started') {
-      if (!known && !looksLikeSubAgentTask(value)) {
+      if (!known && !synthetic && !looksLikeSubAgentTask(value)) {
         return { handled: true }
       }
       retireSyntheticFor(value)

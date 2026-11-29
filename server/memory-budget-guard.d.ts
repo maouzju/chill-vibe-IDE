@@ -1,7 +1,6 @@
 export type MemoryBudget = {
   minFreeGb: number
   minCommitGb: number
-  maxHeavyProcesses: number
 }
 
 export type MemoryProcessSummary = {
@@ -14,7 +13,6 @@ export type MemoryProcessSummary = {
 export type MemorySnapshot = {
   freeBytes: number | null
   commitAvailableBytes: number | null
-  heavyProcessCount: number | null
   topProcesses: MemoryProcessSummary[]
 }
 

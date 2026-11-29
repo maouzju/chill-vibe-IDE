@@ -34,3 +34,11 @@
 
 ## UI
 provider 标签 `Gemini`；模型选择器按 provider 分组自动出现。
+
+## 读取 CLAUDE.md（2026-11-29）
+
+- 需求：同一个项目里 Claude 读 `CLAUDE.md`，Gemini 卡默认只认 `GEMINI.md`，项目规则它看不到。
+- 做法：`server/gemini-context-files.ts` 在 Gemini 卡每回合启动前，把 `context.fileName = ["GEMINI.md", "CLAUDE.md"]` 叠进 system 设置层（与安全钩子层、型号钉子层同一机制，派生文件按内容哈希命名放在应用数据目录 `gemini-context-files/`）。CLI 沿用自己的分层发现：项目根、上级目录、子目录里的 `CLAUDE.md` 都会读。
+- system 层会盖掉用户层 / 工作区层的 `fileName`，所以把 `~/.gemini/settings.json` 和 `<工作区>/.gemini/settings.json` 里已配的名字并进来。
+- 不做：不读 `~/.claude/CLAUDE.md`（CLI 的全局层只在 `~/.gemini/` 下找）；不改用户的 `~/.gemini/settings.json`；Claude / Codex 会话里通过 shell 调起的 `gemini` 不带这层。
+- 验证：`tests/gemini-context-files.test.ts`；用 gemini-cli 0.24.5 自己的 `loadSettings` + `loadServerHierarchicalMemory` 实跑，项目根与子目录的 `CLAUDE.md`、`GEMINI.md` 三份内容都进了记忆。

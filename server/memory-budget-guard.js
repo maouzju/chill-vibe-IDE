@@ -9,16 +9,19 @@ import os from 'node:os'
 //   可提交内存只剩 15.7GB，整机卡顿；CLAUDE.md 里「别跑卡电脑」的软约定挡不住。
 // 被否决的替代：限制会话数 / provider 排队（docs/specs/provider-run-resource-guard 明确不做）；
 //   这里只在资源已经紧张时拒绝「新的重任务命令」，轻命令与 kill 永远放行，探测失败一律放行。
+// 只看两条内存线，不看进程个数。2026-11-29 去掉「大进程上限」：个数只是内存的间接指标，
+//   8 个 200MB 的空转进程才 1.6GB，多开几个会话就误拦；别为了「提前预警」再把个数判据加回来。
+//   大进程名单只用来在拒绝信息里列出占用最大的几个。
 
 export const memoryBudgetStderrMarker = 'CHILL_VIBE_MEMORY_BUDGET_BLOCK'
-export const defaultMemoryBudget = Object.freeze({ minFreeGb: 8, minCommitGb: 8, maxHeavyProcesses: 8 })
+export const defaultMemoryBudget = Object.freeze({ minFreeGb: 8, minCommitGb: 8 })
 export const heavyProcessMinWorkingSetBytes = 200 * 1024 * 1024
 export const memoryProbeTimeoutMs = 3000
 
 const gib = 1024 ** 3
 const topProcessLimit = 5
 
-// 计入「重进程」的进程名（Windows 进程名不带 .exe）。
+// 拒绝信息里列「占用最大的进程」时只看这些进程名（Windows 进程名不带 .exe）。
 const heavyProcessNames = [
   'node', 'electron', 'python', 'python3', 'pythonw', 'java', 'javaw', 'deno', 'bun',
   'headless_shell', 'chrome-headless-shell',
@@ -98,13 +101,12 @@ const isSegmentHeavy = (segment) => {
 /** 任一子命令段会启动重任务即为真；入参是守卫已展开包装层（bash -c / powershell -Command…）后的子命令段。 */
 export const isHeavyShellCommand = (segments) => segments.some((segment) => isSegmentHeavy(segment))
 
-const parsePositiveNumber = (value, fallback, { integer = false, max = Infinity } = {}) => {
+const parsePositiveNumber = (value, fallback, { max = Infinity } = {}) => {
   const parsed = typeof value === 'string' && value.trim() ? Number(value) : Number.NaN
-  if (!Number.isFinite(parsed) || parsed < 0 || (integer && parsed < 1)) {
+  if (!Number.isFinite(parsed) || parsed < 0) {
     return fallback
   }
-  const bounded = Math.min(parsed, max)
-  return integer ? Math.round(bounded) : bounded
+  return Math.min(parsed, max)
 }
 
 /** 只有 IDE 显式下发 CHILL_VIBE_MEMORY_BUDGET_ENABLED=1 才启用；非法阈值回落默认值。 */
@@ -115,11 +117,6 @@ export const readMemoryBudgetFromEnv = (env = process.env) => {
   return {
     minFreeGb: parsePositiveNumber(env.CHILL_VIBE_MEMORY_BUDGET_MIN_FREE_GB, defaultMemoryBudget.minFreeGb, { max: 1024 }),
     minCommitGb: parsePositiveNumber(env.CHILL_VIBE_MEMORY_BUDGET_MIN_COMMIT_GB, defaultMemoryBudget.minCommitGb, { max: 1024 }),
-    maxHeavyProcesses: parsePositiveNumber(
-      env.CHILL_VIBE_MEMORY_BUDGET_MAX_HEAVY_PROCESSES,
-      defaultMemoryBudget.maxHeavyProcesses,
-      { integer: true, max: 1000 },
-    ),
   }
 }
 
@@ -137,9 +134,7 @@ export const evaluateMemoryBudget = (snapshot, budget) => {
   const freeLow = isFiniteNumber(snapshot.freeBytes) && snapshot.freeBytes < budget.minFreeGb * gib
   const commitLow =
     isFiniteNumber(snapshot.commitAvailableBytes) && snapshot.commitAvailableBytes < budget.minCommitGb * gib
-  const tooMany =
-    isFiniteNumber(snapshot.heavyProcessCount) && snapshot.heavyProcessCount > budget.maxHeavyProcesses
-  if (!freeLow && !commitLow && !tooMany) {
+  if (!freeLow && !commitLow) {
     return { allowed: true }
   }
 
@@ -150,9 +145,6 @@ export const evaluateMemoryBudget = (snapshot, budget) => {
       : null,
     isFiniteNumber(snapshot.commitAvailableBytes)
       ? `剩余可提交内存 ${formatGb(snapshot.commitAvailableBytes)}（下限 ${budget.minCommitGb} GB）${mark(commitLow)}`
-      : null,
-    isFiniteNumber(snapshot.heavyProcessCount)
-      ? `重进程（≥200MB 的 node/electron/python 等）${snapshot.heavyProcessCount} 个（上限 ${budget.maxHeavyProcesses}）${mark(tooMany)}`
       : null,
   ].filter(Boolean)
 
@@ -232,9 +224,9 @@ const buildWindowsProbeScript = (budget) => {
     'if($o){$free=[double]$o.FreePhysicalMemory*1024;$commit=[double]$o.FreeVirtualMemory*1024}',
     `$t=@($p | Select-Object -First ${topProcessLimit})`,
     '$c=@{}',
-    `$over=(($free -ne $null -and $free -lt ${minFreeBytes}) -or ($commit -ne $null -and $commit -lt ${minCommitBytes}) -or $p.Count -gt ${budget.maxHeavyProcesses})`,
+    `$over=(($free -ne $null -and $free -lt ${minFreeBytes}) -or ($commit -ne $null -and $commit -lt ${minCommitBytes}))`,
     "if($over -and $t.Count -gt 0){Get-WmiObject Win32_Process -Filter (($t|ForEach-Object{\"ProcessId=$($_.Id)\"}) -join ' OR ') -Property ProcessId,CommandLine | ForEach-Object { $c[[int]$_.ProcessId]=$_.CommandLine }}",
-    '@{free=$free;commit=$commit;count=$p.Count;top=@($t|ForEach-Object{@{pid=$_.Id;name=$_.ProcessName;ws=[double]$_.WorkingSet64;cmd=$c[[int]$_.Id]}})}|ConvertTo-Json -Compress -Depth 4',
+    '@{free=$free;commit=$commit;top=@($t|ForEach-Object{@{pid=$_.Id;name=$_.ProcessName;ws=[double]$_.WorkingSet64;cmd=$c[[int]$_.Id]}})}|ConvertTo-Json -Compress -Depth 4',
   ].join('\n')
 }
 
@@ -253,7 +245,6 @@ const probeWindows = async (budget, timeoutMs) => {
   return {
     freeBytes: toNumberOrNull(parsed.free) ?? os.freemem(),
     commitAvailableBytes: toNumberOrNull(parsed.commit),
-    heavyProcessCount: toNumberOrNull(parsed.count) ?? 0,
     topProcesses: top.map((entry) => ({
       pid: toNumberOrNull(entry.pid) ?? 0,
       name: String(entry.name ?? ''),
@@ -293,7 +284,6 @@ const probePosix = async (platform, timeoutMs) => {
   return {
     freeBytes: os.freemem(),
     commitAvailableBytes: platform === 'linux' ? await readLinuxCommitAvailable() : null,
-    heavyProcessCount: heavy.length,
     topProcesses: heavy.slice(0, topProcessLimit),
   }
 }

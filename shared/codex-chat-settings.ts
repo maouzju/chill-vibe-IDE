@@ -16,7 +16,6 @@ export type CodexChatSettings = Pick<
       | 'memoryBudgetEnabled'
       | 'memoryBudgetMinFreeGb'
       | 'memoryBudgetMinCommitGb'
-      | 'memoryBudgetMaxHeavyProcesses'
     >
   > &
   Partial<Pick<AppSettings, 'desktopControlEnabled' | 'jevEnabled' | 'jevApiUrl'>>
@@ -46,14 +45,13 @@ export const defaultCodexChatSettings: CodexChatSettings = {
   desktopControlEnabled: false,
   jevEnabled: false,
   jevApiUrl: '',
-  memoryBudgetEnabled: true,
+  memoryBudgetEnabled: false,
   memoryBudgetMinFreeGb: 8,
   memoryBudgetMinCommitGb: 8,
-  memoryBudgetMaxHeavyProcesses: 8,
 }
 
 // AI 内存预算对三个 provider 都生效（docs/specs/agent-memory-budget）；只在开启时带字段，省略 = 关闭。
-// 设置里默认开（normalizeAppSettings 补齐 true），这里只认显式 true，调用方不带字段就不下发。
+// 设置里默认关（2026-11-29 改，新用户自己打开），这里只认显式 true，调用方不带字段就不下发。
 const buildMemoryBudgetOverride = (settings: CodexChatSettings) =>
   settings.memoryBudgetEnabled !== true
     ? {}
@@ -61,7 +59,6 @@ const buildMemoryBudgetOverride = (settings: CodexChatSettings) =>
         memoryBudget: {
           minFreeGb: settings.memoryBudgetMinFreeGb ?? 8,
           minCommitGb: settings.memoryBudgetMinCommitGb ?? 8,
-          maxHeavyProcesses: settings.memoryBudgetMaxHeavyProcesses ?? 8,
         },
       }
 

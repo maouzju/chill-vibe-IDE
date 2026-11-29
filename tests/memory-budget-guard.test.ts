@@ -16,13 +16,12 @@ import {
 
 const gb = 1024 ** 3
 
-const budget: MemoryBudget = { minFreeGb: 8, minCommitGb: 8, maxHeavyProcesses: 8 }
+const budget: MemoryBudget = { minFreeGb: 8, minCommitGb: 8 }
 
 const budgetEnv = {
   CHILL_VIBE_MEMORY_BUDGET_ENABLED: '1',
   CHILL_VIBE_MEMORY_BUDGET_MIN_FREE_GB: '8',
   CHILL_VIBE_MEMORY_BUDGET_MIN_COMMIT_GB: '8',
-  CHILL_VIBE_MEMORY_BUDGET_MAX_HEAVY_PROCESSES: '8',
   // 本测试可能由 Chill Vibe 会话启动，显式关掉其它守卫，避免继承真实开关（pitfall #208 同类）。
   CHILL_VIBE_ATTACK_PATTERN_PROTECTION_ENABLED: '0',
   CHILL_VIBE_DESTRUCTIVE_COMMAND_PROTECTION_ENABLED: '0',
@@ -32,7 +31,6 @@ const budgetEnv = {
 const tightSnapshot: MemorySnapshot = {
   freeBytes: 5.2 * gb,
   commitAvailableBytes: 6.1 * gb,
-  heavyProcessCount: 11,
   topProcesses: [
     {
       pid: 42976,
@@ -47,7 +45,6 @@ const tightSnapshot: MemorySnapshot = {
 const roomySnapshot: MemorySnapshot = {
   freeBytes: 30 * gb,
   commitAvailableBytes: 40 * gb,
-  heavyProcessCount: 2,
   topProcesses: [],
 }
 
@@ -122,7 +119,8 @@ test('evaluateMemoryBudget explains every exceeded limit with numbers and top pr
   const reason = verdict.reason ?? ''
   assert.match(reason, /5\.2 GB/)
   assert.match(reason, /6\.1 GB/)
-  assert.match(reason, /11/)
+  // 进程个数不是判据（2026-11-29 去掉「大进程上限」），拒绝信息里也不再报个数。
+  assert.doesNotMatch(reason, /重进程/)
   assert.match(reason, /sim\.mjs 16/)
   assert.match(reason, /42976/)
   // 要求等待 / 降并发 / 只停自己的进程，且明确不许杀别的会话的进程。
@@ -138,12 +136,25 @@ test('evaluateMemoryBudget skips metrics the platform could not measure', () => 
     evaluateMemoryBudget({ ...roomySnapshot, commitAvailableBytes: null }, budget),
     { allowed: true },
   )
-  const onlyProcesses = evaluateMemoryBudget(
-    { ...roomySnapshot, commitAvailableBytes: null, heavyProcessCount: 9 },
-    budget,
+})
+
+test('many large processes alone never block while memory is roomy', () => {
+  // 2026-11-29 去掉「大进程上限」：进程个数只是内存的间接指标，8 个 200MB 的空转进程才 1.6GB，
+  // 多开几个会话就会误拦；真正卡机器的是内存耗尽，由上面两条内存线负责。
+  const crowded = {
+    ...roomySnapshot,
+    heavyProcessCount: 99,
+    topProcesses: Array.from({ length: 5 }, (_, index) => ({
+      pid: 1000 + index,
+      name: 'node',
+      workingSetBytes: 0.3 * gb,
+      commandLine: 'node idle.mjs',
+    })),
+  } as MemorySnapshot
+  assert.deepEqual(
+    evaluateMemoryBudget(crowded, { ...budget, maxHeavyProcesses: 8 } as MemoryBudget),
+    { allowed: true },
   )
-  assert.equal(onlyProcesses.allowed, false)
-  assert.match(onlyProcesses.reason ?? '', /9/)
 })
 
 test('readMemoryBudgetFromEnv only enables the budget when the IDE says so', () => {
@@ -155,7 +166,8 @@ test('readMemoryBudgetFromEnv only enables the budget when the IDE says so', () 
       CHILL_VIBE_MEMORY_BUDGET_ENABLED: '1',
       CHILL_VIBE_MEMORY_BUDGET_MIN_FREE_GB: 'abc',
       CHILL_VIBE_MEMORY_BUDGET_MIN_COMMIT_GB: '-3',
-      CHILL_VIBE_MEMORY_BUDGET_MAX_HEAVY_PROCESSES: '',
+      // 旧包残留的环境变量不再被读取。
+      CHILL_VIBE_MEMORY_BUDGET_MAX_HEAVY_PROCESSES: '1',
     }),
     budget,
   )
@@ -232,7 +244,7 @@ test('probeSystemMemory returns a real snapshot on this machine within the time 
   const elapsedMs = Date.now() - startedAt
   assert.ok(snapshot, 'probe should succeed on a normal dev machine')
   assert.ok((snapshot.freeBytes ?? 0) > 0)
-  assert.ok((snapshot.heavyProcessCount ?? -1) >= 0)
+  assert.ok(Array.isArray(snapshot.topProcesses))
   assert.ok(elapsedMs < 4000, `probe took ${elapsedMs}ms`)
   if (process.platform === 'win32' || process.platform === 'linux') {
     assert.ok((snapshot.commitAvailableBytes ?? 0) > 0)

@@ -10,17 +10,17 @@ agent 每次要执行「会启动重任务」的 shell 命令前，由 IDE 检�
 
 ## 功能需求
 
-1. 设置「AI 内存预算」，**默认开启**，含三个数值：
+1. 设置「AI 内存预算」，**默认关闭**（2026-11-29 改：新用户自己打开；已经存了「开」的老用户保持开），含两个数值：
    - 最低空闲物理内存，默认 8 GB；
-   - 最低剩余可提交内存，默认 8 GB；
-   - 重进程上限，默认 8（工作集 ≥ 200MB 的 node / electron / python / java / deno / bun / 无头浏览器进程数）。
+   - 最低剩余可提交内存，默认 8 GB。
+   - ~~重进程上限~~：2026-11-29 删除。进程个数只是内存的间接指标（8 个 200MB 的空转进程才 1.6GB），多开几个会话就误拦；真正卡机器的是内存耗尽，由上面两条负责。不要再加回来。
 2. 对 Claude、Codex、Gemini 三个 provider 都生效，复用现有 PreToolUse / BeforeTool 守卫链；预算开启时，即使危险命令防护、越界写入、攻形检测全关，也要注入钩子。
 3. 只拦 shell 类工具（Claude `Bash` / `PowerShell`、Codex shell、Gemini `run_shell_command`），不拦 Edit / Write 等文件工具。
 4. 只拦「会启动重任务」的命令：node / npm / pnpm / npx / yarn / bun / deno / tsx / tsc / vite / vitest / jest / playwright / eslint / electron / python / pytest / java / gradle / mvn / cargo / go / dotnet 等，以及直接执行 `.js/.mjs/.cjs/.ts/.py` 脚本；git / ls / 读文件 / 查进程等轻命令放行；kill / taskkill / Stop-Process / pkill 必须放行；只查版本号或帮助（`node --version`、`pnpm -v`）放行。
-5. 拒绝信息要让 agent 看懂：当前空闲 X GB / 可提交 Y GB / 重进程 N 个（列出前几个大进程的命令行摘要），要求它等待、降并发，或先停掉**自己**启动的旧进程；明确不许去杀别的会话的进程。
+5. 拒绝信息要让 agent 看懂：当前空闲 X GB / 可提交 Y GB（列出前几个大进程的命令行摘要），要求它等待、降并发，或先停掉**自己**启动的旧进程；明确不许去杀别的会话的进程。
 6. 检查要快：钩子超时 5 秒；探测本身限时 3 秒，超时 / 出错一律放行（fail-open），不能卡死 agent。
-7. 设置面板显示这些项（中英 i18n）；关闭开关时三个数值收起。
-8. 老存档没有这些字段时按默认值补齐（默认开启）。
+7. 设置面板显示这些项（中英 i18n）；关闭开关时两个数值收起。
+8. 老存档没有这些字段时按默认值补齐（默认关闭）；老存档里残留的「重进程上限」字段读档时丢弃。
 
 ## 非目标
 
@@ -30,7 +30,7 @@ agent 每次要执行「会启动重任务」的 shell 命令前，由 IDE 检�
 
 ## 验收
 
-- 守卫单测：重/轻命令分类、包装层（`bash -c`、`powershell -Command`、`cmd /c`、`Start-Process`、`timeout`/`nohup` 前缀）、kill 放行、超标拒绝信息含三项数字与进程摘要、探测失败放行。
+- 守卫单测：重/轻命令分类、包装层（`bash -c`、`powershell -Command`、`cmd /c`、`Start-Process`、`timeout`/`nohup` 前缀）、kill 放行、超标拒绝信息含两项内存数字与进程摘要；大进程再多、内存充足时放行、探测失败放行。
 - 预算单独开启（其它防护全关）时 Claude `--settings` 带 PreToolUse 钩子、Codex 带 `hooks.PreToolUse`、Gemini 带 BeforeTool；预算关且其它关时不注入。
 - 真实执行：经 `powershell -Command "& 'x.cmd'; exit $LASTEXITCODE"` 跑钩子，超标的 `pnpm test` 退出码 = 2，`git status` / `taskkill` 退出码 = 0。
 - 设置面板快照（深浅两套）有意更新。

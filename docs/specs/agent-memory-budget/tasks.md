@@ -28,3 +28,11 @@
 - Playwright：`codex-safety-settings-{dark,light}` 有意刷新，连跑两轮稳定；`default-admin-{dark,light}-off` 为既有红（干净 HEAD 工作树同样 917→948 宽度不符），未动。
 - 设置面板末尾的悬停说明向下弹会被分组卡片裁掉，改为向上弹（`.settings-hover-detail.is-note-above`）。
 - 未做：没在真 Claude / Codex / Gemini 回合里看拦截提示（钩子链路与危险命令防护共用，已有真机先例）。
+
+## Slice 5 — 去掉「大进程上限」+ 默认关闭（2026-11-29）
+
+- [x] 红：`tests/memory-budget-guard.test.ts`（大进程再多、内存充足要放行；env 不再读个数）、`tests/agent-memory-budget.test.ts`（默认关闭；请求 / env 不再带个数；老存档残留字段丢弃）先红。
+- [x] 绿：守卫只判两条内存线；schema / default-state / codex-chat-settings / state.ts / codex-safety.ts / App.tsx / i18n 去掉该字段；默认值改为关闭。
+- [x] `tests/theme-check.spec.ts` 断言改为默认未勾选、打开后只有两个输入；`codex-safety-settings-{dark,light}` 快照有意刷新。
+
+原因：用户确认进程个数不影响性能、只会误拦（多会话并行时 node / electron 常驻就超过 8 个），并要求新用户默认不开这项功能。

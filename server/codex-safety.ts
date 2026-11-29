@@ -179,7 +179,6 @@ export const prepareDestructiveCommandGuardRuntime = async (
     env.CHILL_VIBE_MEMORY_BUDGET_ENABLED = '1'
     env.CHILL_VIBE_MEMORY_BUDGET_MIN_FREE_GB = String(memoryBudget.minFreeGb)
     env.CHILL_VIBE_MEMORY_BUDGET_MIN_COMMIT_GB = String(memoryBudget.minCommitGb)
-    env.CHILL_VIBE_MEMORY_BUDGET_MAX_HEAVY_PROCESSES = String(memoryBudget.maxHeavyProcesses)
   }
   env.CHILL_VIBE_CODEX_GUARD_EXECUTABLE = process.execPath
   env.CHILL_VIBE_CODEX_GUARD_SCRIPT = guardScriptPath

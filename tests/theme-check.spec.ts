@@ -3282,11 +3282,19 @@ for (const theme of ['dark', 'light'] as const) {
     // 索引断言换成按 id 定位：新开关插在中间，.last() 这类索引依赖是静默红的温床。
     // 浏览器控制（computer use）开关让它变 6，桌面操控开关让它变 7，AI 内存预算让它变 8。
     await expect(safetySettings.locator('input[type="checkbox"]')).toHaveCount(8)
-    // AI 内存预算默认开启，三个阈值默认 8 GB / 8 GB / 8 个（docs/specs/agent-memory-budget）。
-    await expect(safetySettings.locator('input[id$="-memory-budget"]')).toBeChecked()
+    // AI 内存预算默认关闭、阈值收起；打开后只有两条内存线，默认 8 GB / 8 GB
+    // （2026-11-29 去掉「大进程上限」，docs/specs/agent-memory-budget）。
+    const memoryBudgetToggle = safetySettings.locator('input[id$="-memory-budget"]')
+    await expect(memoryBudgetToggle).not.toBeChecked()
+    await expect(safetySettings.locator('.memory-budget-fields')).toHaveCount(0)
+    await memoryBudgetToggle.check()
     await expect(safetySettings.locator('input[id$="-memory-budget-min-free"]')).toHaveValue('8')
     await expect(safetySettings.locator('input[id$="-memory-budget-min-commit"]')).toHaveValue('8')
-    await expect(safetySettings.locator('input[id$="-memory-budget-max-heavy"]')).toHaveValue('8')
+    await expect(safetySettings.locator('.memory-budget-fields input')).toHaveCount(2)
+    await expect(safetySettings.locator('input[id$="-memory-budget-max-heavy"]')).toHaveCount(0)
+    await memoryBudgetToggle.uncheck()
+    // 勾选后焦点留在开关上，悬停说明会一直盖住其它行；截图前把焦点拿走。
+    await memoryBudgetToggle.blur()
     await expect(safetySettings).toContainText(
       theme === 'dark'
         ? 'AI 内存预算：内存紧张时暂缓 Agent 的重任务'

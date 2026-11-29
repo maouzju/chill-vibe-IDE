@@ -3,12 +3,13 @@
 ## 数据流
 
 ```
-AppSettings.memoryBudgetEnabled / memoryBudgetMinFreeGb / memoryBudgetMinCommitGb / memoryBudgetMaxHeavyProcesses
+AppSettings.memoryBudgetEnabled / memoryBudgetMinFreeGb / memoryBudgetMinCommitGb
   → buildCodexChatRequestOverrides（三个 provider 分支都带）
-  → ChatRequest.memoryBudget?: { minFreeGb, minCommitGb, maxHeavyProcesses }（只在开启时带；省略 = 关闭）
+  → ChatRequest.memoryBudget?: { minFreeGb, minCommitGb }（只在开启时带；省略 = 关闭）
   → prepareDestructiveCommandGuardRuntime：memoryBudget 存在即注入钩子，写 env
       CHILL_VIBE_MEMORY_BUDGET_ENABLED=1
-      CHILL_VIBE_MEMORY_BUDGET_MIN_FREE_GB / _MIN_COMMIT_GB / _MAX_HEAVY_PROCESSES
+      CHILL_VIBE_MEMORY_BUDGET_MIN_FREE_GB / _MIN_COMMIT_GB
+      （旧的 _MAX_HEAVY_PROCESSES 仍在清理名单里，只为抹掉父进程残留，不再下发也不再读取）
   → 同一个 launcher（pre-tool-use-guard.cmd/.sh）→ codex-destructive-command-guard.js
       先攻形 → 危险命令 / 越界写 → 都放行后再做内存预算
 ```
@@ -24,7 +25,7 @@ AppSettings.memoryBudgetEnabled / memoryBudgetMinFreeGb / memoryBudgetMinCommitG
 - `readMemoryBudgetFromEnv(env)` → budget | null。
 - `isHeavyShellCommand(segments)`：输入守卫已有的 `analyzeShellText` 切好的子命令段（已展开 `bash -c` / `powershell -Command` / `cmd /c` / `-EncodedCommand`）。每段跳过 `VAR=x`、`&` 调用符、前缀（sudo/env/nohup/time/timeout/nice/start/Start-Process/call…及其选项和数字参数），取真正的命令名；命中重命令表且参数不全是 `--version/-v/--help/-h/version` → 重。直接执行 `*.js|mjs|cjs|ts|mts|py` 也算重。
 - `probeSystemMemory({ platform, timeoutMs, budget })`：
-  - Windows：一次 `powershell -NoProfile -NonInteractive -Command`，`Get-WmiObject Win32_OperatingSystem`（比 CIM 少约 100ms 模块加载）拿 FreePhysicalMemory / FreeVirtualMemory（= 提交上限 − 已提交，即剩余可提交）；`Get-Process -Name <重进程名单>` 按工作集过滤；只有超标时才用 `Get-WmiObject Win32_Process -Filter "ProcessId=… OR …"` 取前 5 个的命令行。2026-11-27 本机实测：放行路径约 450ms，超标路径约 950ms；`Get-CimInstance` 全量命令行约 1s，PerformanceCounter 6.4s。
+  - Windows：一次 `powershell -NoProfile -NonInteractive -Command`，`Get-WmiObject Win32_OperatingSystem`（比 CIM 少约 100ms 模块加载）拿 FreePhysicalMemory / FreeVirtualMemory（= 提交上限 − 已提交，即剩余可提交）；`Get-Process -Name <大进程名单>` 按工作集过滤（只用于拒绝信息里列出占用最大的几个，个数不参与判定）；只有超标时才用 `Get-WmiObject Win32_Process -Filter "ProcessId=… OR …"` 取前 5 个的命令行。2026-11-27 本机实测：放行路径约 450ms，超标路径约 950ms；`Get-CimInstance` 全量命令行约 1s，PerformanceCounter 6.4s。
   - Linux：`os.freemem()`，`/proc/meminfo` 的 `CommitLimit − Committed_AS`，`ps -axww -o pid=,rss=,args=`。
   - macOS：`os.freemem()`，可提交项不检查（null），进程同 Linux。
   - 任何失败 / 超时（3s，kill 子进程）→ 返回 null。
@@ -35,7 +36,7 @@ AppSettings.memoryBudgetEnabled / memoryBudgetMinFreeGb / memoryBudgetMinCommitG
 
 ```
 Chill Vibe 内存预算：整机资源紧张，已暂缓这条会启动重任务的命令（命令未执行）。
-当前：空闲物理内存 5.2 GB（下限 8 GB）/ 剩余可提交 6.1 GB（下限 8 GB）/ 重进程 11 个（上限 8）。
+当前：空闲物理内存 5.2 GB（下限 8 GB）/ 剩余可提交 6.1 GB（下限 8 GB）。
 占用最大的进程：
 - node 2.7 GB  pid 42976  node tools/sim.mjs 16 --avail ...
 请：1) 等一会儿再试（其它会话的任务结束后会自动释放）；2) 降低并发（如 16 路改 2~4 路、--max-old-space-size ≤ 3000）；3) 如果上面有你自己这个会话之前启动、已不再需要的进程，先停掉它。不要结束其它会话启动的进程。
@@ -44,7 +45,7 @@ Chill Vibe 内存预算：整机资源紧张，已暂缓这条会启动重任务
 
 ## 设置面板
 
-放在「Agent 安全防护」块末尾：开关 + 悬停说明；开启时下面一行三个数字输入（`.memory-budget-fields`，auto-fit 网格，窄屏自动换行）。数值范围：内存 0–256 GB（步进 1），进程 1–64；非法值回落默认。
+放在「Agent 安全防护」块末尾：开关 + 悬停说明；开启时下面一行两个数字输入（`.memory-budget-fields`，auto-fit 网格，窄屏自动换行）。数值范围：内存 0–256 GB（步进 1）；非法值回落默认。
 
 ## 风险
 

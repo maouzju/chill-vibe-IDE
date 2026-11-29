@@ -399,7 +399,6 @@ export type IdeAction =
           | 'memoryBudgetEnabled'
           | 'memoryBudgetMinFreeGb'
           | 'memoryBudgetMinCommitGb'
-          | 'memoryBudgetMaxHeavyProcesses'
           | 'defaultAdminAccess'
           | 'pinNewSessionDefaults'
           | 'codexIsolatedHomeEnabled'

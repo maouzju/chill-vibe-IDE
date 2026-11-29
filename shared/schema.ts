@@ -941,10 +941,9 @@ export const appSettingsSchema = z.object({
   codexDestructiveCommandProtectionEnabled: z.boolean().default(true),
   attackPatternProtectionEnabled: z.boolean().default(false),
   // AI 内存预算（docs/specs/agent-memory-budget）：agent 跑重任务 shell 命令前检查整机资源，超标拒绝。默认开。
-  memoryBudgetEnabled: z.boolean().default(true),
+  memoryBudgetEnabled: z.boolean().default(false),
   memoryBudgetMinFreeGb: z.number().finite().min(0).max(256).default(8),
   memoryBudgetMinCommitGb: z.number().finite().min(0).max(256).default(8),
-  memoryBudgetMaxHeavyProcesses: z.number().int().min(1).max(64).default(8),
   codexIsolatedHomeEnabled: z.boolean().default(true),
   // 允许 Agent 使用浏览器（computer use）。默认关：会以用户身份操作已登录网站。
   computerUseEnabled: z.boolean().default(false),
@@ -1263,10 +1262,9 @@ export const appStateSchema = z.object({
     agentOutsideWorkspaceWriteEnabled: true,
     codexDestructiveCommandProtectionEnabled: true,
     attackPatternProtectionEnabled: false,
-    memoryBudgetEnabled: true,
+    memoryBudgetEnabled: false,
     memoryBudgetMinFreeGb: 8,
     memoryBudgetMinCommitGb: 8,
-    memoryBudgetMaxHeavyProcesses: 8,
     codexIsolatedHomeEnabled: true,
     computerUseEnabled: false,
     desktopControlEnabled: false,
@@ -1534,7 +1532,6 @@ export const chatRequestSchema = z.object({
     .object({
       minFreeGb: z.number().finite().min(0).max(256),
       minCommitGb: z.number().finite().min(0).max(256),
-      maxHeavyProcesses: z.number().int().min(1).max(64),
     })
     .optional(),
   // 这一回合是否注入浏览器控制 MCP（两条 provider 共用，见 docs/specs/computer-use-toggle）。

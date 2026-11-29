@@ -132,6 +132,7 @@ import { createAsyncTtlCache } from './provider-slash-command-cache.js'
 import { loadStateForRenderer } from './state-store.js'
 import { proxyStats, type ProxyStatsEvent } from './proxy-stats-store.js'
 import type { ResilientProxyRuntimeConfig } from './resilient-proxy.js'
+import { applyGeminiContextFiles } from './gemini-context-files.js'
 import { pinGeminiInternalModels } from './gemini-model-pins.js'
 import { geminiSseProxyPool } from './gemini-sse-proxy.js'
 import { resilientProxyPool } from './resilient-proxy.js'
@@ -4435,6 +4436,12 @@ const launchGeminiRun = async (
       console.warn(`[gemini-model-pins] skipped: ${error instanceof Error ? error.message : String(error)}`)
     })
   }
+
+  // 让 Gemini 卡也读项目里的 CLAUDE.md（server/gemini-context-files.ts）。叠在上面两层之后；
+  // 写不上不拦发送，最多退回只读 GEMINI.md。
+  await applyGeminiContextFiles(safetyRuntime.env, request.workspacePath).catch((error: unknown) => {
+    console.warn(`[gemini-context-files] skipped: ${error instanceof Error ? error.message : String(error)}`)
+  })
 
   const managedChild = createManagedChildHandle()
   const child = await spawnProvider(

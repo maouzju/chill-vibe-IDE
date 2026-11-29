@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, describe, it } from 'node:test'
-import { mkdir, rm } from 'node:fs/promises'
+import { mkdir, readFile, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -1128,6 +1128,123 @@ describe('gemini relay endpoint goes through the sse cleaning proxy', () => {
     } finally {
       setProviderRuntimeSettingsOverride(null)
       if (typeof original === 'string') process.env.GOOGLE_GEMINI_BASE_URL = original
+    }
+  })
+})
+
+// 症状：Claude / Codex 会话里让 agent 调 `gemini`，报「Gemini 命令行没有登录凭据」，而同一台机器上
+//   Gemini 卡片正常（2026-11-29 用户截图）。根因：应用内 Gemini 配置只注入给 Gemini 卡自己的进程，
+//   别的 provider 会话的 shell 里拿不到；Codex / Claude 互调能通只是因为它们各有全局配置文件。
+describe('claude and codex sessions inherit the app-configured gemini credentials', () => {
+  let tmpDir: string
+  const hostKeys = [
+    'GEMINI_API_KEY',
+    'GOOGLE_GEMINI_BASE_URL',
+    'GEMINI_CLI_SYSTEM_SETTINGS_PATH',
+    'GEMINI_CLI_SYSTEM_DEFAULTS_PATH',
+  ] as const
+  let saved: Record<string, string | undefined> = {}
+
+  const stageGemini = (baseUrl = 'https://relay.example.test') => {
+    const state = createDefaultState('')
+    state.settings.cliRoutingEnabled = true
+    state.settings.resilientProxyEnabled = false
+    state.settings.requestModels.gemini = 'gemini-4-neon'
+    state.settings.providerProfiles.gemini = {
+      activeProfileId: 'gemini-relay',
+      profiles: [{ id: 'gemini-relay', name: 'relay', apiKey: 'relay-key', baseUrl }],
+    }
+    return state.settings
+  }
+
+  beforeEach(async () => {
+    tmpDir = path.join(
+      os.tmpdir(),
+      `chill-vibe-sibling-gemini-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    )
+    await mkdir(tmpDir, { recursive: true })
+    process.env.CHILL_VIBE_DATA_DIR = tmpDir
+    saved = Object.fromEntries(hostKeys.map((key) => [key, process.env[key]]))
+    for (const key of hostKeys) delete process.env[key]
+  })
+
+  afterEach(async () => {
+    const { setProviderRuntimeSettingsOverride } = await import('../server/providers.ts')
+    const { geminiSseProxyPool } = await import('../server/gemini-sse-proxy.ts')
+    setProviderRuntimeSettingsOverride(null)
+    await geminiSseProxyPool.dispose()
+    for (const key of hostKeys) {
+      if (typeof saved[key] === 'string') process.env[key] = saved[key]
+      else delete process.env[key]
+    }
+    delete process.env.CHILL_VIBE_DATA_DIR
+    await rm(tmpDir, { recursive: true, force: true })
+  })
+
+  for (const provider of ['claude', 'codex'] as const) {
+    it(`gives a ${provider} session the same key and cleaned endpoint a gemini card gets`, async () => {
+      const { resolveProviderRuntime, setProviderRuntimeSettingsOverride } = await import('../server/providers.ts')
+      setProviderRuntimeSettingsOverride(stageGemini())
+
+      const geminiCard = await resolveProviderRuntime('gemini')
+      const runtime = await resolveProviderRuntime(provider)
+
+      assert.equal(runtime.env.GEMINI_API_KEY, 'relay-key')
+      assert.match(runtime.env.GOOGLE_GEMINI_BASE_URL ?? '', /^http:\/\/127\.0\.0\.1:\d+$/)
+      assert.equal(runtime.env.GOOGLE_GEMINI_BASE_URL, geminiCard.env.GOOGLE_GEMINI_BASE_URL)
+    })
+  }
+
+  // pitfall #497：中转站只开了选中的型号，CLI 内部调用写死的 2.5 型号要钉到默认 Gemini 型号。
+  it('pins the gemini cli internal models to the default gemini model on a relay', async () => {
+    const { resolveProviderRuntime, setProviderRuntimeSettingsOverride } = await import('../server/providers.ts')
+    setProviderRuntimeSettingsOverride(stageGemini())
+
+    const runtime = await resolveProviderRuntime('claude')
+    const settingsPath = runtime.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH ?? ''
+    assert.ok(settingsPath.startsWith(tmpDir), `expected pins under the app data dir, got "${settingsPath}"`)
+    const pinned = JSON.parse(await readFile(settingsPath, 'utf8')) as {
+      modelConfigs: { customOverrides: Array<{ match: { model: string }; modelConfig: { model: string } }> }
+    }
+    assert.ok(pinned.modelConfigs.customOverrides.length > 0)
+    for (const override of pinned.modelConfigs.customOverrides) {
+      assert.equal(override.modelConfig.model, 'gemini-4-neon')
+    }
+  })
+
+  it('injects only the key when the gemini profile uses the official endpoint', async () => {
+    const { resolveProviderRuntime, setProviderRuntimeSettingsOverride } = await import('../server/providers.ts')
+    setProviderRuntimeSettingsOverride(stageGemini(''))
+
+    const runtime = await resolveProviderRuntime('codex')
+    assert.equal(runtime.env.GEMINI_API_KEY, 'relay-key')
+    assert.equal(runtime.env.GOOGLE_GEMINI_BASE_URL, undefined)
+    assert.equal(runtime.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH, undefined)
+  })
+
+  it('leaves the host gemini env alone when the app has nothing to offer', async () => {
+    const { resolveProviderRuntime, setProviderRuntimeSettingsOverride } = await import('../server/providers.ts')
+    process.env.GEMINI_API_KEY = 'host-key'
+
+    const noKey = stageGemini()
+    noKey.providerProfiles.gemini.profiles[0].apiKey = ''
+    const routingOff = stageGemini()
+    routingOff.cliRoutingDisabledProviders = ['gemini']
+    const cliLogin = stageGemini()
+    cliLogin.providerProfiles.gemini.profiles[0] = {
+      id: 'gemini-relay',
+      name: '官方会员登录',
+      apiKey: '',
+      baseUrl: '',
+      authMode: 'cli-login',
+    }
+
+    for (const settings of [noKey, routingOff, cliLogin]) {
+      setProviderRuntimeSettingsOverride(settings)
+      const runtime = await resolveProviderRuntime('claude')
+      assert.equal(runtime.env.GEMINI_API_KEY, 'host-key')
+      assert.equal(runtime.env.GOOGLE_GEMINI_BASE_URL, undefined)
+      assert.equal(runtime.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH, undefined)
     }
   })
 })

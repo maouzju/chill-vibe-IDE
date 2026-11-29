@@ -23,6 +23,12 @@
 - 与「断线续传代理」开关无关（那是 OpenAI / Anthropic 流格式的重试层，Gemini 不走）。代理起不来时退回直连。
 - 已知限制：心跳被吞后 CLI 在首字前收不到任何字节，首字超过 5 分钟（Node fetch 的分块间隔超时）仍会断。
 
+## 别的会话里调 Gemini（2026-11-29）
+- Claude / Codex 会话的运行环境里一并带上 Gemini 卡会拿到的 `GEMINI_API_KEY` 和清洗代理地址，agent 在 shell 里直接 `gemini -m <型号>` 就能用应用里配的账号。
+- 走中转站时，CLI 内部调用的型号钉到设置里的默认 Gemini 型号（agent 传哪个 `-m` 事先不知道）。
+- 只加不删：Gemini 路由关了、没填 key、或选了官方会员登录时，不动宿主环境。
+- 不写 `~/.gemini`：清洗代理端口每次启动都变，写盘的地址在应用关掉后失效（AGENTS.md pitfall #501）。
+
 ## 模型目录
 `shared/models.ts` 增 `DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash'` 与目录项；`getDefaultModel` 改为 switch。
 

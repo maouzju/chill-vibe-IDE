@@ -20,7 +20,11 @@ import {
   getProviderLabel,
   normalizeLanguage,
 } from '../shared/i18n.js'
-import { getActiveProviderProfile, getModelBoundProviderProfile } from '../shared/default-state.js'
+import {
+  getActiveProviderProfile,
+  getConfiguredModel,
+  getModelBoundProviderProfile,
+} from '../shared/default-state.js'
 import {
   buildClaudeAgentAliasModelEnv,
   getModelOptions,
@@ -677,7 +681,61 @@ export const describeCodexUpstreamFailure = (
   return { message: unwrapped, hint: classifyLaunchErrorHint(unwrapped) }
 }
 
+// 症状：Claude / Codex 会话里让 agent 调 `gemini`，报「Gemini 命令行没有登录凭据」，同一台机器上
+//   Gemini 卡却正常（2026-11-29 用户截图）。
+// 根因：应用内 Gemini 配置只注入给 Gemini 卡自己的进程。Claude / Codex 互调能通是因为两者各有全局
+//   配置文件（~/.claude、~/.codex），Gemini 的 key 与端点只存在应用里（实测 ~/.gemini 无凭据）。
+// 被否决：把 key 写进 ~/.gemini/settings.json —— 清洗代理端口每次启动都变（pitfall #492），写盘
+//   的地址在应用关掉后是死的，还会改动用户自己的全局配置。只加不删：应用没配 Gemini 时保持宿主环境。
+const siblingGeminiEnvKeys = ['GEMINI_API_KEY', 'GOOGLE_GEMINI_BASE_URL'] as const
+
+const resolveSiblingGeminiEnv = async (): Promise<NodeJS.ProcessEnv> => {
+  const settings = providerRuntimeSettingsOverride ?? (await loadStateForRenderer()).state.settings
+  const profile = getActiveProviderProfile(settings, 'gemini')
+
+  if (!isCliRoutingEnabledFor(settings, 'gemini') || isCliLoginProfile(profile) || !profile?.apiKey.trim()) {
+    return {}
+  }
+
+  const geminiRuntime = await resolveProviderRuntimeCore('gemini')
+  const env: NodeJS.ProcessEnv = {}
+  for (const key of siblingGeminiEnvKeys) {
+    const value = geminiRuntime.env[key]
+    if (value) env[key] = value
+  }
+
+  // 中转站只开了选中的型号，CLI 内部调用写死的 2.5 型号要改道（pitfall #497）。这里不知道 agent
+  // 会传哪个 -m，钉到设置里的默认 Gemini 型号：那是用户确认过中转站能用的型号。
+  if (profile.baseUrl.trim() && env.GOOGLE_GEMINI_BASE_URL) {
+    const pinEnv: NodeJS.ProcessEnv = { ...process.env }
+    await pinGeminiInternalModels(pinEnv, getConfiguredModel(settings, 'gemini')).catch((error: unknown) => {
+      console.warn(`[gemini-model-pins] skipped: ${error instanceof Error ? error.message : String(error)}`)
+    })
+    for (const key of ['GEMINI_CLI_SYSTEM_SETTINGS_PATH', 'GEMINI_CLI_SYSTEM_DEFAULTS_PATH'] as const) {
+      const value = pinEnv[key]
+      if (value && value !== process.env[key]) env[key] = value
+    }
+  }
+
+  return env
+}
+
 export const resolveProviderRuntime = async (
+  provider: Provider,
+  options: { localModelId?: string; model?: string } = {},
+): Promise<ProviderRuntime> => {
+  const runtime = await resolveProviderRuntimeCore(provider, options)
+  if (provider === 'gemini') {
+    return runtime
+  }
+
+  const siblingGeminiEnv = await resolveSiblingGeminiEnv().catch(() => ({}) as NodeJS.ProcessEnv)
+  return Object.keys(siblingGeminiEnv).length > 0
+    ? { ...runtime, env: { ...runtime.env, ...siblingGeminiEnv } }
+    : runtime
+}
+
+const resolveProviderRuntimeCore = async (
   provider: Provider,
   options: { localModelId?: string; model?: string } = {},
 ): Promise<ProviderRuntime> => {

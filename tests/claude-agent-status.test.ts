@@ -1112,7 +1112,7 @@ test('a backgrounded `codex exec` shell shows up as a Codex sub-agent and surviv
 
   tracker.handleEvent({ type: 'system', subtype: 'task_started', task_id: 'bv6eie1b9', tool_use_id: 'toolu_codex', description: '让 GPT-6.2 Astra 造两关', task_type: 'local_bash' })
   tracker.handleEvent({ type: 'user', message: { content: [
-    { type: 'tool_result', tool_use_id: 'toolu_codex', content: 'Command running in background with ID: bv6eie1b9. Output is being written to: C:\tmp\bv6eie1b9.output' },
+    { type: 'tool_result', tool_use_id: 'toolu_codex', content: 'Command running in background with ID: bv6eie1b9. Output is being written to: bv6eie1b9.output' },
   ] } })
   assert.equal(tracker.snapshot().agents.length, 1)
   assert.equal(tracker.hasBackgroundAgents(), true)
@@ -1163,4 +1163,25 @@ test('shells that merely mention an agent CLI are not promoted', () => {
   claude.handleEvent(codexShellDispatch('claude -p --model haiku "do it"'))
   assert.equal(claude.snapshot().agents[0]?.role, 'Claude')
   assert.equal(claude.snapshot().agents[0]?.model, 'haiku')
+})
+
+test('an agent CLI named only inside quotes or a heredoc body is not promoted', () => {
+  for (const command of [
+    'echo "next: codex exec the brief"',
+    "printf '%s' 'run codex exec later'",
+    'cat > B.md <<EOF\nrun codex exec -m gpt-6.2 - later\nEOF',
+  ]) {
+    const tracker = createClaudeAgentStatusTracker()
+    tracker.handleEvent(codexShellDispatch(command))
+    assert.equal(tracker.snapshot().agents.length, 0, command)
+  }
+})
+
+test('the model badge only reads the -m of the agent command itself', () => {
+  const tracker = createClaudeAgentStatusTracker()
+  tracker.handleEvent(codexShellDispatch('git commit -m "wip" && codex exec -m gpt-6.2-astra - < B.md'))
+  assert.equal(tracker.snapshot().agents[0]?.model, 'gpt-6.2-astra')
+  const before = createClaudeAgentStatusTracker()
+  before.handleEvent(codexShellDispatch('codex exec - < B.md && git commit -m "wip"'))
+  assert.equal(before.snapshot().agents[0]?.model, undefined)
 })

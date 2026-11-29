@@ -153,12 +153,31 @@ const shellAgentPatterns: Array<{ role: string; pattern: RegExp }> = [
   { role: 'Gemini', pattern: /(?:^|[\s;&|(])gemini(?:\.cmd)?\s+(?:[^|;&\n]*\s)?(?:-p|--prompt)(?:\s|$)/u },
 ]
 
+// 症状：`echo "next: codex exec …"`、heredoc 写的简报正文里的 `codex exec`，被当成派发建出假的已完成子 agent；
+//   `git commit -m "wip" && codex exec -m gpt-6.2` 的徽章读成了 `wip`（2026-11-29 审计 P2）。
+// 做法：同长度遮蔽 heredoc 正文与引号内容（下标不变），在遮蔽文本上匹配命令名、--help/--version；
+//   模型只在命令名之后、到下一个 ; & | 换行为止的同一段里，回原命令取值。
+const maskShellQuotedText = (command: string) => command
+  .replace(/<<-?\s*(['"]?)(\w+)\1[\s\S]*?\n[ \t]*\2[ \t]*(?=\n|$)/gu, (block) => ' '.repeat(block.length))
+  .replace(/"[^"\n]*"|'[^'\n]*'/gu, (quoted) => `${quoted[0]}${'x'.repeat(quoted.length - 2)}${quoted.at(-1)}`)
+
 export const detectShellAgentDispatch = (command: string): { role: string; model?: string } | undefined => {
-  if (/\s--(?:help|version)\b/u.test(command)) return undefined
-  const match = shellAgentPatterns.find(({ pattern }) => pattern.test(command))
-  if (!match) return undefined
-  const model = /(?:^|\s)(?:-m|--model)(?:\s+|=)["']?([^\s"';&|]+)/u.exec(command)?.[1]
-  return { role: match.role, ...(model ? { model } : {}) }
+  const masked = maskShellQuotedText(command)
+  if (/\s--(?:help|version)\b/u.test(masked)) return undefined
+  for (const { role, pattern } of shellAgentPatterns) {
+    const match = pattern.exec(masked)
+    if (!match) continue
+    const start = match.index + match[0].length
+    const rest = masked.slice(start)
+    const segmentEnd = rest.search(/[;&|\n]/u)
+    const segment = segmentEnd === -1 ? rest : rest.slice(0, segmentEnd)
+    const modelAt = /(?:^|\s)(?:-m|--model)(?:\s+|=)/u.exec(segment)
+    const model = modelAt
+      ? /^\s*(?:-m|--model)(?:\s+|=)["']?([^\s"';&|]+)/u.exec(command.slice(start + modelAt.index))?.[1]
+      : undefined
+    return { role, ...(model ? { model } : {}) }
+  }
+  return undefined
 }
 
 const shellToolNames = new Set(['Bash', 'PowerShell'])

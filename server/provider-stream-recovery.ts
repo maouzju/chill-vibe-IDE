@@ -63,6 +63,11 @@ const recoverableErrorPatterns = [
   // 一路输出到 03:59:27。它与上面的 'closed before completion' 是同一类瞬时断连，
   // 应当续传而不是给用户一个死胡同。
   'connection closed mid-response',
+  // 症状：关掉 CLI 的非流式降级后（pitfall #498），流被截断时卡片红出 `API Error: Connection to
+  //   the API was lost (StreamTruncated). This is usually temporary — try again.` 停在终态。
+  // 根因：2026-11-29 在钉住的 CLI 2.1.322 上实测的固定文案；以前这种断流被降级吞掉，轮不到它露面。
+  //   与上一条同属回复中途断连。只接这句完整短语，不拿裸 'lost' / 'truncated' 当判据。
+  'connection to the api was lost',
   // 症状：短暂的上游/代理抖动会直接把卡片红成 `API Error: Unable to connect
   //   to API (ConnectionRefused)`，用户只能手点续传。
   // 根因：2026-08-23 现场：CLI 对建连失败使用这一组固定文案，既不包含

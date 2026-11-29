@@ -307,6 +307,15 @@ const summarizeStreamFailure = (error: unknown) => {
   return 'Stream recovery failed.'
 }
 
+// 症状：代理放弃一条半截流后，卡片红出 `API Error: terminated` 停住，不自动续传。
+// 根因：2026-11-29 现场 —— 这里原样转发 undici 的裸词（terminated / fetch failed / Upstream stream
+//   timed out.），上层断线名单（provider-stream-recovery.ts）一个都认不出。走到这里必然是「已经出流、
+//   中途断了、又没法无缝重试」，所以统一说成 closed before completion，名单里本来就有这个词形。
+// 为什么不去名单里加 terminated / fetch failed：裸词太泛，CLI 别的永久错误也会带；这句是代理自己的话，
+//   由代理负责说清楚。Known Pitfalls #498，守卫 tests/resilient-proxy.test.ts。
+const describeMidStreamGiveUp = (message: string) =>
+  /closed before/i.test(message) ? message : `Stream closed before completion: ${message}`
+
 const classifyProxyError = (error: unknown): string => {
   if (error instanceof StreamTimeoutError) return 'timeout'
   if (error instanceof UpstreamServerError) return `upstream_${error.status}`
@@ -1375,7 +1384,7 @@ class ResilientProxyServer {
       return
     }
 
-    await writer.writeError(message)
+    await writer.writeError(describeMidStreamGiveUp(message))
     await writer.close()
   }
 

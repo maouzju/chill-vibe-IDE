@@ -597,6 +597,44 @@ describe('cc-switch provider profile import merge', () => {
     }
   })
 
+  // 2026-11-29：CLI 流式失败后会降级成非流式请求，走中转站时这条请求约 3 分钟必被掐断，
+  // 一轮白耗近半小时（pitfall #498）。所有 Claude 运行都要关掉这个降级，路由开不开都一样。
+  it('disables the Claude CLI non-streaming fallback on every Claude runtime', async () => {
+    const { resolveProviderRuntime, setProviderRuntimeSettingsOverride } = await import(
+      '../server/providers.ts'
+    )
+    const original = process.env.CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK
+    delete process.env.CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK
+
+    try {
+      setProviderRuntimeSettingsOverride(stageSettings([localEntry]))
+      const routed = await resolveProviderRuntime('claude')
+      assert.equal(routed.env.ANTHROPIC_BASE_URL, 'https://cloud.example')
+      assert.equal(routed.env.CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK, '1')
+
+      const unrouted = stageSettings([])
+      unrouted.cliRoutingEnabled = false
+      setProviderRuntimeSettingsOverride(unrouted)
+      const plain = await resolveProviderRuntime('claude')
+      assert.equal(plain.env.CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK, '1')
+
+      const codex = await resolveProviderRuntime('codex')
+      assert.equal(codex.env.CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK, undefined)
+
+      // 用户自己在环境里显式配过就听用户的。
+      process.env.CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK = '0'
+      const overridden = await resolveProviderRuntime('claude')
+      assert.equal(overridden.env.CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK, '0')
+    } finally {
+      setProviderRuntimeSettingsOverride(null)
+      if (typeof original === 'string') {
+        process.env.CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK = original
+      } else {
+        delete process.env.CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK
+      }
+    }
+  })
+
   // 条目被删掉后仍有卡片指向它：不能注入端点，更不能静默回落到云端 profile
   // ——那等于拿用户的云端 key 去跑他以为在本地跑的东西。
   // 注意必须先清掉宿主的 ANTHROPIC_*：baseEnv 继承 process.env，而开发机上这几个变量

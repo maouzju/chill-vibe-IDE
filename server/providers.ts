@@ -95,7 +95,7 @@ import { createCodexAgentStatusTracker } from './codex-agent-status.js'
 import { createClaudeAgentStatusTracker, syntheticClaudeAgentId } from './claude-agent-status.js'
 import { resolveCompatCommand } from './cli-compat-manager.js'
 import { writeServerLog } from './crash-logger.js'
-import { resolveClaudeRuntimeEnvironment } from './claude-runtime-environment.js'
+import { claudeStreamingOnlyEnv, resolveClaudeRuntimeEnvironment } from './claude-runtime-environment.js'
 import {
   createCodexAskUserActivityDeduper,
   looksLikeCodexStructuredAgentMessage,
@@ -683,10 +683,11 @@ export const resolveProviderRuntime = async (
 ): Promise<ProviderRuntime> => {
   // 别名落点从模型目录钉给 CLI（见 shared/models.ts 的 CLAUDE_AGENT_MODEL_ALIASES）；
   // 用户自己在环境里配过的别名优先，不覆盖。
+  // claudeStreamingOnlyEnv 关掉 CLI 的非流式降级（pitfall #498），同样让用户环境优先。
   const baseEnv =
     provider === 'claude'
       ? await resolveClaudeRuntimeEnvironment({
-          env: { ...buildClaudeAgentAliasModelEnv(), ...process.env },
+          env: { ...buildClaudeAgentAliasModelEnv(), ...claudeStreamingOnlyEnv, ...process.env },
         })
       : process.env
 

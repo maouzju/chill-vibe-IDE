@@ -44,6 +44,23 @@ test('relay closing the connection mid-response after a live session is resumabl
   )
 })
 
+// 2026-11-29：关掉 CLI 的非流式降级后（pitfall #498），流被截断时 CLI 直接用这条固定文案收尾
+// （钉住的 2.1.322 实测）。它必须能自动续传，否则「白耗半小时」只是换成「红在那里等人点」。
+test('the CLI stream-truncated terminal error after a live session is resumable', () => {
+  assert.deepEqual(
+    classifyProviderStreamErrorRecovery(
+      {
+        sessionId: 'session-1',
+      },
+      'API Error: Connection to the API was lost (StreamTruncated). This is usually temporary — try again.',
+    ),
+    {
+      recoverable: true,
+      recoveryMode: 'resume-session',
+    },
+  )
+})
+
 test('provider zero status exit after a live session is resumable', () => {
   assert.deepEqual(
     classifyProviderStreamErrorRecovery(

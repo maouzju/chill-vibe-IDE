@@ -5,6 +5,7 @@ import { describe, it } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import zlib from 'node:zlib'
 
+import { classifyProviderStreamErrorRecovery } from '../server/provider-stream-recovery.ts'
 import { startResilientProxyServer } from '../server/resilient-proxy.ts'
 
 const readJsonBody = async (request: http.IncomingMessage) => {
@@ -996,6 +997,60 @@ describe('internal resilient proxy', () => {
         )
         assert.equal(deltas.some((delta) => delta.type === 'signature_delta'), false)
         assert.equal(events.at(-1)?.type, 'error', 'the client must be told the stream failed')
+      } finally {
+        await proxy.stop()
+        await closeServer(upstream)
+      }
+    })
+  }
+
+  // 症状：断网恢复后某张卡仍「一直连不上」近半小时（2026-11-29 现场，pitfall #498）。
+  // 代理放弃一条半截流时塞给 CLI 的报错原先是 undici 的裸词（terminated / fetch failed），
+  // 上层认不出它是断线，不会自动续传。这里把两端绑在一起：代理给出的文案，按 CLI 的展示形式
+  // （`API Error: <message>`，钉住的 2.1.322 实测）必须被判成可续传。
+  const midStreamGiveUpScenarios = [
+    { name: 'the upstream socket dies', endCleanly: false },
+    { name: 'the upstream ends the stream early', endCleanly: true },
+  ]
+
+  for (const scenario of midStreamGiveUpScenarios) {
+    it(`reports a resumable error when it gives up mid-stream because ${scenario.name}`, async () => {
+      const upstream = http.createServer(async (request, response) => {
+        await drainRequest(request)
+        response.statusCode = 200
+        response.setHeader('Content-Type', 'text/event-stream')
+        writeSseEvents(response, unreplayableMessagesScenarios[0]!.firstAttempt)
+        if (scenario.endCleanly) {
+          response.end()
+          return
+        }
+        setTimeout(() => response.socket?.destroy(), 20)
+      })
+
+      const upstreamBaseUrl = await listenOnLoopback(upstream)
+      const proxy = await startResilientProxyServer({
+        provider: 'claude',
+        upstreamBaseUrl,
+        maxRecoveryRetries: 2,
+        retryDelayBaseMs: 2,
+      })
+
+      try {
+        const events = await postStream(proxy.origin, '/v1/messages', messagesBody)
+        const last = events.at(-1)
+        assert.equal(last?.type, 'error', 'the client must be told the stream failed')
+
+        const message = String((last?.error as Record<string, unknown> | undefined)?.message ?? '')
+        assert.deepEqual(
+          classifyProviderStreamErrorRecovery({ sessionId: 'session-1' }, `API Error: ${message}`),
+          { recoverable: true, recoveryMode: 'resume-session' },
+          `the give-up message is not recognised as a dropped connection: ${message}`,
+        )
+        assert.equal(
+          message.toLowerCase().split('closed before').length - 1,
+          1,
+          `the give-up message should name the cause once: ${message}`,
+        )
       } finally {
         await proxy.stop()
         await closeServer(upstream)

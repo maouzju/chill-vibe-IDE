@@ -512,3 +512,64 @@ test('stop while the Gemini context-usage read is pending still keeps the worksp
   assert.ok(usageIndex >= 0 && usageIndex < doneIndex, `context usage read before the diff settles must not be dropped (usage=${usageIndex})`)
   assert.equal(events.slice(doneIndex + 1).length, 0, 'no stream event may follow the terminal done envelope')
 })
+
+// 症状（2026-11-30 用户再报「Gemini 上下文百分比依然不显示」）：真实状态里一张卡 5 个回合只有 1 个记到占用。
+// 根因：读会话文件与收尾 diff 并行，diff 先结束就把 done 落地，之后才到的占用被终态守卫丢掉；
+//   读文件要扫几十个项目目录、解析几 MB 的 JSON，经常比一次干净仓库的 diff 慢。
+// 为什么不能换回「读完再交 done」：见上一条用例（停止会在空窗里按 stopped 收尾）。
+//   所以让占用读取成为收尾窗口的一部分：done 照旧立刻交出，chat-manager 在同一个 await 里等 diff 和占用。
+test('Gemini context usage that is slower than the workspace diff still lands before done', async (t) => {
+  const workspacePath = await mkdtemp(path.join(os.tmpdir(), 'chill-vibe-gemini-usage-slow-'))
+  t.after(async () => {
+    await rm(workspacePath, { recursive: true, force: true })
+  })
+
+  const manager = new ChatManager({
+    workspaceSnapshotter: async () => ({}) as never,
+    workspaceDiffer: async () => ({ files: [] }),
+    providerLauncher: async (_request, sink) => {
+      const onDone = createGeminiDoneHandler({
+        getSessionId: () => 'abcdef12-3456',
+        readUsage: async () => {
+          await new Promise((resolve) => setTimeout(resolve, 80))
+          return { used: 4321, size: 1_048_576 }
+        },
+        onContextUsage: sink.onContextUsage,
+        onDone: sink.onDone,
+      })
+      onDone({})
+      return { kill: () => true } as unknown as ChildProcess
+    },
+  })
+  t.after(() => manager.closeAll())
+
+  const request = {
+    streamId: 'gemini-usage-slower-than-diff',
+    cardId: 'card-gemini-usage-slower-than-diff',
+    provider: 'gemini',
+    prompt: 'test',
+    workspacePath,
+    attachments: [],
+    model: 'gemini-3.8-flash',
+    reasoningEffort: 'auto',
+    thinkingEnabled: true,
+    planMode: false,
+    language: 'zh-CN',
+    systemPrompt: '',
+    modelPromptRules: [],
+    crossProviderSkillReuseEnabled: true,
+  } satisfies ChatRequest
+
+  const events: StreamEnvelope[] = []
+  manager.createStream(request)
+  manager.subscribe('gemini-usage-slower-than-diff', (payload) => {
+    events.push(payload)
+  })
+
+  await waitFor(() => events.some((item) => item.event === 'done'), 'the stream should settle')
+  await new Promise((resolve) => setTimeout(resolve, 50))
+
+  const doneIndex = events.findIndex((item) => item.event === 'done')
+  const usageIndex = events.findIndex((item) => item.event === 'context_usage')
+  assert.ok(usageIndex >= 0 && usageIndex < doneIndex, `slow usage read must land before done (usage=${usageIndex}, done=${doneIndex})`)
+})

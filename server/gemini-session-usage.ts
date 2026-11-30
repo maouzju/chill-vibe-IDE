@@ -90,22 +90,35 @@ export const readGeminiSessionContextUsage = async (
 // Gemini 回合结束时补一条上下文占用（来源见上）。
 // 症状（2026-11-30 审查）：旧写法先等最长 1.5s 读会话文件再交 done，空窗里流不是终态，
 //   用户点停止就按 stopped 收尾，迟到的 done 被 chat-manager 的 stopRequested 挡掉，改动卡和用量全丢。
-// 为什么不能换回「读完再交」：done 必须立刻交给 chat-manager 进入收尾 diff，停止才会等这次收尾。
-//   读文件与收尾 diff 并行，结果在终态信封前到就显示，晚到被 chat-manager 丢弃，最多这一轮没有占用圈。
+// 症状（2026-11-30 用户再报）：改成「读文件与收尾 diff 并行」后，读得比 diff 慢就被终态守卫丢掉，
+//   一张卡 5 个回合只有 1 个记到占用，占用圈时有时无。
+// 为什么不能换回「读完再交」：done 必须立刻交给 chat-manager 进入收尾窗口，停止才会等这次收尾。
+//   所以把读取做成 promise 作为 onDone 的第二个参数递出去：chat-manager 在收尾 diff 的同一个 await 里等它
+//   （有上限，读不到最多这一轮没有占用圈）。
+export const GEMINI_USAGE_RETRY_DELAY_MS = 300
+
 export const createGeminiDoneHandler = <P>(deps: {
   getSessionId: () => string
   readUsage: (sessionId: string) => Promise<StreamContextUsageEvent | undefined>
   onContextUsage?: (event: StreamContextUsageEvent) => void
-  onDone: (payload?: P) => void
+  onDone: (payload?: P, pendingUsage?: Promise<void>) => void
+  retryDelayMs?: number
 }) => (payload?: P) => {
   const sessionId = deps.getSessionId()
+  let pendingUsage: Promise<void> | undefined
   if (sessionId) {
-    void deps.readUsage(sessionId).then(
-      (usage) => {
+    const retryDelayMs = deps.retryDelayMs ?? GEMINI_USAGE_RETRY_DELAY_MS
+    // CLI 写会话文件可能比 result 事件晚一点：第一次没读到（文件还没出现）就隔一小会儿再读一次。
+    const readOnce = () => deps.readUsage(sessionId).catch(() => undefined)
+    pendingUsage = readOnce()
+      .then(async (usage) => {
+        if (usage) return usage
+        await new Promise((resolve) => setTimeout(resolve, retryDelayMs))
+        return readOnce()
+      })
+      .then((usage) => {
         if (usage) deps.onContextUsage?.(usage)
-      },
-      () => undefined,
-    )
+      })
   }
-  deps.onDone(payload)
+  deps.onDone(payload, pendingUsage)
 }

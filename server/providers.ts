@@ -223,11 +223,16 @@ type StreamSink = {
     errorType?: string
     alreadyRecorded?: boolean
   }) => void
-  onDone: (payload?: {
-    completion?: StreamCompletion
-    turnStopReason?: ProviderTurnStopReason
-    usage?: ProviderTurnUsage
-  }) => void
+  onDone: (
+    payload?: {
+      completion?: StreamCompletion
+      turnStopReason?: ProviderTurnStopReason
+      usage?: ProviderTurnUsage
+    },
+    // 回合收尾时还在路上的补充信息（Gemini 的上下文占用）。chat-manager 在收尾窗口里一并等它，
+    // 等不到就放弃；不要把它做成「读完再调 onDone」，那会让停止落在 done 之前（见 gemini-session-usage.ts）。
+    pendingUsage?: Promise<void>,
+  ) => void
   onError: (
     message: string,
     hint?: StreamErrorHint,

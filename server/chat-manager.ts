@@ -117,6 +117,8 @@ const cleanupDelayMs = 5 * 60 * 1000
 //   硬超时后，"拿到结果"与"放弃"成为**同一个决策点**：要么 edits 在 done 之前发出，
 //   要么根本没产生过 edits，不存在"完成了却被丢弃"的中间态。
 const workspaceDiffHardTimeoutMs = 12_000
+// 收尾窗口里最多等多久补充信息（Gemini 的上下文占用），超过就放弃这一轮的占用。
+const pendingUsageWaitMs = 2_500
 // 发消息前的工作区基线也必须有上界：它跑在主进程主线程上，2026-08-12 实测这台机器
 // 单次 git spawn 最坏 6910ms，足以单独触发 Windows 的"窗口无响应"判定。取值与
 // git-workspace 的 captureWorkspaceSnapshotTimeoutMs 同源：要的是"有上界"（此前是
@@ -766,7 +768,7 @@ export class ChatManager {
         },
         onContextUsage: (event) => this.emit(record, 'context_usage', event),
         onStats: (event) => this.emit(record, 'stats', event),
-        onDone: (payload) => {
+        onDone: (payload, pendingUsage) => {
           if (!record.stopRequested) {
             void this.finalizeWithWorkspaceEdits(
               record,
@@ -775,6 +777,7 @@ export class ChatManager {
               touchedPaths,
               'done',
               payload ?? {},
+              pendingUsage,
             )
           }
         },
@@ -927,7 +930,7 @@ export class ChatManager {
       },
       onContextUsage: (event) => this.emit(stream, 'context_usage', event),
       onStats: (event) => this.emit(stream, 'stats', event),
-      onDone: (payload) => {
+      onDone: (payload, pendingUsage) => {
         if (!stream.stopRequested) {
           void this.finalizeWithWorkspaceEdits(
             stream,
@@ -936,6 +939,7 @@ export class ChatManager {
             touchedPaths,
             'done',
             payload ?? {},
+            pendingUsage,
           )
         }
       },
@@ -1027,12 +1031,22 @@ export class ChatManager {
     touchedPaths: Set<string>,
     event: T,
     data: StreamEventMap[T],
+    pendingUsage?: Promise<void>,
   ) {
     if (stream.terminal) {
       return
     }
 
     stream.workspaceDiffInFlight = true
+
+    // 占用读取跟 diff 一起等，但有自己的上限：读不到最多这一轮没有占用圈，不能拖住 done。
+    // 症状（2026-11-30）：占用并行读、不被等，读得比 diff 慢就被终态守卫丢掉，占用圈时有时无。
+    const usageSettled = pendingUsage
+      ? Promise.race([
+          pendingUsage.catch(() => undefined),
+          new Promise<void>((resolve) => setTimeout(resolve, pendingUsageWaitMs).unref?.()),
+        ]).then(() => undefined)
+      : undefined
 
     try {
       // 硬超时必须套在 diff **自己**身上，而不是让等待方另起一个定时器去竞速它。
@@ -1046,6 +1060,8 @@ export class ChatManager {
       // 终态守卫必须在 await **之后**再查一次：函数入口那次检查早已过期。
       // 只看 terminal（不看 stopRequested）是有意的——被 stop 推迟的流此时仍非
       // 终态，正是要让它的 edits 先发出去；只有 done 真的落地了才闭嘴。
+      await usageSettled
+
       if (diff && diff.files.length > 0 && !stream.terminal) {
         this.emit(stream, 'activity', {
           itemId: `workspace_edits:${stream.id}`,

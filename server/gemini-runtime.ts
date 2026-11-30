@@ -10,6 +10,7 @@ import type {
   StreamTodoItem,
 } from '../shared/schema.js'
 import { buildClaudeEditedFiles, extractToolInput, summarizeClaudeToolUse } from './claude-structured-output.js'
+import { classifyProviderStreamErrorRecovery } from './provider-stream-recovery.js'
 
 // Gemini CLI headless 运行（docs/specs/gemini-cli-provider）。
 // 纯函数部分独立成模块：providers.ts 只负责起进程，参数与 stream-json 事件映射在这里可单测。
@@ -85,6 +86,14 @@ export const buildGeminiPrompt = (
   }
   return `<system_instructions>\n${systemPrompt}\n</system_instructions>\n\n${prompt}`
 }
+
+// 症状：Gemini 卡红出 `[API Error: Resource not found]` 等中转站瞬时错后停在终态，要等前端慢节奏
+//   兜底续传（几分钟起）或用户手点，看着像「重开后一直卡着」（2026-11-30 截图）。
+// 根因：Gemini 解析器报错时不带续传分类，服务端从没把任何 Gemini 错误标成可续传；Claude / Codex
+//   路径都在出错处跑 classifyProviderStreamErrorRecovery。
+// 被否决：在解析器里逐条手判——续传名单、敏感词 / 被屏蔽会话等护栏要和其它 provider 共用一份。
+export const classifyGeminiErrorRecovery = (sessionId: string | undefined, message: string) =>
+  classifyProviderStreamErrorRecovery({ sessionId }, message)
 
 type GeminiSink = {
   onSession: (sessionId: string) => void

@@ -122,7 +122,12 @@ import {
 } from './claude-session-repair.js'
 import { extractBlockedSensitiveWords, isSensitiveWordRejection } from '../shared/sensitive-word-rejection.js'
 import { resolveProviderCommandLaunch } from './provider-command-launch.js'
-import { buildGeminiArgs, buildGeminiPrompt, createGeminiStreamParser } from './gemini-runtime.js'
+import {
+  buildGeminiArgs,
+  buildGeminiPrompt,
+  classifyGeminiErrorRecovery,
+  createGeminiStreamParser,
+} from './gemini-runtime.js'
 import { buildAgentPendingInstruction } from '../shared/agent-pending-marker.js'
 import {
   discoverProviderSkills,
@@ -4478,6 +4483,8 @@ const launchGeminiRun = async (
       geminiSessionId = sessionId.trim() || geminiSessionId
       sink.onSession(sessionId)
     },
+    onError: (message, hint, recovery) =>
+      sink.onError(message, hint, recovery ?? classifyGeminiErrorRecovery(geminiSessionId, message)),
     onDone: createGeminiDoneHandler({
       getSessionId: () => geminiSessionId,
       readUsage: (sessionId) => readGeminiSessionContextUsage(sessionId, safetyRuntime.env),

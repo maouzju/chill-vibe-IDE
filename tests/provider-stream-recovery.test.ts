@@ -807,3 +807,33 @@ test('a 429 echoed inside tool output text is not resumable', () => {
     {},
   )
 })
+
+// 症状：Gemini 卡红出 `[API Error: Resource not found]` 停在终态，像卡住（2026-11-30 用户截图，
+//   重启后 3 张卡同一秒一起红）。
+// 根因：2026-11-30 实测当前 Gemini 中转站同一型号并发 8 次请求有 1 次回 `404 Resource not found`，
+//   其余 200——中转站间歇转发失败，不是型号真不存在；名单里没有这句，于是走最终失败分支。
+// 被否决：不拿裸 404 / not found 当判据——型号真不存在时 Google 的文案是
+//   `models/xxx is not found for API version ...`，那种续传只会刷满预算。
+test('a relay "[API Error: Resource not found]" from Gemini is resumable', () => {
+  for (const message of [
+    '[API Error: Resource not found]',
+    '[API Error: Resource not found (Status: NOT_FOUND)]',
+    'Resource not found (404 NOT_FOUND)',
+  ]) {
+    assert.deepEqual(
+      classifyProviderStreamErrorRecovery({ sessionId: 'session-1' }, message),
+      { recoverable: true, recoveryMode: 'resume-session' },
+      message,
+    )
+  }
+})
+
+test('a genuine Gemini model-not-found error stays terminal', () => {
+  assert.deepEqual(
+    classifyProviderStreamErrorRecovery(
+      { sessionId: 'session-1' },
+      '[API Error: models/gemini-9-foo is not found for API version v1beta, or is not supported for generateContent. (Status: NOT_FOUND)]',
+    ),
+    {},
+  )
+})

@@ -133,6 +133,13 @@ const recoverableErrorPatterns = [
   // 会继续携带同一条被拒上下文，后续每轮都立即 400。丢进程并续传，让新进程
   // 重新读取已修复的存档；不要扩大到其它 400，避免非法请求无限重试。
   'previously rejected by the upstream provider',
+  // 症状：Gemini 卡红出 `[API Error: Resource not found]` 停在终态，像卡住（2026-11-30 截图，
+  //   重启后 3 张卡同一秒一起红）。
+  // 根因：同日实测 Gemini 中转站同一型号并发 8 次请求有 1 次回 `404 Resource not found`、其余 200
+  //   ——中转站间歇转发失败，不是型号真不存在。
+  // 被否决：不拿裸 404 / not found 当判据——型号真不存在时 Google 文案是
+  //   `models/xxx is not found for API version ...`，续传只会刷满预算。
+  'resource not found',
 ] as const
 
 // 只丢掉常驻 CLI 进程里的请求状态，避免复用池内 stdin；卡片消息和原生会话历史不删除。

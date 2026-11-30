@@ -11,7 +11,7 @@ import {
   resolveSlashModel,
 } from '../shared/models.ts'
 import { appSettingsSchema } from '../shared/schema.ts'
-import { buildGeminiArgs, buildGeminiPrompt, createGeminiStreamParser } from '../server/gemini-runtime.ts'
+import { buildGeminiArgs, buildGeminiPrompt, classifyGeminiErrorRecovery, createGeminiStreamParser } from '../server/gemini-runtime.ts'
 import { extractGeminiSessionContextUsage, GEMINI_CLI_TOKEN_LIMIT } from '../server/gemini-session-usage.ts'
 
 const baseRequest = {
@@ -354,4 +354,17 @@ describe('gemini session context usage', () => {
     assert.equal(extractGeminiSessionContextUsage(session, 'other'), undefined)
     assert.equal(extractGeminiSessionContextUsage({ sessionId: 'x', messages: [] }, 'x'), undefined)
   })
+})
+
+// 2026-11-30：中转站间歇 404 `Resource not found`，Gemini 卡停在终态不自动续传——Gemini 报错从没带续传分类。
+it('Gemini relay errors carry the shared recovery classification', () => {
+  assert.deepEqual(classifyGeminiErrorRecovery('session-1', '[API Error: Resource not found]'), {
+    recoverable: true,
+    recoveryMode: 'resume-session',
+  })
+  assert.deepEqual(classifyGeminiErrorRecovery(undefined, '[API Error: Resource not found]'), {})
+  assert.deepEqual(
+    classifyGeminiErrorRecovery('session-1', 'Gemini CLI 还没登录：在终端运行一次 `gemini` 用 Google 账号登录\nPlease set an Auth method'),
+    {},
+  )
 })

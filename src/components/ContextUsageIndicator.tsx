@@ -4,6 +4,7 @@ import type { AppLanguage, ChatMessage, Provider } from '../../shared/schema'
 import {
   describeContextUsage,
   readPersistedContextUsage,
+  readRecentCacheHitRate,
   supportsAutoCompact,
   supportsContextUsage,
 } from './context-usage'
@@ -61,6 +62,7 @@ export const ContextUsageIndicator = memo(function ContextUsageIndicator({
       language,
       autoCompactEnabled: autoCompactEnabled && supportsAutoCompact(provider),
       autoCompactThresholdPercent,
+      cacheHit: readRecentCacheHitRate(messages, provider),
     })
   }, [
     supported,

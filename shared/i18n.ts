@@ -51,6 +51,8 @@ type LocaleText = {
   contextUsageSummary: (used: string, size: string, percent: number) => string
   contextUsageSummaryUnknownWindow: (used: string) => string
   contextUsageAutoCompactHint: (summary: string, thresholdPercent: number) => string
+  contextUsageCacheHit: (percent: number) => string
+  contextUsageCacheDrop: (percent: number, previousPercent: number) => string
   autoUrgeMessageLabel: string
   autoUrgeMessagePlaceholder: string
   autoUrgeSuccessKeywordLabel: string
@@ -662,6 +664,9 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
     contextUsageSummaryUnknownWindow: (used) => `上下文已用 ${used}`,
     contextUsageAutoCompactHint: (summary, thresholdPercent) =>
       `${summary}。到 ${thresholdPercent}% 时，下一条消息发出前会先自动压缩。`,
+    contextUsageCacheHit: (percent) => `最近一轮缓存命中 ${percent}%`,
+    contextUsageCacheDrop: (percent, previousPercent) =>
+      `最近一轮缓存命中 ${percent}%（较上轮 ${previousPercent}% 骤降）`,
     autoUrgeMessageLabel: '鞭策消息',
     autoUrgeMessagePlaceholder: '每次 Agent 回答后自动发送的消息',
     autoUrgeSuccessKeywordLabel: '成功触发词',
@@ -1326,6 +1331,9 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
     contextUsageSummaryUnknownWindow: (used) => `Context used: ${used}`,
     contextUsageAutoCompactHint: (summary, thresholdPercent) =>
       `${summary}. At ${thresholdPercent}%, the conversation is compacted before your next message goes out.`,
+    contextUsageCacheHit: (percent) => `Last turn cache hit: ${percent}%`,
+    contextUsageCacheDrop: (percent, previousPercent) =>
+      `Last turn cache hit: ${percent}% (dropped from ${previousPercent}%)`,
     autoUrgeMessageLabel: 'Urge Message',
     autoUrgeMessagePlaceholder: 'Message sent automatically after each agent response',
     autoUrgeSuccessKeywordLabel: 'Success Keyword',

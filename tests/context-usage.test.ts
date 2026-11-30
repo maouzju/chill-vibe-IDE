@@ -25,6 +25,7 @@ import {
   getContextUsagePercent,
   markAutoCompactNotCompleted,
   readPersistedContextUsage,
+  readRecentCacheHitRate,
   reduceContextUsage,
   settleRunEndMessages,
   shouldAutoCompactBeforeSend,
@@ -1165,4 +1166,50 @@ test('gemini shows context usage but never auto-compacts', () => {
   assert.equal(supportsContextUsage('gemini'), true)
   assert.equal(supportsAutoCompact('gemini'), false)
   assert.equal(supportsAutoCompact('claude'), true)
+})
+
+test('reads the latest turn cache hit rate and flags a sudden drop from a warm cache', () => {
+  const withTelemetry = (input: number, cacheRead: number, cacheCreation = 0): ChatMessage =>
+    createMessage('system', '', {
+      kind: 'run-duration',
+      durationMs: '4000',
+      turnUsageUsed: String(input + cacheRead + cacheCreation),
+      turnUsageInput: String(input),
+      turnUsageCacheRead: String(cacheRead),
+      ...(cacheCreation > 0 ? { turnUsageCacheCreation: String(cacheCreation) } : {}),
+    })
+
+  // Claude 形态：input + cacheRead + cacheCreation 为总输入，命中率 = cacheRead / total。
+  const warm = withTelemetry(200, 9000, 800)
+  assert.deepEqual(readRecentCacheHitRate([warm], 'claude'), {
+    percent: 90,
+    dropped: false,
+  })
+
+  // Gemini 形态：input_tokens 已包含 cached，分母取 max(input, cacheRead)。
+  const geminiWarm = withTelemetry(10000, 8200)
+  assert.deepEqual(readRecentCacheHitRate([geminiWarm], 'gemini'), {
+    percent: 82,
+    dropped: false,
+  })
+
+  // 缓存骤降：上一轮 >70%，本轮掉到 <20%，标出 dropped 并拼进 tooltip。
+  const cold = withTelemetry(9500, 500, 0)
+  const dropInfo = readRecentCacheHitRate([warm, cold], 'claude')
+  assert.deepEqual(dropInfo, {
+    percent: 5,
+    previousPercent: 90,
+    dropped: true,
+  })
+
+  const display = describeContextUsage({
+    snapshot: { used: 50000, size: 200000 },
+    language: 'zh-CN',
+    autoCompactEnabled: false,
+    autoCompactThresholdPercent: 80,
+    cacheHit: dropInfo,
+  })
+  assert.ok(display)
+  assert.match(display.tooltip, /缓存命中 5%/)
+  assert.match(display.tooltip, /90%/)
 })

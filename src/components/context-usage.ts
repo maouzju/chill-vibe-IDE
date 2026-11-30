@@ -1,5 +1,6 @@
 import { getLocaleText } from '../../shared/i18n'
 import type { AppLanguage, ChatMessage, Provider, StreamContextUsageEvent } from '../../shared/schema'
+import { readTurnTelemetry } from '../../shared/turn-telemetry-summary'
 import {
   getPendingCompactBoundaryMessage,
   isCompactBoundaryMessage,
@@ -146,6 +147,60 @@ export const formatTokenCount = (value: number): string => {
   return `${Number((rounded / 1_000_000).toFixed(2))}M`
 }
 
+export type CacheHitSummary = {
+  /** 最近一轮缓存命中率（0–100 整数）。 */
+  percent: number
+  /** 上一轮缓存命中率（存在时用于对比是否骤降）。 */
+  previousPercent?: number
+  /** 从上一轮 >70% 骤降到本轮 <20%。 */
+  dropped: boolean
+}
+
+const computeTurnCacheHitPercent = (
+  message: ChatMessage,
+  provider: Provider,
+): number | undefined => {
+  const usage = readTurnTelemetry(message)?.usage
+  if (!usage || usage.cacheReadTokens === undefined) {
+    return undefined
+  }
+  const cacheRead = Math.max(0, usage.cacheReadTokens)
+  const input = Math.max(0, usage.inputTokens ?? 0)
+  const cacheCreation = Math.max(0, usage.cacheCreationTokens ?? 0)
+  // Claude 的 input_tokens 是未命中部分，总输入 = input + cacheRead + cacheCreation；
+  // Codex / Gemini 的 input_tokens 已包含 cached，总输入取 max(input, cacheRead)。
+  const totalInput =
+    provider === 'claude' ? input + cacheRead + cacheCreation : Math.max(input, cacheRead)
+  if (totalInput <= 0) {
+    return undefined
+  }
+  return Math.min(100, Math.max(0, Math.round((cacheRead * 100) / totalInput)))
+}
+
+/** 从最近两轮带遥测的消息里算出本轮缓存命中率，以及是否从高位骤降。 */
+export const readRecentCacheHitRate = (
+  messages: readonly ChatMessage[],
+  provider: Provider,
+): CacheHitSummary | undefined => {
+  const rates: number[] = []
+  for (let index = messages.length - 1; index >= 0 && rates.length < 2; index -= 1) {
+    const rate = computeTurnCacheHitPercent(messages[index], provider)
+    if (rate !== undefined) {
+      rates.push(rate)
+    }
+  }
+  if (rates.length === 0) {
+    return undefined
+  }
+  const [percent, previousPercent] = rates
+  const dropped = previousPercent !== undefined && previousPercent > 70 && percent < 20
+  return {
+    percent,
+    ...(previousPercent !== undefined ? { previousPercent } : {}),
+    dropped,
+  }
+}
+
 export type ContextUsageDisplay = {
   /** 圆环旁边的字：知道窗口时是百分比，否则是已用的 token 数。 */
   valueLabel: string
@@ -154,7 +209,7 @@ export type ContextUsageDisplay = {
   level: ContextUsageLevel
   /** 一句话说明（读屏用）。 */
   summary: string
-  /** 悬停提示：说明，外加自动压缩会在什么时候发生。 */
+  /** 悬停提示：说明，外加自动压缩会在什么时候发生与最近一轮缓存命中率。 */
   tooltip: string
 }
 
@@ -169,11 +224,13 @@ export const describeContextUsage = ({
   language,
   autoCompactEnabled,
   autoCompactThresholdPercent,
+  cacheHit,
 }: {
   snapshot: ContextUsageSnapshot | undefined
   language: AppLanguage
   autoCompactEnabled: boolean
   autoCompactThresholdPercent: number | undefined
+  cacheHit?: CacheHitSummary
 }): ContextUsageDisplay | undefined => {
   const used = snapshot?.used
 
@@ -184,15 +241,25 @@ export const describeContextUsage = ({
   const text = getLocaleText(language)
   const usedLabel = formatTokenCount(used)
   const percent = getContextUsagePercent(snapshot)
+  const cacheLine = cacheHit
+    ? cacheHit.dropped && cacheHit.previousPercent !== undefined
+      ? text.contextUsageCacheDrop(cacheHit.percent, cacheHit.previousPercent)
+      : text.contextUsageCacheHit(cacheHit.percent)
+    : undefined
 
   if (percent === undefined || snapshot?.size === undefined) {
     const summary = text.contextUsageSummaryUnknownWindow(usedLabel)
+    const tooltip = cacheLine ? `${summary}\n${cacheLine}` : summary
 
-    return { valueLabel: usedLabel, level: 'normal', summary, tooltip: summary }
+    return { valueLabel: usedLabel, level: 'normal', summary, tooltip }
   }
 
   const shownPercent = Math.floor(percent)
   const summary = text.contextUsageSummary(usedLabel, formatTokenCount(snapshot.size), shownPercent)
+  const baseTooltip =
+    autoCompactEnabled && autoCompactThresholdPercent !== undefined
+      ? text.contextUsageAutoCompactHint(summary, autoCompactThresholdPercent)
+      : summary
 
   return {
     valueLabel: `${shownPercent}%`,
@@ -202,10 +269,7 @@ export const describeContextUsage = ({
         ? 'normal'
         : getContextUsageLevel(percent, autoCompactThresholdPercent),
     summary,
-    tooltip:
-      autoCompactEnabled && autoCompactThresholdPercent !== undefined
-        ? text.contextUsageAutoCompactHint(summary, autoCompactThresholdPercent)
-        : summary,
+    tooltip: cacheLine ? `${baseTooltip}\n${cacheLine}` : baseTooltip,
   }
 }
 

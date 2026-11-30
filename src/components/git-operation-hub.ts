@@ -247,7 +247,9 @@ export const resolveGitAgentModel = (gitAgentModel: string) => {
       provider: inferProviderFromModel(firstToken) ?? 'codex',
       model: firstToken,
     }
-  const effort = rawEffort || GIT_AGENT_DEFAULT_EFFORT
+  // Gemini 没写强度时用 auto（不覆盖 thinking，交给 CLI 默认）：Gemini 档位是 thinkingConfig 覆盖，
+  // medium 会强塞思考预算；用户显式写了合法档位（如 `gemini-3.8-flash high`）才照用。
+  const effort = rawEffort || (provider === 'gemini' ? 'auto' : GIT_AGENT_DEFAULT_EFFORT)
   return {
     provider,
     model,

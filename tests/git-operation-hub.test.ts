@@ -214,7 +214,7 @@ test('agent analysis runs on the CLI that owns the configured Git model', async 
     { gitAgentModel: 'claude-opus-5-5 high', provider: 'claude', model: 'claude-opus-5-5', effort: 'high' },
     // Codex 专属档位在 Claude 上不存在，落回 Claude 的合法档位
     { gitAgentModel: 'claude-sonnet-5-5 ultra', provider: 'claude', model: 'claude-sonnet-5-5', effort: 'max' },
-    { gitAgentModel: 'gemini-3.8-flash high', provider: 'gemini', model: 'gemini-3.8-flash', effort: 'auto' },
+    { gitAgentModel: 'gemini-3.8-flash high', provider: 'gemini', model: 'gemini-3.8-flash', effort: 'high' },
     { gitAgentModel: 'gpt-6-luna', provider: 'codex', model: 'gpt-6-luna', effort: 'medium' },
     // 只写 CLI 名：交给该 CLI 自己的默认模型
     { gitAgentModel: 'claude', provider: 'claude', model: '', effort: 'medium' },

@@ -112,6 +112,17 @@ export const claudeStreamingOnlyEnv: Readonly<Record<string, string>> = {
   CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK: '1',
 }
 
+// 症状：Claude 卡上从来不出现任务清单视图，看着像「有视图但出 bug 不显示」。
+// 根因：2026-11-30 拆钉住的 CLI 2.1.322 + 读 init 事件工具表实测 —— CLI 只对老模型（sonnet-4-6、
+//   haiku-4-5 等）默认给任务工具，Opus 5.5 这类新模型一个都不给；设了 ENABLE_TODO_TOOLS 后默认
+//   给的是新版 TaskCreate/TaskUpdate/TaskList，前端只会渲染 TodoWrite。
+// 为什么不改前端去认 TaskCreate：新版工具一次只动一条、要拼全量清单，旧视图直接吃 TodoWrite 的整表。
+//   Known Pitfalls #505，守卫 tests/provider-routing-runtime.test.ts。
+export const claudeTodoToolsEnv: Readonly<Record<string, string>> = {
+  CLAUDE_CODE_ENABLE_TODO_TOOLS: '1',
+  CLAUDE_CODE_ENABLE_TASKS: '0',
+}
+
 export const resolveClaudeRuntimeEnvironment = async ({
   env = process.env,
   platform = process.platform,

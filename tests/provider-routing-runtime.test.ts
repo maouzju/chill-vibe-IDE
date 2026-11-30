@@ -635,6 +635,39 @@ describe('cc-switch provider profile import merge', () => {
     }
   })
 
+  // 2026-11-30：钉住的 CLI 2.1.322 对 Opus 5.5 等新模型默认不给任何任务清单工具，卡上的
+  // 任务视图永远不出现；默认打开时给的又是新版 TaskCreate/TaskUpdate，前端只认 TodoWrite。
+  // 所以要同时开 todo 工具、关新版 Tasks，让模型拿到 TodoWrite（pitfall #505）。
+  it('gives every Claude runtime the TodoWrite task-list tool', async () => {
+    const { resolveProviderRuntime, setProviderRuntimeSettingsOverride } = await import(
+      '../server/providers.ts'
+    )
+    const keys = ['CLAUDE_CODE_ENABLE_TODO_TOOLS', 'CLAUDE_CODE_ENABLE_TASKS'] as const
+    const originals = keys.map((key) => process.env[key])
+    for (const key of keys) delete process.env[key]
+
+    try {
+      setProviderRuntimeSettingsOverride(stageSettings([localEntry]))
+      const routed = await resolveProviderRuntime('claude')
+      assert.equal(routed.env.CLAUDE_CODE_ENABLE_TODO_TOOLS, '1')
+      assert.equal(routed.env.CLAUDE_CODE_ENABLE_TASKS, '0')
+
+      const codex = await resolveProviderRuntime('codex')
+      assert.equal(codex.env.CLAUDE_CODE_ENABLE_TODO_TOOLS, undefined)
+
+      process.env.CLAUDE_CODE_ENABLE_TODO_TOOLS = '0'
+      const overridden = await resolveProviderRuntime('claude')
+      assert.equal(overridden.env.CLAUDE_CODE_ENABLE_TODO_TOOLS, '0')
+    } finally {
+      setProviderRuntimeSettingsOverride(null)
+      keys.forEach((key, index) => {
+        const original = originals[index]
+        if (typeof original === 'string') process.env[key] = original
+        else delete process.env[key]
+      })
+    }
+  })
+
   // 条目被删掉后仍有卡片指向它：不能注入端点，更不能静默回落到云端 profile
   // ——那等于拿用户的云端 key 去跑他以为在本地跑的东西。
   // 注意必须先清掉宿主的 ANTHROPIC_*：baseEnv 继承 process.env，而开发机上这几个变量

@@ -100,7 +100,11 @@ import { createCodexAgentStatusTracker } from './codex-agent-status.js'
 import { createClaudeAgentStatusTracker, syntheticClaudeAgentId } from './claude-agent-status.js'
 import { resolveCompatCommand } from './cli-compat-manager.js'
 import { writeServerLog } from './crash-logger.js'
-import { claudeStreamingOnlyEnv, resolveClaudeRuntimeEnvironment } from './claude-runtime-environment.js'
+import {
+  claudeStreamingOnlyEnv,
+  claudeTodoToolsEnv,
+  resolveClaudeRuntimeEnvironment,
+} from './claude-runtime-environment.js'
 import {
   createCodexAskUserActivityDeduper,
   looksLikeCodexStructuredAgentMessage,
@@ -422,9 +426,21 @@ const getClaudeBackgroundCheckInInstruction = (language: AppLanguage) =>
     ? 'Background check-in: when you launch a Workflow or a background Agent that may run longer than about 10 minutes, also arm a recurring safety-net self check-in with CronCreate every 3 hours (not more often — it only guards against extreme cases such as a run that hangs for hours; Chill Vibe separately wakes you when Workflow sub-agents keep dying of catastrophic errors such as 429 / overloaded / timeouts). On each check-in, inspect progress (task output, the workflow journal/agent transcripts) and act: if most branches have failed or agents have produced nothing for a long time (429 / overloaded / timeouts), stop it with TaskStop and tell the user what failed instead of waiting for a degraded result; otherwise end the turn quietly. Call CronDelete as soon as the background work finishes or is stopped.'
     : '后台自查闹钟：当你发起可能跑超过约 10 分钟的 Workflow 或后台 Agent 时，同时用 CronCreate 给自己定一个每 3 小时一次的兜底自查闹钟（不要更频繁——它只防极端情况，比如一跑几个小时挂死；Workflow 子 agent 接连撞上 429 / 过载 / 超时这类灾难性错误时 Chill Vibe 另会叫醒你）。每次被唤醒时查看进度（任务输出、workflow 的 journal / 子 agent 转录）并处理：如果大部分分支已失败，或子 agent 长时间零输出（429 / 过载 / 超时），就用 TaskStop 停掉并告诉用户哪里失败了，不要干等残缺结果；否则安静结束本轮。后台工作结束或被停止后立刻用 CronDelete 删掉闹钟。'
 
+// 症状（2026-11-30 用户截图）：Gemini 卡说「Shell 工具被策略禁用（denied by policy）」，就此放弃读 skill。
+// 根因：gemini-cli 0.24.5 policy-engine 在 Windows 上用 PowerShell 5.1 解析 shell 命令；5.1 不认 `&&` / `||`，
+//   splitCommands 解析失败 → ASK_USER → 无头模式转 DENY。同一会话里 `node -v` 这类单条命令照常放行。
+// 被否决：改 ComSpec 指向 pwsh 7 —— 用户机没装；改 CLI 的 policy —— 解析失败本来就该拒，只能从提示词侧教模型。
+const getGeminiWindowsShellInstruction = () =>
+  'Gemini shell on Windows: commands run in Windows PowerShell 5.1, which cannot parse `&&` or `||`. gemini-cli then rejects the whole command as "Tool execution for Shell denied by policy" — that does NOT mean the shell is disabled. Chain with `;` or `A; if ($?) { B }`, or run commands one at a time.'
+
 // Gemini 只在新会话首回合把系统提示包进 <system_instructions>；「未完成标记」约定跟着一起进。
 export const buildGeminiSystemPrompt = (request: Pick<ChatRequest, 'systemPrompt' | 'language'>) =>
-  [request.systemPrompt.trim(), buildAgentPendingInstruction(normalizeLanguage(request.language))]
+  [
+    request.systemPrompt.trim(),
+    buildAgentPendingInstruction(normalizeLanguage(request.language)),
+    getWindowsShellSafetyInstruction(),
+    getGeminiWindowsShellInstruction(),
+  ]
     .filter(Boolean)
     .join('\n\n')
 
@@ -750,10 +766,16 @@ const resolveProviderRuntimeCore = async (
   // 别名落点从模型目录钉给 CLI（见 shared/models.ts 的 CLAUDE_AGENT_MODEL_ALIASES）；
   // 用户自己在环境里配过的别名优先，不覆盖。
   // claudeStreamingOnlyEnv 关掉 CLI 的非流式降级（pitfall #498），同样让用户环境优先。
+  // claudeTodoToolsEnv 让新模型也拿到 TodoWrite 任务清单工具（pitfall #505）。
   const baseEnv =
     provider === 'claude'
       ? await resolveClaudeRuntimeEnvironment({
-          env: { ...buildClaudeAgentAliasModelEnv(), ...claudeStreamingOnlyEnv, ...process.env },
+          env: {
+            ...buildClaudeAgentAliasModelEnv(),
+            ...claudeStreamingOnlyEnv,
+            ...claudeTodoToolsEnv,
+            ...process.env,
+          },
         })
       : process.env
 

@@ -3017,15 +3017,15 @@ for (const scenario of [
   {
     language: 'zh-CN' as const,
     theme: 'dark' as const,
-    label: 'Codex / Claude Skill 互相复用',
-    note: '斜杠菜单和实际 AI 运行都可以复用当前工作区或用户目录里的 .codex/skills 和 .claude/skills',
+    label: '跨 CLI Skill 互相复用',
+    note: '启用后，斜杠菜单和实际 AI 运行都可以复用当前工作区或用户目录里的 .codex/skills、.claude/skills 和 .gemini/skills，不用复制多份。',
     snapshot: 'interface-request-settings-group-dark.png',
   },
   {
     language: 'en' as const,
     theme: 'light' as const,
-    label: 'Reuse Codex / Claude skills',
-    note: 'slash menus and provider runs can reuse .codex/skills and .claude/skills from the current workspace or user home',
+    label: 'Reuse skills across CLIs',
+    note: 'When enabled, slash menus and provider runs can reuse .codex/skills, .claude/skills, and .gemini/skills from the current workspace or user home without copying them.',
     snapshot: 'interface-request-settings-group-light.png',
   },
 ]) {

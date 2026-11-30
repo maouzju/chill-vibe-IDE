@@ -6225,46 +6225,49 @@ test('structured Claude tool blocks stay compact across themes', async ({ page }
   })
 })
 
-test('structured todo cards stay readable across themes', async ({ page }) => {
+// 2026-11-30：任务清单不再进转录，改为卡片底部可收起的紧凑沉底面板（selectDockedTodo）。
+test('docked todo panel stays compact, collapsible and readable across themes', async ({ page }) => {
   await mockAppApis(page, { state: createStructuredTodoState() })
   await page.goto(appUrl)
-  await page.locator('.structured-todo-card').first().waitFor()
+  const dock = page.locator('[data-testid="todo-dock"]').first()
+  await dock.waitFor()
 
-  const todoCard = page.locator('.structured-todo-card').first()
-  const todoItems = todoCard.locator('.structured-todo-item')
-  const completedItem = todoCard.locator('.structured-todo-item.is-completed').first()
-  const completedTitle = todoCard.locator('.structured-todo-item.is-completed .structured-todo-title').first()
-  const inProgressItem = todoCard.locator('.structured-todo-item.is-in_progress').first()
-  const priorityBadge = todoCard.locator('.structured-todo-badge.is-priority.is-high').first()
+  const toggle = dock.locator('.structured-todo-dock-toggle')
+  const items = dock.locator('.structured-todo-dock-item')
+  const completedTitle = dock.locator('.structured-todo-dock-item.is-completed .structured-todo-dock-title').first()
   const settingsTab = page.locator('#app-tab-settings')
   const ambienceTab = page.locator('#app-tab-ambience')
   const lightThemeButton = page.locator('#app-panel-settings .theme-toggle').first().locator('.theme-chip').first()
 
-  await expect(todoItems).toHaveCount(3)
-  await expect(todoCard).toContainText('Tasks')
-  await expect(todoCard).toContainText('1 of 3 completed')
-  await expect(inProgressItem).toBeVisible()
-  await expect(priorityBadge).toContainText('High priority')
-  await expect(completedItem).not.toHaveClass(/is-newly-completed/)
+  await expect(page.locator('.message-list .structured-todo-card')).toHaveCount(0)
+  await expect(items).toHaveCount(3)
+  await expect(dock).toContainText('Tasks')
+  await expect(dock).toContainText('1/3')
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true')
   expect(await readComputedValue(completedTitle, 'text-decoration-line')).toBe('line-through')
+  const expandedBox = await dock.boundingBox()
+  expect(expandedBox?.height ?? 999).toBeLessThan(110)
 
-  await expect(todoCard).toHaveScreenshot('structured-todo-card-dark.png', {
-    animations: 'disabled',
-    caret: 'hide',
-  })
+  await expect(dock).toHaveScreenshot('todo-dock-expanded-dark.png', { animations: 'disabled', caret: 'hide' })
+
+  await toggle.click()
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  await expect(items).toHaveCount(0)
+  await expect(dock).toContainText('Rendering the VS Code-like task panel')
+  const collapsedBox = await dock.boundingBox()
+  expect(collapsedBox?.height ?? 999).toBeLessThan(32)
+  await expect(dock).toHaveScreenshot('todo-dock-collapsed-dark.png', { animations: 'disabled', caret: 'hide' })
 
   await settingsTab.click()
   await lightThemeButton.click()
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
   await ambienceTab.click()
 
-  await expect(todoCard).toBeVisible()
-  await expect(todoCard).toHaveScreenshot('structured-todo-card-light.png', {
-    animations: 'disabled',
-    caret: 'hide',
-  })
-
-  await expect(completedItem).not.toHaveClass(/is-newly-completed/)
+  await expect(dock).toBeVisible()
+  await expect(dock).toHaveScreenshot('todo-dock-collapsed-light.png', { animations: 'disabled', caret: 'hide' })
+  await toggle.click()
+  await expect(items).toHaveCount(3)
+  await expect(dock).toHaveScreenshot('todo-dock-expanded-light.png', { animations: 'disabled', caret: 'hide' })
 })
 
 for (const theme of ['dark', 'light'] as const) {

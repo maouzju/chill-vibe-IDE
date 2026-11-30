@@ -28,7 +28,7 @@ import {
   shouldAskUserIgnoreKey,
 } from './ask-user-answer-state'
 import { useDialogFocus } from './dialog-focus'
-import { CloseIcon } from './Icons'
+import { ChevronDownIcon, CloseIcon } from './Icons'
 import {
   getStructuredToolGroupRenderWindow,
   structuredToolGroupRevealBatchCount,
@@ -996,6 +996,71 @@ export const StructuredTodoCard = ({
             )
           })}
         </div>
+      )}
+    </section>
+  )
+}
+
+// 会话底部的沉底任务面板：比转录里的任务卡更紧凑，点标题行收起 / 展开。
+// 收起后只剩一行「任务 · 当前在做的那一项 · 1/5」（2026-11-30 用户要求「悬停在会话底部、小一些、可收起」）。
+export const StructuredTodoDock = ({
+  language,
+  data,
+}: {
+  language: AppLanguage
+  data: StructuredTodoMessage
+}) => {
+  const labels = getStructuredLabels(language)
+  const [collapsed, setCollapsed] = useState(false)
+  const completedCount = data.items.filter((item) => item.status === 'completed').length
+  const allDone = completedCount === data.items.length
+  const currentItem =
+    data.items.find((item) => item.status === 'in_progress') ??
+    data.items.find((item) => item.status === 'pending') ??
+    null
+  const currentText = allDone
+    ? labels.tasksAllDone
+    : currentItem
+      ? currentItem.status === 'in_progress' && currentItem.activeForm
+        ? currentItem.activeForm
+        : currentItem.content
+      : ''
+  const toggleLabel = collapsed ? labels.expandTasks : labels.collapseTasks
+
+  return (
+    <section
+      className={`structured-todo-dock${collapsed ? ' is-collapsed' : ''}${allDone ? ' is-all-done' : ''}`}
+      data-testid="todo-dock"
+    >
+      <button
+        type="button"
+        className="structured-todo-dock-toggle"
+        aria-expanded={!collapsed}
+        aria-label={toggleLabel}
+        title={toggleLabel}
+        onClick={() => setCollapsed((value) => !value)}
+      >
+        <span className="structured-todo-dock-label">{labels.tasks}</span>
+        <span className="structured-todo-dock-current">{collapsed || allDone ? currentText : ''}</span>
+        <span className="structured-todo-dock-progress">
+          {completedCount}/{data.items.length}
+        </span>
+        <ChevronDownIcon className="structured-todo-dock-chevron" aria-hidden="true" />
+      </button>
+
+      {collapsed ? null : (
+        <ol className="structured-todo-dock-list">
+          {data.items.map((item) => (
+            <li key={item.id} className={`structured-todo-dock-item is-${item.status}`}>
+              <span className={`structured-todo-dock-status is-${item.status}`} aria-hidden="true">
+                {item.status === 'completed' ? '✓' : item.status === 'in_progress' ? '●' : ''}
+              </span>
+              <span className="structured-todo-dock-title" title={item.content}>
+                {item.status === 'in_progress' && item.activeForm ? item.activeForm : item.content}
+              </span>
+            </li>
+          ))}
+        </ol>
       )}
     </section>
   )

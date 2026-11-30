@@ -3970,6 +3970,140 @@ body.is-card-dragging .lane-drop-zone-top {
   overflow-y: auto;
   padding: 0.3rem 0.55rem 0.35rem;
 }
+/* 任务清单的沉底面板：紧凑一行标题 + 可收起的清单，贴在转录与输入区之间。 */
+.todo-dock-shell {
+  flex: 0 0 auto;
+  padding: 0.25rem 0.55rem 0.1rem;
+}
+.structured-todo-dock {
+  display: grid;
+  border: 1px solid color-mix(in srgb, var(--accent-line) 46%, var(--structured-card-border));
+  border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--structured-card-bg) 94%, var(--accent-soft));
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--shadow-color) 12%, transparent);
+  min-width: 0;
+  overflow: hidden;
+}
+.structured-todo-dock-toggle {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  width: 100%;
+  min-width: 0;
+  padding: 0.28rem 0.5rem;
+  border: 0;
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 0.7rem;
+  line-height: calc(1.3 * var(--ui-line-height-scale));
+  text-align: left;
+  cursor: pointer;
+}
+.structured-todo-dock-toggle:hover {
+  background: color-mix(in srgb, var(--structured-group-bg) 50%, transparent);
+}
+.structured-todo-dock-toggle:focus-visible {
+  outline: 1px solid var(--accent-line);
+  outline-offset: -1px;
+}
+.structured-todo-dock-label {
+  flex: 0 0 auto;
+  font-weight: 650;
+  color: var(--accent-2);
+}
+.structured-todo-dock-current {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--ink-2);
+}
+.structured-todo-dock-progress {
+  flex: 0 0 auto;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+}
+.structured-todo-dock.is-all-done .structured-todo-dock-progress {
+  color: var(--structured-diff-added-ink);
+}
+.structured-todo-dock-chevron {
+  flex: 0 0 auto;
+  width: 0.8rem;
+  height: 0.8rem;
+  color: var(--ink-3);
+  transform: rotate(180deg);
+  transition: transform 0.14s var(--ease);
+}
+.structured-todo-dock.is-collapsed .structured-todo-dock-chevron {
+  transform: none;
+}
+.structured-todo-dock-list {
+  display: grid;
+  gap: 0.05rem;
+  max-height: 7.6rem;
+  margin: 0;
+  padding: 0.1rem 0.5rem 0.32rem;
+  overflow-y: auto;
+  list-style: none;
+  border-top: 1px solid color-mix(in srgb, var(--line) 55%, transparent);
+}
+.structured-todo-dock-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.4rem;
+  min-width: 0;
+  padding: 0.1rem 0;
+  font-size: 0.7rem;
+  line-height: calc(1.3 * var(--ui-line-height-scale));
+  color: var(--ink-2);
+}
+.structured-todo-dock-status {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 0.78rem;
+  height: 0.78rem;
+  margin-top: 0.1rem;
+  border: 1px solid color-mix(in srgb, var(--line) 88%, transparent);
+  border-radius: 4px;
+  color: transparent;
+  font-size: 0.5rem;
+  font-weight: 800;
+  line-height: 1;
+}
+.structured-todo-dock-status.is-pending {
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--ink-4) 70%, transparent);
+}
+.structured-todo-dock-status.is-in_progress {
+  border-color: color-mix(in srgb, var(--accent-line) 72%, transparent);
+  background: color-mix(in srgb, var(--accent-soft) 82%, transparent);
+  color: var(--accent-2);
+}
+.structured-todo-dock-status.is-completed {
+  border-color: color-mix(in srgb, var(--structured-diff-added-ink) 28%, transparent);
+  background: color-mix(in srgb, var(--structured-diff-added-bg) 86%, transparent);
+  color: var(--structured-diff-added-ink);
+}
+.structured-todo-dock-title {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.structured-todo-dock-item.is-in_progress .structured-todo-dock-title {
+  color: var(--ink-1);
+  font-weight: 620;
+}
+.structured-todo-dock-item.is-completed .structured-todo-dock-title {
+  color: var(--ink-4);
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, var(--ink-4) 56%, transparent);
+}
 .structured-agent-launchers { display: flex; flex-wrap: wrap; gap: 0.35rem; margin-top: 0.3rem; }
 .structured-agent-launcher { border: 1px solid var(--line); border-radius: 999px; background: var(--panel-strong); color: var(--ink-2); padding: 0.18rem 0.5rem; cursor: pointer; }
 .structured-agent-launcher:hover, .structured-agent-launcher:focus-visible { border-color: var(--accent); color: var(--ink-1); }

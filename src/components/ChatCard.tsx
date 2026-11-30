@@ -83,6 +83,7 @@ import {
   getStickyRenderableUserMessageId,
   getToolGroupKey,
   selectDockedAgentStatus,
+  selectDockedTodo,
   type RenderableMessage,
 } from './chat-card-parsing'
 import { createScrollDriftWatcher, type ScrollDriftWatcher } from './chat-scroll-drift-watcher'
@@ -215,6 +216,7 @@ import { getStructuredLabels } from './chat-card-rendering'
 import { useDialogFocus } from './dialog-focus'
 import {
   StructuredAgentsCard,
+  StructuredTodoDock,
   StructuredToolGroupCard,
 } from './StructuredBlocks'
 import {
@@ -1355,6 +1357,8 @@ const ChatTranscript = memo(
       () => selectDockedAgentStatus(messages, { includeSettled: (childTabs?.length ?? 0) > 0 }),
       [childTabs, messages],
     )
+    // 任务清单同样沉底：取最新一张快照，未完成就一直显示（2026-11-30，见 selectDockedTodo）。
+    const dockedTodo = useMemo(() => selectDockedTodo(messages), [messages])
 
     return (
       <>
@@ -1505,6 +1509,12 @@ const ChatTranscript = memo(
             ) : null}
           </div>
         </div>
+
+        {dockedTodo ? (
+          <div className="todo-dock-shell">
+            <StructuredTodoDock language={language} data={dockedTodo} />
+          </div>
+        ) : null}
 
         {dockedAgentStatus ? (
           <div className="subagent-dock" data-testid="subagent-dock">

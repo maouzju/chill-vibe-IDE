@@ -677,6 +677,27 @@ export const selectDockedAgentStatus = (
   return null
 }
 
+// 症状（2026-11-30 用户截图）：任务清单是一张大卡，落在 TodoWrite 那一刻的转录位置，随后被正文
+//   顶走，每次更新还再插一张；用户要它「悬停在会话底部、小一些、可收起」。
+// 决策：清单不进转录，取最新一张快照送到卡片底部沉底面板（与 selectDockedAgentStatus 同一套路）。
+//   有未完成项就一直显示（跨回合也显示）；全部完成则保留到用户发下一条消息为止，让人看到收尾。
+// 被否决：聚合所有快照——每次 TodoWrite 都是全量清单，最新快照即真相。
+export const selectDockedTodo = (messages: ChatMessage[]): StructuredTodoMessage | null => {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]!
+    if (message.meta?.kind !== 'todo') continue
+    const parsed = parseStructuredTodoMessage(message)
+    if (!parsed) continue
+    if (parsed.items.length === 0) return null
+    if (parsed.items.some((item) => item.status !== 'completed')) return parsed
+    for (let after = index + 1; after < messages.length; after += 1) {
+      if (messages[after]!.role === 'user') return null
+    }
+    return parsed
+  }
+  return null
+}
+
 export const getAskUserAnswerKey = (message: ChatMessage) => {
   if (message.meta?.kind !== 'ask-user') {
     return message.id
@@ -1391,7 +1412,13 @@ export const buildRenderableMessages = (messages: ChatMessage[]): RenderableMess
         continue
       }
 
-      if (todo || agents) {
+      if (todo) {
+        // 任务清单由 selectDockedTodo 送到卡片底部的沉底面板，不再作为转录条目（2026-11-30）。
+        index += 1
+        continue
+      }
+
+      if (agents) {
         items.push({
           type: 'message',
           message: currentMessage,

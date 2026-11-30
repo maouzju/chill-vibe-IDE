@@ -17,6 +17,7 @@ import {
   parseStructuredReasoningMessage,
   parseStructuredTodoMessage,
   selectDockedAgentStatus,
+  selectDockedTodo,
 } from '../src/components/chat-card-parsing.ts'
 
 test('renderable entry structure key ignores streaming content-only updates', () => {
@@ -1281,4 +1282,61 @@ test('getAskUserAnswerKey ignores cosmetic structured data changes after restore
   }
 
   assert.equal(getAskUserAnswerKey(first), getAskUserAnswerKey(reordered))
+})
+
+// 症状（2026-11-30 用户截图）：任务清单卡是一张大卡，落在调用 TodoWrite 那一刻的转录位置，
+//   随后被正文顶走；每次更新又插一张新卡。用户要求它悬停在会话底部、更小、可收起。
+// 决策：任务清单不进转录，由 selectDockedTodo 取最新一张快照送到卡片底部的沉底面板。
+const makeTodoMessage = (
+  id: string,
+  statuses: Array<'pending' | 'in_progress' | 'completed'>,
+) =>
+  makeMessage({
+    id,
+    content: '',
+    meta: {
+      provider: 'claude',
+      kind: 'todo',
+      itemId: `toolu_${id}`,
+      structuredData: JSON.stringify({
+        itemId: `toolu_${id}`,
+        kind: 'todo',
+        status: 'completed',
+        items: statuses.map((status, index) => ({ id: `t-${index}`, content: `Task ${index}`, status })),
+      }),
+    },
+  })
+
+test('buildRenderableMessages routes todo snapshots to the dock, not the transcript', () => {
+  const result = buildRenderableMessages([
+    makeMessage({ id: 'user-1', role: 'user', content: 'go' }),
+    makeTodoMessage('todo-a', ['in_progress', 'pending']),
+    makeMessage({ id: 'assistant-1', content: 'working' }),
+  ])
+  assert.equal(result.some((entry) => entry.type === 'message' && entry.message.meta?.kind === 'todo'), false)
+  assert.equal(result.length, 2)
+})
+
+test('selectDockedTodo returns the latest snapshot while work is unfinished', () => {
+  const docked = selectDockedTodo([
+    makeTodoMessage('old', ['in_progress', 'pending', 'pending']),
+    makeMessage({ id: 'assistant-1', content: 'progress' }),
+    makeTodoMessage('new', ['completed', 'in_progress', 'pending']),
+    makeMessage({ id: 'assistant-2', content: 'more progress' }),
+  ])
+  assert.deepEqual(docked?.items.map((item) => item.status), ['completed', 'in_progress', 'pending'])
+})
+
+test('selectDockedTodo keeps an all-done list until the user sends the next message', () => {
+  const done = makeTodoMessage('done', ['completed', 'completed'])
+  assert.equal(selectDockedTodo([makeMessage({ id: 'u1', role: 'user', content: 'go' }), done])?.items.length, 2)
+  assert.equal(
+    selectDockedTodo([done, makeMessage({ id: 'u2', role: 'user', content: 'next task' })]),
+    null,
+  )
+  // 未完成的清单跨回合也继续显示。
+  const open = makeTodoMessage('open', ['completed', 'pending'])
+  assert.equal(selectDockedTodo([open, makeMessage({ id: 'u3', role: 'user', content: 'continue' })])?.items.length, 2)
+  assert.equal(selectDockedTodo([makeMessage({ id: 'a', content: 'no todos' })]), null)
+  assert.equal(selectDockedTodo([makeTodoMessage('empty', [])]), null)
 })

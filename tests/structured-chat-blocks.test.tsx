@@ -897,21 +897,24 @@ test('changes summary keeps filename-only edits without claiming zero changed li
   assert.match(markup, /Diff omitted/)
 })
 
-test('renders a VS Code-like structured todo card', () => {
+// 2026-11-30：任务清单改为卡片底部的紧凑沉底面板，不再作为转录里的大卡。
+test('renders the todo list as a compact docked panel below the transcript', () => {
   const markup = renderCard(createTodoCard())
 
-  assert.match(markup, /structured-todo-card/)
+  assert.doesNotMatch(markup, /structured-todo-card/)
+  assert.match(markup, /data-testid="todo-dock"/)
+  assert.match(markup, /aria-expanded="true"/)
   assert.match(markup, /Tasks/)
-  assert.match(markup, /1 of 3 completed/)
+  assert.match(markup, />1\/3</)
   assert.match(markup, /Inspect the activity pipeline/)
-  assert.match(markup, /Render the VS Code-like task list/)
   assert.match(markup, /Rendering the VS Code-like task list/)
   assert.match(markup, /Verify both themes/)
-  assert.match(markup, /structured-todo-item is-in_progress/)
-  assert.match(markup, /structured-todo-item is-pending/)
-  assert.match(markup, /structured-todo-item is-completed/)
-  assert.doesNotMatch(markup, /is-newly-completed/)
-  assert.match(markup, /High priority/)
+  assert.match(markup, /structured-todo-dock-item is-in_progress/)
+  assert.match(markup, /structured-todo-dock-item is-pending/)
+  assert.match(markup, /structured-todo-dock-item is-completed/)
+  // 面板在转录之后、输入区之前。
+  assert.ok(markup.indexOf('message-transcript-shell') < markup.indexOf('todo-dock'))
+  assert.ok(markup.indexOf('todo-dock') < markup.indexOf('card-footer'))
 })
 
 test('renders Codex multi-agent activity as a compact agent list', () => {

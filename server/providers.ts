@@ -143,6 +143,7 @@ import { loadStateForRenderer } from './state-store.js'
 import { proxyStats, type ProxyStatsEvent } from './proxy-stats-store.js'
 import type { ResilientProxyRuntimeConfig } from './resilient-proxy.js'
 import { applyGeminiContextFiles } from './gemini-context-files.js'
+import { applyGeminiMcpServers } from './gemini-mcp-servers.js'
 import { applyGeminiModelSettings, pinGeminiInternalModels } from './gemini-model-pins.js'
 import { geminiSseProxyPool } from './gemini-sse-proxy.js'
 import { createGeminiDoneHandler, readGeminiSessionContextUsage } from './gemini-session-usage.js'
@@ -711,33 +712,47 @@ export const describeCodexUpstreamFailure = (
 //   配置文件（~/.claude、~/.codex），Gemini 的 key 与端点只存在应用里（实测 ~/.gemini 无凭据）。
 // 被否决：把 key 写进 ~/.gemini/settings.json —— 清洗代理端口每次启动都变（pitfall #492），写盘
 //   的地址在应用关掉后是死的，还会改动用户自己的全局配置。只加不删：应用没配 Gemini 时保持宿主环境。
-const siblingGeminiEnvKeys = ['GEMINI_API_KEY', 'GOOGLE_GEMINI_BASE_URL'] as const
+const siblingEnvKeysByProvider: Record<Provider, readonly string[]> = {
+  gemini: ['GEMINI_API_KEY', 'GOOGLE_GEMINI_BASE_URL'],
+  claude: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL'],
+  codex: ['OPENAI_API_KEY', 'OPENAI_BASE_URL'],
+}
 
-const resolveSiblingGeminiEnv = async (): Promise<NodeJS.ProcessEnv> => {
+const resolveSiblingProviderEnv = async (
+  currentProvider: Provider,
+): Promise<NodeJS.ProcessEnv> => {
   const settings = providerRuntimeSettingsOverride ?? (await loadStateForRenderer()).state.settings
-  const profile = getActiveProviderProfile(settings, 'gemini')
-
-  if (!isCliRoutingEnabledFor(settings, 'gemini') || isCliLoginProfile(profile) || !profile?.apiKey.trim()) {
-    return {}
-  }
-
-  const geminiRuntime = await resolveProviderRuntimeCore('gemini')
   const env: NodeJS.ProcessEnv = {}
-  for (const key of siblingGeminiEnvKeys) {
-    const value = geminiRuntime.env[key]
-    if (value) env[key] = value
-  }
+  const siblings: Provider[] = (['gemini', 'claude', 'codex'] as const).filter(
+    (candidate) => candidate !== currentProvider,
+  )
 
-  // 中转站只开了选中的型号，CLI 内部调用写死的 2.5 型号要改道（pitfall #497）。这里不知道 agent
-  // 会传哪个 -m，钉到设置里的默认 Gemini 型号：那是用户确认过中转站能用的型号。
-  if (profile.baseUrl.trim() && env.GOOGLE_GEMINI_BASE_URL) {
-    const pinEnv: NodeJS.ProcessEnv = { ...process.env }
-    await pinGeminiInternalModels(pinEnv, getConfiguredModel(settings, 'gemini')).catch((error: unknown) => {
-      console.warn(`[gemini-model-pins] skipped: ${error instanceof Error ? error.message : String(error)}`)
-    })
-    for (const key of ['GEMINI_CLI_SYSTEM_SETTINGS_PATH', 'GEMINI_CLI_SYSTEM_DEFAULTS_PATH'] as const) {
-      const value = pinEnv[key]
-      if (value && value !== process.env[key]) env[key] = value
+  for (const sibling of siblings) {
+    const profile = getActiveProviderProfile(settings, sibling)
+    if (!isCliRoutingEnabledFor(settings, sibling) || isCliLoginProfile(profile) || !profile?.apiKey.trim()) {
+      continue
+    }
+    if (sibling !== 'gemini' && !profile.baseUrl.trim()) {
+      continue
+    }
+
+    const siblingRuntime = await resolveProviderRuntimeCore(sibling)
+    for (const key of siblingEnvKeysByProvider[sibling]) {
+      const value = siblingRuntime.env[key]
+      if (value) env[key] = value
+    }
+
+    // 中转站只开了选中的型号，CLI 内部调用写死的 2.5 型号要改道（pitfall #497）。这里不知道 agent
+    // 会传哪个 -m，钉到设置里的默认 Gemini 型号：那是用户确认过中转站能用的型号。
+    if (sibling === 'gemini' && profile.baseUrl.trim() && env.GOOGLE_GEMINI_BASE_URL) {
+      const pinEnv: NodeJS.ProcessEnv = { ...process.env }
+      await pinGeminiInternalModels(pinEnv, getConfiguredModel(settings, 'gemini')).catch((error: unknown) => {
+        console.warn(`[gemini-model-pins] skipped: ${error instanceof Error ? error.message : String(error)}`)
+      })
+      for (const key of ['GEMINI_CLI_SYSTEM_SETTINGS_PATH', 'GEMINI_CLI_SYSTEM_DEFAULTS_PATH'] as const) {
+        const value = pinEnv[key]
+        if (value && value !== process.env[key]) env[key] = value
+      }
     }
   }
 
@@ -749,13 +764,9 @@ export const resolveProviderRuntime = async (
   options: { localModelId?: string; model?: string } = {},
 ): Promise<ProviderRuntime> => {
   const runtime = await resolveProviderRuntimeCore(provider, options)
-  if (provider === 'gemini') {
-    return runtime
-  }
-
-  const siblingGeminiEnv = await resolveSiblingGeminiEnv().catch(() => ({}) as NodeJS.ProcessEnv)
-  return Object.keys(siblingGeminiEnv).length > 0
-    ? { ...runtime, env: { ...runtime.env, ...siblingGeminiEnv } }
+  const siblingEnv = await resolveSiblingProviderEnv(provider).catch(() => ({}) as NodeJS.ProcessEnv)
+  return Object.keys(siblingEnv).length > 0
+    ? { ...runtime, env: { ...runtime.env, ...siblingEnv } }
     : runtime
 }
 
@@ -3499,12 +3510,15 @@ export const launchProviderRun = async (
 ) => {
   const language = normalizeLanguage(request.language)
   let currentRequest = request
+  let externalSkillDirectories: string[] = []
 
   try {
     const skillReuse = await prepareProviderSkillReuse({
       ...request,
       prompt: expandCodexNativeSlashPrompt(request),
     })
+
+    externalSkillDirectories = skillReuse.externalSkillDirectories
 
     if (skillReuse.prompt !== currentRequest.prompt) {
       currentRequest = {
@@ -3566,11 +3580,6 @@ export const launchProviderRun = async (
     model: currentRequest.model,
   })
 
-  // 首版不注入超管/浏览器/JEV MCP（docs/specs/gemini-cli-provider「非目标」），在准备它们之前分流。
-  if (currentRequest.provider === 'gemini') {
-    return launchGeminiRun(currentRequest, sink, language, runtime, attachmentPaths)
-  }
-
   // 超管回合：把工作区 MCP 接进本次 provider 启动。只有 `card.adminAccess`
   // 开着的回合才走这里（请求上表现为 `request.adminAccess`）—— 普通聊天卡永远
   // 拿不到工作区工具，这是权限边界而不是优化。桥接不可用时降级为"没有工具的
@@ -3619,6 +3628,38 @@ export const launchProviderRun = async (
       `[jev] Unable to prepare JEV MCP runtime: ${error instanceof Error ? error.message : String(error)}`,
     )
     jevRuntime = null
+  }
+
+  if (currentRequest.provider === 'gemini') {
+    const geminiExtraInstructions = [
+      ...(adminRuntime ? [adminRuntime.instruction] : []),
+      ...(computerUseRuntime ? [computerUseRuntime.instruction] : []),
+      ...(desktopControlRuntime ? [desktopControlRuntime.instruction] : []),
+      ...(jevRuntime ? [jevRuntime.instruction] : []),
+    ]
+    const geminiRequest =
+      geminiExtraInstructions.length > 0
+        ? {
+            ...currentRequest,
+            systemPrompt: [currentRequest.systemPrompt, ...geminiExtraInstructions]
+              .filter((part) => part.trim().length > 0)
+              .join('\n\n'),
+          }
+        : currentRequest
+    return launchGeminiRun(
+      geminiRequest,
+      sink,
+      language,
+      runtime,
+      attachmentPaths,
+      externalSkillDirectories,
+      [
+        adminRuntime?.claudeMcpConfig,
+        computerUseRuntime?.claudeMcpConfig,
+        desktopControlRuntime?.claudeMcpConfig,
+        jevRuntime?.claudeMcpConfig,
+      ],
+    )
   }
 
   if (currentRequest.provider === 'codex') {
@@ -4445,6 +4486,8 @@ const launchGeminiRun = async (
   language: AppLanguage,
   runtime: ProviderRuntime,
   attachmentPaths: string[] = [],
+  externalSkillDirectories: string[] = [],
+  mcpConfigs: ReadonlyArray<WorkspaceAdminClaudeMcpConfig | undefined> = [],
 ) => {
   // 危险命令防护：以 BeforeTool 钩子注入（2026-11-20 前 Gemini 卡完全绕过防护）。
   let safetyRuntime
@@ -4468,16 +4511,21 @@ const launchGeminiRun = async (
     console.warn(`[gemini-model-pins] skipped: ${error instanceof Error ? error.message : String(error)}`)
   })
 
-  // 让 Gemini 卡也读项目里的 CLAUDE.md（server/gemini-context-files.ts）。叠在上面两层之后；
+  // 让 Gemini 卡也读项目里的 CLAUDE.md / AGENTS.md（server/gemini-context-files.ts）。叠在上面两层之后；
   // 写不上不拦发送，最多退回只读 GEMINI.md。
   await applyGeminiContextFiles(safetyRuntime.env, request.workspacePath).catch((error: unknown) => {
     console.warn(`[gemini-context-files] skipped: ${error instanceof Error ? error.message : String(error)}`)
   })
 
+  // 把已开启的浏览器 / 桌面 / 超管 / JEV MCP 服务器叠进 Gemini 的 system 设置层（fail-open）。
+  await applyGeminiMcpServers(safetyRuntime.env, mcpConfigs).catch((error: unknown) => {
+    console.warn(`[gemini-mcp-servers] skipped: ${error instanceof Error ? error.message : String(error)}`)
+  })
+
   const managedChild = createManagedChildHandle()
   const child = await spawnProvider(
     request.provider,
-    [...runtime.args, ...buildGeminiArgs(request, attachmentPaths)],
+    [...runtime.args, ...buildGeminiArgs(request, attachmentPaths, externalSkillDirectories)],
     request.workspacePath,
     sink,
     language,

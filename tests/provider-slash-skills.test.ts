@@ -419,3 +419,69 @@ test('codex slash commands do not import opposite-provider skills when reuse is 
     await rm(workspacePath, { recursive: true, force: true })
   }
 })
+
+test('cross-provider skill reuse connects all three providers and surfaces external skill directories for Gemini', async () => {
+  const workspacePath = await mkdtemp(path.join(os.tmpdir(), 'chill-vibe-skill-three-way-'))
+  const homePath = await mkdtemp(path.join(os.tmpdir(), 'chill-vibe-skill-three-way-home-'))
+
+  try {
+    const claudeHomeSkillPath = await writeSkill(
+      homePath,
+      'claude',
+      'predict-needs',
+      'Distill user needs from recent sessions',
+    )
+    const codexWorkspaceSkillPath = await writeSkill(
+      workspacePath,
+      'codex',
+      'check-all',
+      'Run full repo verification',
+    )
+    const geminiDir = path.join(workspacePath, '.gemini', 'skills', 'gemini-only')
+    await mkdir(geminiDir, { recursive: true })
+    await writeFile(
+      path.join(geminiDir, 'SKILL.md'),
+      '---\nname: gemini-only\ndescription: Gemini-native workflow\n---\n\n# gemini-only\n',
+      'utf8',
+    )
+
+    await withTemporarySkillHome(homePath, async () => {
+      const prepared = await prepareProviderSkillReuse({
+        provider: 'gemini',
+        workspacePath,
+        language: 'zh-CN',
+        prompt: '预测需求',
+        crossProviderSkillReuseEnabled: true,
+      })
+
+      // Gemini 应该同时看到 Claude 和 Codex 的技能，不再漏掉 Claude。
+      assert.match(prepared.systemInstructions, /predict-needs \(claude\)/)
+      assert.ok(prepared.systemInstructions.includes(claudeHomeSkillPath))
+      assert.match(prepared.systemInstructions, /check-all \(codex\)/)
+      assert.ok(prepared.systemInstructions.includes(codexWorkspaceSkillPath))
+      assert.doesNotMatch(prepared.systemInstructions, /gemini-only \(gemini\)/)
+
+      // 用户目录里的外部技能目录要返出来给 Gemini CLI 的 --include-directories 放行；工作区内的不用重复放行。
+      const expectedClaudeHomeRoot = path.resolve(path.join(homePath, '.claude', 'skills'))
+      assert.ok(
+        prepared.externalSkillDirectories.some(
+          (dir) => path.resolve(dir).toLowerCase() === expectedClaudeHomeRoot.toLowerCase(),
+        ),
+        `expected ${expectedClaudeHomeRoot} in ${JSON.stringify(prepared.externalSkillDirectories)}`,
+      )
+
+      // 反向：Claude 也应能发现 Gemini 的技能。
+      const claudePrepared = await prepareProviderSkillReuse({
+        provider: 'claude',
+        workspacePath,
+        language: 'en',
+        prompt: 'Run something',
+        crossProviderSkillReuseEnabled: true,
+      })
+      assert.match(claudePrepared.systemInstructions, /gemini-only \(gemini\)/)
+    })
+  } finally {
+    await rm(workspacePath, { recursive: true, force: true })
+    await rm(homePath, { recursive: true, force: true })
+  }
+})

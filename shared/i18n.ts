@@ -835,9 +835,9 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
     gitAgentModelProviderHint: '按模型名自动识别的 CLI',
     systemPromptLabel: '系统提示词',
     systemPromptNote: '每次 AI 运行前都会附加这条系统提示词。恢复默认可回到内置提示词。',
-    crossProviderSkillReuseLabel: 'Codex / Claude Skill 互相复用',
+    crossProviderSkillReuseLabel: '跨 CLI Skill 互相复用',
     crossProviderSkillReuseNote:
-      '启用后，斜杠菜单和实际 AI 运行都可以复用当前工作区或用户目录里的 .codex/skills 和 .claude/skills，不用复制两份。',
+      '启用后，斜杠菜单和实际 AI 运行都可以复用当前工作区或用户目录里的 .codex/skills、.claude/skills 和 .gemini/skills，不用复制多份。',
     accessibilitySupportLabel: '无障碍 / 辅助输入支持',
     accessibilitySupportNote:
       '开启后微信语音输入、读屏软件、语音听写等辅助工具才能直接把文字写进输入框，否则它们看不见界面元素。会让浏览器内核额外维护一份界面结构树，长会话下略微增加内存与渲染开销，改完需要重启应用生效。',
@@ -1510,9 +1510,9 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
     systemPromptLabel: 'System prompt',
     systemPromptNote:
       'This prompt is appended before each AI run. Restore default to go back to the built-in prompt.',
-    crossProviderSkillReuseLabel: 'Reuse Codex / Claude skills',
+    crossProviderSkillReuseLabel: 'Reuse skills across CLIs',
     crossProviderSkillReuseNote:
-      'When enabled, slash menus and provider runs can reuse .codex/skills and .claude/skills from the current workspace or user home without copying them twice.',
+      'When enabled, slash menus and provider runs can reuse .codex/skills, .claude/skills, and .gemini/skills from the current workspace or user home without copying them.',
     accessibilitySupportLabel: 'Accessibility / assistive input support',
     accessibilitySupportNote:
       'Lets screen readers, dictation, and voice-input tools see the composer and type into it directly. Chromium keeps an extra accessibility tree while this is on, which costs some memory and frame time on long transcripts. Restart the app to apply.',

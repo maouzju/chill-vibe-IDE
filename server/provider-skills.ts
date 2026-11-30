@@ -31,14 +31,16 @@ const providerConfigHomeEnvNames: Record<Provider, string[]> = {
   gemini: ['GEMINI_CLI_HOME'],
 }
 
-const oppositeProvider = (provider: Provider): Provider =>
-  provider === 'codex' ? 'claude' : 'codex'
+const allSkillProviders: readonly Provider[] = ['codex', 'claude', 'gemini']
+
+const otherProviders = (provider: Provider): Provider[] =>
+  allSkillProviders.filter((candidate) => candidate !== provider)
 
 export const getReusableSkillProviders = (
   provider: Provider,
   crossProviderSkillReuseEnabled = true,
 ): Provider[] =>
-  crossProviderSkillReuseEnabled ? [provider, oppositeProvider(provider)] : [provider]
+  crossProviderSkillReuseEnabled ? [provider, ...otherProviders(provider)] : [provider]
 
 const normalizeWorkspacePath = (workspacePath: string) => workspacePath.trim()
 
@@ -444,7 +446,8 @@ const formatCrossProviderSkillInstructions = (
     return ''
   }
 
-  const provider = oppositeProvider(request.provider)
+  const externalProviders = [...new Set(skills.map((skill) => skill.skillProvider))]
+  const providerSummary = externalProviders.join(' / ')
   const skillList = skills
     .map((skill) => {
       const description = skill.description ? ` - ${skill.description}` : ''
@@ -455,7 +458,7 @@ const formatCrossProviderSkillInstructions = (
   if (request.language === 'en') {
     return [
       'Cross-provider skill reuse is enabled.',
-      `This run uses ${request.provider}, but it can also reuse these ${provider} skills from local SKILL.md files:`,
+      `This run uses ${request.provider}, but it can also reuse these ${providerSummary} skills from local SKILL.md files:`,
       skillList,
       'When the user names one of these skills or the task clearly matches it, read that SKILL.md first and follow its workflow. Reusing a skill does not switch provider CLIs; it only reuses the local instructions.',
       'Decode SKILL.md as UTF-8. Prefer your native file-read tool; through PowerShell use Get-Content -Encoding UTF8, because a bare Get-Content decodes with the system ANSI code page and mojibakes non-ASCII text.',
@@ -464,11 +467,46 @@ const formatCrossProviderSkillInstructions = (
 
   return [
     '跨 Provider Skill 复用已开启。',
-    `本次运行使用 ${request.provider}，但也可以复用这些 ${provider} 的本地 SKILL.md：`,
+    `本次运行使用 ${request.provider}，但也可以复用这些 ${providerSummary} 的本地 SKILL.md：`,
     skillList,
     '当用户点名某个 skill，或任务明显匹配它时，先读取对应 SKILL.md，再按其中流程执行。复用 skill 不代表切换 CLI，只是复用本地说明文件。',
     '读取 SKILL.md 必须按 UTF-8 解码：优先用原生读文件工具；若走 PowerShell，请用 Get-Content -Encoding UTF8，因为裸 Get-Content 会按系统 ANSI 代码页解码，把中文读成乱码。',
   ].join('\n')
+}
+
+// 找出在工作区之外的外部技能根目录（如 ~/.claude/skills、~/.codex/skills），供 Gemini CLI 通过
+// --include-directories 放行原生读文件工具；工作区内的技能目录本来就可读，不必重复传入。
+const collectExternalSkillDirectories = (
+  workspacePath: string,
+  skills: readonly DiscoveredProviderSkill[],
+): string[] => {
+  const resolvedWorkspace = workspacePath.trim() ? path.resolve(workspacePath) : ''
+  const seen = new Set<string>()
+  const directories: string[] = []
+
+  for (const skill of skills) {
+    // skillPath 形如 <root>/<name>/SKILL.md 或 <root>/.system/<name>/SKILL.md；取其所在的 skills 根目录。
+    let dir = path.dirname(path.resolve(skill.skillPath))
+    const parent = path.dirname(dir)
+    if (path.basename(parent).toLowerCase() === '.system') {
+      dir = path.dirname(parent)
+    } else if (path.basename(parent).toLowerCase() === 'skills') {
+      dir = parent
+    }
+
+    if (resolvedWorkspace && isSubPathOrSame(dir, resolvedWorkspace)) {
+      continue
+    }
+
+    const key = process.platform === 'win32' ? dir.toLowerCase() : dir
+    if (seen.has(key)) {
+      continue
+    }
+    seen.add(key)
+    directories.push(dir)
+  }
+
+  return directories
 }
 
 export const buildCrossProviderSkillInstructions = async (
@@ -520,9 +558,14 @@ export const prepareProviderSkillReuse = async (
           (skill) =>
             skill.skillProvider !== request.provider && skill.name !== explicitSkill?.name,
         )
+  const externalSkillDirectories = collectExternalSkillDirectories(
+    request.workspacePath,
+    explicitSkill ? [...crossProviderSkills, explicitSkill] : crossProviderSkills,
+  )
 
   return {
     prompt,
     systemInstructions: formatCrossProviderSkillInstructions(request, crossProviderSkills),
+    externalSkillDirectories,
   }
 }

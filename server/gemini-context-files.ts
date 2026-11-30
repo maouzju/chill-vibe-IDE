@@ -12,7 +12,7 @@ import { resolveGeminiSystemSettingsPath } from './codex-safety.js'
 // 被否决：把 CLAUDE.md 内容拼进 stdin 前导块 —— 续聊不重复注入、子目录里的规则文件也读不到；
 //   改用户的 ~/.gemini/settings.json —— 会动用户自己的全局配置（同 pitfall #501 的取舍）。
 // system 层优先级最高、会盖掉用户层和工作区层的 fileName，所以把那两层已配的名字并进来。
-export const geminiContextFileNames = ['GEMINI.md', 'CLAUDE.md'] as const
+export const geminiContextFileNames = ['GEMINI.md', 'CLAUDE.md', 'AGENTS.md'] as const
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)

@@ -1280,4 +1280,43 @@ describe('claude and codex sessions inherit the app-configured gemini credential
       assert.equal(runtime.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH, undefined)
     }
   })
+
+  it('gives a gemini session the configured claude and codex env vars so it can invoke sibling CLIs', async () => {
+    const { resolveProviderRuntime, setProviderRuntimeSettingsOverride } = await import('../server/providers.ts')
+    const savedExtra = {
+      ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
+      ANTHROPIC_AUTH_TOKEN: process.env.ANTHROPIC_AUTH_TOKEN,
+      ANTHROPIC_BASE_URL: process.env.ANTHROPIC_BASE_URL,
+      OPENAI_API_KEY: process.env.OPENAI_API_KEY,
+      OPENAI_BASE_URL: process.env.OPENAI_BASE_URL,
+    }
+    for (const key of Object.keys(savedExtra) as Array<keyof typeof savedExtra>) {
+      delete process.env[key]
+    }
+
+    const settings = stageGemini()
+    settings.providerProfiles.claude = {
+      activeProfileId: 'claude-relay',
+      profiles: [{ id: 'claude-relay', name: 'Claude Relay', apiKey: 'sk-claude-sibling', baseUrl: 'https://claude.sibling.example' }],
+    }
+    settings.providerProfiles.codex = {
+      activeProfileId: 'codex-relay',
+      profiles: [{ id: 'codex-relay', name: 'Codex Relay', apiKey: 'sk-codex-sibling', baseUrl: 'https://codex.sibling.example/v1' }],
+    }
+    setProviderRuntimeSettingsOverride(settings)
+
+    try {
+      const runtime = await resolveProviderRuntime('gemini')
+      assert.equal(runtime.env.ANTHROPIC_API_KEY, 'sk-claude-sibling')
+      assert.equal(runtime.env.ANTHROPIC_AUTH_TOKEN, 'sk-claude-sibling')
+      assert.equal(runtime.env.ANTHROPIC_BASE_URL, 'https://claude.sibling.example')
+      assert.equal(runtime.env.OPENAI_API_KEY, 'sk-codex-sibling')
+      assert.equal(runtime.env.OPENAI_BASE_URL, 'https://codex.sibling.example/v1')
+    } finally {
+      for (const [key, value] of Object.entries(savedExtra)) {
+        if (typeof value === 'string') process.env[key] = value
+        else delete process.env[key]
+      }
+    }
+  })
 })

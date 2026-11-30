@@ -11,9 +11,9 @@ import { applyGeminiContextFiles, mergeGeminiContextFileNames } from '../server/
 
 type ContextSettings = { context: { fileName: string[]; discoveryMaxDirs?: number }; hooks?: { enabled: boolean } }
 
-test('merge adds CLAUDE.md next to GEMINI.md and keeps names the user already configured', () => {
+test('merge adds CLAUDE.md and AGENTS.md next to GEMINI.md and keeps names the user already configured', () => {
   const plain = mergeGeminiContextFileNames({ hooks: { enabled: true } }) as unknown as ContextSettings
-  assert.deepEqual(plain.context.fileName, ['GEMINI.md', 'CLAUDE.md'])
+  assert.deepEqual(plain.context.fileName, ['GEMINI.md', 'CLAUDE.md', 'AGENTS.md'])
   assert.equal(plain.hooks?.enabled, true)
 
   // system 层会盖掉用户层的 fileName，所以用户 / 工作区自己配的名字要并进来，不能被我们顶掉。
@@ -54,7 +54,7 @@ test('apply writes a derived system settings layer and points the CLI at it', as
     assert.equal(env.GEMINI_CLI_SYSTEM_DEFAULTS_PATH, 'orig/system-defaults.json')
     const written = JSON.parse(await readFile(env.GEMINI_CLI_SYSTEM_SETTINGS_PATH!, 'utf8')) as ContextSettings
     assert.equal(written.hooks?.enabled, true)
-    assert.deepEqual(written.context.fileName, ['MINE.md', 'TEAM.md', 'GEMINI.md', 'CLAUDE.md'])
+    assert.deepEqual(written.context.fileName, ['MINE.md', 'TEAM.md', 'GEMINI.md', 'CLAUDE.md', 'AGENTS.md'])
 
     // 同样的输入复用同一个派生文件，文件数不随回合增长。
     const first = env.GEMINI_CLI_SYSTEM_SETTINGS_PATH
@@ -83,7 +83,7 @@ test('apply still works when no settings file exists anywhere', async () => {
     }
     await applyGeminiContextFiles(env, path.join(dataDir, 'no-ws'))
     const written = JSON.parse(await readFile(env.GEMINI_CLI_SYSTEM_SETTINGS_PATH!, 'utf8')) as ContextSettings
-    assert.deepEqual(written.context.fileName, ['GEMINI.md', 'CLAUDE.md'])
+    assert.deepEqual(written.context.fileName, ['GEMINI.md', 'CLAUDE.md', 'AGENTS.md'])
     assert.equal(
       path.resolve(env.GEMINI_CLI_SYSTEM_DEFAULTS_PATH!),
       path.resolve(dataDir, 'missing', 'system-defaults.json'),

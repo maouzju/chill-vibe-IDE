@@ -37,10 +37,17 @@
 ## UI
 provider 标签 `Gemini`；模型选择器按 provider 分组自动出现。
 
-## 读取 CLAUDE.md（2026-11-29）
+## 读取 CLAUDE.md 与 AGENTS.md（2026-11-29 / 11-30）
 
-- 需求：同一个项目里 Claude 读 `CLAUDE.md`，Gemini 卡默认只认 `GEMINI.md`，项目规则它看不到。
-- 做法：`server/gemini-context-files.ts` 在 Gemini 卡每回合启动前，把 `context.fileName = ["GEMINI.md", "CLAUDE.md"]` 叠进 system 设置层（与安全钩子层、型号钉子层同一机制，派生文件按内容哈希命名放在应用数据目录 `gemini-context-files/`）。CLI 沿用自己的分层发现：项目根、上级目录、子目录里的 `CLAUDE.md` 都会读。
+- 需求：同一个项目里 Claude 读 `CLAUDE.md`，Codex / 通用仓库读 `AGENTS.md`，Gemini 卡默认只认 `GEMINI.md`，项目规则它看不到。
+- 做法：`server/gemini-context-files.ts` 在 Gemini 卡每回合启动前，把 `context.fileName = ["GEMINI.md", "CLAUDE.md", "AGENTS.md"]` 叠进 system 设置层（与安全钩子层、型号钉子层同一机制，派生文件按内容哈希命名放在应用数据目录 `gemini-context-files/`）。CLI 沿用自己的分层发现：项目根、上级目录、子目录里的规则文件都会读。
 - system 层会盖掉用户层 / 工作区层的 `fileName`，所以把 `~/.gemini/settings.json` 和 `<工作区>/.gemini/settings.json` 里已配的名字并进来。
 - 不做：不读 `~/.claude/CLAUDE.md`（CLI 的全局层只在 `~/.gemini/` 下找）；不改用户的 `~/.gemini/settings.json`；Claude / Codex 会话里通过 shell 调起的 `gemini` 不带这层。
-- 验证：`tests/gemini-context-files.test.ts`；用 gemini-cli 0.24.5 自己的 `loadSettings` + `loadServerHierarchicalMemory` 实跑，项目根与子目录的 `CLAUDE.md`、`GEMINI.md` 三份内容都进了记忆。
+
+## 2026-11-30 一等公民与三家互通补齐
+
+- **三家 Skill 复用**：`server/provider-skills.ts` 从两两配对改为 Codex / Claude / Gemini 三家互通，并把工作区外的外部技能目录（如 `~/.claude/skills`）透传给 Gemini CLI 的 `--include-directories`。
+- **双向 CLI 互调**：`server/providers.ts` 的 `resolveSiblingProviderEnv` 为 Gemini 会话也注入已启用的 Claude / Codex 账号与代理环境变量（只加不删、不动全局配置）。
+- **MCP 注入**：`server/gemini-mcp-servers.ts` 将已开启的浏览器（Playwright）、桌面操控（Windows-MCP）、超管工作区和 JEV MCP 叠进派生 system 设置的 `mcpServers`（`trust: true`）。
+- **无损分叉**：`shared/provider-session-fork.ts` 与 `server/session-fork.ts`（`planGeminiSessionFork` / `findGeminiSessionFile`）支持截断 Gemini CLI 的 JSON 会话文件并生成新 `sessionId`；手动重连/兜底续传仍优先原地 `--resume`。
+- **Shell 子 Agent 面板**：`server/gemini-runtime.ts` 复用 `detectShellAgentDispatch`，当 Gemini 通过 `run_shell_command` 派出 Codex / Claude / Gemini CLI 时在卡片子 Agent 面板实时展示状态与型号。

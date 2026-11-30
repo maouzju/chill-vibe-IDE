@@ -333,6 +333,43 @@ describe('gemini tool activities', () => {
     parser.handleLine(result('r1', 'success', 'text'))
     assert.equal(calls.length, 1)
   })
+
+  it('tracks Codex/Claude/Gemini CLIs launched via run_shell_command in the sub-agent panel', () => {
+    const { calls, sink } = createSink()
+    const parser = createGeminiStreamParser(sink)
+    parser.handleLine(
+      tool('run_shell_command', 's1', { command: 'codex exec -m gpt-6.2 "review the diff"' }),
+    )
+    const agentsStart = calls.find(
+      ([kind, value]) => kind === 'activity' && (value as { kind?: string }).kind === 'agents',
+    )
+    assert.ok(agentsStart, 'expected an agents activity when dispatching codex exec via shell')
+    const running = (agentsStart[1] as {
+      itemId: string
+      status: string
+      view?: string
+      agents: Array<{ threadId: string; role: string; status: string; model?: string }>
+    })
+    assert.equal(running.itemId, 'agent-status:gemini')
+    assert.equal(running.status, 'completed')
+    assert.equal(running.view, 'status')
+    assert.equal(running.agents.length, 1)
+    assert.equal(running.agents[0]?.role, 'Codex')
+    assert.equal(running.agents[0]?.status, 'running')
+    assert.ok(running.agents[0]?.model)
+
+    parser.handleLine(result('s1', 'success', 'looks good'))
+    const agentsDone = [...calls]
+      .reverse()
+      .find(([kind, value]) => kind === 'activity' && (value as { kind?: string }).kind === 'agents')
+    assert.ok(agentsDone)
+    const finished = agentsDone[1] as {
+      status: string
+      agents: Array<{ status: string }>
+    }
+    assert.equal(finished.status, 'completed')
+    assert.equal(finished.agents[0]?.status, 'completed')
+  })
 })
 
 // 症状：Gemini 卡没有上下文占用圈。result.stats 是整轮累加，真实占用只在 CLI 会话文件里。

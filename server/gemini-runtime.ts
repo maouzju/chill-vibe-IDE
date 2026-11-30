@@ -2,13 +2,17 @@ import {
   CLAUDE_EMPTY_CONTINUE_PROMPT,
   CLAUDE_EMPTY_CONTINUE_PROMPT_ZH,
 } from '../shared/claude-prompt-markers.js'
+import { resolveReportedModelLabel } from '../shared/models.js'
 import type {
   AppLanguage,
   ChatRequest,
   ProviderTurnUsage,
   StreamActivity,
+  StreamAgentEntry,
+  StreamAgentsActivity,
   StreamTodoItem,
 } from '../shared/schema.js'
+import { detectShellAgentDispatch } from './claude-agent-status.js'
 import { buildClaudeEditedFiles, extractToolInput, summarizeClaudeToolUse } from './claude-structured-output.js'
 import { classifyProviderStreamErrorRecovery } from './provider-stream-recovery.js'
 
@@ -34,6 +38,7 @@ const geminiAttachmentDirectories = (attachmentPaths: string[]) => [
 export const buildGeminiArgs = (
   request: Pick<ChatRequest, 'model' | 'sessionId' | 'readOnly'>,
   attachmentPaths: string[] = [],
+  extraIncludeDirectories: string[] = [],
 ) => {
   const args = [
     '--output-format',
@@ -41,9 +46,14 @@ export const buildGeminiArgs = (
     '--approval-mode',
     request.readOnly === true ? 'default' : 'yolo',
   ]
-  const attachmentDirectories = geminiAttachmentDirectories(attachmentPaths)
-  if (attachmentDirectories.length > 0) {
-    args.push('--include-directories', attachmentDirectories.join(','))
+  const includeDirectories = [
+    ...new Set([
+      ...geminiAttachmentDirectories(attachmentPaths),
+      ...extraIncludeDirectories.map((dir) => toGeminiPath(dir.trim())).filter(Boolean),
+    ]),
+  ]
+  if (includeDirectories.length > 0) {
+    args.push('--include-directories', includeDirectories.join(','))
   }
   const model = request.model?.trim()
   if (model) {
@@ -271,12 +281,42 @@ export const createGeminiStreamParser = (
   // 只读工具在 tool_use 时就发成「完成」的 tool 活动（schema 里 tool 只有 completed）；记下来，
   // 结果报错时用同一 itemId 换成失败命令，否则读失败也显示成成功的 Read。
   const readOnlyTools = new Map<string, { toolName: string; params: Record<string, unknown> }>()
+  const shellAgents = new Map<string, StreamAgentEntry>()
 
-  const settle = (finish: () => void) => {
+  const publishShellAgents = () => {
+    if (shellAgents.size === 0) {
+      return
+    }
+    const agents = Array.from(shellAgents.values())
+    const activity: StreamAgentsActivity = {
+      itemId: 'agent-status:gemini',
+      kind: 'agents',
+      status: 'completed',
+      view: 'status',
+      agents,
+    }
+    sink.onActivity(activity)
+  }
+
+  const settleRunningShellAgents = (finalStatus: 'completed' | 'interrupted' | 'errored') => {
+    let changed = false
+    for (const [id, entry] of shellAgents) {
+      if (entry.status === 'running') {
+        shellAgents.set(id, { ...entry, status: finalStatus })
+        changed = true
+      }
+    }
+    if (changed) {
+      publishShellAgents()
+    }
+  }
+
+  const settle = (finish: () => void, agentFinalStatus: 'completed' | 'interrupted' | 'errored' = 'completed') => {
     if (settled) {
       return
     }
     settled = true
+    settleRunningShellAgents(agentFinalStatus)
     finish()
   }
 
@@ -329,6 +369,22 @@ export const createGeminiStreamParser = (
         const command = describeToolCall(toolName, event.parameters)
         tools.set(itemId, command)
         sink.onActivity({ itemId, kind: 'command', status: 'in_progress', command, output: '', exitCode: null })
+        if (toolName === 'run_shell_command') {
+          const dispatch = detectShellAgentDispatch(command)
+          if (dispatch) {
+            const label = command.trim().slice(0, 120)
+            const modelLabel = dispatch.model ? resolveReportedModelLabel(dispatch.model) : undefined
+            shellAgents.set(itemId, {
+              threadId: `shell:${itemId}`,
+              nickname: dispatch.role,
+              role: dispatch.role,
+              status: 'running',
+              ...(modelLabel ? { model: modelLabel } : {}),
+              activity: [label],
+            })
+            publishShellAgents()
+          }
+        }
         return
       }
       case 'tool_result': {
@@ -375,14 +431,24 @@ export const createGeminiStreamParser = (
         if (!tools.has(itemId)) {
           return
         }
+        const output = readString(event, 'output') || errorMessage
         sink.onActivity({
           itemId,
           kind: 'command',
           status: failed ? 'failed' : 'completed',
           command: tools.get(itemId) ?? itemId,
-          output: readString(event, 'output') || errorMessage,
+          output,
           exitCode: failed ? 1 : 0,
         })
+        const trackedAgent = shellAgents.get(itemId)
+        if (trackedAgent) {
+          shellAgents.set(itemId, {
+            ...trackedAgent,
+            status: failed ? 'errored' : 'completed',
+            ...(output.trim() ? { message: output.trim().slice(0, 300) } : {}),
+          })
+          publishShellAgents()
+        }
         return
       }
       case 'error': {
@@ -413,7 +479,7 @@ export const createGeminiStreamParser = (
         const error = isRecord(event.error) ? event.error : {}
         const rawMessage = readString(error, 'message') || readString(event, 'message')
         const message = rawMessage ? unwrapGeminiApiError(rawMessage) : 'Gemini CLI reported an error.'
-        settle(() => sink.onError(message))
+        settle(() => sink.onError(message), 'interrupted')
         return
       }
       default:
@@ -453,15 +519,17 @@ export const createGeminiStreamParser = (
         : stderrLines.filter((line) => !isStackTraceLine(line)).slice(-6).join('\n')
       if (diagnostics && options.describeAuthMissing && isGeminiAuthMissing(diagnostics)) {
         const described = options.describeAuthMissing(diagnostics)
-        settle(() => sink.onError(described))
+        settle(() => sink.onError(described), 'interrupted')
         return
       }
-      settle(() =>
-        sink.onError(diagnostics || options.formatExit?.(code) || `Gemini CLI exited with code ${code ?? 'unknown'}.`),
+      settle(
+        () =>
+          sink.onError(diagnostics || options.formatExit?.(code) || `Gemini CLI exited with code ${code ?? 'unknown'}.`),
+        'interrupted',
       )
     },
     handleSpawnError: (error: Error) => {
-      settle(() => sink.onError(error.message))
+      settle(() => sink.onError(error.message), 'interrupted')
     },
     settled: () => settled,
   }

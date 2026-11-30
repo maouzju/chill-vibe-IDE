@@ -187,7 +187,9 @@ const toClaudeToolInput = (geminiTool: string, params: Record<string, unknown>):
     case 'read_file':
       return { file_path: readParamString(params, 'file_path', 'absolute_path', 'path'), offset: params.offset, limit: params.limit }
     case 'read_many_files': {
-      const paths = Array.isArray(params.paths) ? params.paths.filter((entry) => typeof entry === 'string') : []
+      // gemini-cli 0.24.5 把路径列表放在 include；paths 是旧名，留作兜底。
+      const rawPaths = Array.isArray(params.include) ? params.include : params.paths
+      const paths = Array.isArray(rawPaths) ? rawPaths.filter((entry) => typeof entry === 'string') : []
       return { file_path: paths.length === 1 ? paths[0] : paths.join(', ') }
     }
     case 'glob':
@@ -257,6 +259,9 @@ export const createGeminiStreamParser = (
   const stderrLines: string[] = []
   const tools = new Map<string, string>()
   const pendingEdits = new Map<string, { toolName: string; params: Record<string, unknown> }>()
+  // 只读工具在 tool_use 时就发成「完成」的 tool 活动（schema 里 tool 只有 completed）；记下来，
+  // 结果报错时用同一 itemId 换成失败命令，否则读失败也显示成成功的 Read。
+  const readOnlyTools = new Map<string, { toolName: string; params: Record<string, unknown> }>()
 
   const settle = (finish: () => void) => {
     if (settled) {
@@ -301,6 +306,7 @@ export const createGeminiStreamParser = (
         if (alias) {
           const input = toClaudeToolInput(toolName, params)
           const toolInput = extractToolInput(alias, input)
+          readOnlyTools.set(itemId, { toolName, params })
           sink.onActivity({
             itemId,
             kind: 'tool',
@@ -341,7 +347,22 @@ export const createGeminiStreamParser = (
           }
           return
         }
-        // 只读类工具已作为 tool 活动发完，结果不再补一条终端命令。
+        // 只读类工具已作为 tool 活动发完：成功的结果不再补一条终端命令，失败的换成失败命令。
+        const readOnly = readOnlyTools.get(itemId)
+        if (readOnly) {
+          readOnlyTools.delete(itemId)
+          if (failed) {
+            sink.onActivity({
+              itemId,
+              kind: 'command',
+              status: 'failed',
+              command: describeToolCall(readOnly.toolName, readOnly.params),
+              output: errorMessage || readString(event, 'output'),
+              exitCode: 1,
+            })
+          }
+          return
+        }
         if (!tools.has(itemId)) {
           return
         }

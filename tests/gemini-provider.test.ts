@@ -298,6 +298,41 @@ describe('gemini tool activities', () => {
       ],
     })
   })
+
+  // gemini-cli 0.24.5 的 read_many_files 路径参数叫 include，不叫 paths，读 paths 会让 Read 行空白。
+  it('reads read_many_files paths from the include argument', () => {
+    const { calls, sink } = createSink()
+    const parser = createGeminiStreamParser(sink, { language: 'en' })
+    parser.handleLine(tool('read_many_files', 'm1', { include: ['src/**/*.ts'] }))
+    const [, activity] = calls[0] as [string, { kind: string; toolName: string; summary: string; toolInput?: Record<string, string> }]
+    assert.equal(activity.kind, 'tool')
+    assert.equal(activity.toolName, 'Read')
+    assert.ok(
+      activity.summary.includes('src/**/*.ts') || Object.values(activity.toolInput ?? {}).some((value) => value.includes('src/**/*.ts')),
+      JSON.stringify(activity),
+    )
+  })
+
+  // 只读工具在 tool_use 时就标成完成；之后报错的 tool_result 被丢掉，失败的读取仍显示成成功的 Read。
+  it('marks a read-only tool as failed when its tool_result reports an error', () => {
+    const { calls, sink } = createSink()
+    const parser = createGeminiStreamParser(sink)
+    parser.handleLine(tool('read_file', 'r1', { file_path: 'repo/missing.ts' }))
+    parser.handleLine(result('r1', 'error'))
+    const activities = calls.map(([, activity]) => activity as { itemId: string; status: string; output?: string })
+    const last = activities.at(-1)!
+    assert.equal(last.itemId, 'r1')
+    assert.equal(last.status, 'failed')
+    assert.equal(last.output, 'boom')
+  })
+
+  it('leaves a successful read-only tool as a single completed activity', () => {
+    const { calls, sink } = createSink()
+    const parser = createGeminiStreamParser(sink)
+    parser.handleLine(tool('read_file', 'r1', { file_path: 'repo/a.ts' }))
+    parser.handleLine(result('r1', 'success', 'text'))
+    assert.equal(calls.length, 1)
+  })
 })
 
 // 症状：Gemini 卡没有上下文占用圈。result.stats 是整轮累加，真实占用只在 CLI 会话文件里。

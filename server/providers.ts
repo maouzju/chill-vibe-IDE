@@ -131,6 +131,7 @@ import {
   buildGeminiPrompt,
   classifyGeminiErrorRecovery,
   createGeminiStreamParser,
+  stageGeminiAttachmentPaths,
 } from './gemini-runtime.js'
 import { buildAgentPendingInstruction } from '../shared/agent-pending-marker.js'
 import {
@@ -4527,10 +4528,15 @@ const launchGeminiRun = async (
     console.warn(`[gemini-mcp-servers] skipped: ${error instanceof Error ? error.message : String(error)}`)
   })
 
+  // 把工作区外的粘贴附件暂存到 Gemini CLI 的项目临时目录，绕开无头模式不消费 --include-directories 导致无法读图的问题。
+  const effectiveAttachmentPaths = await stageGeminiAttachmentPaths(request.workspacePath, attachmentPaths, {
+    env: safetyRuntime.env,
+  }).catch(() => attachmentPaths)
+
   const managedChild = createManagedChildHandle()
   const child = await spawnProvider(
     request.provider,
-    [...runtime.args, ...buildGeminiArgs(request, attachmentPaths, externalSkillDirectories)],
+    [...runtime.args, ...buildGeminiArgs(request, effectiveAttachmentPaths, externalSkillDirectories)],
     request.workspacePath,
     sink,
     language,
@@ -4593,7 +4599,9 @@ const launchGeminiRun = async (
 
   // prompt 走 stdin：绕开 Windows .cmd 垫片的命令行长度与引号转义。
   child.stdin.on('error', () => {})
-  child.stdin.end(buildGeminiPrompt({ ...request, systemPrompt: buildGeminiSystemPrompt(request) }, attachmentPaths))
+  child.stdin.end(
+    buildGeminiPrompt({ ...request, systemPrompt: buildGeminiSystemPrompt(request) }, effectiveAttachmentPaths),
+  )
 
   return managedChild.handle
 }

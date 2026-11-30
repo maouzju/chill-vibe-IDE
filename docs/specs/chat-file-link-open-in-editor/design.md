@@ -73,7 +73,8 @@ resolveMessageFileTarget(workspacePath, raw): { openPath: string; line?: number 
 | 条件 | 行为 |
 |---|---|
 | Alt 键按下 | 走原 `openMessageLocalLink`（资源管理器定位） |
-| 本地 href + `resolveMessageFileTarget` 命中 + 有 openFile | `openFile(openPath, { line })` |
+| 本地图片 href/行内代码 + 有 `previewImage` | `previewImage(...)` 打开全屏 `ImageLightbox`（收集同消息内全部图片引用支持 ←/→ 切换），不新建 tab |
+| 本地非图片 href + `resolveMessageFileTarget` 命中 + 有 openFile | `openFile(openPath, { line })` |
 | 本地 href 其他情况 | 原 `openMessageLocalLink` |
 | 外链 | 原 `openExternalLink` |
 

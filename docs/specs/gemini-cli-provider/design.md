@@ -51,3 +51,4 @@ provider 标签 `Gemini`；模型选择器按 provider 分组自动出现。
 - **MCP 注入**：`server/gemini-mcp-servers.ts` 将已开启的浏览器（Playwright）、桌面操控（Windows-MCP）、超管工作区和 JEV MCP 叠进派生 system 设置的 `mcpServers`（`trust: true`）。
 - **无损分叉**：`shared/provider-session-fork.ts` 与 `server/session-fork.ts`（`planGeminiSessionFork` / `findGeminiSessionFile`）支持截断 Gemini CLI 的 JSON 会话文件并生成新 `sessionId`；手动重连/兜底续传仍优先原地 `--resume`。
 - **Shell 子 Agent 面板**：`server/gemini-runtime.ts` 复用 `detectShellAgentDispatch`，当 Gemini 通过 `run_shell_command` 派出 Codex / Claude / Gemini CLI 时在卡片子 Agent 面板实时展示状态与型号。
+- **粘贴图片读图**：gemini-cli 0.24.5 无头模式不消费 `--include-directories`（只在交互 TUI 的 `useIncludeDirsTrust` 消费），因此工作区外的粘贴截图会被 `handleAtCommand` 跳过且被 `read_file` 拦截；`launchGeminiRun` 在启动前调用 `stageGeminiAttachmentPaths` 把工作区外的附件复制到 CLI 的项目临时目录（`~/.gemini/tmp/<sha256(path.resolve(workspacePath))>/attachments/`），让 `read_file` 直接放行且不污染用户工作区。

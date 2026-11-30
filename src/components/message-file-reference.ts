@@ -1,3 +1,4 @@
+import { hasImageFileExtension } from '../../shared/local-image-protocol'
 import { resolveOpenableFilePath } from './structured-file-paths'
 
 export type MessageFileTarget = {
@@ -94,6 +95,9 @@ export const isOpenableFileExtension = (extension: string | null) =>
   extension !== null
   && (FILE_REFERENCE_EXTENSIONS.has(extension) || IMAGE_REFERENCE_EXTENSIONS.has(extension))
 
+export const isMessageImageReferencePath = (filePath: string | null | undefined) =>
+  typeof filePath === 'string' && hasImageFileExtension(filePath)
+
 // Inline code is not an explicit "this is a link" signal from the model, so the
 // bar is deliberately high: no whitespace, no scheme, and a whitelisted extension.
 export const parseFileReferenceCandidate = (raw: string): FileReferenceCandidate | null => {
@@ -189,19 +193,22 @@ export type MessageLinkAction =
   | { kind: 'none' }
   | { kind: 'reveal'; href: string }
   | { kind: 'external'; href: string }
+  | { kind: 'preview-image'; openPath: string }
   | { kind: 'open-editor'; openPath: string; line: number | undefined }
 
-// Ordering matters: the Alt escape hatch has to win before the editor branch, or
+// Ordering matters: the Alt escape hatch has to win before the editor/preview branch, or
 // "just show me the folder" becomes unreachable once a workspace is configured.
 export const resolveMessageLinkAction = ({
   href,
   workspacePath,
   canOpenInEditor,
+  canPreviewImage = false,
   altKey = false,
 }: {
   href: string | null | undefined
   workspacePath: string | undefined
   canOpenInEditor: boolean
+  canPreviewImage?: boolean
   altKey?: boolean
 }): MessageLinkAction => {
   const value = href?.trim() ?? ''
@@ -211,11 +218,17 @@ export const resolveMessageLinkAction = ({
   }
 
   if (isLocalMessageLinkHref(value)) {
-    if (!altKey && canOpenInEditor) {
+    if (!altKey && (canOpenInEditor || canPreviewImage)) {
       const target = resolveMessageLinkFileTargetInternal(workspacePath, value)
 
       if (target) {
-        return { kind: 'open-editor', openPath: target.openPath, line: target.line }
+        if (canPreviewImage && isMessageImageReferencePath(target.openPath)) {
+          return { kind: 'preview-image', openPath: target.openPath }
+        }
+
+        if (canOpenInEditor) {
+          return { kind: 'open-editor', openPath: target.openPath, line: target.line }
+        }
       }
     }
 

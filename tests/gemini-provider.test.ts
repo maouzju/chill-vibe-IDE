@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
 import { describe, it } from 'node:test'
 
 import { normalizeAppSettings } from '../shared/default-state.ts'
@@ -11,7 +14,14 @@ import {
   resolveSlashModel,
 } from '../shared/models.ts'
 import { appSettingsSchema } from '../shared/schema.ts'
-import { buildGeminiArgs, buildGeminiPrompt, classifyGeminiErrorRecovery, createGeminiStreamParser } from '../server/gemini-runtime.ts'
+import {
+  buildGeminiArgs,
+  buildGeminiPrompt,
+  classifyGeminiErrorRecovery,
+  createGeminiStreamParser,
+  resolveGeminiProjectTempDir,
+  stageGeminiAttachmentPaths,
+} from '../server/gemini-runtime.ts'
 import { extractGeminiSessionContextUsage, GEMINI_CLI_TOKEN_LIMIT } from '../server/gemini-session-usage.ts'
 
 const baseRequest = {
@@ -405,3 +415,62 @@ it('Gemini relay errors carry the shared recovery classification', () => {
     {},
   )
 })
+
+// 症状：Gemini 无头模式下无法读取工作区外的粘贴截图（read_file 报 File path must be within one of the
+// workspace directories or within the project temp directory，2026-11-30 用户截图）。
+// 根因：gemini-cli 0.24.5 无头模式从不消费 pendingIncludeDirectories，只有 workspace 与 projectTempDir
+// 放行 read_file。将附件暂存到 ~/.gemini/tmp/<sha256(workspacePath)>/attachments 后即可直接读取。
+describe('gemini attachment staging', () => {
+  it('stages out-of-workspace attachments into the Gemini project temp directory', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'chill-vibe-gemini-img-'))
+    try {
+      const fakeHome = path.join(root, 'home')
+      const workspace = path.join(root, 'workspace')
+      const externalDir = path.join(root, 'external-attachments')
+      const { mkdir } = await import('node:fs/promises')
+      await mkdir(fakeHome, { recursive: true })
+      await mkdir(workspace, { recursive: true })
+      await mkdir(externalDir, { recursive: true })
+
+      const sourceImage = path.join(externalDir, 'shot-1.png')
+      await writeFile(sourceImage, Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+
+      const staged = await stageGeminiAttachmentPaths(workspace, [sourceImage], {
+        homeDir: fakeHome,
+      })
+      assert.equal(staged.length, 1)
+      const expectedTempDir = resolveGeminiProjectTempDir(workspace, fakeHome)
+      assert.ok(
+        staged[0]!.startsWith(path.join(expectedTempDir, 'attachments') + path.sep),
+        `expected ${staged[0]} to live under ${path.join(expectedTempDir, 'attachments')}`,
+      )
+      assert.deepEqual(await readFile(staged[0]!), Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps paths already inside the workspace untouched and falls back if a source file is missing', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'chill-vibe-gemini-img-'))
+    try {
+      const fakeHome = path.join(root, 'home')
+      const workspace = path.join(root, 'workspace')
+      const { mkdir } = await import('node:fs/promises')
+      await mkdir(fakeHome, { recursive: true })
+      await mkdir(workspace, { recursive: true })
+
+      const inWorkspace = path.join(workspace, 'local.png')
+      await writeFile(inWorkspace, Buffer.from([1, 2, 3]))
+      const missingExternal = path.join(root, 'does-not-exist.png')
+
+      const staged = await stageGeminiAttachmentPaths(workspace, [inWorkspace, missingExternal], {
+        homeDir: fakeHome,
+      })
+      assert.equal(staged[0], inWorkspace)
+      assert.equal(staged[1], missingExternal)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+})
+

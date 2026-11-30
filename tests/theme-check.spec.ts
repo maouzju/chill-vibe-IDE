@@ -6404,11 +6404,14 @@ for (const theme of ['dark', 'light'] as const) {
     await page.goto(appUrl)
 
     const panel = page.locator('.subagent-dock .structured-agents-card.is-status').first()
+    const toggle = panel.locator('.structured-agents-header-toggle')
     const longPath = panel.locator('.structured-agent-path').first()
 
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
     await expect(panel).toBeVisible()
     await expect(panel).toContainText('Sub-agents running')
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    await expect(panel.locator('.structured-agents-count')).toHaveText('2')
     await expect(panel.locator('.structured-agent-status-entry')).toHaveCount(2)
     await expect(panel.locator('.structured-agent-activity-line')).toHaveCount(4)
     await expect(longPath).toContainText('/root/reviewer_with_a_deliberately_long_canonical_path')
@@ -6418,6 +6421,23 @@ for (const theme of ['dark', 'light'] as const) {
       animations: 'disabled',
       caret: 'hide',
     })
+
+    await toggle.click()
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    await expect(panel).toHaveClass(/is-collapsed/)
+    await expect(panel.locator('.structured-agent-status-entry')).toHaveCount(0)
+    await expect(panel).toContainText('/root/reviewer_with_a_deliberately_long_canonical_path')
+    const collapsedBox = await panel.boundingBox()
+    expect(collapsedBox?.height ?? 999).toBeLessThan(36)
+
+    await expect(panel).toHaveScreenshot(`codex-sub-agent-status-collapsed-${theme}.png`, {
+      animations: 'disabled',
+      caret: 'hide',
+    })
+
+    await toggle.click()
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    await expect(panel.locator('.structured-agent-status-entry')).toHaveCount(2)
   })
 
   test(`Codex sub-agent empty status stays quiet in ${theme} theme`, async ({ page }) => {

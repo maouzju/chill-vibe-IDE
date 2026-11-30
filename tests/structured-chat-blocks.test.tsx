@@ -1207,6 +1207,9 @@ test('does not repeat child session launchers for each active agent row', () => 
   )
 
   assert.equal((markup.match(/class="structured-agent-launcher"/g) ?? []).length, 2)
+  assert.match(markup, /class="structured-agents-header structured-agents-header-toggle"/)
+  assert.match(markup, /aria-expanded="true"/)
+  assert.match(markup, /class="structured-agents-count">2</)
 })
 
 test('spawnAgent inline row does not freeze the call-time pendingInit chip', () => {

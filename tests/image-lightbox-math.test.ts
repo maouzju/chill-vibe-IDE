@@ -3,6 +3,7 @@ import test from 'node:test'
 
 import {
   clampView,
+  collectSiblingLightboxImageReferences,
   getDoubleClickScale,
   getFitScale,
   getWheelZoomFactor,
@@ -47,4 +48,39 @@ test('wheel down zooms out, wheel up zooms in, index wraps', () => {
   assert.ok(getWheelZoomFactor(-100) > 1)
   assert.equal(wrapLightboxIndex(-1, 3), 2)
   assert.equal(wrapLightboxIndex(3, 3), 0)
+})
+
+test('collectSiblingLightboxImageReferences gathers sibling image link targets in message order', () => {
+  const makeNode = (openPath: string, textContent: string) => ({
+    getAttribute: (name: string) => (name === 'data-open-file-path' ? openPath : null),
+    textContent,
+    closest: () => scope,
+  })
+
+  const nodes = [
+    makeNode('tools/out/settings.png', 'tools/out/settings.png'),
+    makeNode('src/state.ts', 'src/state.ts'),
+    makeNode('tools/out/settings-pt.png', 'tools/out/settings-pt.png'),
+    makeNode('tools/out/codex-pt.png', '竖版图鉴'),
+  ]
+  const scope = {
+    querySelectorAll: () => nodes,
+  }
+
+  const result = collectSiblingLightboxImageReferences(
+    nodes[2] as unknown as Element,
+    'D:/Git/demo',
+    'msg-1',
+  )
+
+  assert.equal(result.index, 1)
+  assert.equal(result.images.length, 3)
+  assert.deepEqual(
+    result.images.map((item) => item.alt),
+    ['tools/out/settings.png', 'tools/out/settings-pt.png', '竖版图鉴'],
+  )
+  assert.ok(result.images[0]!.src.includes('tools%2Fout%2Fsettings.png'))
+  assert.ok(result.images[0]!.src.includes('snapshot=msg-1'))
+  assert.ok(result.images[1]!.src.includes('tools%2Fout%2Fsettings-pt.png'))
+  assert.ok(result.images[2]!.src.includes('tools%2Fout%2Fcodex-pt.png'))
 })

@@ -24,10 +24,11 @@
 
 ## 需求
 
-### R1 — markdown 显式链接指向工作区文件时，点击在应用内打开编辑器
+### R1 — markdown 显式链接指向工作区文件时，点击在应用内打开编辑器（图片打开大图看图器）
 
 - `[foo](src/bar.ts)`、`[foo](D:\proj\src\bar.ts)`、`[foo](file:///D:/proj/src/bar.ts)` 点击后
-  在当前 pane 新开 TextEditor tab（图片走 ImageEditor），而不是弹出资源管理器。
+  在当前 pane 新开 TextEditor tab，而不是弹出资源管理器。
+- 指向本地图片（如 `tools/out/settings.png`、`[设置](tools/out/settings.png)`）的链接与行内代码点击后直接弹出全屏大图看图器（`ImageLightbox`），支持同一消息内左右切换，不新建 tab 窗口；右键菜单仍保留「打开文件」「打开文件位置」「复制路径」。
 - 无法解析成可打开文件时（目录、无扩展名、工作区未设置、非桌面环境），保持现有 reveal 行为，不得回退成"点了没反应"。
 - 外链（http/https/mailto）行为不变。
 

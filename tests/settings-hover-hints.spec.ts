@@ -156,3 +156,42 @@ test('hovering an accessibility setting reveals its hint and leaving hides it ag
   await settingsPanel.locator('.settings-group-title').first().hover()
   await expect(hint).toBeHidden()
 })
+
+test('cross-provider skill reuse hover hint opens above the row without clipping', async ({
+  page,
+}) => {
+  const settingsPanel = await openSettings(page)
+  await revealSettingsItem(page, 'model-behavior')
+
+  const skillReuseRow = settingsPanel
+    .locator('.settings-hover-detail')
+    .filter({ has: page.locator('#cross-provider-skill-reuse-toggle') })
+  const hint = settingsPanel.locator('#cross-provider-skill-reuse-note')
+
+  await skillReuseRow.scrollIntoViewIfNeeded()
+  await skillReuseRow.hover()
+  await expect(hint).toBeVisible()
+
+  const rowBox = await skillReuseRow.boundingBox()
+  const hintBox = await hint.boundingBox()
+  expect(rowBox).not.toBeNull()
+  expect(hintBox).not.toBeNull()
+  expect(hintBox!.y + hintBox!.height).toBeLessThanOrEqual(rowBox!.y)
+
+  const clipped = await hint.evaluate((element) => {
+    const rect = element.getBoundingClientRect()
+    let current = element.parentElement
+    while (current) {
+      const style = window.getComputedStyle(current)
+      if (/(hidden|clip|auto|scroll)/.test(style.overflowY)) {
+        const parentRect = current.getBoundingClientRect()
+        if (rect.top < parentRect.top - 1 || rect.bottom > parentRect.bottom + 1) {
+          return true
+        }
+      }
+      current = current.parentElement
+    }
+    return rect.top < 0 || rect.bottom > window.innerHeight
+  })
+  expect(clipped).toBe(false)
+})

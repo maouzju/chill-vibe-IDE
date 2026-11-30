@@ -1,3 +1,8 @@
+import { createHash } from 'node:crypto'
+import { copyFile, mkdir, stat } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+
 import {
   CLAUDE_EMPTY_CONTINUE_PROMPT,
   CLAUDE_EMPTY_CONTINUE_PROMPT_ZH,
@@ -28,12 +33,93 @@ const toGeminiPath = (path: string) => path.replace(/\\/g, '/')
 const geminiAttachmentDirectories = (attachmentPaths: string[]) => [
   ...new Set(
     attachmentPaths
-      .map((path) => toGeminiPath(path.trim()))
+      .map((attachmentPath) => toGeminiPath(attachmentPath.trim()))
       .filter(Boolean)
-      .map((path) => path.slice(0, Math.max(path.lastIndexOf('/'), 0)))
+      .map((attachmentPath) => attachmentPath.slice(0, Math.max(attachmentPath.lastIndexOf('/'), 0)))
       .filter(Boolean),
   ),
 ]
+
+const isPathWithinDirectory = (targetPath: string, rootDir: string) => {
+  const resolvedRoot = path.resolve(rootDir)
+  const resolvedTarget = path.resolve(targetPath)
+  if (process.platform === 'win32') {
+    const lowerRoot = resolvedRoot.toLowerCase()
+    const lowerTarget = resolvedTarget.toLowerCase()
+    return lowerTarget === lowerRoot || lowerTarget.startsWith(lowerRoot + path.sep)
+  }
+  const relative = path.relative(resolvedRoot, resolvedTarget)
+  return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative))
+}
+
+// 症状：Gemini 会话里粘贴截图后模型报「当前工具权限无法读取工作区外的截图文件」（2026-11-30 用户反馈）。
+// 根因：2026-11-30 实测 gemini-cli 0.24.5——`--include-directories` 在 Config 里只塞进
+//   `pendingIncludeDirectories`，消费它的 `useIncludeDirsTrust` 是交互 TUI 的 React hook，无头模式
+//   （`nonInteractiveCli.js`）从未消费它；结果 `handleAtCommand` 静默跳过工作区外的 `@路径`，模型转调
+//   `read_file` 时又被 workspaceContext 拦住。`read-file.js` 额外放行的唯一目录是 CLI 的 project temp dir
+//   （`~/.gemini/tmp/<sha256(path.resolve(workspacePath))>`）。
+// 被否决：把截图拷进用户工作区（会污染 git status 甚至被 agent 误提交）；只靠 `--include-directories`
+//   （在无头模式实测无效）。暂存到 CLI 自带的项目临时目录，既不污染工作区又能直接被 `read_file` 读取。
+export const resolveGeminiProjectTempDir = (
+  workspacePath: string,
+  homeDir = os.homedir(),
+) => {
+  const resolvedWorkspace = path.resolve(workspacePath)
+  const hash = createHash('sha256').update(resolvedWorkspace).digest('hex')
+  const geminiDir = homeDir ? path.join(homeDir, '.gemini') : path.join(os.tmpdir(), '.gemini')
+  return path.join(geminiDir, 'tmp', hash)
+}
+
+const resolveGeminiHomeDir = (env?: NodeJS.ProcessEnv) => {
+  const configured =
+    process.platform === 'win32'
+      ? env?.USERPROFILE?.trim() || env?.HOME?.trim()
+      : env?.HOME?.trim()
+  return configured || os.homedir()
+}
+
+export const stageGeminiAttachmentPaths = async (
+  workspacePath: string,
+  attachmentPaths: string[],
+  options: { homeDir?: string; env?: NodeJS.ProcessEnv } = {},
+): Promise<string[]> => {
+  if (attachmentPaths.length === 0 || !workspacePath.trim()) {
+    return attachmentPaths
+  }
+  const homeDir = options.homeDir ?? resolveGeminiHomeDir(options.env)
+  const stagingDir = path.join(resolveGeminiProjectTempDir(workspacePath, homeDir), 'attachments')
+  let ensuredStagingDir = false
+
+  return Promise.all(
+    attachmentPaths.map(async (sourcePath) => {
+      const trimmed = sourcePath.trim()
+      if (!trimmed || isPathWithinDirectory(trimmed, workspacePath) || isPathWithinDirectory(trimmed, stagingDir)) {
+        return sourcePath
+      }
+      try {
+        const sourceStat = await stat(trimmed)
+        if (!sourceStat.isFile()) {
+          return sourcePath
+        }
+        if (!ensuredStagingDir) {
+          await mkdir(stagingDir, { recursive: true })
+          ensuredStagingDir = true
+        }
+        const ext = path.extname(trimmed)
+        const base = path.basename(trimmed, ext).replace(/[^\w.-]/g, '_').slice(0, 64) || 'attachment'
+        const pathHash = createHash('sha256').update(trimmed).digest('hex').slice(0, 12)
+        const targetPath = path.join(stagingDir, `${base}-${pathHash}${ext}`)
+        const existing = await stat(targetPath).catch(() => null)
+        if (!existing || existing.size !== sourceStat.size || existing.mtimeMs < sourceStat.mtimeMs) {
+          await copyFile(trimmed, targetPath)
+        }
+        return targetPath
+      } catch {
+        return sourcePath
+      }
+    }),
+  )
+}
 
 export const buildGeminiArgs = (
   request: Pick<ChatRequest, 'model' | 'sessionId' | 'readOnly'>,

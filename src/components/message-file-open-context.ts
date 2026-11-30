@@ -1,11 +1,15 @@
 import { createContext } from 'react'
 
 import type { AppLanguage } from '../../shared/schema'
+import type { LightboxImage } from './ImageLightbox'
 
 export type MessageFileOpenHandler = (openPath: string, options?: { line?: number }) => void
 
+export type MessageImagePreviewHandler = (images: LightboxImage[], initialIndex: number) => void
+
 export type MessageFileOpenContextValue = {
   open: MessageFileOpenHandler
+  previewImage?: MessageImagePreviewHandler
   language: AppLanguage
 }
 

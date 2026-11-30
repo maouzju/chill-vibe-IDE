@@ -63,3 +63,12 @@
 - [ ] 后续：CLI 2.1.263 另有 `system:background_tasks_changed`（REPLACE 语义、全量存活后台任务），可替代回执文案正则与 Stop 旁路文件成为后台真相源。
 - [x] `pnpm test:quality` 通过；三份 Node 单测 43/43 绿。
 - [x] Windows zip 打包成功：`dist/release-20260910-133457/Chill Vibe-0.20.19-win.zip`；asar 内含 `Async agent launched` 分支与 `OpenStandardInput` 钩子脚本，旧 `[Console]::In.ReadToEnd` 为 0 处。
+
+## Slice 5 — 沉底子代理面板可收起（2026-11-30）
+
+- [x] `chat-card-rendering.tsx`：补充收起 / 展开子智能体列表的中英文文案。
+- [x] `StructuredBlocks.tsx`：`StructuredAgentsCard` 的 `status` 视图标题行改为可点击折叠按钮，收起时只保留单行摘要、数量与箭头。
+- [x] `src/index.css`：为 `.structured-agents-card.is-status` 补齐折叠按钮、数量、摘要、箭头与 `is-collapsed` 样式（亮 / 暗主题与窄列兼容）。
+- [x] 测试与快照：补充 `tests/structured-chat-blocks.test.tsx` 单测与 `tests/theme-check.spec.ts` 亮 / 暗主题展开与收起回归校验，更新受影响快照并验收效果图。
+- [x] 质量检查：`pnpm test:quality`、Node 单测 42/42、Playwright 主题测试 5/5 全绿。
+

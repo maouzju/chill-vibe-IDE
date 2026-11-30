@@ -178,6 +178,117 @@ test('clicking a file path in an assistant reply opens the built-in editor at th
   })
 })
 
+test('clicking an image path or image link in an assistant reply opens the lightbox instead of a new tab', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 820 })
+  await installMockElectronBridge(page)
+
+  let state = createPlaywrightState({
+    version: 1 as const,
+    settings: {
+      language: 'zh-CN',
+      theme: 'dark',
+      fontScale: 1,
+      lineHeightScale: 1,
+      resilientProxyEnabled: true,
+      requestModels: {
+        codex: DEFAULT_CODEX_MODEL,
+        claude: 'claude-opus-4-7',
+      },
+      modelReasoningEfforts: { codex: {}, claude: {} },
+      providerProfiles: {
+        codex: { activeProfileId: '', profiles: [] },
+        claude: { activeProfileId: '', profiles: [] },
+      },
+    },
+    updatedAt: new Date().toISOString(),
+    columns: [
+      {
+        id: 'column-chat',
+        title: 'Chat Workspace',
+        provider: 'codex',
+        workspacePath: 'd:\\Git\\demo-workspace',
+        model: DEFAULT_CODEX_MODEL,
+        cards: [
+          {
+            id: 'chat-card',
+            title: 'Chat',
+            provider: 'codex',
+            model: DEFAULT_CODEX_MODEL,
+            status: 'idle',
+            messages: [
+              {
+                id: 'assistant-image-refs',
+                role: 'assistant',
+                content:
+                  '- 横版设置：`tools/out/settings.png`\n- 竖版设置：[tools/out/settings-pt.png](tools/out/settings-pt.png)\n- 竖版图鉴：`tools/out/codex-pt.png`',
+                createdAt: new Date().toISOString(),
+              },
+            ],
+            draft: '',
+            size: 440,
+          },
+        ],
+      },
+    ],
+  })
+
+  await page.route('**/api/state', async (route) => {
+    if (route.request().method() === 'GET') {
+      await route.fulfill({ json: state })
+      return
+    }
+    state = createPlaywrightState(JSON.parse(route.request().postData() ?? '{}'))
+    await route.fulfill({ json: state })
+  })
+  await page.route('**/api/state/snapshot', async (route) => {
+    state = createPlaywrightState(JSON.parse(route.request().postData() ?? '{}'))
+    await route.fulfill({ status: 204 })
+  })
+  await page.route('**/api/providers', async (route) => {
+    await route.fulfill({ json: [{ provider: 'codex', available: true, command: 'codex' }] })
+  })
+  await page.route('**/api/setup/status', async (route) => {
+    await route.fulfill({ json: { state: 'idle', logs: [] } })
+  })
+  await page.route('**/api/slash-commands', async (route) => {
+    await route.fulfill({ json: [] })
+  })
+
+  await page.goto(appUrl)
+
+  const inlineImageRef = page.locator('.message-file-reference button', {
+    hasText: 'tools/out/settings.png',
+  })
+  await expect(inlineImageRef).toBeVisible()
+  await inlineImageRef.click()
+
+  const dialog = page.locator('.image-lightbox')
+  await expect(dialog).toBeVisible()
+  await expect(dialog.locator('.image-lightbox-counter')).toHaveText('1 / 3')
+  await expect(dialog.locator('.image-lightbox-name')).toHaveText('tools/out/settings.png')
+  // Must NOT have opened a new ImageEditor tab in the pane.
+  await expect(page.locator('.pane-tab')).toHaveCount(1)
+  await expect(page.locator('.image-editor-card')).toHaveCount(0)
+
+  // ArrowRight switches to the markdown link image in the same message.
+  await page.keyboard.press('ArrowRight')
+  await expect(dialog.locator('.image-lightbox-counter')).toHaveText('2 / 3')
+  await expect(dialog.locator('.image-lightbox-name')).toHaveText('tools/out/settings-pt.png')
+
+  await dialog.locator('.image-lightbox-close').click()
+  await expect(dialog).toBeHidden()
+
+  // Clicking the markdown link directly opens at index 2 / 3 without creating a new tab.
+  const markdownImageLink = page.locator('.message-content a', {
+    hasText: 'tools/out/settings-pt.png',
+  })
+  await markdownImageLink.click()
+  await expect(dialog).toBeVisible()
+  await expect(dialog.locator('.image-lightbox-counter')).toHaveText('2 / 3')
+  await expect(page.locator('.pane-tab')).toHaveCount(1)
+  await expect(page.locator('.image-editor-card')).toHaveCount(0)
+})
+
 // Tool activities are folded into a collapsed StructuredToolGroupCard, so the
 // real path is: expand the group -> expand the tool card -> click the file.
 test('the file path a tool card reports is openable at the line the agent read', async ({ page }) => {

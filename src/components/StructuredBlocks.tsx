@@ -487,7 +487,11 @@ export const StructuredAgentsCard = ({
   onOpenChildTab?: (cardId: string) => void
 }) => {
   const labels = getStructuredLabels(language)
+  const [collapsed, setCollapsed] = useState(false)
   if (data.view === 'status') {
+    const firstAgent = data.agents[0] ?? null
+    const collapsedSummary = firstAgent ? (firstAgent.path || formatAgentName(firstAgent)) : ''
+    const toggleLabel = collapsed ? labels.expandSubAgents : labels.collapseSubAgents
     const childLaunchers = onOpenChildTab && childTabs.length > 0 ? (
       <div className="structured-agent-launchers">
         {childTabs.map((child) => (
@@ -498,46 +502,65 @@ export const StructuredAgentsCard = ({
       </div>
     ) : null
     return (
-      <section className="structured-agents-card is-status" aria-label={labels.subAgentsRunning}>
-        <div className="structured-agents-header">
+      <section
+        className={`structured-agents-card is-status${collapsed ? ' is-collapsed' : ''}`}
+        aria-label={labels.subAgentsRunning}
+      >
+        <button
+          type="button"
+          className="structured-agents-header structured-agents-header-toggle"
+          aria-expanded={!collapsed}
+          aria-label={toggleLabel}
+          title={toggleLabel}
+          onClick={() => setCollapsed((value) => !value)}
+        >
           <span className="structured-agents-icon" aria-hidden="true">•</span>
           <span className="structured-agents-title">{labels.subAgentsRunning}</span>
-        </div>
-        {childLaunchers}
-        {data.agents.length === 0 ? (
-          <div className="structured-agents-empty">{labels.noSubAgentsRunning}</div>
-        ) : (
-          <div className="structured-agents-status-list">
-            {data.agents.map((agent) => {
-              const agentLabel = agent.path || formatAgentName(agent)
-              const activity = (agent.activity ?? []).slice(-3)
-              return (
-                <div key={agent.threadId} className="structured-agent-status-entry">
-                  <div className="structured-agent-status-title-row">
-                    <code className="structured-agent-path">{agentLabel}</code>
-                    {agent.model ? (
-                      <span className="structured-agent-model">
-                        {agent.reasoningEffort ? `${resolveReportedModelLabel(agent.model)} · ${agent.reasoningEffort}` : resolveReportedModelLabel(agent.model)}
-                      </span>
-                    ) : null}
-                    <span className={`structured-agent-status is-${agent.status}`}>
-                      {labels.agentStatus[agent.status]}
-                    </span>
-                  </div>
-                  {activity.length > 0 ? (
-                    <div className="structured-agent-activity">
-                      {activity.map((entry, index) => (
-                        <div key={`${agent.threadId}:${index}`} className="structured-agent-activity-line">
-                          {entry}
+          <span className="structured-agents-summary">{collapsed ? collapsedSummary : ''}</span>
+          {data.agents.length > 0 ? (
+            <span className="structured-agents-count">{data.agents.length}</span>
+          ) : null}
+          <ChevronDownIcon className="structured-agents-chevron" aria-hidden="true" />
+        </button>
+        {collapsed ? null : (
+          <div className="structured-agents-status-body">
+            {childLaunchers}
+            {data.agents.length === 0 ? (
+              <div className="structured-agents-empty">{labels.noSubAgentsRunning}</div>
+            ) : (
+              <div className="structured-agents-status-list">
+                {data.agents.map((agent) => {
+                  const agentLabel = agent.path || formatAgentName(agent)
+                  const activity = (agent.activity ?? []).slice(-3)
+                  return (
+                    <div key={agent.threadId} className="structured-agent-status-entry">
+                      <div className="structured-agent-status-title-row">
+                        <code className="structured-agent-path">{agentLabel}</code>
+                        {agent.model ? (
+                          <span className="structured-agent-model">
+                            {agent.reasoningEffort ? `${resolveReportedModelLabel(agent.model)} · ${agent.reasoningEffort}` : resolveReportedModelLabel(agent.model)}
+                          </span>
+                        ) : null}
+                        <span className={`structured-agent-status is-${agent.status}`}>
+                          {labels.agentStatus[agent.status]}
+                        </span>
+                      </div>
+                      {activity.length > 0 ? (
+                        <div className="structured-agent-activity">
+                          {activity.map((entry, index) => (
+                            <div key={`${agent.threadId}:${index}`} className="structured-agent-activity-line">
+                              {entry}
+                            </div>
+                          ))}
                         </div>
-                      ))}
+                      ) : (
+                        <div className="structured-agent-no-activity">{labels.noRecentAgentActivity}</div>
+                      )}
                     </div>
-                  ) : (
-                    <div className="structured-agent-no-activity">{labels.noRecentAgentActivity}</div>
-                  )}
-                </div>
-              )
-            })}
+                  )
+                })}
+              </div>
+            )}
           </div>
         )}
       </section>

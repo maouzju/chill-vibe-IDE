@@ -6775,11 +6775,77 @@ a.message-file-reference-link:focus-visible {
 }
 
 .structured-agents-card.is-status {
-  gap: 0.48rem;
+  gap: 0;
+  padding: 0;
+  overflow: hidden;
 }
 
 .structured-agents-card.is-status .structured-agents-header {
   align-items: center;
+}
+
+.structured-agents-header-toggle {
+  width: 100%;
+  padding: 0.34rem 0.52rem;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.structured-agents-header-toggle:hover {
+  background: color-mix(in srgb, var(--structured-group-bg) 50%, transparent);
+}
+
+.structured-agents-header-toggle:focus-visible {
+  outline: 1px solid var(--accent-line);
+  outline-offset: -1px;
+}
+
+.structured-agents-header-toggle .structured-agents-title {
+  flex: 0 0 auto;
+}
+
+.structured-agents-summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--ink-3);
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  line-height: 1.3;
+}
+
+.structured-agents-count {
+  flex: 0 0 auto;
+  color: var(--ink-3);
+  font-size: 0.68rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.structured-agents-chevron {
+  flex: 0 0 auto;
+  width: 0.8rem;
+  height: 0.8rem;
+  color: var(--ink-3);
+  transform: rotate(180deg);
+  transition: transform 0.14s var(--ease);
+}
+
+.structured-agents-card.is-status.is-collapsed .structured-agents-chevron {
+  transform: none;
+}
+
+.structured-agents-status-body {
+  display: grid;
+  gap: 0.48rem;
+  padding: 0.32rem 0.58rem 0.5rem;
+  border-top: 1px solid color-mix(in srgb, var(--line) 55%, transparent);
 }
 
 .structured-agents-empty,

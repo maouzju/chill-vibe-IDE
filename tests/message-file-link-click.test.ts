@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { resolveMessageLinkAction } from '../src/components/message-file-reference.ts'
+import {
+  isMessageImageReferencePath,
+  resolveMessageLinkAction,
+} from '../src/components/message-file-reference.ts'
 
 const WORKSPACE = 'D:/Git/chill-vibe'
 
@@ -17,6 +20,41 @@ test('opens workspace files in the built-in editor when a handler is available',
       canOpenInEditor: true,
     }),
     { kind: 'open-editor', openPath: 'src/state.ts', line: 42 },
+  )
+})
+
+test('opens local image links in the lightbox instead of a new editor tab when image preview is available', () => {
+  assert.equal(isMessageImageReferencePath('tools/out/settings.png'), true)
+  assert.equal(isMessageImageReferencePath('assets/logo.SVG'), true)
+  assert.equal(isMessageImageReferencePath('src/state.ts'), false)
+
+  assert.deepEqual(
+    resolveMessageLinkAction({
+      href: 'tools/out/settings.png',
+      workspacePath: WORKSPACE,
+      canOpenInEditor: true,
+      canPreviewImage: true,
+    }),
+    { kind: 'preview-image', openPath: 'tools/out/settings.png' },
+  )
+  assert.deepEqual(
+    resolveMessageLinkAction({
+      href: 'D:\\Git\\chill-vibe\\tools\\out\\settings-pt.png',
+      workspacePath: WORKSPACE,
+      canOpenInEditor: true,
+      canPreviewImage: true,
+    }),
+    { kind: 'preview-image', openPath: 'tools/out/settings-pt.png' },
+  )
+  assert.deepEqual(
+    resolveMessageLinkAction({
+      href: 'tools/out/settings.png',
+      workspacePath: WORKSPACE,
+      canOpenInEditor: true,
+      canPreviewImage: true,
+      altKey: true,
+    }),
+    { kind: 'reveal', href: 'tools/out/settings.png' },
   )
 })
 

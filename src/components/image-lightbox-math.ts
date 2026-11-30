@@ -1,6 +1,8 @@
 // 会话看图器的纯几何：视图 = 缩放倍数 + 图片中心相对视口中心的位移（像素）。
 // 拆成纯函数是为了能在 node --test 里验证「以光标为锚点缩放」「拖不丢图」这两条最容易回归的手感。
 
+import { hasImageFileExtension, resolveMarkdownImageSrc } from '../../shared/local-image-protocol'
+
 export type LightboxSize = { width: number; height: number }
 export type LightboxView = { scale: number; x: number; y: number }
 
@@ -90,4 +92,34 @@ export const collectSiblingLightboxImages = (target: HTMLImageElement): { images
     images: list.map((node) => ({ src: node.currentSrc || node.src, alt: node.alt })),
     index: Math.max(0, list.indexOf(target)),
   }
+}
+
+// 点消息里任意图片文件路径（行内代码或超链接）：把同一条消息里所有图片路径都收进灯箱，支持 ←/→ 切换。
+export const collectSiblingLightboxImageReferences = (
+  target: Element,
+  workspacePath?: string,
+  snapshotKey?: string | null,
+): { images: { src: string; alt: string }[]; index: number } => {
+  const scope = target.closest('.message-content') ?? target.parentElement
+  const rawNodes = scope ? Array.from(scope.querySelectorAll('[data-open-file-path]')) : [target]
+  const matchedNodes = rawNodes.filter((node) => {
+    const openPath = node.getAttribute('data-open-file-path')?.trim()
+    return Boolean(openPath && hasImageFileExtension(openPath))
+  })
+  const list = matchedNodes.includes(target) ? matchedNodes : [target]
+  const images: { src: string; alt: string }[] = []
+  let index = 0
+
+  for (const node of list) {
+    const openPath = node.getAttribute('data-open-file-path')?.trim() ?? ''
+    const resolvedSrc = resolveMarkdownImageSrc(openPath, workspacePath, snapshotKey ?? undefined)
+    if (!resolvedSrc) continue
+    if (node === target) {
+      index = images.length
+    }
+    const label = node.textContent?.trim() || openPath
+    images.push({ src: resolvedSrc, alt: label })
+  }
+
+  return { images, index }
 }

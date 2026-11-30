@@ -183,6 +183,7 @@ import { FileTreeCard } from './FileTreeCard'
 import { useFilePathContextMenu } from './use-file-path-context-menu'
 import { TextEditorCard } from './TextEditorCard'
 import { ImageEditorCard } from './ImageEditorCard'
+import { ImageLightbox, type LightboxImage } from './ImageLightbox'
 import {
   AutomationBoardCard,
   type AutomationBoardCardProps,
@@ -1868,6 +1869,17 @@ const ChatCardView = ({
     wasPinned?: boolean
   } | null>(null)
   const userExpandedRef = useRef<Set<string>>(new Set())
+  const [referenceLightbox, setReferenceLightbox] = useState<{
+    images: LightboxImage[]
+    index: number
+  } | null>(null)
+  const handlePreviewReferenceImage = useCallback(
+    (images: LightboxImage[], index: number) => {
+      if (images.length === 0) return
+      setReferenceLightbox({ images, index })
+    },
+    [],
+  )
   const handleOpenWorkspaceFile = useCallback(
     (relativePath: string, options?: { line?: number }) => {
       openFileHandlerRef.current?.(relativePath, options)
@@ -1878,8 +1890,15 @@ const ChatCardView = ({
   // Chat markdown reaches for this through context instead of a prop chain — see
   // src/components/message-file-open-context.ts for why.
   const messageFileOpenValue = useMemo<MessageFileOpenContextValue | null>(
-    () => (openFileCallback ? { open: openFileCallback, language } : null),
-    [openFileCallback, language],
+    () =>
+      openFileCallback
+        ? {
+            open: openFileCallback,
+            previewImage: handlePreviewReferenceImage,
+            language,
+          }
+        : null,
+    [openFileCallback, handlePreviewReferenceImage, language],
   )
 
   useEffect(() => {
@@ -5657,6 +5676,13 @@ const ChatCardView = ({
         </>
       )}
     </article>
+    {referenceLightbox ? (
+      <ImageLightbox
+        images={referenceLightbox.images}
+        initialIndex={referenceLightbox.index}
+        onClose={() => setReferenceLightbox(null)}
+      />
+    ) : null}
     </MessageFileOpenContext.Provider>
   )
 }

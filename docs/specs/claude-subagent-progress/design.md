@@ -150,6 +150,18 @@ CLI 用同一套 `system:task_*` 上报后台 shell 命令：
 
 守卫：`tests/chat-card-parsing.test.ts`（状态卡不进转录、`selectDockedAgentStatus` 取最新且过滤空态、toolCall 视图不受影响）、`tests/theme-check.spec.ts`（沉底面板亮暗快照、无运行中子代理时不渲染）。
 
+## Slice 5 — 沉底面板可收起（2026-11-30）
+
+与 `StructuredTodoDock` 保持同构交互：
+
+- **状态**：`StructuredAgentsCard`（`view === 'status'`）内部维护 `collapsed`（默认 `false`），不持久化、面板卸载即重置。
+- **标题行**：原 `.structured-agents-header` 在 `status` 视图中改为 `<button type="button" className="structured-agents-header-toggle" aria-expanded={!collapsed}>`，包含圆点图标、标题、`collapsed` 时的运行摘要（首个子代理名）、数量角标（`data.agents.length`）以及 `ChevronDownIcon`（展开旋转 180°、收起朝下，复用任务清单沉底面板的视觉语义）。
+- **收起态**：给 `.structured-agents-card.is-status` 加 `is-collapsed` 类，收起时不渲染 `childLaunchers`、空态文案及 `.structured-agents-status-list`，仅保留单行按钮；同步调整 `.structured-agents-card.is-status` 样式使其在展开与收起态都无多余间距。
+- **被否决**：把收起状态写进卡片持久化状态——与任务清单沉底面板不一致，且运行中子代理是临时态，卸载后重新进入默认展开更直观。
+
+守卫：`tests/structured-chat-blocks.test.tsx`（`status` 视图包含带 `aria-expanded` 的切换按钮与数量展示）、`tests/theme-check.spec.ts`（展开与收起双态的亮/暗主题断言与视觉回归快照）。
+
+
 ### 后台 Agent 跨回合保留与 Stop 钩子编码（2026-09-10）
 
 - 「后台启动回执」对 Workflow 是 `Workflow launched in background. Task ID: …`，对 Agent/Task 是 `Async agent launched successfully`；两者都必须登记为跨回合保留，根回合 `result` 只结算本回合的前台条目。此前只登记 Workflow，后台 Agent 在模型停止输出的瞬间被结算、沉底面板消失且不再恢复。

@@ -11733,7 +11733,7 @@ function App() {
           </p>
         </div>
 
-        <div className="settings-hover-detail">
+        <div className="settings-hover-detail is-note-above">
           <label className="settings-toggle" htmlFor="cross-provider-skill-reuse-toggle">
             <span>{text.crossProviderSkillReuseLabel}</span>
             <input

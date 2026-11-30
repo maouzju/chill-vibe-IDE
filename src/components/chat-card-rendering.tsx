@@ -8,13 +8,18 @@ import type { AppLanguage, ChatMessage, StreamEditedFile } from '../../shared/sc
 import { resolveMarkdownImageSrc } from '../../shared/local-image-protocol'
 import { MessageImageSnapshotContext } from './message-image-snapshot-context'
 import { MarkdownZoomableImage } from './ImageLightbox'
+import { collectSiblingLightboxImageReferences } from './image-lightbox-math'
 import { openExternalLink, openMessageLocalLink } from '../api'
 import { parseStructuredAgentsMessage, readStructuredData, stripLeakedClaudeToolXml } from './chat-card-parsing'
 import type { StructuredToolGroupItem } from './chat-card-parsing'
 import { MessageFileOpenContext } from './message-file-open-context'
-import type { MessageFileOpenHandler } from './message-file-open-context'
+import type {
+  MessageFileOpenHandler,
+  MessageImagePreviewHandler,
+} from './message-file-open-context'
 import {
   isLocalMessageLinkHref,
+  isMessageImageReferencePath,
   resolveMessageFileTarget,
   resolveMessageLinkAction,
 } from './message-file-reference'
@@ -977,13 +982,21 @@ export const handleMessageLinkClick = async (
   href: string | undefined,
   workspacePath?: string,
   openFile?: MessageFileOpenHandler,
+  previewImage?: (openPath: string) => void,
 ) => {
   const action = resolveMessageLinkAction({
     href,
     workspacePath,
     canOpenInEditor: Boolean(openFile),
+    canPreviewImage: Boolean(previewImage),
     altKey: event.altKey === true,
   })
+
+  if (action.kind === 'preview-image') {
+    event.preventDefault()
+    previewImage?.(action.openPath)
+    return true
+  }
 
   if (action.kind === 'open-editor') {
     event.preventDefault()
@@ -1065,40 +1078,71 @@ const createMarkdownComponents = (workspacePath?: string) => {
     return <MarkdownZoomableImage {...rest} src={resolvedSrc} loading={snapshotKey ? undefined : 'lazy'} />
   }
 
+  const openImageReferenceInLightbox = (
+    element: Element,
+    openPath: string,
+    previewImage: MessageImagePreviewHandler,
+    snapshotKey: string | null,
+  ) => {
+    const collected = collectSiblingLightboxImageReferences(element, workspacePath, snapshotKey)
+    if (collected.images.length > 0) {
+      previewImage(collected.images, collected.index)
+      return
+    }
+    const fallbackSrc = resolveMarkdownImageSrc(openPath, workspacePath, snapshotKey ?? undefined)
+    if (fallbackSrc) {
+      previewImage([{ src: fallbackSrc, alt: element.textContent?.trim() || openPath }], 0)
+    }
+  }
+
   const MarkdownAnchor = (props: WithMarkdownNode<ComponentProps<'a'>>) => {
     const fileOpener = useContext(MessageFileOpenContext)
+    const snapshotKey = useContext(MessageImageSnapshotContext)
     const { href, ...rest } = omitMarkdownNode(props)
     const isLocalLink = isLocalMessageLinkHref(href)
     const editorAction = resolveMessageLinkAction({
       href,
       workspacePath,
       canOpenInEditor: Boolean(fileOpener),
+      canPreviewImage: Boolean(fileOpener?.previewImage),
     })
-    const editorTarget = editorAction.kind === 'open-editor' ? editorAction : null
+    const openableTarget =
+      editorAction.kind === 'open-editor' || editorAction.kind === 'preview-image'
+        ? editorAction
+        : null
+    const openableLine = editorAction.kind === 'open-editor' ? editorAction.line : undefined
     // A local link that has no editor route (directory, extension-less file, no
     // file-open host) still gets tagged so the transcript's right-click menu can
     // find it — otherwise "show file location" is unreachable for exactly the
     // links whose only useful action is showing the file location.
-    const revealTarget = !editorTarget && isLocalLink ? href?.trim() : undefined
+    const revealTarget = !openableTarget && isLocalLink ? href?.trim() : undefined
 
     return (
       <a
         {...rest}
         href={href}
         className={
-          editorTarget
+          openableTarget
             ? withFileReferenceClass(rest.className, 'message-file-reference-link')
             : rest.className
         }
-        data-open-file-path={editorTarget?.openPath ?? revealTarget}
-        data-open-file-line={editorTarget?.line}
+        data-open-file-path={openableTarget?.openPath ?? revealTarget}
+        data-open-file-line={openableLine}
         data-open-file-reveal-only={revealTarget ? 'true' : undefined}
         target={isLocalLink ? undefined : '_blank'}
         rel={isLocalLink ? undefined : 'noreferrer'}
         onClick={(event) => {
-          void handleMessageLinkClick(event, href, workspacePath, fileOpener?.open).catch(
-            () => undefined,
-          )
+          const anchorEl = event.currentTarget
+          const previewImage = fileOpener?.previewImage
+          void handleMessageLinkClick(
+            event,
+            href,
+            workspacePath,
+            fileOpener?.open,
+            previewImage
+              ? (openPath) => openImageReferenceInLightbox(anchorEl, openPath, previewImage, snapshotKey)
+              : undefined,
+          ).catch(() => undefined)
         }}
       />
     )
@@ -1113,6 +1157,7 @@ const createMarkdownComponents = (workspacePath?: string) => {
   const MarkdownCode = (props: WithMarkdownNode<ComponentProps<'code'>>) => {
     const insideCodeBlock = useContext(InsideCodeBlockContext)
     const fileOpener = useContext(MessageFileOpenContext)
+    const snapshotKey = useContext(MessageImageSnapshotContext)
     const { children, ...rest } = omitMarkdownNode(props)
     const rawText = typeof children === 'string' ? children : null
     const target = insideCodeBlock || !fileOpener || !rawText
@@ -1135,6 +1180,16 @@ const createMarkdownComponents = (workspacePath?: string) => {
           onClick={(event) => {
             if (event.altKey) {
               void openMessageLocalLink(target.openPath, workspacePath).catch(() => undefined)
+              return
+            }
+
+            if (fileOpener.previewImage && isMessageImageReferencePath(target.openPath)) {
+              openImageReferenceInLightbox(
+                event.currentTarget,
+                target.openPath,
+                fileOpener.previewImage,
+                snapshotKey,
+              )
               return
             }
 
@@ -1272,6 +1327,8 @@ export const getStructuredLabels = (language: AppLanguage) => {
       agents: 'Background agents',
       subAgentsRunning: 'Sub-agents running',
       noSubAgentsRunning: 'No sub-agents running.',
+      collapseSubAgents: 'Collapse sub-agents list',
+      expandSubAgents: 'Expand sub-agents list',
       noRecentAgentActivity: 'No recent activity yet.',
       agentsCount: (count: number) => `${count} background agent${count === 1 ? '' : 's'}`,
       mentionAgentsHint: 'use @ to mention agents',
@@ -1350,6 +1407,8 @@ export const getStructuredLabels = (language: AppLanguage) => {
     agents: '\u540E\u53F0\u667A\u80FD\u4F53',
     subAgentsRunning: '\u6B63\u5728\u8FD0\u884C\u7684\u5B50\u667A\u80FD\u4F53',
     noSubAgentsRunning: '\u6CA1\u6709\u6B63\u5728\u8FD0\u884C\u7684\u5B50\u667A\u80FD\u4F53\u3002',
+    collapseSubAgents: '\u6536\u8D77\u5B50\u667A\u80FD\u4F53\u5217\u8868',
+    expandSubAgents: '\u5C55\u5F00\u5B50\u667A\u80FD\u4F53\u5217\u8868',
     noRecentAgentActivity: '\u6682\u65E0\u8FD1\u671F\u6D3B\u52A8\u3002',
     agentsCount: (count: number) => `${count} \u4E2A\u540E\u53F0\u667A\u80FD\u4F53`,
     mentionAgentsHint: '\u4F7F\u7528 @ \u6807\u8BB0\u667A\u80FD\u4F53',

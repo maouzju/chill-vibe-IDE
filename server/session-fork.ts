@@ -26,6 +26,7 @@ export type ForkProviderSessionOptions = {
 type ForkProviderSessionDependencies = {
   findClaudeSessionFile?: (sessionId: string) => string | null
   findCodexRolloutFile?: (sessionId: string) => string | null
+  findGeminiSessionFile?: (sessionId: string) => string | null
 }
 
 // A containment match this far away from the UI message timestamp is more
@@ -389,6 +390,66 @@ export const planCodexSessionFork = (
   return `${keptLines.join('\n')}\n`
 }
 
+const extractGeminiUserText = (content: unknown): string => {
+  if (typeof content === 'string') {
+    return content
+  }
+  if (Array.isArray(content)) {
+    const parts: string[] = []
+    for (const part of content) {
+      if (typeof part === 'string') {
+        parts.push(part)
+      } else if (isRecord(part) && typeof part.text === 'string') {
+        parts.push(part.text)
+      }
+    }
+    return parts.join('\n')
+  }
+  return ''
+}
+
+export const planGeminiSessionFork = (
+  sourceContent: string,
+  options: PlanOptions,
+): string | null => {
+  const parsed = tryParseJson(sourceContent)
+  if (!isRecord(parsed) || typeof parsed.sessionId !== 'string' || !Array.isArray(parsed.messages)) {
+    return null
+  }
+
+  const candidates: UserTurnCandidate[] = []
+  parsed.messages.forEach((entry, index) => {
+    if (!isRecord(entry) || entry.type !== 'user') {
+      return
+    }
+    candidates.push({
+      lineIndex: index,
+      text: extractGeminiUserText(entry.content),
+      timestampMs: parseTimestampMs(entry.timestamp),
+    })
+  })
+
+  const cutIndex = findForkCutIndex(candidates, options.forkPoint)
+  if (cutIndex === null || cutIndex <= 0) {
+    return null
+  }
+
+  if (!carriesConversation(candidates, cutIndex)) {
+    return null
+  }
+
+  const keptMessages = parsed.messages.slice(0, cutIndex)
+  const lastKept = keptMessages[keptMessages.length - 1]
+  const lastUpdated =
+    isRecord(lastKept) && typeof lastKept.timestamp === 'string'
+      ? lastKept.timestamp
+      : typeof parsed.lastUpdated === 'string'
+        ? parsed.lastUpdated
+        : new Date().toISOString()
+
+  return `${JSON.stringify({ ...parsed, sessionId: options.newSessionId, lastUpdated, messages: keptMessages }, null, 2)}\n`
+}
+
 const resolveConfiguredPath = (value: string | undefined) => {
   const normalized = value?.trim()
   return normalized ? path.resolve(normalized) : null
@@ -472,12 +533,53 @@ export const findCodexRolloutFile = (sessionId: string) => {
   return null
 }
 
+export const findGeminiSessionFile = (sessionId: string) => {
+  const trimmed = sessionId.trim()
+  if (trimmed.length < 8) {
+    return null
+  }
+  const suffix = `-${trimmed.slice(0, 8)}.json`
+  const geminiHome = resolveConfiguredPath(process.env.GEMINI_CLI_HOME)
+  const homeDirs = geminiHome ? [geminiHome, ...resolveHomeDirs()] : resolveHomeDirs()
+  let best: { filePath: string; mtimeMs: number } | null = null
+
+  for (const homeDir of homeDirs) {
+    const tmpDir = path.join(homeDir, '.gemini', 'tmp')
+    for (const projectDir of listSubdirectories(tmpDir)) {
+      const chatsDir = path.join(projectDir, 'chats')
+      let entries: string[]
+      try {
+        entries = fs.readdirSync(chatsDir)
+      } catch {
+        continue
+      }
+      for (const name of entries) {
+        if (!name.startsWith('session-') || !name.endsWith(suffix)) {
+          continue
+        }
+        const candidate = path.join(chatsDir, name)
+        try {
+          const parsed = JSON.parse(fs.readFileSync(candidate, 'utf8')) as { sessionId?: unknown }
+          if (parsed.sessionId !== trimmed) {
+            continue
+          }
+          const stats = fs.statSync(candidate)
+          if (!best || stats.mtimeMs > best.mtimeMs) {
+            best = { filePath: candidate, mtimeMs: stats.mtimeMs }
+          }
+        } catch {
+          continue
+        }
+      }
+    }
+  }
+  return best?.filePath ?? null
+}
+
 export const forkProviderSession = async (
   options: ForkProviderSessionOptions,
   dependencies: ForkProviderSessionDependencies = {},
 ): Promise<string | null> => {
-  // Gemini CLI 的会话文件格式未做无损手术，按契约返回 null；渲染端据同一张表改走原地续传
-  // （src/stream-recovery.ts 的 resolveManualRecoveryPlan），实在不行才 seeded 回放。
   if (!providerSupportsLosslessSessionFork(options.provider)) {
     return null
   }
@@ -508,6 +610,30 @@ export const forkProviderSession = async (
         plan,
         'utf8',
       )
+      return newSessionId
+    }
+
+    if (options.provider === 'gemini') {
+      const sourcePath = (dependencies.findGeminiSessionFile ?? findGeminiSessionFile)(
+        options.sessionId,
+      )
+      if (!sourcePath) {
+        return null
+      }
+      const plan = planGeminiSessionFork(await fs.promises.readFile(sourcePath, 'utf8'), {
+        newSessionId,
+        forkPoint,
+      })
+      if (!plan) {
+        return null
+      }
+      const oldSuffix = `-${options.sessionId.trim().slice(0, 8)}.json`
+      const newSuffix = `-${newSessionId.slice(0, 8)}.json`
+      const baseName = path.basename(sourcePath)
+      const forkedName = baseName.endsWith(oldSuffix)
+        ? `${baseName.slice(0, -oldSuffix.length)}${newSuffix}`
+        : `session-${new Date().toISOString().slice(0, 16).replace(/:/g, '-')}${newSuffix}`
+      await fs.promises.writeFile(path.join(path.dirname(sourcePath), forkedName), plan, 'utf8')
       return newSessionId
     }
 

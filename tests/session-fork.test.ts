@@ -8,6 +8,7 @@ import {
   forkProviderSession,
   planClaudeSessionFork,
   planCodexSessionFork,
+  planGeminiSessionFork,
 } from '../server/session-fork.ts'
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'session-fork-test-'))
@@ -731,5 +732,87 @@ describe('forkProviderSession', () => {
       { findClaudeSessionFile: () => null },
     )
     assert.equal(forkedId, null)
+  })
+
+  it('forks a Gemini JSON session file, truncates before the fork point, and rewrites the session id and filename prefix', async () => {
+    const chatsDir = path.join(tmpDir, 'gemini-tmp', 'projhash', 'chats')
+    fs.mkdirSync(chatsDir, { recursive: true })
+    const srcGeminiId = '267e9469-0793-4cef-8a74-165f6ab1d560'
+    const sourcePath = path.join(chatsDir, 'session-2026-11-30T03-16-267e9469.json')
+    const sourceObj = {
+      sessionId: srcGeminiId,
+      projectHash: 'projhash',
+      startTime: '2026-11-30T03:16:00.000Z',
+      lastUpdated: '2026-11-30T03:20:00.000Z',
+      messages: [
+        {
+          id: 'g-u1',
+          type: 'user',
+          timestamp: '2026-11-30T03:16:01.000Z',
+          content: '<system_instructions>\n规则\n</system_instructions>\n\n第一个问题',
+        },
+        {
+          id: 'g-a1',
+          type: 'gemini',
+          timestamp: '2026-11-30T03:16:30.000Z',
+          content: '第一个回答',
+        },
+        {
+          id: 'g-u2',
+          type: 'user',
+          timestamp: '2026-11-30T03:18:00.000Z',
+          content: '第二个问题',
+        },
+        {
+          id: 'g-a2',
+          type: 'gemini',
+          timestamp: '2026-11-30T03:18:30.000Z',
+          content: '第二个回答',
+        },
+      ],
+    }
+    const sourceContent = JSON.stringify(sourceObj, null, 2)
+    fs.writeFileSync(sourcePath, sourceContent, 'utf8')
+
+    // 纯规划函数也应正确截断并改写 sessionId。
+    const planned = planGeminiSessionFork(sourceContent, {
+      newSessionId: '99999999-1111-2222-3333-444444444444',
+      forkPoint: { content: '第二个问题', createdAtMs: Date.parse('2026-11-30T03:17:58.000Z') },
+    })
+    assert.ok(planned)
+    const parsedPlan = JSON.parse(planned) as { sessionId: string; messages: Array<{ id: string }> }
+    assert.equal(parsedPlan.sessionId, '99999999-1111-2222-3333-444444444444')
+    assert.deepEqual(
+      parsedPlan.messages.map((m) => m.id),
+      ['g-u1', 'g-a1'],
+    )
+
+    // 端到端文件分叉：落盘新文件名以新 sessionId 前 8 位结尾，且不改原文件。
+    const forkedId = await forkProviderSession(
+      {
+        provider: 'gemini',
+        workspacePath: 'D:\\Git\\project',
+        sessionId: srcGeminiId,
+        forkPoint: { content: '第二个问题', createdAt: '2026-11-30T03:17:58.000Z' },
+      },
+      { findGeminiSessionFile: () => sourcePath },
+    )
+    assert.ok(forkedId)
+    assert.notEqual(forkedId, srcGeminiId)
+    const expectedPath = path.join(
+      chatsDir,
+      `session-2026-11-30T03-16-${forkedId.slice(0, 8)}.json`,
+    )
+    assert.ok(fs.existsSync(expectedPath), `expected ${expectedPath} to exist`)
+    const forked = JSON.parse(fs.readFileSync(expectedPath, 'utf8')) as {
+      sessionId: string
+      messages: Array<{ id: string }>
+    }
+    assert.equal(forked.sessionId, forkedId)
+    assert.deepEqual(
+      forked.messages.map((m) => m.id),
+      ['g-u1', 'g-a1'],
+    )
+    assert.equal(fs.readFileSync(sourcePath, 'utf8'), sourceContent)
   })
 })

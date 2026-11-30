@@ -717,15 +717,18 @@ test('manual recovery is unchanged for providers with a lossless fork and for ca
 test('the lossless-fork capability list matches what the server fork actually supports', async () => {
   assert.equal(providerSupportsLosslessSessionFork('claude'), true)
   assert.equal(providerSupportsLosslessSessionFork('codex'), true)
-  assert.equal(providerSupportsLosslessSessionFork('gemini'), false)
-  // 服务端对不支持的 provider 按契约返回 null；两边必须是同一张表。
+  assert.equal(providerSupportsLosslessSessionFork('gemini'), true)
+  // 找不到源文件时服务端仍按契约返回 null，让调用方退回 seeded 回放。
   assert.equal(
-    await forkProviderSession({
-      provider: 'gemini',
-      workspacePath: 'D:/demo',
-      sessionId: 'session-1',
-      forkPoint: { content: 'hello', createdAt: '2026-11-26T00:00:00.000Z' },
-    }),
+    await forkProviderSession(
+      {
+        provider: 'gemini',
+        workspacePath: 'D:/demo',
+        sessionId: 'nonexistent-session-id',
+        forkPoint: { content: 'hello', createdAt: '2026-11-26T00:00:00.000Z' },
+      },
+      { findGeminiSessionFile: () => null },
+    ),
     null,
   )
 })

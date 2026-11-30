@@ -64,6 +64,8 @@ export const resolveRelayBlockedSessionRecoveryOptions = ({
 // 决策：没有无损分叉的 provider 先原地续传；同一个会话原地续传后一点输出都没有就再断，才判它
 //   坏了、退回清会话重开（否则坏会话会被兜底续传无限续下去）。
 // 被否决：把工具输出塞进可见历史——存档里的输出早已压成摘要，重放预算也装不下。
+// Gemini 虽已支持消息分叉的原生会话手术，但手动重连/兜底续传仍优先原地 --resume 同一会话
+// （避免在第一轮或断流边界因找不到截断点而意外退回 seeded 回放）。
 export const resolveManualRecoveryPlan = ({
   provider,
   resumeSessionId,
@@ -76,7 +78,7 @@ export const resolveManualRecoveryPlan = ({
   madeMeaningfulProgress: boolean
 }): 'resume-in-place' | 'checkpoint-or-fresh' => {
   const sessionId = resumeSessionId?.trim()
-  if (!sessionId || providerSupportsLosslessSessionFork(provider)) {
+  if (!sessionId || (provider !== 'gemini' && providerSupportsLosslessSessionFork(provider))) {
     return 'checkpoint-or-fresh'
   }
   if (previousInPlaceResumeSessionId?.trim() === sessionId && !madeMeaningfulProgress) {

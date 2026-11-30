@@ -6,6 +6,7 @@ import type { ChildProcess } from 'node:child_process'
 import test from 'node:test'
 
 import { ChatManager, type StreamEnvelope } from '../server/chat-manager.ts'
+import { createGeminiDoneHandler } from '../server/gemini-session-usage.ts'
 import type { ChatRequest } from '../shared/schema.ts'
 
 const waitFor = async (predicate: () => boolean, message: string, timeoutMs = 2_000) => {
@@ -422,4 +423,92 @@ test('a wedged workspace diff still settles the stream and never emits edits aft
     0,
     'a diff that lands after the give-up point must never emit anything',
   )
+})
+
+// 症状（2026-11-30 审查 54c4da2）：Gemini 回合结束后先等最长 1.5s 读 CLI 会话文件拿上下文占用，
+// 才把 done 交给 chat-manager；这段空窗里流不是终态，用户点停止就直接按 stopped 收尾，
+// 随后迟到的 onDone 被 stopRequested 挡掉，工作区改动卡和用量一起丢失。
+test('stop while the Gemini context-usage read is pending still keeps the workspace edits', async (t) => {
+  const workspacePath = await mkdtemp(path.join(os.tmpdir(), 'chill-vibe-gemini-usage-stop-'))
+  t.after(async () => {
+    await rm(workspacePath, { recursive: true, force: true })
+  })
+
+  let releaseUsage!: () => void
+  const usageGate = new Promise<void>((resolve) => {
+    releaseUsage = resolve
+  })
+  let releaseDiff!: () => void
+  const diffGate = new Promise<void>((resolve) => {
+    releaseDiff = resolve
+  })
+  let usageReadStarted = false
+
+  const manager = new ChatManager({
+    workspaceSnapshotter: async () => ({}) as never,
+    workspaceDiffer: async () => {
+      await diffGate
+      return {
+        files: [
+          { path: 'src/app.ts', kind: 'modified' as const, addedLines: 1, removedLines: 0, patch: '@@ -1 +1 @@' },
+        ],
+      }
+    },
+    providerLauncher: async (_request, sink) => {
+      const onDone = createGeminiDoneHandler({
+        getSessionId: () => 'abcdef12-3456',
+        readUsage: async () => {
+          usageReadStarted = true
+          await usageGate
+          return { used: 1234, size: 1_048_576 }
+        },
+        onContextUsage: sink.onContextUsage,
+        onDone: sink.onDone,
+      })
+      onDone({})
+      return { kill: () => true } as unknown as ChildProcess
+    },
+  })
+  t.after(() => manager.closeAll())
+
+  const request = {
+    streamId: 'gemini-usage-read-stop',
+    cardId: 'card-gemini-usage-read-stop',
+    provider: 'gemini',
+    prompt: 'test',
+    workspacePath,
+    attachments: [],
+    model: 'gemini-3.8-flash',
+    reasoningEffort: 'auto',
+    thinkingEnabled: true,
+    planMode: false,
+    language: 'zh-CN',
+    systemPrompt: '',
+    modelPromptRules: [],
+    crossProviderSkillReuseEnabled: true,
+  } satisfies ChatRequest
+
+  const events: StreamEnvelope[] = []
+  manager.createStream(request)
+  manager.subscribe('gemini-usage-read-stop', (payload) => {
+    events.push(payload)
+  })
+
+  await waitFor(() => usageReadStarted, 'the Gemini context-usage read should be in flight before stop')
+  manager.stop('gemini-usage-read-stop')
+  releaseUsage()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  releaseDiff()
+
+  await waitFor(() => events.some((item) => item.event === 'done'), 'the stream should settle')
+  await new Promise((resolve) => setTimeout(resolve, 50))
+
+  const doneIndex = events.findIndex((item) => item.event === 'done')
+  const editsIndex = events.findIndex(
+    (item) => item.event === 'activity' && (item.data as { kind?: string }).kind === 'edits',
+  )
+  const usageIndex = events.findIndex((item) => item.event === 'context_usage')
+  assert.ok(editsIndex >= 0 && editsIndex < doneIndex, `workspace edits must land before done (edits=${editsIndex}, done=${doneIndex})`)
+  assert.ok(usageIndex >= 0 && usageIndex < doneIndex, `context usage read before the diff settles must not be dropped (usage=${usageIndex})`)
+  assert.equal(events.slice(doneIndex + 1).length, 0, 'no stream event may follow the terminal done envelope')
 })

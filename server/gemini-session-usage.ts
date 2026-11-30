@@ -86,3 +86,26 @@ export const readGeminiSessionContextUsage = async (
   }
   return undefined
 }
+
+// Gemini 回合结束时补一条上下文占用（来源见上）。
+// 症状（2026-11-30 审查）：旧写法先等最长 1.5s 读会话文件再交 done，空窗里流不是终态，
+//   用户点停止就按 stopped 收尾，迟到的 done 被 chat-manager 的 stopRequested 挡掉，改动卡和用量全丢。
+// 为什么不能换回「读完再交」：done 必须立刻交给 chat-manager 进入收尾 diff，停止才会等这次收尾。
+//   读文件与收尾 diff 并行，结果在终态信封前到就显示，晚到被 chat-manager 丢弃，最多这一轮没有占用圈。
+export const createGeminiDoneHandler = <P>(deps: {
+  getSessionId: () => string
+  readUsage: (sessionId: string) => Promise<StreamContextUsageEvent | undefined>
+  onContextUsage?: (event: StreamContextUsageEvent) => void
+  onDone: (payload?: P) => void
+}) => (payload?: P) => {
+  const sessionId = deps.getSessionId()
+  if (sessionId) {
+    void deps.readUsage(sessionId).then(
+      (usage) => {
+        if (usage) deps.onContextUsage?.(usage)
+      },
+      () => undefined,
+    )
+  }
+  deps.onDone(payload)
+}

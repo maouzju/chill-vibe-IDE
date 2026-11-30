@@ -136,7 +136,7 @@ import type { ResilientProxyRuntimeConfig } from './resilient-proxy.js'
 import { applyGeminiContextFiles } from './gemini-context-files.js'
 import { applyGeminiModelSettings, pinGeminiInternalModels } from './gemini-model-pins.js'
 import { geminiSseProxyPool } from './gemini-sse-proxy.js'
-import { readGeminiSessionContextUsage } from './gemini-session-usage.js'
+import { createGeminiDoneHandler, readGeminiSessionContextUsage } from './gemini-session-usage.js'
 import { resilientProxyPool } from './resilient-proxy.js'
 import { createArchiveRecallRuntimeOverrides, getCodexArchiveRecallInstruction } from './archive-recall.js'
 import { createWorkspaceAdminRuntime } from './automation-board-session.js'
@@ -4469,8 +4469,8 @@ const launchGeminiRun = async (
   }
 
   managedChild.setActiveChild(child)
-  // 回合结束前从 CLI 会话文件补一条上下文占用（server/gemini-session-usage.ts）；
-  // 读不到或超时不挡收尾，最多这一轮不显示占用圈。
+  // 回合结束时从 CLI 会话文件补一条上下文占用（server/gemini-session-usage.ts）；
+  // 与收尾 diff 并行读、不挡 done，读不到或晚到最多这一轮不显示占用圈。
   let geminiSessionId = request.sessionId?.trim() ?? ''
   const geminiSink: StreamSink = {
     ...sink,
@@ -4478,18 +4478,12 @@ const launchGeminiRun = async (
       geminiSessionId = sessionId.trim() || geminiSessionId
       sink.onSession(sessionId)
     },
-    onDone: (payload) => {
-      void (async () => {
-        const usage = geminiSessionId
-          ? await Promise.race([
-              readGeminiSessionContextUsage(geminiSessionId, safetyRuntime.env).catch(() => undefined),
-              new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 1500)),
-            ])
-          : undefined
-        if (usage) sink.onContextUsage?.(usage)
-        sink.onDone(payload)
-      })()
-    },
+    onDone: createGeminiDoneHandler({
+      getSessionId: () => geminiSessionId,
+      readUsage: (sessionId) => readGeminiSessionContextUsage(sessionId, safetyRuntime.env),
+      onContextUsage: sink.onContextUsage,
+      onDone: sink.onDone,
+    }),
   }
   const parser = createGeminiStreamParser(geminiSink, {
     language,

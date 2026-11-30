@@ -12,7 +12,7 @@ import type {
   StructuredToolGroupItem,
   StructuredToolMessage,
 } from './chat-card-parsing'
-import { cleanCommandDisplay, buildToolGroupSummary, getStructuredLabels, summarizeCommandDisplay } from './chat-card-rendering'
+import { buildCommandPreview, cleanCommandDisplay, buildToolGroupSummary, getStructuredLabels, summarizeCommandDisplay } from './chat-card-rendering'
 import { resolveReportedModelLabel } from '../../shared/models'
 import { resolveOpenableFilePath } from './structured-file-paths'
 import { buildReadLinePresentation, buildToolDetails } from './structured-tool-details'
@@ -249,7 +249,8 @@ export const StructuredCommandCard = ({
   const [isDialogOpen, setIsDialogOpen] = useState(false)
   const commandSummary = summarizeCommandDisplay(data.command, language)
   const commandText = cleanCommandDisplay(data.command) || data.command || labels.shell
-  const showInlineCommandText = !commandText.includes('\n') && commandText.length <= 96
+  // 长 / 多行命令也要露出真实命令的首行，不能只剩类别（Gemini 卡 50 条同款标签看不出在干啥）
+  const inlinePreview = buildCommandPreview(data.command)
 
   useEffect(() => {
     if (!isDialogOpen) {
@@ -286,17 +287,8 @@ export const StructuredCommandCard = ({
           }}
         >
           <div className="structured-command-main">
-            {showInlineCommandText ? (
-              <>
-                <strong className="structured-command-label">{commandSummary}</strong>
-                <span className="structured-command-text">{commandText}</span>
-              </>
-            ) : (
-              <>
-                <strong className="structured-command-label">{labels.shell}</strong>
-                <span className="structured-command-type">{commandSummary}</span>
-              </>
-            )}
+            <strong className="structured-command-label">{commandSummary}</strong>
+            {inlinePreview ? <span className="structured-command-text">{inlinePreview}</span> : null}
           </div>
           {data.exitCode !== null && data.exitCode !== 0 ? (
             <span className="structured-command-exit is-inline">{labels.exitCode(data.exitCode)}</span>

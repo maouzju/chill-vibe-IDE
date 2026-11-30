@@ -1504,6 +1504,35 @@ export const cleanCommandDisplay = (command: string) => {
   return command
 }
 
+// 症状（2026-11-30）：Gemini 每条 PowerShell 命令都先写 `[Console]::OutputEncoding = ...;`，
+//   摘要取首个 token，50 条全显示成「[console]::outputencoding 命令」。
+// 做法：归类和预览前先剥掉开头的编码设置语句；弹窗里的完整命令仍保留原文。
+const SHELL_PREAMBLE_PATTERN =
+  /^\s*(?:\[console\]::(?:output|input)encoding\s*=|\$outputencoding\s*=|chcp\s+\d+)[^;\n]*(?:;|\n|&&|$)\s*/i
+
+export const stripShellPreamble = (command: string) => {
+  let rest = command.trim()
+  for (let i = 0; i < 6; i += 1) {
+    const next = rest.replace(SHELL_PREAMBLE_PATTERN, '')
+    if (next === rest) break
+    rest = next
+  }
+  return rest
+}
+
+const COMMAND_PREVIEW_MAX = 96
+
+export const buildCommandPreview = (command: string) => {
+  const lines = stripShellPreamble(cleanCommandDisplay(command))
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+  const first = lines[0] ?? ''
+  const truncated = first.length > COMMAND_PREVIEW_MAX
+  const head = truncated ? first.slice(0, COMMAND_PREVIEW_MAX) : first
+  return truncated || lines.length > 1 ? `${head} …` : head
+}
+
 const readLeadingCommandToken = (command: string) => {
   const match = command.trim().match(/^"([^"]+)"|'([^']+)'|([^\s]+)/)
 
@@ -1528,7 +1557,7 @@ const hasCommandInvocation = (command: string, tokenPattern: string) =>
   new RegExp(`(?:^|[\\s;|&(){}\\[\\]=])(?:${tokenPattern})(?=$|[\\s;|&(){}\\[\\]=])`, 'i').test(command)
 
 export const summarizeCommandDisplay = (command: string, language: AppLanguage) => {
-  const cleanedCommand = cleanCommandDisplay(command).trim()
+  const cleanedCommand = stripShellPreamble(cleanCommandDisplay(command))
   const baseCommand = normalizeCommandToken(readLeadingCommandToken(cleanedCommand))
   const en = language === 'en'
   const isRipgrepFileSearch = /(?:^|\s)--files(?:\s|$)/.test(cleanedCommand)

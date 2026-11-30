@@ -1554,10 +1554,23 @@ const getInterruptedSessionResumePayload = (card: ChatCard) => {
   }
 }
 
+// 症状：重开 IDE 后继续「派了一堆后台子 agent」的任务，子 agent 接不上（2026-11-30 用户报，以为修过）。
+// 根因：旧口径只把 streaming 卡当「被打断」。派完子 agent 后主回合通常早已答完，卡是 idle，
+//   关 IDE 杀掉整棵进程树后它进不了恢复名单，模型拿不到 agent id，只能看 CLI 自产的 stopped 通知自己猜（#493）。
+// 为什么不加 backgroundWorkPending 当门槛：归一化是字段白名单，它不落盘（2026-11-30 实测读回恒为 undefined）。
+//   残留幽灵 running 只可能来自 v0.20.18 前的旧快照，最多弹一次——收尾会把它们写成 interrupted。
+// 为什么只管 Claude：Codex 的 idle 快照曾残留 running（#370），没单独验证前不扩。
+const isIdleClaudeCardWithBackgroundAgents = (card: ChatCard) =>
+  card.provider === 'claude' &&
+  card.status !== 'streaming' &&
+  typeof card.sessionId === 'string' &&
+  card.sessionId.trim().length > 0 &&
+  collectInterruptedAgents(card.messages).length > 0
+
 const inspectInterruptedSessionRecovery = (state: AppState): InterruptedSessionRecovery | null => {
   const entries = state.columns.flatMap((column) =>
     getOrderedColumnCards(column)
-      .filter((card) => card.status === 'streaming')
+      .filter((card) => card.status === 'streaming' || isIdleClaudeCardWithBackgroundAgents(card))
       .map((card) => {
         const resumePayload = getInterruptedSessionResumePayload(card)
 

@@ -2891,6 +2891,64 @@ describe('state-store persistence', () => {
     assert.deepEqual(snapshot.agents.map((agent: { status: string }) => agent.status), ['interrupted', 'completed'])
   })
 
+  // 2026-11-30 用户报「重开后继续派了很多子 agent 的任务，子 agent 接不上」：主回合早已答完（卡 idle），
+  // 只剩后台子 agent 在跑，关 IDE 把它们一起杀了。旧口径只看 streaming 卡，这类卡进不了恢复名单，
+  // 模型拿不到 agent id，只能靠 CLI 自产的 stopped 通知瞎猜。
+  it('loadStateForRenderer offers to reattach background sub-agents of an idle Claude card', async () => {
+    const { saveState, loadStateForRenderer } = await import('../server/state-store.ts')
+    const buildState = (mutate: (card: NonNullable<ReturnType<typeof getFirstCard>>) => void) => {
+      const state = createDefaultState('D:/resume-recovery-idle-agents')
+      const card = getFirstCard(state)
+      assert.ok(card)
+      card.provider = 'claude'
+      card.status = 'idle'
+      card.sessionId = 'session-idle-agents-1'
+      card.messages = [
+        {
+          id: 'msg-agents',
+          role: 'assistant',
+          content: '',
+          meta: {
+            kind: 'agents',
+            provider: 'claude',
+            structuredData: JSON.stringify({
+              itemId: 'agents-1',
+              kind: 'agents',
+              status: 'completed',
+              view: 'status',
+              agents: [{ threadId: 'agent-a', nickname: 'scout', status: 'running', message: 'reading files' }],
+            }),
+          },
+          createdAt: new Date('2026-11-30T05:59:30.000Z').toISOString(),
+        },
+      ]
+      mutate(card)
+      return state
+    }
+
+    await saveState(buildState(() => {}))
+    const loaded = await loadStateForRenderer()
+    const entry = loaded.recovery.interruptedSessions?.entries[0]
+    assert.deepEqual(entry?.interruptedAgents, [{ threadId: 'agent-a', nickname: 'scout', message: 'reading files' }])
+    assert.equal(entry?.recoverable, true)
+    assert.equal(entry?.resumeMode, 'resume')
+    const snapshot = JSON.parse(getFirstCard(loaded.state)?.messages[0]?.meta?.structuredData ?? '{}')
+    assert.deepEqual(snapshot.agents.map((agent: { status: string }) => agent.status), ['interrupted'])
+
+    // 子 agent 都已结束（快照里没有 running）：不拉起，免得凭空多跑一轮。
+    await saveState(buildState((card) => {
+      card.messages = card.messages.map((message) => ({
+        ...message,
+        meta: { ...message.meta!, structuredData: (message.meta!.structuredData ?? '').replace('"running"', '"completed"') },
+      }))
+    }))
+    assert.equal((await loadStateForRenderer()).recovery.interruptedSessions, null)
+
+    // Codex 卡不在这次范围内。
+    await saveState(buildState((card) => { card.provider = 'codex' }))
+    assert.equal((await loadStateForRenderer()).recovery.interruptedSessions, null)
+  })
+
   it('loadStateForRenderer keeps resumable interrupted sessions recoverable after configured default model changes', async () => {
     const { saveState, loadStateForRenderer } = await import('../server/state-store.ts')
     const state = createDefaultState('D:/resume-recovery-model-default')

@@ -249,14 +249,14 @@ describe('gemini tool activities', () => {
   it('turns write_file / replace into edits once the tool succeeds', () => {
     const { calls, sink } = createSink()
     const parser = createGeminiStreamParser(sink)
-    parser.handleLine(tool('write_file', 'w1', { file_path: 'D:/repo/a.ts', content: 'one\ntwo\n' }))
+    parser.handleLine(tool('write_file', 'w1', { file_path: 'repo/a.ts', content: 'one\ntwo\n' }))
     assert.equal(calls.length, 0)
     parser.handleLine(result('w1', 'success', 'ok'))
-    parser.handleLine(tool('replace', 'r1', { file_path: 'D:/repo/b.ts', old_string: 'x', new_string: 'y', instruction: 'i' }))
+    parser.handleLine(tool('replace', 'r1', { file_path: 'repo/b.ts', old_string: 'x', new_string: 'y', instruction: 'i' }))
     parser.handleLine(result('r1', 'success'))
     const activities = calls.map(([, activity]) => activity as { kind: string; files?: Array<{ path: string; kind: string; addedLines: number; removedLines: number }> })
     assert.deepEqual(activities.map((activity) => activity.kind), ['edits', 'edits'])
-    assert.equal(activities[0]!.files![0]!.path, 'D:/repo/a.ts')
+    assert.equal(activities[0]!.files![0]!.path, 'repo/a.ts')
     assert.equal(activities[0]!.files![0]!.kind, 'added')
     assert.equal(activities[0]!.files![0]!.addedLines, 2)
     assert.equal(activities[1]!.files![0]!.kind, 'modified')
@@ -266,7 +266,7 @@ describe('gemini tool activities', () => {
   it('shows a failed write as a failed command instead of a fake edit', () => {
     const { calls, sink } = createSink()
     const parser = createGeminiStreamParser(sink)
-    parser.handleLine(tool('write_file', 'w1', { file_path: 'D:/repo/a.ts', content: 'x' }))
+    parser.handleLine(tool('write_file', 'w1', { file_path: 'repo/a.ts', content: 'x' }))
     parser.handleLine(result('w1', 'error'))
     const [, activity] = calls[0] as [string, { kind: string; status: string; output: string }]
     assert.equal(activity.kind, 'command')
@@ -277,7 +277,7 @@ describe('gemini tool activities', () => {
   it('maps read/search tools to tool activities and write_todos to a todo list', () => {
     const { calls, sink } = createSink()
     const parser = createGeminiStreamParser(sink, { language: 'zh-CN' })
-    parser.handleLine(tool('read_file', 'a', { file_path: 'D:/repo/src/app.ts', offset: 1, limit: 5 }))
+    parser.handleLine(tool('read_file', 'a', { file_path: 'repo/src/app.ts', offset: 1, limit: 5 }))
     parser.handleLine(result('a', 'success', 'content'))
     parser.handleLine(tool('search_file_content', 'b', { pattern: 'foo', dir_path: 'src' }))
     parser.handleLine(tool('write_todos', 'c', { todos: [{ description: '改文件', status: 'in_progress' }, { description: '跑测试', status: 'cancelled' }] }))

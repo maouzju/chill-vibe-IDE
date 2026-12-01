@@ -12,7 +12,7 @@ import type {
   StructuredToolGroupItem,
   StructuredToolMessage,
 } from './chat-card-parsing'
-import { buildCommandPreview, cleanCommandDisplay, buildToolGroupSummary, getStructuredLabels, summarizeCommandDisplay } from './chat-card-rendering'
+import { buildCommandPreview, cleanCommandDisplay, buildToolGroupSummary, getStructuredLabels, summarizeCommandDisplay, useFileReferenceOpener } from './chat-card-rendering'
 import { resolveReportedModelLabel } from '../../shared/models'
 import { resolveOpenableFilePath } from './structured-file-paths'
 import { buildReadLinePresentation, buildToolDetails } from './structured-tool-details'
@@ -378,14 +378,17 @@ const getVisibleToolName = (language: AppLanguage, toolName: string) => {
 export const StructuredToolDetailRow = ({
   language,
   detail,
+  workspacePath,
   onOpenFile,
 }: {
   language: AppLanguage
   detail: ToolDetail
+  workspacePath?: string
   onOpenFile?: (relativePath: string, options?: { line?: number }) => void
 }) => {
   const { label, value, openPath, openLine } = detail
   const labels = getStructuredLabels(language)
+  const openFileReference = useFileReferenceOpener(workspacePath, onOpenFile)
 
   return (
     <div className="structured-tool-detail-row">
@@ -401,7 +404,7 @@ export const StructuredToolDetailRow = ({
               // The row's ancestor toggles the details panel; opening a file must
               // not collapse the panel out from under the click.
               event.stopPropagation()
-              onOpenFile(openPath, { line: openLine })
+              openFileReference(openPath, { line: openLine }, event.currentTarget)
             }}
           >
             {value}
@@ -460,6 +463,7 @@ export const StructuredToolCard = ({
               key={detail.label}
               language={language}
               detail={detail}
+              workspacePath={workspacePath}
               onOpenFile={onOpenFile}
             />
           ))}
@@ -811,6 +815,7 @@ export const StructuredEditsCard = ({
   onOpenFile?: (relativePath: string, options?: { line?: number }) => void
 }) => {
   const labels = getStructuredLabels(language)
+  const openFileReference = useFileReferenceOpener(workspacePath, onOpenFile)
 
   return (
     <section className="structured-edits-card">
@@ -867,7 +872,7 @@ export const StructuredEditsCard = ({
                   title={file.path}
                   aria-label={labels.openFile(file.path)}
                   data-open-file-path={openPath}
-                  onClick={() => onOpenFile?.(openPath)}
+                  onClick={(event) => openFileReference(openPath, undefined, event.currentTarget)}
                 >
                   {summaryContent}
                 </button>
@@ -1409,6 +1414,7 @@ export const ChangesSummaryCard = ({
   onOpenFile?: (relativePath: string, options?: { line?: number }) => void
 }) => {
   const labels = getStructuredLabels(language)
+  const openFileReference = useFileReferenceOpener(workspacePath, onOpenFile)
   const totalAdded = files.reduce((sum, f) => sum + f.addedLines, 0)
   const totalRemoved = files.reduce((sum, f) => sum + f.removedLines, 0)
   const omittedFileCount = files.filter((file) => file.patchOmittedReason).length
@@ -1454,7 +1460,7 @@ export const ChangesSummaryCard = ({
               title={file.path}
               aria-label={labels.openFile(file.path)}
               data-open-file-path={openPath}
-              onClick={() => onOpenFile?.(openPath)}
+              onClick={(event) => openFileReference(openPath, undefined, event.currentTarget)}
             >
               {fileContent}
             </button>

@@ -20,6 +20,7 @@ import type {
 import {
   isLocalMessageLinkHref,
   isMessageImageReferencePath,
+  resolveFileReferenceClickAction,
   resolveMessageFileTarget,
   resolveMessageLinkAction,
 } from './message-file-reference'
@@ -1060,6 +1061,53 @@ const omitMarkdownNode = <T extends object>(props: WithMarkdownNode<T>): T => {
 const withFileReferenceClass = (className: string | undefined, marker: string) =>
   className ? `${className} ${marker}` : marker
 
+// 把一个「图片文件引用」元素（Markdown 链接 / 行内代码 / 工具卡文件行）交给灯箱：
+// 同一条消息里的其它图片引用一并收进来，支持 ←/→ 切换。
+const openImageReferenceInLightboxFor = (
+  element: Element,
+  openPath: string,
+  previewImage: MessageImagePreviewHandler,
+  workspacePath: string | undefined,
+  snapshotKey: string | null,
+) => {
+  const collected = collectSiblingLightboxImageReferences(element, workspacePath, snapshotKey)
+  if (collected.images.length > 0) {
+    previewImage(collected.images, collected.index)
+    return
+  }
+  const fallbackSrc = resolveMarkdownImageSrc(openPath, workspacePath, snapshotKey ?? undefined)
+  if (fallbackSrc) {
+    previewImage([{ src: fallbackSrc, alt: element.textContent?.trim() || openPath }], 0)
+  }
+}
+
+// 症状：工具卡「Read xxx.png」、改动汇总、编辑列表里的 PNG 点了仍新开看图 tab，只有 Markdown
+// 链接走灯箱。这些行拿到的是已解析路径，用这个 hook 统一分流；没有灯箱宿主（previewImage 缺失）
+// 时退回 onOpenFile，行为与旧版一致。
+export const useFileReferenceOpener = (
+  workspacePath: string | undefined,
+  onOpenFile: ((openPath: string, options?: { line?: number }) => void) | undefined,
+) => {
+  const fileOpener = useContext(MessageFileOpenContext)
+  const snapshotKey = useContext(MessageImageSnapshotContext)
+  const previewImage = fileOpener?.previewImage
+
+  return (
+    openPath: string,
+    options: { line?: number } | undefined,
+    element: Element,
+  ) => {
+    if (
+      previewImage
+      && resolveFileReferenceClickAction({ openPath, canPreviewImage: true }) === 'preview-image'
+    ) {
+      openImageReferenceInLightboxFor(element, openPath, previewImage, workspacePath, snapshotKey)
+      return
+    }
+    onOpenFile?.(openPath, options)
+  }
+}
+
 const createMarkdownComponents = (workspacePath?: string) => {
   const MarkdownImage = (props: WithMarkdownNode<ComponentProps<'img'>>) => {
     const snapshotKey = useContext(MessageImageSnapshotContext)
@@ -1083,17 +1131,7 @@ const createMarkdownComponents = (workspacePath?: string) => {
     openPath: string,
     previewImage: MessageImagePreviewHandler,
     snapshotKey: string | null,
-  ) => {
-    const collected = collectSiblingLightboxImageReferences(element, workspacePath, snapshotKey)
-    if (collected.images.length > 0) {
-      previewImage(collected.images, collected.index)
-      return
-    }
-    const fallbackSrc = resolveMarkdownImageSrc(openPath, workspacePath, snapshotKey ?? undefined)
-    if (fallbackSrc) {
-      previewImage([{ src: fallbackSrc, alt: element.textContent?.trim() || openPath }], 0)
-    }
-  }
+  ) => openImageReferenceInLightboxFor(element, openPath, previewImage, workspacePath, snapshotKey)
 
   const MarkdownAnchor = (props: WithMarkdownNode<ComponentProps<'a'>>) => {
     const fileOpener = useContext(MessageFileOpenContext)

@@ -74,6 +74,7 @@ resolveMessageFileTarget(workspacePath, raw): { openPath: string; line?: number 
 |---|---|
 | Alt 键按下 | 走原 `openMessageLocalLink`（资源管理器定位） |
 | 本地图片 href/行内代码 + 有 `previewImage` | `previewImage(...)` 打开全屏 `ImageLightbox`（收集同消息内全部图片引用支持 ←/→ 切换），不新建 tab |
+| 工具卡文件行 / 改动汇总行 / 编辑列表行（已解析路径，不走 href）点图片 | 同上走灯箱：`useFileReferenceOpener` + `resolveFileReferenceClickAction`；非图片仍 `openFile`，无灯箱宿主时退回 `openFile`（2026-12-01 补，此前这三处图片仍新开看图 tab） |
 | 本地非图片 href + `resolveMessageFileTarget` 命中 + 有 openFile | `openFile(openPath, { line })` |
 | 本地 href 其他情况 | 原 `openMessageLocalLink` |
 | 外链 | 原 `openExternalLink` |

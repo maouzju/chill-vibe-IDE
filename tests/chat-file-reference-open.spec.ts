@@ -10,7 +10,7 @@ const fileContent = Array.from({ length: 40 }, (_, index) => `const line${index 
 const installChatWithFileReference = async (
   page: Page,
   theme: 'dark' | 'light' = 'dark',
-  options: { fileMissing?: boolean } = {},
+  options: { fileMissing?: boolean; toolFilePath?: string } = {},
 ) => {
   await installMockElectronBridge(page)
 
@@ -58,8 +58,8 @@ const installChatWithFileReference = async (
                   structuredData: JSON.stringify({
                     itemId: 'tool-item-1',
                     toolName: 'Read',
-                    summary: 'Read src/sample.ts',
-                    toolInput: { file_path: 'src/sample.ts', offset: '20', limit: '10' },
+                    summary: `Read ${options.toolFilePath ?? 'src/sample.ts'}`,
+                    toolInput: { file_path: options.toolFilePath ?? 'src/sample.ts', offset: '20', limit: '10' },
                   }),
                 },
               },
@@ -311,6 +311,26 @@ test('the file path a tool card reports is openable at the line the agent read',
   const editorCard = page.locator('.text-editor-card').first()
   await expect(editorCard).toBeVisible()
   await expect(editorCard.locator('.text-editor-statusbar-item').first()).toHaveText('20:1')
+})
+
+// 症状（2026-12-01）：Markdown 里的 PNG 链接点开是灯箱，工具卡里同一张 PNG 却新开看图 tab。
+test('an image path a tool card reports opens the lightbox instead of a new tab', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 820 })
+  await installChatWithFileReference(page, 'dark', { toolFilePath: 'tools/out/settings.png' })
+  await page.goto(appUrl)
+
+  const group = page.locator('.message-list .structured-command-group').first()
+  await group.locator('.structured-group-summary-row').click()
+  const toolCard = group.locator('.structured-tool-card').first()
+  await toolCard.locator('.structured-command-inline-row').click()
+
+  await toolCard.locator('.structured-tool-detail-value button').click()
+
+  const dialog = page.locator('.image-lightbox')
+  await expect(dialog).toBeVisible()
+  await expect(dialog.locator('.image-lightbox-name')).toHaveText('tools/out/settings.png')
+  await expect(page.locator('.pane-tab')).toHaveCount(1)
+  await expect(page.locator('.image-editor-card')).toHaveCount(0)
 })
 
 test('alt-click keeps the reveal-in-explorer escape hatch instead of opening the editor', async ({ page }) => {

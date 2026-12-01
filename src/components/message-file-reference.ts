@@ -98,6 +98,17 @@ export const isOpenableFileExtension = (extension: string | null) =>
 export const isMessageImageReferencePath = (filePath: string | null | undefined) =>
   typeof filePath === 'string' && hasImageFileExtension(filePath)
 
+// 工具卡 / 改动汇总 / 编辑列表里的文件行已经是解析好的路径，不走 href 判定；
+// 图片一律弹灯箱而不是新开看图 tab（与 Markdown 链接口径一致，2026-12-01 用户追问）。
+export const resolveFileReferenceClickAction = ({
+  openPath,
+  canPreviewImage,
+}: {
+  openPath: string
+  canPreviewImage: boolean
+}): 'preview-image' | 'open-editor' =>
+  canPreviewImage && isMessageImageReferencePath(openPath) ? 'preview-image' : 'open-editor'
+
 // Inline code is not an explicit "this is a link" signal from the model, so the
 // bar is deliberately high: no whitespace, no scheme, and a whitelisted extension.
 export const parseFileReferenceCandidate = (raw: string): FileReferenceCandidate | null => {

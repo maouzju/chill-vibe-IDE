@@ -3,6 +3,7 @@ import test from 'node:test'
 
 import {
   isMessageImageReferencePath,
+  resolveFileReferenceClickAction,
   resolveMessageLinkAction,
 } from '../src/components/message-file-reference.ts'
 
@@ -100,5 +101,27 @@ test('routes external links and ignores empty or anchor-only hrefs', () => {
   assert.deepEqual(
     resolveMessageLinkAction({ href: '#section', workspacePath: WORKSPACE, canOpenInEditor: true }),
     { kind: 'none' },
+  )
+})
+
+// 症状（2026-12-01）：Markdown 里的 PNG 链接已走灯箱，但工具卡 / 改动汇总 / 编辑列表里的
+// 同一张 PNG 仍然新开一个看图 tab。这些行不经过 resolveMessageLinkAction，统一用这个判定。
+test('file rows in tool cards and change summaries open images in the lightbox, other files in the editor', () => {
+  assert.equal(
+    resolveFileReferenceClickAction({ openPath: 'tools/out/settings.png', canPreviewImage: true }),
+    'preview-image',
+  )
+  assert.equal(
+    resolveFileReferenceClickAction({ openPath: 'D:/Git/other/shot.PNG', canPreviewImage: true }),
+    'preview-image',
+  )
+  assert.equal(
+    resolveFileReferenceClickAction({ openPath: 'src/state.ts', canPreviewImage: true }),
+    'open-editor',
+  )
+  // 没有灯箱宿主时保持旧行为：交给编辑器 tab。
+  assert.equal(
+    resolveFileReferenceClickAction({ openPath: 'tools/out/settings.png', canPreviewImage: false }),
+    'open-editor',
   )
 })

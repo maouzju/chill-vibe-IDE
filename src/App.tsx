@@ -7485,6 +7485,8 @@ function App() {
           // 范围由服务端把关（只放行那条链接自己开的卡）；这里再认一次标记，全权链接也碰不到主机自己的 tab。
           const column = appStateRef.current.columns.find((entry) => Boolean(entry.cards[command.cardId]))
           const pane = column ? findPaneForTab(column.layout, command.cardId) : null
+          // 对方已自行关掉：若主机的关闭确认框还开着这张卡，顺手撤掉，免得点确认变成空操作。
+          setRemoteCloseConfirmTargets((current) => current.filter((entry) => entry.cardId !== command.cardId))
           if (column && pane && column.cards[command.cardId]?.remoteDispatched === true) {
             void closeTabRef.current(column.id, pane.id, command.cardId, { remoteCloseConfirmed: true })
           }

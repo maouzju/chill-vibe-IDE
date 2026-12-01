@@ -771,3 +771,22 @@ test('a dispatch link can close the sessions it created, and only those', async 
     await harness.manager.stop()
   }
 })
+
+test('a session the dispatch link closed itself is refused even before the host state drops it', async () => {
+  const harness = createHarness()
+  try {
+    const link = await createLink(harness)
+    const cardId = await addTab(harness, link.url)
+    await getSnapshot(link.url)
+    assert.equal((await postAction(link.url, { type: 'close-tab', cardId })).status, 202)
+
+    // 主机那边的落盘态还没来得及去掉这张卡：放开项目权限后也不能再往它里面发消息，
+    // 否则服务端回 202，命令却被渲染进程静默丢掉。
+    harness.manager.setDispatchLinkAccess(link.id, 'project')
+    const before = harness.dispatchedCommands.length
+    assert.equal((await postAction(link.url, { type: 'send-message', cardId, prompt: '还在吗' })).status, 403)
+    assert.equal(harness.dispatchedCommands.length, before)
+  } finally {
+    await harness.manager.stop()
+  }
+})

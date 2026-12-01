@@ -540,6 +540,10 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
   }
 
   const cardVerdict = (link: DispatchLink, cardId: string): 'allow' | 'deny' | 'unknown' => {
+    // 对方自己关掉的卡：主机落盘态还没去掉它时，project 权限下也不能再放行（否则 202 却被静默丢掉）。
+    if (link.selfClosedCardIds.has(cardId)) {
+      return 'deny'
+    }
     if (link.cardIds.has(cardId)) {
       return 'allow'
     }

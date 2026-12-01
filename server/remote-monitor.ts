@@ -1,12 +1,18 @@
 import crypto from 'node:crypto'
+import { createReadStream } from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
 import type { AddressInfo } from 'node:net'
 
 import { MODEL_OPTIONS, isModelPickerOptionVisible } from '../shared/models.js'
 import { getReasoningOptionsForModel } from '../shared/reasoning.js'
-import { remoteMonitorCommandSchema, type RemoteMonitorCommand } from '../shared/schema.js'
-import type { ChatMessage, Provider } from '../shared/schema.js'
+import { getChatMessageAttachments } from '../shared/chat-attachments.js'
+import {
+  attachmentUploadRequestSchema,
+  remoteMonitorCommandSchema,
+  type RemoteMonitorCommand,
+} from '../shared/schema.js'
+import type { AttachmentUploadRequest, ChatMessage, ImageAttachment, Provider } from '../shared/schema.js'
 import type { ActiveStreamView, ChatStreamTapEvent } from './chat-stream-tap.js'
 import { compactSessionHistoryMessagesForTransfer } from './session-history-compaction.js'
 import { renderRemoteMonitorPage } from './remote-monitor-page.js'
@@ -23,6 +29,8 @@ export type RemoteMonitorCardSnapshot = {
   status: string
   streamId?: string
   lastMessagePreview?: string
+  // 落库转录的指纹（条数 + 最后一条的 id 与长度）：页面发现它变了就重新拉历史。
+  revision?: string
   reasoningEffort?: string
   modelOptions?: Array<{ provider: Provider; model: string; label: string }>
   reasoningOptions?: Array<{ value: string; label: string }>
@@ -49,6 +57,8 @@ export type RemoteMonitorHistoryEntry = {
   itemId?: string
   kind?: string
   activity?: unknown
+  // 这条消息带的图片；页面用 GET /api/attachment?id= 取图。
+  attachments?: ImageAttachment[]
 }
 
 export type RemoteMonitorDeps = {
@@ -62,6 +72,9 @@ export type RemoteMonitorDeps = {
   // 允许返回 Promise：宿主把后端搬进 utilityProcess 后，"哪个窗口收下了"
   // 只有主进程知道，投递结果只能异步回来（同步实现继续原样可用）。
   dispatchCommand: (command: RemoteMonitorCommand) => boolean | Promise<boolean>
+  // 远程页面贴图：存进主机的附件目录 / 按 id 找回文件路径。缺省 = 这台宿主不支持贴图（端点回 404）。
+  storeAttachment?: (request: AttachmentUploadRequest) => Promise<ImageAttachment>
+  resolveAttachmentPath?: (attachmentId: string) => Promise<string>
 }
 
 export type RemoteMonitorRuntimeInfo = {
@@ -91,7 +104,7 @@ type SnapshotSourceCard = {
   status: string
   streamId?: string
   reasoningEffort?: string
-  messages: Array<{ role: string; content: string; meta?: Record<string, string> }>
+  messages: Array<{ id?: string; role: string; content: string; meta?: Record<string, string> }>
 }
 
 // AppState 的 column.cards 是 Record<cardId, card>，不是数组。
@@ -162,6 +175,7 @@ export const buildRemoteMonitorSnapshot = (state: SnapshotSourceState): RemoteMo
         model: card.model,
         status: card.status,
         streamId: card.streamId,
+        revision: `${card.messages.length}:${card.messages.at(-1)?.id ?? ''}:${card.messages.at(-1)?.content.length ?? 0}`,
         reasoningEffort: card.reasoningEffort,
         ...buildCardPickerOptions(card.provider, card.model),
         lastMessagePreview: lastConversationMessage
@@ -192,6 +206,8 @@ export const buildRemoteMonitorCardHistory = (
         }
       }
 
+      const attachments = getChatMessageAttachments(message)
+
       return {
         id: message.id,
         role: message.role,
@@ -199,11 +215,24 @@ export const buildRemoteMonitorCardHistory = (
         itemId: message.meta?.itemId,
         kind: message.meta?.kind,
         activity,
+        ...(attachments.length > 0 ? { attachments } : {}),
       }
     })
-    .filter((entry) => entry.content.trim().length > 0 || entry.activity !== undefined)
+    // 只有图没有字的消息也要留下。
+    .filter((entry) => entry.content.trim().length > 0 || entry.activity !== undefined || entry.attachments !== undefined)
 
 const maxActionBodyBytes = 64 * 1024
+// 单张图上限 10MB（server/attachments.ts），base64 后约 13.4MB，留出 JSON 外壳的余量。
+const maxAttachmentBodyBytes = 15 * 1024 * 1024
+// 一条派发链接最多登记这么多张上传：防止对方把主机磁盘当网盘灌。数值是实现时定的，可调。
+const maxUploadsPerLink = 300
+
+const attachmentContentTypes: Record<string, string> = {
+  'image/png': 'image/png',
+  'image/jpeg': 'image/jpeg',
+  'image/webp': 'image/webp',
+  'image/gif': 'image/gif',
+}
 
 const readRequestBody = (request: http.IncomingMessage, maxBytes = maxActionBodyBytes) =>
   new Promise<string>((resolve, reject) => {
@@ -344,6 +373,9 @@ type DispatchLink = {
   cardIds: Set<string>
   // 最近一次快照里绑定列的全部卡，只在 project 权限下用来判定范围。
   columnCardIds: Set<string>
+  // 这条链接能读的主机图片：只有经历史接口下发过的消息里的图才进来，权限收回时清空。
+  viewableAttachmentIds: Set<string>
+  uploadCount: number
   // 判定为「不在绑定列」的卡 → 判定时间。快照来自落盘态，可能比渲染进程晚一拍，
   // 所以否定结论只缓存一小会儿，不做永久否定（否则主机刚建的会话永远推不过去）。
   foreignCardIds: Map<string, number>
@@ -377,6 +409,9 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
   const heartbeatTimers = new Map<http.ServerResponse, ReturnType<typeof setInterval>>()
   // 刚连上时的 backlog 重放是同步一口气写完的，可以远大于上限；这部分排空之前不算进「慢」。
   const sseReplayPendingBytes = new WeakMap<http.ServerResponse, number>()
+  // 经本服务上传的图 → 是谁传的（null = 全权链接）。发消息时附件只认这里登记过、且是自己传的：
+  // 附件 id 就是主机附件目录里的文件名，不能让对方凭一个猜来的 id 把主机的图塞进自己的消息再读回去。
+  const uploads = new Map<string, { attachment: ImageAttachment; link: DispatchLink | null }>()
 
   const formatStreamEvent = (event: ChatStreamTapEvent) => {
     const payload = {
@@ -633,6 +668,23 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
     let createdCardId: string | undefined
     const link = scope.kind === 'dispatch' ? scope.link : null
 
+    if (command.type === 'send-message' && command.attachments) {
+      // 文件名、大小以上传时登记的为准，客户端回传的只当 id 用。
+      const trusted: ImageAttachment[] = []
+      for (const claimed of command.attachments) {
+        const record = uploads.get(claimed.id)
+        if (!record || record.link !== link) {
+          writeJson(response, 400, { message: 'Unknown attachment.' })
+          return
+        }
+        trusted.push(record.attachment)
+      }
+      command = { ...command, attachments: trusted }
+      if (trusted.length === 0) {
+        delete command.attachments
+      }
+    }
+
     if (!link && command.type === 'add-tab') {
       // 卡 id 只有服务端替派发链接生成这一个来源；全权链接自报的一律丢掉，
       // 免得拿一张已有卡的 id 去撞 addTab。
@@ -674,6 +726,92 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
     }
 
     writeJson(response, 202, createdCardId ? { accepted: true, cardId: createdCardId } : { accepted: true })
+  }
+
+  const handleAttachmentUpload = async (
+    request: http.IncomingMessage,
+    response: http.ServerResponse,
+    link: DispatchLink | null,
+  ) => {
+    if (!deps.storeAttachment) {
+      writeJson(response, 404, { message: 'Not found.' })
+      return
+    }
+    if (link && link.uploadCount >= maxUploadsPerLink) {
+      writeJson(response, 429, { message: 'Too many uploads on this link.' })
+      return
+    }
+
+    let parsed: ReturnType<typeof attachmentUploadRequestSchema.safeParse>
+    try {
+      parsed = attachmentUploadRequestSchema.safeParse(
+        JSON.parse(await readRequestBody(request, maxAttachmentBodyBytes)),
+      )
+    } catch {
+      writeJson(response, 400, { message: 'Unreadable upload.' })
+      return
+    }
+    if (!parsed.success) {
+      writeJson(response, 400, { message: 'Only PNG, JPEG, WebP and GIF images are accepted.' })
+      return
+    }
+
+    let attachment: ImageAttachment
+    try {
+      attachment = await deps.storeAttachment(parsed.data)
+    } catch (error) {
+      writeJson(response, 400, { message: error instanceof Error ? error.message : 'Upload failed.' })
+      return
+    }
+
+    // 上传期间链接可能刚被作废：文件已经落盘，但不登记，谁也用不了它。
+    if (link && links.get(link.id) !== link) {
+      writeJson(response, 401, { message: 'Unauthorized.' })
+      return
+    }
+
+    uploads.set(attachment.id, { attachment, link })
+    if (link) {
+      link.uploadCount += 1
+    }
+    writeJson(response, 201, { attachment })
+  }
+
+  const serveAttachment = async (response: http.ServerResponse, link: DispatchLink | null, attachmentId: string) => {
+    const allowed =
+      !link || uploads.get(attachmentId)?.link === link || link.viewableAttachmentIds.has(attachmentId)
+    if (!allowed || !deps.resolveAttachmentPath) {
+      writeJson(response, 404, { message: 'Not found.' })
+      return
+    }
+
+    let filePath: string
+    try {
+      filePath = await deps.resolveAttachmentPath(attachmentId)
+    } catch {
+      writeJson(response, 404, { message: 'Not found.' })
+      return
+    }
+
+    const extension = attachmentId.split('.').pop()?.toLowerCase() ?? ''
+    const contentType =
+      attachmentContentTypes[`image/${extension === 'jpg' ? 'jpeg' : extension}`] ?? 'application/octet-stream'
+    const stream = createReadStream(filePath)
+    stream.once('open', () => {
+      response.writeHead(200, {
+        'Content-Type': contentType,
+        'Cache-Control': 'private, max-age=3600',
+        'X-Content-Type-Options': 'nosniff',
+      })
+      stream.pipe(response)
+    })
+    stream.once('error', () => {
+      if (!response.headersSent) {
+        writeJson(response, 404, { message: 'Not found.' })
+        return
+      }
+      response.destroy()
+    })
   }
 
   const beginSseStream = (
@@ -748,8 +886,36 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
       return
     }
 
+    // 贴图上传：第二个（也是最后一个）接受 POST 的端点。
+    if (url.pathname === '/api/attachments') {
+      if (request.method !== 'POST') {
+        writeJson(response, 405, { message: 'Attachments endpoint accepts POST only.' }, { Allow: 'POST' })
+        return
+      }
+
+      void handleAttachmentUpload(request, response, link).catch(() => {
+        if (!response.headersSent) {
+          writeJson(response, 500, { message: 'Upload failed.' })
+          return
+        }
+        response.end()
+      })
+      return
+    }
+
     if (request.method !== 'GET') {
       writeJson(response, 405, { message: 'Only GET is allowed outside /api/actions.' }, { Allow: 'GET' })
+      return
+    }
+
+    if (url.pathname === '/api/attachment') {
+      void serveAttachment(response, link, url.searchParams.get('id') ?? '').catch(() => {
+        if (!response.headersSent) {
+          writeJson(response, 404, { message: 'Not found.' })
+          return
+        }
+        response.destroy()
+      })
       return
     }
 
@@ -798,6 +964,14 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
           if (!messages) {
             writeJson(response, 404, { message: 'Card not found.' })
             return
+          }
+          if (link) {
+            // 这条链接有权看这段历史，里面的图也就可读了。
+            for (const entry of messages) {
+              for (const attachment of entry.attachments ?? []) {
+                link.viewableAttachmentIds.add(attachment.id)
+              }
+            }
           }
           writeJson(response, 200, { messages }, { 'Cache-Control': 'no-store' })
         })
@@ -878,6 +1052,7 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
     ownerToken = null
     runtimeInfo = null
     links.clear()
+    uploads.clear()
 
     disconnectClients(() => true)
 
@@ -976,6 +1151,8 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
         createdAt: Date.now(),
         cardIds: new Set(),
         columnCardIds: new Set(column.cards.map((card) => card.id)),
+        viewableAttachmentIds: new Set(),
+        uploadCount: 0,
         foreignCardIds: new Map(),
         clients: new Set(),
         deferredEvents: [],
@@ -996,6 +1173,11 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
 
       links.delete(id)
       link.deferredEvents = []
+      for (const [attachmentId, record] of uploads) {
+        if (record.link === link) {
+          uploads.delete(attachmentId)
+        }
+      }
       disconnectClients((owner) => owner === link, 'revoked')
       await stopServerIfIdle()
       return true
@@ -1011,6 +1193,8 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
         link.access = access
         // 收回权限时，挂起等判定的只可能是主机的卡，一并丢掉。
         link.deferredEvents = []
+        // 之前看过的主机图片不再可读；自己会话里的图下次拉历史时会重新登记。
+        link.viewableAttachmentIds.clear()
         for (const client of [...link.clients]) {
           writeLiveSseChunk(client, 'event: scope\ndata: {}\n\n')
         }

@@ -1592,7 +1592,10 @@ export const remoteMonitorCommandSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('send-message'),
     cardId: z.string().min(1),
-    prompt: z.string().min(1),
+    // 可以只发图不写字；「字和图都没有」由下面的 superRefine 拦。
+    prompt: z.string(),
+    // 远程页面贴的图：先经 POST /api/attachments 存进主机的附件目录，这里只带回执。
+    attachments: z.array(imageAttachmentSchema).max(16).optional(),
   }),
   z.object({
     type: z.literal('stop-stream'),
@@ -1616,7 +1619,15 @@ export const remoteMonitorCommandSchema = z.discriminatedUnion('type', [
     cardId: z.string().min(1),
     reasoningEffort: z.string().min(1),
   }),
-])
+]).superRefine((command, ctx) => {
+  if (
+    command.type === 'send-message' &&
+    command.prompt.trim().length === 0 &&
+    (command.attachments?.length ?? 0) === 0
+  ) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'A message needs text or an image.' })
+  }
+})
 export type RemoteMonitorCommand = z.infer<typeof remoteMonitorCommandSchema>
 
 // 局域网远程派发（docs/specs/lan-remote-dispatch）：own = 对方只看得到自己建的会话；

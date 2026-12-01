@@ -7450,7 +7450,7 @@ function App() {
         case 'send-message': {
           const columnId = findColumnIdForCard(command.cardId)
           if (columnId) {
-            void sendMessageRef.current?.(columnId, command.cardId, command.prompt, [])
+            void sendMessageRef.current?.(columnId, command.cardId, command.prompt, command.attachments ?? [])
           }
           return
         }

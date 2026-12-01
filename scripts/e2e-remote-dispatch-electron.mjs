@@ -1,0 +1,202 @@
+// 局域网远程派发的真机端到端（docs/specs/lan-remote-dispatch）：真 Electron（隐藏窗口、隔离数据目录）
+// + 真 provider CLI + 无头浏览器扮演对方。会真的调用一次模型（很短的一问一答），所以不进自动测试，
+// 改了派发 / 远程页面 / 渲染端执行器之后手动跑：
+//
+//   node scripts/run-vite.mjs build && node scripts/build-electron.mjs
+//   node --import tsx scripts/e2e-remote-dispatch-electron.mjs [截图输出目录]
+//
+// 守的是用户 2026-12-01 报的现场：对方发完消息页面上什么都没有、刷新后也看不到历史对话。
+import assert from 'node:assert/strict'
+import { mkdirSync } from 'node:fs'
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+import { _electron as electron, chromium } from '@playwright/test'
+
+import { createDefaultState } from '../shared/default-state.ts'
+
+const shotDir = process.argv[2]
+if (shotDir) {
+  mkdirSync(shotDir, { recursive: true })
+}
+
+const provider = process.env.E2E_PROVIDER ?? 'claude'
+const model = process.env.E2E_MODEL ?? 'claude-haiku-5-5'
+
+const workspacePath = await mkdtemp(path.join(tmpdir(), 'cv-dispatch-ws-'))
+const dataDir = await mkdtemp(path.join(tmpdir(), 'cv-dispatch-data-'))
+
+const state = createDefaultState(workspacePath, 'zh-CN')
+state.settings.language = 'zh-CN'
+state.columns = [{ ...state.columns[0], provider, model, workspacePath }]
+for (const card of Object.values(state.columns[0].cards)) {
+  card.provider = provider
+  card.model = model
+}
+state.updatedAt = new Date().toISOString()
+await mkdir(dataDir, { recursive: true })
+await writeFile(path.join(dataDir, 'state.json'), `${JSON.stringify(state, null, 2)}\n`, 'utf8')
+
+const env = Object.fromEntries(
+  Object.entries({
+    ...process.env,
+    CHILL_VIBE_HEADLESS_RUNTIME_TESTS: '1',
+    CHILL_VIBE_DISABLE_MODEL_DISCOVERY: '1',
+    VITE_DEV_SERVER_URL: pathToFileURL(path.join(process.cwd(), 'dist', 'client', 'index.html')).toString(),
+    CHILL_VIBE_DISABLE_SINGLE_INSTANCE_LOCK: '1',
+    CHILL_VIBE_ALLOW_SHARED_DATA_DIR: '1',
+    CHILL_VIBE_DATA_DIR: dataDir,
+    CHILL_VIBE_RUNTIME_PROFILE_ROOT: path.join(dataDir, 'runtime-profile'),
+    CHILL_VIBE_DEFAULT_WORKSPACE: workspacePath,
+    CHILL_VIBE_REMOTE_MONITOR_PORT: '0',
+  }).filter((entry) => typeof entry[1] === 'string'),
+)
+delete env.ELECTRON_RUN_AS_NODE
+
+const app = await electron.launch({ args: ['.'], cwd: process.cwd(), env })
+const browser = await chromium.launch({ headless: true })
+let failed = false
+
+const step = (label) => console.log(`[e2e] ${label}`)
+
+try {
+  const desktop = await app.firstWindow()
+  await desktop.waitForSelector('.pane-tab-panel.is-active .composer textarea', { timeout: 60000 })
+  const hostTabs = desktop.locator('.workspace-column').first().locator('.pane-tab')
+  const hostTabCount = await hostTabs.count()
+
+  const columnId = state.columns[0].id
+  const link = await desktop.evaluate(
+    (id) => window.electronAPI.createRemoteDispatchLink({ columnId: id }),
+    columnId,
+  )
+  step(`link created: ${link.url.replace(/token=.*/, 'token=…')}`)
+  const remoteUrl = link.url.replace(/\/\/[^:/]+:/, '//127.0.0.1:')
+
+  const remote = await browser.newPage({ viewport: { width: 1280, height: 800 } })
+  const remoteErrors = []
+  remote.on('pageerror', (error) => remoteErrors.push(String(error)))
+  await remote.goto(remoteUrl)
+  await remote.getByText('还没有会话，点上面的「＋ 新会话」开始').waitFor({ timeout: 15000 })
+
+  // 对方新建会话 → 主机这边多出一个 tab。
+  await remote.getByRole('button', { name: '＋ 新会话' }).click()
+  await remote.locator('#composer').waitFor({ state: 'visible', timeout: 20000 })
+  await desktop.waitForFunction(
+    (expected) => document.querySelectorAll('.workspace-column .pane-tab').length >= expected,
+    hostTabCount + 1,
+    { timeout: 15000 },
+  )
+  step('session created on the host')
+
+  // 对方发需求 → 对方页面上必须看得到自己发的话和 agent 的回复。
+  const prompt = '只回复两个字：收到'
+  await remote.locator('#promptInput').fill(prompt)
+  await remote.locator('#sendBtn').click()
+  await remote.locator('#detailBody .msg.user', { hasText: prompt }).waitFor({ timeout: 30000 })
+  step('own prompt visible on the remote page')
+  await remote.locator('#detailBody .msg:not(.user):not(.sys)', { hasText: '收到' }).first().waitFor({ timeout: 180000 })
+  step('reply visible on the remote page')
+  if (shotDir) {
+    await remote.waitForTimeout(4500)
+    await remote.screenshot({ path: path.join(shotDir, 'e2e-1-after-send.png') })
+  }
+
+  // 主机这边同步看到同一段对话。
+  await desktop.locator('.pane-tab-panel.is-active', { hasText: prompt }).first().waitFor({ timeout: 15000 })
+  step('host sees the remote prompt')
+
+  // 贴图：往输入框粘贴一张纯红的图，让模型说出颜色 —— 图真的到了模型手里才答得出来。
+  await remote.evaluate(async () => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 320
+    canvas.height = 200
+    const context = canvas.getContext('2d')
+    context.fillStyle = '#e02020'
+    context.fillRect(0, 0, 320, 200)
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'))
+    const transfer = new DataTransfer()
+    transfer.items.add(new File([blob], 'image.png', { type: 'image/png' }))
+    document
+      .getElementById('promptInput')
+      .dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }))
+  })
+  await remote.locator('#attachRow .attach-chip:not(.is-uploading)').waitFor({ timeout: 20000 })
+  step('pasted image uploaded')
+  if (shotDir) {
+    await remote.locator('#promptInput').fill('这张图主要是什么颜色？只回答一个字')
+    await remote.screenshot({ path: path.join(shotDir, 'e2e-2-image-in-composer.png') })
+  }
+  await remote.locator('#promptInput').fill('这张图主要是什么颜色？只回答一个字')
+  await remote.locator('#promptInput').press('Enter') // 回车发送
+  await remote.locator('#detailBody .msg.user .msg-images img').first().waitFor({ timeout: 15000 })
+  await remote.locator('#detailBody .msg:not(.user):not(.sys)', { hasText: '红' }).first().waitFor({ timeout: 180000 })
+  step('model saw the pasted image')
+  await desktop.locator('.pane-tab-panel.is-active img').first().waitFor({ timeout: 15000 })
+  step('host sees the pasted image')
+
+  // 用户 2026-12-01 报的现场：回合还在跑的时候再发一条。发出去的话必须立刻出现，之后也不能丢。
+  await remote.locator('#promptInput').fill('从 1 数到 300，每行一个数字，不要省略')
+  await remote.locator('#sendBtn').click()
+  await remote.locator('#stopBtn').waitFor({ state: 'visible', timeout: 60000 })
+  const midTurn = '数完以后最后再加一行：芝麻开门'
+  await remote.locator('#promptInput').fill(midTurn)
+  await remote.locator('#sendBtn').click()
+  await remote.locator('#detailBody .msg.user', { hasText: midTurn }).waitFor({ timeout: 5000 })
+  step('mid-turn message echoed immediately')
+  await remote.locator('#stopBtn').waitFor({ state: 'hidden', timeout: 240000 })
+  // 主机落盘后由历史接手：不再是「待确认」的灰色回显，也只出现一次。
+  await remote.locator('#detailBody .msg.user:not(.pending)', { hasText: midTurn }).waitFor({ timeout: 60000 })
+  assert.equal(await remote.locator('#detailBody .msg.user', { hasText: midTurn }).count(), 1)
+  step('mid-turn message kept after the turn')
+  if (shotDir) {
+    await remote.waitForTimeout(4500)
+    await remote.screenshot({ path: path.join(shotDir, 'e2e-3-after-mid-turn.png') })
+  }
+
+  // 刷新页面（= 关掉再打开链接）：历史对话必须都在，图也在。
+  await remote.waitForTimeout(3000)
+  await remote.reload()
+  await remote.locator('#listView .card').first().click({ timeout: 15000 })
+  await remote.locator('#detailBody .msg.user', { hasText: prompt }).waitFor({ timeout: 20000 })
+  await remote.locator('#detailBody .msg.user', { hasText: midTurn }).waitFor({ timeout: 20000 })
+  await remote.locator('#detailBody .msg:not(.user):not(.sys)', { hasText: '收到' }).first().waitFor({ timeout: 20000 })
+  const historyImage = remote.locator('#detailBody .msg.user .msg-images img').first()
+  await historyImage.scrollIntoViewIfNeeded()
+  await remote.waitForFunction(
+    () => {
+      const image = document.querySelector('#detailBody .msg.user .msg-images img')
+      return Boolean(image && image.complete && image.naturalWidth > 0)
+    },
+    undefined,
+    { timeout: 20000 },
+  )
+  step('history (with the image) survives a reload')
+  if (shotDir) {
+    await remote.screenshot({ path: path.join(shotDir, 'e2e-4-after-reload.png') })
+  }
+
+  assert.deepEqual(remoteErrors, [])
+  console.log('remote dispatch electron e2e: OK')
+} catch (error) {
+  failed = true
+  console.error(error)
+  if (shotDir) {
+    for (const [name, page] of [['remote', browser.contexts()[0]?.pages()[0]], ['desktop', app.windows()[0]]]) {
+      await page?.screenshot({ path: path.join(shotDir, `e2e-fail-${name}.png`) }).catch(() => undefined)
+    }
+  }
+} finally {
+  await browser.close().catch(() => undefined)
+  await app.close().catch(() => undefined)
+  await rm(workspacePath, { recursive: true, force: true }).catch(() => undefined)
+  if (failed) {
+    console.error(`[e2e] data dir kept for inspection: ${dataDir}`)
+  } else {
+    await rm(dataDir, { recursive: true, force: true }).catch(() => undefined)
+  }
+}
+
+process.exit(failed ? 1 : 0)

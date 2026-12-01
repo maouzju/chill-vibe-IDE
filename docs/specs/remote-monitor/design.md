@@ -181,3 +181,4 @@ token 从"只读观看"升级为"远程操作"。i18n `remoteMonitorSecurityNote
 
 - 监听端口与全权令牌解耦：「停止监工」调 `stopOwnerAccess()`，只作废全权令牌；还有有效派发链接时服务继续开着。
 - `getStatus().running` 表示「全权链接是否开着」，`clientCount` 只数全权连接。
+- 手机监工页同样获得贴图、发送即回显、历史自动重拉（页面是同一张）。

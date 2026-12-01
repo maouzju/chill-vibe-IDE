@@ -356,6 +356,8 @@ export const createDesktopBackend = (deps: DesktopBackendDependencies = {}) => {
         tapStreams: (listener) => getChatManager().tapAll(listener),
         listActiveStreams: () => getChatManager().listActiveStreams(),
         dispatchCommand: (command) => deps.dispatchRemoteCommand?.(command) ?? false,
+        storeAttachment: (request) => storeImageAttachment(request),
+        resolveAttachmentPath: (attachmentId) => resolveImageAttachmentPath(attachmentId),
       })
     }
 

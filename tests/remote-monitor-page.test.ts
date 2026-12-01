@@ -565,7 +565,15 @@ const flush = async () => {
   }
 }
 
+type FakeHistoryEntry = { id: string; role: string; content: string; itemId?: string }
+
 const bootMonitorPage = async (options: { failSnapshot?: boolean } = {}) => {
+  // 假主机的落库状态：测试中途改它，模拟「主机把新内容写盘了」。
+  const server: { history: FakeHistoryEntry[]; revision: string | undefined; actions: unknown[] } = {
+    history: [],
+    revision: undefined,
+    actions: [],
+  }
   const html = renderRemoteMonitorPage()
   const scripts = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)].map((match) => match[1])
   assert.ok(scripts.length > 0, '页面里找不到内联 <script>')
@@ -668,19 +676,24 @@ const bootMonitorPage = async (options: { failSnapshot?: boolean } = {}) => {
       json: readBody,
       text: async () => JSON.stringify(await readBody()),
     })
-  const fakeFetch = (input: unknown) => {
+  const fakeFetch = (input: unknown, init?: { body?: string }) => {
     const url = new URL(String(input), 'http://192.168.1.2:8791')
     if (url.pathname === '/api/snapshot') {
       if (options.failSnapshot) {
         return respond(200, () => Promise.reject(new Error('坏快照：JSON 解析失败')))
       }
       const snapshot = buildSnapshot()
+      if (server.revision !== undefined) {
+        snapshot.columns[0].cards[0].revision = server.revision
+      }
       return respond(200, () => Promise.resolve(snapshot))
     }
     if (url.pathname === '/api/history') {
-      return respond(200, () => Promise.resolve({ messages: [] }))
+      const messages = server.history.map((entry) => ({ ...entry }))
+      return respond(200, () => Promise.resolve({ messages }))
     }
     if (url.pathname === '/api/actions') {
+      server.actions.push(JSON.parse(init?.body ?? 'null'))
       return respond(202, () => Promise.resolve({ accepted: true }))
     }
     return respond(404, () => Promise.resolve({ message: 'Not found.' }))
@@ -790,6 +803,15 @@ const bootMonitorPage = async (options: { failSnapshot?: boolean } = {}) => {
   const noticeTexts = () => byId('notice').textHistory.filter((text) => text !== '')
 
   return {
+    server,
+    // 在输入框里写字并点发送，等 /api/actions 回来。
+    sendPrompt: async (text: string) => {
+      ;(byId('promptInput') as unknown as { value: string }).value = text
+      byId('sendBtn').click()
+      await flush()
+    },
+    // 详情页里某段文字出现了几次。
+    countInDetail: (needle: string) => byId('detailBody').textContent.split(needle).length - 1,
     baseTitle,
     document: fakeDocument,
     pageErrors,
@@ -1023,4 +1045,89 @@ test('自动压缩结束后，同卡紧接着的普通流 done：照常提醒且
   assert.match(text, /登录修好了/)
   assert.equal(text.match(/本轮已完成/g)?.length ?? 0, 1, '只有最后一轮（普通流）落「✅ 本轮已完成」')
   page.assertNoPageErrors()
+})
+
+// ---------------------------------------------------------------------------
+// 历史对话：以落库历史为底稿，实时流只补历史里还没有的那一截
+// ---------------------------------------------------------------------------
+
+test('会话正在跑时发消息：自己发的话立刻回显；主机落盘后由历史接手，不重复', async () => {
+  // 用户 2026-12-01 报的现场：会话在跑时发的消息是插进当前回合的，主机不新开一轮，
+  // 页面一条事件都收不到 —— 过去的表现就是「发完什么都没有」。
+  const page = await bootMonitorPage()
+  page.emit(userTurnEvent('s-1', 'user_message', { content: '先做登录页' }))
+  page.emit(userTurnEvent('s-1', 'delta', { content: '正在写…' }))
+  await page.openCard(CARD_TITLE)
+
+  await page.sendPrompt('顺便把注册页也做了')
+  assert.deepEqual(page.server.actions, [{ type: 'send-message', cardId: CARD_ID, prompt: '顺便把注册页也做了' }])
+  assert.equal(page.countInDetail('顺便把注册页也做了'), 1, '发出去的话必须立刻出现在对话里')
+  assert.equal(page.byId('detailBody').querySelectorAll('.pending').length, 1)
+  assert.equal((page.byId('promptInput') as unknown as { value: string }).value, '')
+
+  // 主机把这条消息落盘了（快照指纹变了）→ 页面后台重拉历史，回显交接给历史。
+  page.server.history = [
+    { id: 'u-1', role: 'user', content: '先做登录页' },
+    { id: 'u-2', role: 'user', content: '顺便把注册页也做了' },
+  ]
+  page.server.revision = '2:u-2:9'
+  await page.settle()
+
+  assert.equal(page.countInDetail('顺便把注册页也做了'), 1)
+  assert.equal(page.countInDetail('先做登录页'), 1, '流里的开场白和历史里的同一句不能出现两遍')
+  assert.equal(page.byId('detailBody').querySelectorAll('.pending').length, 0)
+  assert.equal(page.countInDetail('正在写…'), 1, '还在跑的这一轮照常显示实时输出')
+  assert.deepEqual(page.pageErrors, [])
+})
+
+test('回合结束、主机落盘后重拉历史：流里的内容不重复，前面说过的同一句「继续」也不被吞', async () => {
+  const page = await bootMonitorPage()
+  page.server.history = [
+    { id: 'u-1', role: 'user', content: '继续' },
+    { id: 'claude:s-old:item:a1', role: 'assistant', content: '第一轮的回答', itemId: 'a1' },
+  ]
+  page.server.revision = '2:claude:s-old:item:a1:6'
+  await page.settle()
+  await page.openCard(CARD_TITLE)
+  assert.equal(page.countInDetail('继续'), 1)
+
+  // 第二轮：又发了一次「继续」。历史还没更新，新的这句必须显示出来。
+  page.emit(userTurnEvent('s-2', 'user_message', { content: '继续' }))
+  page.emit(userTurnEvent('s-2', 'assistant_message', { itemId: 'a2', content: '第二轮的回答' }))
+  assert.equal(page.countInDetail('继续'), 2, '同文的新消息不能因为历史里有过一句就被吞掉')
+  assert.equal(page.countInDetail('第二轮的回答'), 1)
+
+  page.emit(userTurnEvent('s-2', 'done'))
+  page.server.history = [
+    ...page.server.history,
+    { id: 'u-2', role: 'user', content: '继续' },
+    { id: 'claude:s-2:item:a2', role: 'assistant', content: '第二轮的回答', itemId: 'a2' },
+  ]
+  page.server.revision = '4:claude:s-2:item:a2:6'
+  await page.settle()
+
+  assert.equal(page.countInDetail('继续'), 2)
+  assert.equal(page.countInDetail('第一轮的回答'), 1)
+  assert.equal(page.countInDetail('第二轮的回答'), 1, '历史接手后流里的回答不能再画一遍')
+  assert.match(page.detailText(), /✅ 本轮已完成/)
+  assert.deepEqual(page.pageErrors, [])
+})
+
+test('回合中途重拉到半截历史：实时流优先，同一段回答不出现两遍', async () => {
+  const page = await bootMonitorPage()
+  page.emit(userTurnEvent('s-1', 'user_message', { content: '写个总结' }))
+  page.emit(userTurnEvent('s-1', 'assistant_message', { itemId: 'a1', content: '总结：一二三四五' }))
+  // 主机中途落过一次盘，只写进了前半截。
+  page.server.history = [
+    { id: 'u-1', role: 'user', content: '写个总结' },
+    { id: 'claude:s-1:item:a1', role: 'assistant', content: '总结：一二', itemId: 'a1' },
+  ]
+  page.server.revision = '2:claude:s-1:item:a1:5'
+  await page.settle()
+  await page.openCard(CARD_TITLE)
+
+  assert.equal(page.countInDetail('总结：一二三四五'), 1)
+  assert.equal(page.countInDetail('总结：一二'), 1, '半截历史不能和完整的实时文本同时出现')
+  assert.equal(page.countInDetail('写个总结'), 1)
+  assert.deepEqual(page.pageErrors, [])
 })

@@ -11,8 +11,14 @@
 - [x] `src/App.tsx` + `shared/i18n.ts` + `src/index.css`：弹窗里的派发区；执行器给 `add-tab` 传 cardId
 - [x] 真实服务端到端自测 + 远程页面截图
 
+## 追加（2026-12-01，用户试用后）
+
+- [x] 贴图：`POST /api/attachments` + `GET /api/attachment`，按链接隔离；`send-message.attachments`
+- [x] 发送即回显；快照 `revision` 驱动历史自动重拉；历史为底稿的渲染模型
+- [x] 回车发送
+- [x] `scripts/e2e-remote-dispatch-electron.mjs`：真 Electron + 真模型端到端
+
 ## 后续（未做）
 
-- 远程端贴图 / 附件上传通道
 - 远程页面 Markdown / 代码高亮渲染
 - 主机这边给「远程创建的会话」打标记

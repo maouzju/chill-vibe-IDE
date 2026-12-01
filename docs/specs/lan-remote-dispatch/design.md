@@ -85,3 +85,37 @@ URL：`http://<host>:<port>/p/<encodeURIComponent(projectName)>?token=<token>`�
   project 权限放开与收回（含放开后才新建的会话事件不丢不乱序）；作废后 401 + SSE 断开；停止监工不影响派发链接。
 - `scripts/smoke-remote-dispatch.mjs`：真服务 + 无头浏览器，走「打开链接 → 新建 → 发需求 → 放开 → 收回 → 作废」并可出截图。
 - `tests/theme-check.spec.ts`：弹窗派发区两套主题截图，并断言一屏放得下。
+
+## 贴图与历史对话（2026-12-01 追加）
+
+### 贴图
+
+- `POST /api/attachments?token=`：JSON `{ fileName?, mimeType, dataBase64 }`（`attachmentUploadRequestSchema`，体积上限 15MB），
+  经 `deps.storeAttachment` 落进主机的附件目录（与桌面端粘贴同一个 `storeImageAttachment`），201 回 `{ attachment }`。
+  每条派发链接最多登记 300 张（防灌盘，数值可调）。
+- 服务内存里登记 `uploads: id → { attachment, link }`。`send-message.attachments` 只认登记过、且是**同一条链接**（全权链接对全权链接）
+  上传的 id，文件名 / 大小以登记的为准；否则 400 且不转发。附件 id 就是主机附件目录里的文件名，
+  不这样卡，对方可以拿一个猜来的 id 把主机的图塞进自己的消息再读回去。
+- `GET /api/attachment?id=&token=`：全权链接任意可读；派发链接只能读「自己上传的」或「经历史接口下发过的消息里的图」
+  （`link.viewableAttachmentIds`，权限收回时清空）。其余一律 404。
+- 渲染端执行器把 `command.attachments` 原样传给 `sendMessage`，之后与桌面端粘贴走完全相同的路径。
+
+### 历史对话
+
+症状（2026-12-01 用户）：对方发完消息页面上什么都没有、也看不到历史对话。
+根因：页面只在点开会话那一刻拉一次历史，之后全靠流事件；而会话正在跑时发的消息是**插进当前回合**或排队的，
+主机不新开一轮，页面一条事件都收不到。
+
+- 快照每张卡带 `revision`（消息条数 + 最后一条的 id 与长度）。页面发现打开着的那张卡指纹变了，就后台重拉历史。
+- 动作成功 / 回合结束之后补看快照三次（1.2s、4s、10s）——主机是排队写盘的，落盘比事件晚一拍。不做常驻轮询：每次快照主机都要整份读盘。
+- 发送成功后本地立刻回显（灰色「待确认」）；主机那边出现同文消息（流事件或历史，数量比发出时多）后回显撤掉。
+- 渲染以落库历史为底稿。助手消息 / 活动的落库 id 带着所属回合的 streamId（`createStructuredMessageId`），据此：
+  - 一轮流在「历史还没完整收进它」期间自己画，历史里属于它的半截内容让位，避免同一段话两遍；
+  - 流结束、且结束之后拉到的历史里已经有它 → 完全交给历史；
+  - 流里的用户消息只与历史**末尾**（最后一条助手输出之后）的用户消息去重，更早的同文消息不误伤。
+
+### 验证
+
+- `tests/remote-dispatch.test.ts`：上传 / 带图发送 / 伪造附件 id / 跨链接隔离 / 主机图片随权限可读与收回。
+- `tests/remote-monitor-page.test.ts`：回显与交接、历史接手不重复、半截历史让位给实时流（真跑页面脚本）。
+- `scripts/e2e-remote-dispatch-electron.mjs`：真 Electron + 真模型：贴一张红图让模型说颜色、回合进行中再发一条、刷新后历史与图片都在。

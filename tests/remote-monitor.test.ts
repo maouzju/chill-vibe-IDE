@@ -247,7 +247,8 @@ test('remote monitor page renders every activity kind with real content, not a b
     // user_message 流事件，并与落库历史里的同文 user 消息去重（退出重进
     // 详情页后 history 已含这条消息，不能双份）。
     assert.match(html, /user_message/, 'page must consume the user_message stream event')
-    assert.match(html, /userKeys/, 'user prompts must dedupe against persisted history entries')
+    // 去重的行为本身在 tests/remote-monitor-page.test.ts 里真跑页面脚本来守。
+    assert.match(html, /tailUsers/, 'user prompts must dedupe against persisted history entries')
   } finally {
     await harness.manager.stop()
   }

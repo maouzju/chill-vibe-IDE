@@ -1,6 +1,8 @@
 // 手机监工页面：单文件内联 HTML/CSS/JS，零外部依赖，不进 Vite 构建管线。
 // V2 起可互动：发需求 / 停止 / 新建会话 / 调模型档位，全部 POST /api/actions
-// 由渲染进程复用电脑端 handler 执行。所有会话文本一律走 textContent 渲染，
+// 由渲染进程复用电脑端 handler 执行；贴图先 POST /api/attachments 存进主机附件目录，再随消息带回执。
+// 详情页以落库历史为准，实时流只补「历史里还没有的那一截」（见 buildDetailBlocks）。
+// 所有会话文本一律走 textContent 渲染，
 // 绝不 innerHTML 插值 agent 输出。页内脚本刻意避免模板字符串，绕开外层
 // TS 模板的转义。
 export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
@@ -125,6 +127,37 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
   .notice.show { opacity: 1; }
   .notice.is-error { border-color: var(--err); }
   .card.is-selected { border-color: var(--accent); }
+  .msg.pending { opacity: 0.6; }
+  .msg-images { display: flex; flex-wrap: wrap; gap: 6px; }
+  .msg-text + .msg-images { margin-top: 8px; }
+  .msg-images img {
+    display: block; max-width: 220px; max-height: 160px; border-radius: 8px;
+    border: 1px solid var(--border); cursor: zoom-in; background: #0a0d12;
+  }
+  .composer-attachments { max-width: 720px; margin: 0 auto 8px; display: flex; flex-wrap: wrap; gap: 8px; }
+  .composer-attachments[hidden] { display: none; }
+  .attach-chip {
+    position: relative; width: 56px; height: 56px; flex: none;
+    border-radius: 8px; overflow: hidden; border: 1px solid var(--border); background: var(--panel);
+  }
+  .attach-chip img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .attach-chip.is-uploading img { opacity: 0.4; }
+  .attach-remove {
+    position: absolute; top: 2px; right: 2px; width: 18px; height: 18px; padding: 0;
+    border: none; border-radius: 50%; background: rgba(0,0,0,0.7); color: #fff; font-size: 12px; line-height: 18px;
+  }
+  .attach-btn {
+    flex: none; border: 1px solid var(--border); background: var(--panel); color: var(--muted);
+    border-radius: 10px; padding: 10px 12px; font-size: 14px;
+  }
+  .composer.is-dragover textarea { border-color: var(--accent); }
+  body.has-attachments main#detailView { padding-bottom: 216px; }
+  .lightbox {
+    position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center;
+    background: rgba(0,0,0,0.88); cursor: zoom-out;
+  }
+  .lightbox[hidden] { display: none; }
+  .lightbox img { max-width: 94vw; max-height: 94vh; }
   .revoked {
     position: fixed; inset: 0; z-index: 50;
     display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
@@ -143,7 +176,7 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
     body.has-detail #detailView { margin: 0 0 0 320px; max-width: none; padding-left: 32px; padding-right: 32px; }
     body.has-detail #detailView > * { max-width: 860px; margin-left: auto; margin-right: auto; }
     body.has-detail .composer { left: 320px; }
-    body.has-detail .composer-inner { max-width: 860px; }
+    body.has-detail .composer-inner, body.has-detail .composer-attachments { max-width: 860px; }
     body.has-detail .back-btn { display: none; }
     body.has-detail .detail-title { display: none; }
   }
@@ -166,14 +199,18 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
   <div id="detailBody"></div>
 </main>
 <div class="composer" id="composer" hidden>
+  <div class="composer-attachments" id="attachRow" hidden></div>
   <div class="composer-inner">
-    <textarea id="promptInput" rows="1" placeholder="输入需求，直接发给这张卡…"></textarea>
+    <button class="attach-btn" id="attachBtn" type="button" title="添加图片" aria-label="添加图片">图片</button>
+    <input id="fileInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
+    <textarea id="promptInput" rows="1" placeholder="输入需求，可以直接粘贴图片…"></textarea>
     <button class="stop-btn" id="stopBtn" type="button" hidden>停止</button>
     <button class="send-btn" id="sendBtn" type="button">发送</button>
   </div>
 </div>
 <button class="jump-bottom" id="jumpBottomBtn" type="button" hidden>↓ 回到底部</button>
 <div class="notice" id="notice"></div>
+<div class="lightbox" id="lightbox" hidden><img id="lightboxImg" alt=""></div>
 <div class="revoked" id="revokedView" hidden>
   <div class="revoked-title">链接已失效</div>
   <div class="revoked-body">主机已经收回了这条链接，需要的话请找对方重新要一条。</div>
@@ -199,6 +236,16 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
   var effortSelect = document.getElementById('effortSelect')
   var jumpBottomBtn = document.getElementById('jumpBottomBtn')
   var revokedView = document.getElementById('revokedView')
+  var attachRow = document.getElementById('attachRow')
+  var attachBtn = document.getElementById('attachBtn')
+  var fileInput = document.getElementById('fileInput')
+  var lightbox = document.getElementById('lightbox')
+  var lightboxImg = document.getElementById('lightboxImg')
+  // 输入框里还没发出去的图：{ previewUrl, uploading, attachment }
+  var pendingAttachments = []
+  // cardId -> [{ content, images, baseCount }]：本页刚发出、主机那边还没回显的消息。
+  var echoesByCard = new Map()
+  var followUpTimers = []
   var baseTitle = document.title
   var baseHeader = headerTitle.textContent
   // 派发链接的快照才带 scope：{ kind: 'dispatch', projectName, access }。手机监工没有。
@@ -304,7 +351,7 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
     }).then(function (response) {
       if (response.status === 202) {
         if (okText) { showNotice(okText) }
-        scheduleSnapshot()
+        followUpSnapshots()
         if (onAccepted) { response.json().then(onAccepted).catch(function () {}) }
         return true
       }
@@ -345,7 +392,7 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
   function getStream(streamId, cardId, origin) {
     var entry = streams.get(streamId)
     if (!entry) {
-      entry = { cardId: cardId, liveText: '', items: [], texts: new Map(), acts: new Map(), state: 'streaming' }
+      entry = { cardId: cardId, liveText: '', items: [], texts: new Map(), acts: new Map(), state: 'streaming', endedAt: 0 }
       streams.set(streamId, entry)
       scheduleSnapshot()
     }
@@ -382,12 +429,14 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
       entry.acts.set(data.itemId, data)
     } else if (kind === 'done') {
       entry.state = data && data.stopped ? 'stopped' : 'done'
+      entry.endedAt = Date.now()
       if (!silent) { notifyFinished(payload.streamId, false) }
-      scheduleSnapshot()
+      followUpSnapshots()
     } else if (kind === 'error') {
       entry.state = 'error'
+      entry.endedAt = Date.now()
       if (!silent) { notifyFinished(payload.streamId, true) }
-      scheduleSnapshot()
+      followUpSnapshots()
     }
 
     if (selectedCardId && entry.cardId === selectedCardId) { renderDetail() }
@@ -546,27 +595,51 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
     )
   })
 
-  function loadCardHistory(cardId) {
-    var record = { entries: [], itemIds: new Set(), textKeys: new Set(), userKeys: new Set(), loading: true }
-    historyByCard.set(cardId, record)
+  // 落库历史是详情页的底稿。silent = 已经有一份在显示，后台换新的，不闪「正在加载」也不动滚动位置。
+  function loadCardHistory(cardId, silent) {
+    var record = silent ? historyByCard.get(cardId) : null
+    if (record && record.fetching) { return }
+    if (!record) {
+      record = { entries: [], loading: true, fetching: false, fetchedAt: 0, revision: undefined }
+      historyByCard.set(cardId, record)
+    }
+    record.fetching = true
+    var startedAt = Date.now()
+    var card = cardsById.get(cardId)
+    var revision = card ? card.revision : undefined
     fetch('/api/history?cardId=' + encodeURIComponent(cardId) + '&token=' + encodeURIComponent(token))
       .then(function (response) { return response.ok ? response.json() : null })
       .then(function (payload) {
         record.loading = false
+        record.fetching = false
         if (payload && payload.messages) {
           record.entries = payload.messages
-          payload.messages.forEach(function (entry) {
-            if (entry.itemId) { record.itemIds.add(entry.itemId) }
-            if (entry.content && entry.role === 'assistant') { record.textKeys.add(entry.content.trim()) }
-            if (entry.content && entry.role === 'user') { record.userKeys.add(entry.content.trim()) }
-          })
+          record.fetchedAt = startedAt
+          record.revision = revision
         }
-        if (selectedCardId === cardId) { renderDetail(); window.scrollTo(0, document.body.scrollHeight) }
+        if (selectedCardId === cardId) {
+          renderDetail()
+          if (!silent) { window.scrollTo(0, document.body.scrollHeight) }
+        }
       })
       .catch(function () {
         record.loading = false
+        record.fetching = false
         if (selectedCardId === cardId) { renderDetail() }
       })
+  }
+
+  // 快照里这张卡的转录指纹变了（主机落盘了新内容）→ 后台重拉历史。
+  // 症状：2026-12-01 用户——对方发完消息页面上什么都没有、也看不到历史对话。
+  // 根因：历史只在点开会话那一刻拉一次；而会话正在跑时发的消息是插进当前回合 / 排队的，
+  //   主机不会新开一轮，页面一条事件都收不到。
+  // 不做定时轮询历史：每次都要主机整份读盘，只在「确实变了」时拉。
+  function refreshHistoryIfStale() {
+    if (!selectedCardId) { return }
+    var card = cardsById.get(selectedCardId)
+    var record = historyByCard.get(selectedCardId)
+    if (!card || !record || record.fetching || card.revision === undefined) { return }
+    if (card.revision !== record.revision) { loadCardHistory(selectedCardId, true) }
   }
 
   function openDetail(cardId) {
@@ -601,16 +674,182 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
 
   backBtn.addEventListener('click', closeDetail)
 
+  function userMessageCount(cardId, content) {
+    var key = content.trim()
+    var record = historyByCard.get(cardId)
+    var inHistory = 0
+    if (record) {
+      record.entries.forEach(function (entry) {
+        if (entry.role === 'user' && (entry.content || '').trim() === key) { inHistory += 1 }
+      })
+    }
+    var inStreams = 0
+    ;(cardStreams.get(cardId) || []).forEach(function (id) {
+      var entry = streams.get(id)
+      if (!entry) { return }
+      entry.items.forEach(function (item) {
+        if (item.type === 'user' && (item.content || '').trim() === key) { inStreams += 1 }
+      })
+    })
+    // 历史最终会包含流里的每一条，所以取较大者而不是相加。
+    return Math.max(inHistory, inStreams)
+  }
+
+  // 还没被主机回显的本地消息：同文消息数比发出时多了，说明主机那边已经有它了。
+  function pendingEchoes(cardId) {
+    var list = echoesByCard.get(cardId) || []
+    var alive = list.filter(function (echo) { return userMessageCount(cardId, echo.content) <= echo.baseCount })
+    if (alive.length !== list.length) { echoesByCard.set(cardId, alive) }
+    return alive
+  }
+
+  function renderAttachRow() {
+    attachRow.textContent = ''
+    pendingAttachments.forEach(function (item) {
+      var chip = document.createElement('div')
+      chip.className = item.uploading ? 'attach-chip is-uploading' : 'attach-chip'
+      if (item.previewUrl) {
+        var img = document.createElement('img')
+        img.src = item.previewUrl
+        img.alt = ''
+        chip.appendChild(img)
+      }
+      var removeBtn = document.createElement('button')
+      removeBtn.type = 'button'
+      removeBtn.className = 'attach-remove'
+      removeBtn.textContent = '×'
+      removeBtn.setAttribute('aria-label', '移除图片')
+      removeBtn.addEventListener('click', function () { removeAttachment(item) })
+      chip.appendChild(removeBtn)
+      attachRow.appendChild(chip)
+    })
+    attachRow.hidden = pendingAttachments.length === 0
+    document.body.classList.toggle('has-attachments', pendingAttachments.length > 0)
+  }
+
+  function removeAttachment(item) {
+    item.removed = true
+    pendingAttachments = pendingAttachments.filter(function (entry) { return entry !== item })
+    renderAttachRow()
+  }
+
+  function addFiles(files) {
+    Array.prototype.forEach.call(files, function (file) {
+      if (['image/png', 'image/jpeg', 'image/webp', 'image/gif'].indexOf(file.type) < 0) {
+        showNotice('只支持 PNG / JPG / WebP / GIF 图片', true)
+        return
+      }
+      if (file.size > 10 * 1024 * 1024) {
+        showNotice('图片不能超过 10MB', true)
+        return
+      }
+      var item = { previewUrl: '', uploading: true, attachment: null, removed: false }
+      pendingAttachments.push(item)
+      renderAttachRow()
+      var reader = new FileReader()
+      reader.onerror = function () {
+        removeAttachment(item)
+        showNotice('图片读取失败', true)
+      }
+      reader.onload = function () {
+        var dataUrl = String(reader.result || '')
+        item.previewUrl = dataUrl
+        renderAttachRow()
+        fetch('/api/attachments?token=' + encodeURIComponent(token), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            fileName: file.name || undefined,
+            mimeType: file.type,
+            dataBase64: dataUrl.slice(dataUrl.indexOf(',') + 1),
+          }),
+        }).then(function (response) {
+          if (response.status === 401) { markRevoked(); return null }
+          if (response.status !== 201) { throw new Error('upload rejected') }
+          return response.json()
+        }).then(function (payload) {
+          if (!payload || item.removed) { return }
+          item.uploading = false
+          item.attachment = payload.attachment
+          renderAttachRow()
+        }).catch(function () {
+          removeAttachment(item)
+          showNotice('图片上传失败', true)
+        })
+      }
+      reader.readAsDataURL(file)
+    })
+  }
+
+  attachBtn.addEventListener('click', function () { fileInput.click() })
+  fileInput.addEventListener('change', function () {
+    addFiles(fileInput.files || [])
+    fileInput.value = ''
+  })
+  // 粘贴走的是 paste 事件自带的剪贴板数据，局域网 HTTP 下也能用（受限的是异步剪贴板 API）。
+  promptInput.addEventListener('paste', function (event) {
+    var items = (event.clipboardData && event.clipboardData.items) || []
+    var files = []
+    for (var index = 0; index < items.length; index += 1) {
+      if (items[index].kind === 'file') {
+        var file = items[index].getAsFile()
+        if (file) { files.push(file) }
+      }
+    }
+    if (files.length) {
+      event.preventDefault()
+      addFiles(files)
+    }
+  })
+  composerEl.addEventListener('dragover', function (event) {
+    event.preventDefault()
+    composerEl.classList.add('is-dragover')
+  })
+  composerEl.addEventListener('dragleave', function () { composerEl.classList.remove('is-dragover') })
+  composerEl.addEventListener('drop', function (event) {
+    event.preventDefault()
+    composerEl.classList.remove('is-dragover')
+    if (event.dataTransfer && event.dataTransfer.files) { addFiles(event.dataTransfer.files) }
+  })
+
+  function openLightbox(src) {
+    lightboxImg.src = src
+    lightbox.hidden = false
+  }
+  lightbox.addEventListener('click', function () { lightbox.hidden = true })
+
   function sendPrompt() {
     var card = selectedCardId ? cardsById.get(selectedCardId) : null
     var prompt = promptInput.value.trim()
-    if (!card || !prompt) { return }
+    if (!card || sendBtn.disabled) { return }
+    if (pendingAttachments.some(function (item) { return item.uploading })) {
+      showNotice('图片还在上传，稍等一下', true)
+      return
+    }
+    var ready = pendingAttachments.slice()
+    if (!prompt && !ready.length) { return }
+    var command = { type: 'send-message', cardId: card.id, prompt: prompt }
+    if (ready.length) { command.attachments = ready.map(function (item) { return item.attachment }) }
+    var echo = {
+      content: prompt,
+      images: ready.map(function (item) { return item.previewUrl }),
+      baseCount: userMessageCount(card.id, prompt),
+    }
     sendBtn.disabled = true
-    postAction({ type: 'send-message', cardId: card.id, prompt: prompt }, '已发送').then(function (ok) {
+    postAction(command, '已发送').then(function (ok) {
       sendBtn.disabled = false
-      if (ok) {
-        promptInput.value = ''
-        promptInput.style.height = ''
+      if (!ok) { return }
+      promptInput.value = ''
+      promptInput.style.height = ''
+      pendingAttachments = []
+      renderAttachRow()
+      // 不等主机回显：自己发的话立刻出现在对话里。
+      var list = echoesByCard.get(card.id) || []
+      list.push(echo)
+      echoesByCard.set(card.id, list)
+      if (selectedCardId === card.id) {
+        renderDetail()
+        window.scrollTo(0, document.body.scrollHeight)
       }
     })
   }
@@ -619,6 +858,14 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
   promptInput.addEventListener('input', function () {
     promptInput.style.height = ''
     promptInput.style.height = Math.min(promptInput.scrollHeight, 120) + 'px'
+  })
+  // 和电脑端一样：回车发送，Shift+回车换行。手机软键盘的回车留给换行。
+  var enterSends = Boolean(window.matchMedia && window.matchMedia('(pointer: fine)').matches)
+  promptInput.addEventListener('keydown', function (event) {
+    if (event.key === 'Escape' && !lightbox.hidden) { lightbox.hidden = true; return }
+    if (!enterSends || event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) { return }
+    event.preventDefault()
+    sendPrompt()
   })
 
   stopBtn.addEventListener('click', function () {
@@ -804,42 +1051,103 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
     container.appendChild(det)
   }
 
-  // 历史 + 各流去重后归一成一个待渲染块列表，供统一分组。
-  function buildDetailBlocks(history, knownStreamIds) {
+  // 主机给每条助手消息 / 活动的落库 id 里都带着它所属回合的 streamId
+  //（src/app-helpers.ts createStructuredMessageId），据此认出「历史里的这条属于哪一轮」。
+  function entryBelongsToStream(entry, streamId) {
+    return typeof entry.id === 'string' && entry.id.indexOf(':' + streamId + ':') >= 0
+  }
+
+  function attachmentUrls(attachments) {
+    return (attachments || []).map(function (attachment) {
+      return '/api/attachment?id=' + encodeURIComponent(attachment.id) + '&token=' + encodeURIComponent(token)
+    })
+  }
+
+  // 落库历史 + 实时流归一成一个待渲染块列表，供统一分组。
+  // 历史是底稿；一轮流只在「历史还没完整收进它」期间自己画（liveIds），期间历史里属于它的
+  // 半截内容让位给流，免得同一段话出现两遍。流结束且之后拉到的历史已经有它，就完全交给历史。
+  function buildDetailBlocks(history, knownStreamIds, echoes) {
     var blocks = []
-    if (history) {
-      history.entries.forEach(function (entry) {
-        if (entry.activity) {
-          blocks.push({ type: 'act', act: entry.activity, key: entry.itemId || entry.id })
-        } else {
-          blocks.push({ type: 'msg', role: entry.role, content: entry.content })
-        }
-      })
-      if (history.loading) { blocks.push({ type: 'loading' }) }
-    }
-    knownStreamIds.forEach(function (id, index) {
+    var entries = history ? history.entries : []
+    var fetchedAt = history ? history.fetchedAt : 0
+
+    var liveIds = knownStreamIds.filter(function (id) {
       var entry = streams.get(id)
-      var isLast = index === knownStreamIds.length - 1
+      if (entry.state === 'streaming' || !history || history.loading || fetchedAt <= entry.endedAt) { return true }
+      var hasOutput = Boolean(entry.liveText) || entry.items.some(function (item) { return item.type !== 'user' })
+      if (hasOutput) {
+        return !entries.some(function (historyEntry) { return entryBelongsToStream(historyEntry, id) })
+      }
+      // 只有一句用户消息、没有任何输出的回合：历史里有这句话才算交接完。
+      return entry.items.some(function (item) {
+        return !entries.some(function (historyEntry) {
+          return historyEntry.role === 'user' && (historyEntry.content || '').trim() === (item.content || '').trim()
+        })
+      })
+    })
+
+    var shown = entries.filter(function (historyEntry) {
+      return !liveIds.some(function (id) { return entryBelongsToStream(historyEntry, id) })
+    })
+    var shownItemIds = new Set()
+    shown.forEach(function (historyEntry) {
+      if (historyEntry.itemId) { shownItemIds.add(historyEntry.itemId) }
+      if (historyEntry.activity) {
+        blocks.push({ type: 'act', act: historyEntry.activity, key: historyEntry.itemId || historyEntry.id })
+      } else {
+        blocks.push({
+          type: 'msg',
+          role: historyEntry.role,
+          content: historyEntry.content,
+          images: attachmentUrls(historyEntry.attachments),
+        })
+      }
+    })
+    if (history && history.loading) { blocks.push({ type: 'loading' }) }
+
+    // 历史末尾、最后一条助手输出之后的用户消息：就是还在画的这几轮的开场白（主机一发就落库了），
+    // 流里的同一句不再重复。只看末尾这一段，更早的同文消息（比如又一次「继续」）不会误伤。
+    var tailUsers = []
+    for (var index = shown.length - 1; index >= 0; index -= 1) {
+      var tail = shown[index]
+      if (tail.role === 'user') { tailUsers.push((tail.content || '').trim()) }
+      else if (tail.role === 'assistant' || tail.activity) { break }
+    }
+
+    liveIds.forEach(function (id) {
+      var entry = streams.get(id)
       entry.items.forEach(function (item) {
         if (item.type === 'user') {
-          // 退出重进详情页后这条需求已随落库历史渲染过，不重复出现。
-          if (history && item.content && history.userKeys.has(item.content.trim())) { return }
+          var seenAt = tailUsers.indexOf((item.content || '').trim())
+          if (seenAt >= 0) { tailUsers.splice(seenAt, 1); return }
           blocks.push({ type: 'msg', role: 'user', content: item.content })
         } else if (item.type === 'text') {
-          var text = entry.texts.get(item.id) || ''
-          // 已随落库历史渲染过的内容不重复出现。
-          if (history && text && history.textKeys.has(text.trim())) { return }
-          blocks.push({ type: 'msg', role: 'assistant', content: text })
+          if (shownItemIds.has(item.id)) { return }
+          blocks.push({ type: 'msg', role: 'assistant', content: entry.texts.get(item.id) || '' })
         } else {
-          if (history && history.itemIds.has(item.id)) { return }
+          if (shownItemIds.has(item.id)) { return }
           blocks.push({ type: 'act', act: entry.acts.get(item.id) || {}, key: id + ':' + item.id })
         }
       })
-      if (entry.liveText) { blocks.push({ type: 'live', text: entry.liveText }) }
-      // 自动压缩回合跑完 / 出错不落「本轮已完成 / 出错结束」；被停照常显示「已停止」。
-      if (entry.state !== 'streaming' && isLast && (entry.origin !== 'auto-compact' || entry.state === 'stopped')) {
-        blocks.push({ type: 'state', state: entry.state })
+      if (entry.liveText) {
+        // 回合结束后还留着的增量文本就是最终文本，不再画成「正在输出」。
+        blocks.push(
+          entry.state === 'streaming'
+            ? { type: 'live', text: entry.liveText }
+            : { type: 'msg', role: 'assistant', content: entry.liveText },
+        )
       }
+    })
+
+    // 自动压缩回合跑完 / 出错不落「本轮已完成 / 出错结束」；被停照常显示「已停止」。
+    var lastId = knownStreamIds.length ? knownStreamIds[knownStreamIds.length - 1] : null
+    var last = lastId ? streams.get(lastId) : null
+    if (last && last.state !== 'streaming' && (last.origin !== 'auto-compact' || last.state === 'stopped')) {
+      blocks.push({ type: 'state', state: last.state })
+    }
+
+    echoes.forEach(function (echo) {
+      blocks.push({ type: 'msg', role: 'user', content: echo.content, images: echo.images, pending: true })
     })
     return blocks
   }
@@ -866,8 +1174,29 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
         renderActivity(container, block.act)
       } else if (block.type === 'msg') {
         var msg = document.createElement('div')
-        msg.className = block.role === 'user' ? 'msg user' : block.role === 'system' ? 'msg sys' : 'msg'
-        msg.textContent = block.content
+        msg.className = (block.role === 'user' ? 'msg user' : block.role === 'system' ? 'msg sys' : 'msg') +
+          (block.pending ? ' pending' : '')
+        if (block.images && block.images.length) {
+          if (block.content) {
+            var msgText = document.createElement('div')
+            msgText.className = 'msg-text'
+            msgText.textContent = block.content
+            msg.appendChild(msgText)
+          }
+          var gallery = document.createElement('div')
+          gallery.className = 'msg-images'
+          block.images.forEach(function (src) {
+            var image = document.createElement('img')
+            image.src = src
+            image.alt = '图片'
+            image.loading = 'lazy'
+            image.addEventListener('click', function () { openLightbox(src) })
+            gallery.appendChild(image)
+          })
+          msg.appendChild(gallery)
+        } else {
+          msg.textContent = block.content
+        }
         container.appendChild(msg)
       } else if (block.type === 'live') {
         var live = document.createElement('div')
@@ -903,7 +1232,8 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
     var hasHistory = history && (history.entries.length > 0 || history.loading)
     var ids = card ? streamIdsForCard(card) : []
     var known = ids.filter(function (id) { return streams.has(id) })
-    if (!card || (known.length === 0 && !hasHistory)) {
+    var echoes = card ? pendingEchoes(card.id) : []
+    if (!card || (known.length === 0 && !hasHistory && echoes.length === 0)) {
       var emptyEl = document.createElement('div')
       emptyEl.className = 'empty'
       emptyEl.textContent = '这张卡还没有任何输出，输入需求即可开始'
@@ -913,7 +1243,7 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
     }
     var lastStream = known.length ? streams.get(known[known.length - 1]) : null
     var streamingActive = Boolean(lastStream && lastStream.state === 'streaming')
-    renderBlocks(detailBody, buildDetailBlocks(hasHistory ? history : null, known), streamingActive)
+    renderBlocks(detailBody, buildDetailBlocks(history || null, known, echoes), streamingActive)
     if (anchor.nearBottom) { window.scrollTo(0, document.body.scrollHeight) }
     updateJumpBottom()
   }
@@ -942,6 +1272,7 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
             renderPickers(card)
             updateComposerState(card)
             renderList()
+            refreshHistoryIfStale()
           } else if (scope) {
             closeDetail()
           }
@@ -956,6 +1287,16 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
       snapshotTimer = null
       loadSnapshot()
     }, 1200)
+  }
+
+  // 主机落盘比事件晚一拍（排队写盘）：动作 / 回合结束之后再补看两次，拿到落盘后的最终内容。
+  // 有界的三次，不做常驻轮询 —— 每次快照都要主机整份读盘。
+  function followUpSnapshots() {
+    scheduleSnapshot()
+    followUpTimers.forEach(function (timer) { clearTimeout(timer) })
+    followUpTimers = [4000, 10000].map(function (delay) {
+      return setTimeout(function () { if (!revoked) { loadSnapshot() } }, delay)
+    })
   }
 
   function connect() {

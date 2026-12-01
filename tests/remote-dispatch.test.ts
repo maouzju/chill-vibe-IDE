@@ -1,11 +1,25 @@
 // 局域网远程派发（docs/specs/lan-remote-dispatch）：同一个监工服务上的「按链接限定范围」。
 // 守的是三条红线：默认看不到也碰不到主机的会话、放开权限也越不出绑定的项目、作废立刻失效。
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import test, { after } from 'node:test'
 
 import { createRemoteMonitorManager, type RemoteMonitorSnapshot } from '../server/remote-monitor.ts'
 import type { ChatStreamTapEvent } from '../server/chat-stream-tap.ts'
-import type { RemoteMonitorCommand } from '../shared/schema.ts'
+import type { ImageAttachment, RemoteMonitorCommand } from '../shared/schema.ts'
+
+// 1x1 透明 PNG。
+const tinyPngBase64 =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='
+
+const attachmentRoots: string[] = []
+after(() => {
+  for (const root of attachmentRoots) {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
 
 type SnapshotCard = RemoteMonitorSnapshot['columns'][number]['cards'][number]
 
@@ -29,12 +43,36 @@ const createHarness = (options?: { dispatchResult?: boolean }) => {
   }
   const activeStreams: Array<{ streamId: string; cardId?: string; backlog: ChatStreamTapEvent['envelope'][] }> = []
 
+  // 假附件仓库：真的落到临时目录，/api/attachment 才有文件可读。
+  const attachmentDir = mkdtempSync(path.join(tmpdir(), 'cv-dispatch-att-'))
+  attachmentRoots.push(attachmentDir)
+  let attachmentSeq = 0
+  const storeAttachment = async (request: { fileName?: string; mimeType: ImageAttachment['mimeType']; dataBase64: string }) => {
+    attachmentSeq += 1
+    const id = `att-${attachmentSeq}.png`
+    const bytes = Buffer.from(request.dataBase64, 'base64')
+    writeFileSync(path.join(attachmentDir, id), bytes)
+    return { id, fileName: request.fileName ?? 'pasted-image.png', mimeType: request.mimeType, sizeBytes: bytes.byteLength }
+  }
+  // 主机自己早先贴在会话 host-a1 里的图。
+  const hostAttachment: ImageAttachment = { id: 'host-img.png', fileName: 'host.png', mimeType: 'image/png', sizeBytes: 68 }
+  writeFileSync(path.join(attachmentDir, hostAttachment.id), Buffer.from(tinyPngBase64, 'base64'))
+
   const manager = createRemoteMonitorManager({
     loadSnapshot: async () => snapshot,
     loadCardHistory: async (cardId) =>
       snapshot.columns.some((column) => column.cards.some((card) => card.id === cardId))
-        ? [{ id: `m-${cardId}`, role: 'user', content: `history of ${cardId}` }]
+        ? [
+            {
+              id: `m-${cardId}`,
+              role: 'user',
+              content: `history of ${cardId}`,
+              ...(cardId === 'host-a1' ? { attachments: [hostAttachment] } : {}),
+            },
+          ]
         : null,
+    storeAttachment,
+    resolveAttachmentPath: async (id) => path.join(attachmentDir, path.basename(id)),
     tapStreams: (listener) => {
       listeners.add(listener)
       return () => listeners.delete(listener)
@@ -432,6 +470,138 @@ test('dispatch tokens and the phone-monitor token are separate, and stopping the
 
     await harness.manager.stopOwnerAccess()
     assert.equal(harness.tapCount(), 0, '没有链接时停止监工 = 整个服务关掉')
+  } finally {
+    await harness.manager.stop()
+  }
+})
+
+const uploadImage = (url: string) =>
+  fetch(`${baseOf(url)}/api/attachments?token=${tokenOf(url)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fileName: 'shot.png', mimeType: 'image/png', dataBase64: tinyPngBase64 }),
+  })
+
+const getAttachment = (url: string, id: string) =>
+  fetch(`${baseOf(url)}/api/attachment?id=${encodeURIComponent(id)}&token=${tokenOf(url)}`)
+
+test('dispatch link can paste an image and send it with a message', async () => {
+  const harness = createHarness()
+  try {
+    const link = await createLink(harness)
+    const cardId = await addTab(harness, link.url)
+
+    assert.equal((await fetch(`${baseOf(link.url)}/api/attachments`, { method: 'POST' })).status, 401)
+    const notImage = await fetch(`${baseOf(link.url)}/api/attachments?token=${tokenOf(link.url)}`, {
+      method: 'POST',
+      body: JSON.stringify({ mimeType: 'text/html', dataBase64: 'PGI+' }),
+    })
+    assert.equal(notImage.status, 400)
+
+    const uploaded = await uploadImage(link.url)
+    assert.equal(uploaded.status, 201)
+    const { attachment } = (await uploaded.json()) as { attachment: ImageAttachment }
+    assert.equal(attachment.mimeType, 'image/png')
+
+    // 发的人自己看得到刚贴的图。
+    const own = await getAttachment(link.url, attachment.id)
+    assert.equal(own.status, 200)
+    assert.equal(own.headers.get('content-type'), 'image/png')
+    assert.equal((await own.arrayBuffer()).byteLength, attachment.sizeBytes)
+
+    // 附件信息以服务端登记的为准：客户端改名、改大小都不作数。
+    const sent = await postAction(link.url, {
+      type: 'send-message',
+      cardId,
+      prompt: '看这张图',
+      attachments: [{ ...attachment, fileName: '../../evil.png', sizeBytes: 1 }],
+    })
+    assert.equal(sent.status, 202)
+    assert.deepEqual(harness.dispatchedCommands.at(-1), {
+      type: 'send-message',
+      cardId,
+      prompt: '看这张图',
+      attachments: [attachment],
+    })
+
+    // 只有图、没有字也能发。
+    const imageOnly = await postAction(link.url, { type: 'send-message', cardId, prompt: '', attachments: [attachment] })
+    assert.equal(imageOnly.status, 202)
+
+    // 既没字也没图：拒绝。
+    const before = harness.dispatchedCommands.length
+    assert.equal((await postAction(link.url, { type: 'send-message', cardId, prompt: '  ' })).status, 400)
+
+    // 没经过本链接上传的附件 id（比如猜主机的图片 id）：拒绝，且不转发。
+    const forged = await postAction(link.url, {
+      type: 'send-message',
+      cardId,
+      prompt: '偷看',
+      attachments: [{ id: 'host-img.png', fileName: 'x.png', mimeType: 'image/png', sizeBytes: 68 }],
+    })
+    assert.equal(forged.status, 400)
+    assert.equal(harness.dispatchedCommands.length, before)
+  } finally {
+    await harness.manager.stop()
+  }
+})
+
+test('uploads are private to the link that made them', async () => {
+  const harness = createHarness()
+  try {
+    const owner = await harness.manager.start({ host: '127.0.0.1', port: 0 })
+    const linkA = await createLink(harness)
+    const linkB = await createLink(harness)
+    const cardB = await addTab(harness, linkB.url)
+
+    const { attachment } = (await (await uploadImage(linkA.url)).json()) as { attachment: ImageAttachment }
+
+    assert.equal((await getAttachment(linkB.url, attachment.id)).status, 404)
+    const stolen = await postAction(linkB.url, {
+      type: 'send-message',
+      cardId: cardB,
+      prompt: '用别人的图',
+      attachments: [attachment],
+    })
+    assert.equal(stolen.status, 400)
+
+    // 手机监工是主机自己的全权链接：看得到任何图，自己也能贴。
+    assert.equal((await getAttachment(owner.url, attachment.id)).status, 200)
+    const ownerUpload = await uploadImage(owner.url)
+    assert.equal(ownerUpload.status, 201)
+    const ownerAttachment = ((await ownerUpload.json()) as { attachment: ImageAttachment }).attachment
+    const ownerSend = await postAction(owner.url, {
+      type: 'send-message',
+      cardId: 'host-a1',
+      prompt: '',
+      attachments: [ownerAttachment],
+    })
+    assert.equal(ownerSend.status, 202)
+  } finally {
+    await harness.manager.stop()
+  }
+})
+
+test('images in the host sessions are only readable while project access is granted', async () => {
+  const harness = createHarness()
+  try {
+    const link = await createLink(harness)
+
+    // 默认权限：主机会话里的图读不到，哪怕猜中了 id。
+    assert.equal((await getAttachment(link.url, 'host-img.png')).status, 404)
+
+    harness.manager.setDispatchLinkAccess(link.id, 'project')
+    // 放开了也得先通过历史接口看到这条消息，图才可读 —— 不能凭 id 乱翻附件目录。
+    assert.equal((await getAttachment(link.url, 'host-img.png')).status, 404)
+
+    const history = await fetch(`${baseOf(link.url)}/api/history?cardId=host-a1&token=${tokenOf(link.url)}`)
+    const { messages } = (await history.json()) as { messages: Array<{ attachments?: ImageAttachment[] }> }
+    assert.equal(messages[0].attachments?.[0]?.id, 'host-img.png')
+    assert.equal((await getAttachment(link.url, 'host-img.png')).status, 200)
+    assert.equal((await getAttachment(link.url, 'no-such.png')).status, 404)
+
+    harness.manager.setDispatchLinkAccess(link.id, 'own')
+    assert.equal((await getAttachment(link.url, 'host-img.png')).status, 404)
   } finally {
     await harness.manager.stop()
   }

@@ -176,7 +176,7 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
 <div class="notice" id="notice"></div>
 <div class="revoked" id="revokedView" hidden>
   <div class="revoked-title">链接已失效</div>
-  <div class="revoked-body">分享者已经收回了这条链接，需要的话请找对方重新要一条。</div>
+  <div class="revoked-body">主机已经收回了这条链接，需要的话请找对方重新要一条。</div>
 </div>
 <script>
 (function () {
@@ -217,7 +217,7 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
     if (!selectedCardId) { headerTitle.textContent = baseHeader }
   }
 
-  // 分享者作废了链接：停掉自动重连，整页换成说明，不让人对着一个不会再动的页面干等。
+  // 主机作废了链接：停掉自动重连，整页换成说明，不让人对着一个不会再动的页面干等。
   function markRevoked() {
     if (revoked) { return }
     revoked = true
@@ -928,7 +928,7 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
         if (!snapshot) { return }
         applyScope(snapshot.scope)
         columns = snapshot.columns || []
-        // 派发范围会变（权限被收回、会话被分享者关掉）：不在快照里的卡不能留在本地。
+        // 派发范围会变（权限被收回、会话被主机关掉）：不在快照里的卡不能留在本地。
         if (scope) { cardsById.clear() }
         columns.forEach(function (column) {
           column.cards.forEach(function (card) { cardsById.set(card.id, card) })
@@ -965,7 +965,7 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
       try { handleStreamEvent(JSON.parse(event.data)) } catch (e) {}
     })
     source.addEventListener('revoked', markRevoked)
-    // 分享者改了这条链接的权限：能看到的会话变了，重新拉一次。
+    // 主机改了这条链接的权限：能看到的会话变了，重新拉一次。
     source.addEventListener('scope', function () { loadSnapshot() })
     source.onopen = function () { connDot.classList.add('is-on') }
     source.onerror = function () {

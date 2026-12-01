@@ -1,5 +1,5 @@
 // 局域网远程派发（docs/specs/lan-remote-dispatch）：同一个监工服务上的「按链接限定范围」。
-// 守的是三条红线：默认看不到也碰不到主人的会话、放开权限也越不出绑定的项目、作废立刻失效。
+// 守的是三条红线：默认看不到也碰不到主机的会话、放开权限也越不出绑定的项目、作废立刻失效。
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
@@ -23,7 +23,7 @@ const createHarness = (options?: { dispatchResult?: boolean }) => {
   const snapshot: RemoteMonitorSnapshot = {
     generatedAt: 1,
     columns: [
-      { id: 'col-a', title: 'project-a', cards: [makeCard('host-a1', '主人的会话')] },
+      { id: 'col-a', title: 'project-a', cards: [makeCard('host-a1', '主机的会话')] },
       { id: 'col-b', title: 'project-b', cards: [makeCard('host-b1', '别的项目')] },
     ],
   }
@@ -352,7 +352,7 @@ test('granting project access opens the bound project only, and it can be taken 
     await waitFor(() => sse.contents().includes('host-visible'), 'host event after grant')
     assert.equal(sse.contents().includes('other-project'), false)
 
-    // 主人在放开权限之后才新建的会话：列成员是按需刷新的，事件不能丢也不能乱序。
+    // 主机在放开权限之后才新建的会话：列成员是按需刷新的，事件不能丢也不能乱序。
     harness.materialize('col-a', 'host-a2')
     harness.emit('host-a2', 'new-1')
     harness.emit('host-a2', 'new-2')

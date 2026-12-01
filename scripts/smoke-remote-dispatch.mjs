@@ -3,8 +3,8 @@
 //
 //   node --import tsx scripts/smoke-remote-dispatch.mjs [截图输出目录]
 //
-// 走一遍对方会做的事：打开链接 → 新建会话 → 发需求 → 看到流式输出；再走分享者会做的事：
-// 放开权限 → 对方看到分享者的会话；收回 → 消失；作废 → 页面变成「链接已失效」。
+// 走一遍对方会做的事：打开链接 → 新建会话 → 发需求 → 看到流式输出；再走主机会做的事：
+// 放开权限 → 对方看到主机的会话；收回 → 消失；作废 → 页面变成「链接已失效」。
 import assert from 'node:assert/strict'
 import { mkdirSync } from 'node:fs'
 import path from 'node:path'
@@ -37,7 +37,7 @@ const snapshot = {
       id: 'col-shop',
       title: 'shop-web',
       provider: 'claude',
-      cards: [makeCard('host-1', '主人自己的会话：重构支付', { lastMessagePreview: '支付模块拆完了，正在补测试。' })],
+      cards: [makeCard('host-1', '主机自己的会话：重构支付', { lastMessagePreview: '支付模块拆完了，正在补测试。' })],
     },
     { id: 'col-other', title: 'secret-project', provider: 'claude', cards: [makeCard('host-x', '别的项目')] },
   ],
@@ -107,7 +107,7 @@ try {
   page.on('pageerror', (error) => pageErrors.push(String(error)))
   await page.goto(link.url)
 
-  // 1. 默认只看得到自己的会话：主人的那张不在。
+  // 1. 默认只看得到自己的会话：主机的那张不在。
   await page.getByText('还没有会话，点上面的「＋ 新会话」开始').waitFor()
   assert.equal(await page.locator('#headerTitle').textContent(), 'shop-web · 远程派发')
   assert.equal(await page.locator('.card').count(), 0)
@@ -127,18 +127,18 @@ try {
     await page.screenshot({ path: path.join(shotDir, 'dispatch-1-own-session.png') })
   }
 
-  // 3. 分享者放开权限 → 主人的会话出现；别的项目始终不出现。
+  // 3. 主机放开权限 → 主机的会话出现；别的项目始终不出现。
   manager.setDispatchLinkAccess(link.id, 'project')
   await page.locator('#listView').getByText('重构支付').waitFor()
   assert.equal(await page.getByText('别的项目').count(), 0)
-  emit('host-1', 'host-stream', 'assistant_message', { itemId: 'h1', content: '主人这边的输出' })
+  emit('host-1', 'host-stream', 'assistant_message', { itemId: 'h1', content: '主机这边的输出' })
   await page.locator('#listView').getByText('重构支付').click()
-  await page.getByText('主人这边的输出').waitFor()
+  await page.getByText('主机这边的输出').waitFor()
   if (shotDir) {
     await page.screenshot({ path: path.join(shotDir, 'dispatch-2-project-access.png') })
   }
 
-  // 4. 收回权限 → 正开着的主人会话被关掉，退回只剩自己的。
+  // 4. 收回权限 → 正开着的主机会话被关掉，退回只剩自己的。
   manager.setDispatchLinkAccess(link.id, 'own')
   await page.locator('#listView').getByText('重构支付').waitFor({ state: 'detached' })
   assert.equal(await page.locator('#listView .card').count(), 1)

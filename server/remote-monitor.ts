@@ -345,7 +345,7 @@ type DispatchLink = {
   // 最近一次快照里绑定列的全部卡，只在 project 权限下用来判定范围。
   columnCardIds: Set<string>
   // 判定为「不在绑定列」的卡 → 判定时间。快照来自落盘态，可能比渲染进程晚一拍，
-  // 所以否定结论只缓存一小会儿，不做永久否定（否则主人刚建的会话永远推不过去）。
+  // 所以否定结论只缓存一小会儿，不做永久否定（否则主机刚建的会话永远推不过去）。
   foreignCardIds: Map<string, number>
   clients: Set<http.ServerResponse>
   deferredEvents: ChatStreamTapEvent[]
@@ -520,7 +520,7 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
     }
   }
 
-  // 症状：放开权限后，主人新建的会话在对方页面上缺开头几条事件，或者前后颠倒。
+  // 症状：放开权限后，主机新建的会话在对方页面上缺开头几条事件，或者前后颠倒。
   // 根因：2026-12-01 设计时确认 —— 「这张卡在不在绑定的项目里」只有快照知道，而快照是异步的。
   // 所以未知卡的事件一律先挂起，刷新列成员后按到达顺序统一放行或丢弃；同一张卡在结论出来
   // 之前的所有事件都在同一个队列里，顺序不会乱。
@@ -1009,7 +1009,7 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
 
       if (link.access !== access) {
         link.access = access
-        // 收回权限时，挂起等判定的只可能是主人的卡，一并丢掉。
+        // 收回权限时，挂起等判定的只可能是主机的卡，一并丢掉。
         link.deferredEvents = []
         for (const client of [...link.clients]) {
           writeLiveSseChunk(client, 'event: scope\ndata: {}\n\n')

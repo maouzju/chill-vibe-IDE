@@ -102,7 +102,7 @@ describe('claude usage ledger', () => {
   }
 
   const query = async (ledger: ReturnType<typeof createClaudeUsageLedger>, overrides: Record<string, unknown> = {}) =>
-    ledger.query({ from: '2000-01-01', to: '2099-12-31', workspaces: [], urgeMessages: [], refresh: false, ...overrides })
+    ledger.query({ from: '2000-01-01', to: '2099-12-31', providers: ['claude'], workspaces: [], urgeMessages: [], refresh: false, ...overrides })
 
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-usage-ledger-'))

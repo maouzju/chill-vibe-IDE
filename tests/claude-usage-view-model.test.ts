@@ -2,12 +2,16 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
 import {
+  availableUsageMetrics,
   buildUsageChart,
   claudeUsagePresets,
   filterUsageProjects,
   formatUsageMoney,
   formatUsageTokens,
+  resolveUsageMetric,
   resolveUsagePresetRange,
+  resolveUsageProviders,
+  summarizeUsageProviders,
 } from '../src/claude-usage-view-model.ts'
 
 const now = new Date(2026, 9, 28, 15, 0, 0, 0) // 2026-10-28, local
@@ -108,5 +112,29 @@ describe('filterUsageProjects', () => {
     assert.deepEqual(filterUsageProjects(projects, '临时', label).map((p) => p.id), ['(temp)'])
     assert.deepEqual(filterUsageProjects(projects, 'd:\\git', label).map((p) => p.id), ['kubi', 'TaleCity'])
     assert.equal(filterUsageProjects(projects, '  ', label).length, 3)
+  })
+})
+
+describe('usage provider filter', () => {
+  it('expands the filter into the providers the request asks for', () => {
+    assert.deepEqual(resolveUsageProviders('all'), ['claude', 'codex', 'gemini'])
+    assert.deepEqual(resolveUsageProviders('codex'), ['codex'])
+  })
+
+  it('only offers Token when the selection has no Claude (no price table / prompt stats there)', () => {
+    assert.deepEqual(availableUsageMetrics('all'), ['cost', 'tokens', 'prompts', 'promptChars'])
+    assert.deepEqual(availableUsageMetrics('claude'), ['cost', 'tokens', 'prompts', 'promptChars'])
+    assert.deepEqual(availableUsageMetrics('codex'), ['tokens'])
+    assert.deepEqual(availableUsageMetrics('gemini'), ['tokens'])
+    // 用户选着「费用」切到 Codex：自动退回 Token，切回全部后仍是他选的费用
+    assert.equal(resolveUsageMetric('cost', 'codex'), 'tokens')
+    assert.equal(resolveUsageMetric('cost', 'all'), 'cost')
+    assert.equal(resolveUsageMetric('prompts', 'gemini'), 'tokens')
+  })
+
+  it('summarises the per-provider token split, dropping sub-1% noise', () => {
+    const label = (provider: string) => provider.toUpperCase()
+    assert.equal(summarizeUsageProviders({ claude: 600, codex: 395, gemini: 5 }, 1000, label), 'CLAUDE 60% · CODEX 40%')
+    assert.equal(summarizeUsageProviders({}, 0, label), '')
   })
 })

@@ -5,8 +5,8 @@ import { getLocaleText } from '../../shared/i18n'
 import type { AppLanguage, ClaudeUsageResponse } from '../../shared/schema'
 import { fetchClaudeUsage } from '../api'
 import {
+  availableUsageMetrics,
   buildUsageChart,
-  claudeUsageMetrics,
   claudeUsagePresets,
   filterUsageProjects,
   formatUsageAxisValue,
@@ -15,10 +15,15 @@ import {
   formatUsageMoney,
   formatUsageTokens,
   OTHER_PROJECT_ID,
+  resolveUsageMetric,
   resolveUsagePresetRange,
+  resolveUsageProviders,
   summarizeUsageFamilies,
+  summarizeUsageProviders,
+  usageProviderFilters,
   type ClaudeUsageMetric,
   type ClaudeUsagePreset,
+  type UsageProviderFilter,
 } from '../claude-usage-view-model'
 import { readStatsSource } from '../stats-card-source'
 
@@ -37,6 +42,7 @@ type ClaudeUsagePanelProps = {
 export function ClaudeUsagePanel({ language }: ClaudeUsagePanelProps) {
   const [preset, setPreset] = useState<ClaudeUsagePreset>('last30')
   const [metric, setMetric] = useState<ClaudeUsageMetric>('cost')
+  const [providerFilter, setProviderFilter] = useState<UsageProviderFilter>('all')
   const [data, setData] = useState<ClaudeUsageResponse | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [refreshToken, setRefreshToken] = useState(0)
@@ -55,6 +61,7 @@ export function ClaudeUsagePanel({ language }: ClaudeUsagePanelProps) {
           ...range,
           workspaces: Array.from(new Set(source.columns.map((column) => column.workspacePath).filter(Boolean))),
           urgeMessages: source.autoUrgeMessages.filter(Boolean),
+          providers: resolveUsageProviders(providerFilter),
           refresh,
         })
         if (cancelled) return
@@ -77,7 +84,7 @@ export function ClaudeUsagePanel({ language }: ClaudeUsagePanelProps) {
       cancelled = true
       if (timer) clearTimeout(timer)
     }
-  }, [preset, refreshToken])
+  }, [preset, providerFilter, refreshToken])
 
   const handleRefresh = useCallback(() => {
     pendingRefreshRef.current = true
@@ -91,8 +98,10 @@ export function ClaudeUsagePanel({ language }: ClaudeUsagePanelProps) {
       error={error}
       preset={preset}
       onPresetChange={setPreset}
-      metric={metric}
+      metric={resolveUsageMetric(metric, providerFilter)}
       onMetricChange={setMetric}
+      providerFilter={providerFilter}
+      onProviderFilterChange={setProviderFilter}
       onRefresh={handleRefresh}
     />
   )
@@ -106,6 +115,8 @@ type ClaudeUsageViewProps = {
   onPresetChange: (preset: ClaudeUsagePreset) => void
   metric: ClaudeUsageMetric
   onMetricChange: (metric: ClaudeUsageMetric) => void
+  providerFilter: UsageProviderFilter
+  onProviderFilterChange: (filter: UsageProviderFilter) => void
   onRefresh: () => void
   /** 测试注入图表宽度；真实运行时由 ResizeObserver 量。 */
   chartWidthOverride?: number
@@ -152,6 +163,8 @@ export function ClaudeUsageView({
   onPresetChange,
   metric,
   onMetricChange,
+  providerFilter,
+  onProviderFilterChange,
   onRefresh,
   chartWidthOverride,
 }: ClaudeUsageViewProps) {
@@ -175,6 +188,12 @@ export function ClaudeUsageView({
     prompts: text.usageMetricPrompts,
     promptChars: text.usageMetricPromptChars,
   }
+
+  const providerLabels: Record<'claude' | 'codex' | 'gemini', string> = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini' }
+  const providerLabel = (provider: string) => (providerLabels as Record<string, string>)[provider] ?? provider
+  const metrics = availableUsageMetrics(providerFilter)
+  // 选中的来源里没有 Claude 就没有费用（也没有提示词）：KPI 的费用格显示破折号并说明原因
+  const hasCost = providerFilter === 'all' || providerFilter === 'claude'
 
   const projectLabel = useCallback(
     (id: string) => {
@@ -200,7 +219,15 @@ export function ClaudeUsageView({
   }, [data, metric, chartWidth, preset])
 
   const projects = useMemo(() => (data ? filterUsageProjects(data.projects, query, projectLabel) : []), [data, query, projectLabel])
-  const maxProjectCost = useMemo(() => Math.max(...(data?.projects.map((project) => project.costUsd) ?? []), 1e-9), [data])
+  // 占比条的满格基准跟着 shareBasis 走：Claude-only 按费用，含 Codex / Gemini 按 token
+  const maxProjectShareValue = useMemo(
+    () =>
+      Math.max(
+        ...(data?.projects.map((project) => (data.shareBasis === 'tokens' ? project.tokens : project.costUsd)) ?? []),
+        1e-9,
+      ),
+    [data],
+  )
 
   const colorVar = (project: string) => {
     const index = data?.colorOrder.indexOf(project) ?? -1
@@ -235,6 +262,23 @@ export function ClaudeUsageView({
             </button>
           ))}
         </div>
+        <div className="stats-range-picker" role="group" data-picker="usage-provider" aria-label={text.usageProviderFilterLabel}>
+          {usageProviderFilters.map((candidate) => {
+            const tokens = candidate === 'all' ? null : data?.byProvider[candidate]?.tokens
+            return (
+              <button
+                key={candidate}
+                type="button"
+                className={`stats-range-button${candidate === providerFilter ? ' is-active' : ''}`}
+                aria-pressed={candidate === providerFilter}
+                onClick={() => onProviderFilterChange(candidate)}
+              >
+                {candidate === 'all' ? text.usageProviderAll : providerLabel(candidate)}
+                {tokens ? <span className="usage-provider-count">{formatUsageTokens(tokens)}</span> : null}
+              </button>
+            )
+          })}
+        </div>
         <button type="button" className="stats-range-button usage-refresh" onClick={onRefresh} disabled={!!data?.scan.scanning}>
           {text.usageRefresh}
         </button>
@@ -247,14 +291,14 @@ export function ClaudeUsageView({
         <>
           <div className="usage-kpis">
             <div className="stats-tile">
-              <span className="stats-tile-value">{formatUsageMoney(data.kpi.totalCostUsd)}</span>
+              <span className="stats-tile-value">{hasCost ? formatUsageMoney(data.kpi.totalCostUsd) : '—'}</span>
               <span className="stats-tile-label">{text.usageKpiTotalCost}</span>
               <span className="stats-tile-sub">
-                {data.from} ~ {data.to}
+                {hasCost ? `${data.from} ~ ${data.to}` : text.usageKpiCostClaudeOnly}
               </span>
             </div>
             <div className="stats-tile">
-              <span className="stats-tile-value">{formatUsageMoney(data.kpi.dailyAverageCostUsd)}</span>
+              <span className="stats-tile-value">{hasCost ? formatUsageMoney(data.kpi.dailyAverageCostUsd) : '—'}</span>
               <span className="stats-tile-label">{text.usageKpiDailyAverage}</span>
               <span className="stats-tile-sub">{text.usageKpiActiveDays(data.kpi.activeDays)}</span>
             </div>
@@ -274,7 +318,9 @@ export function ClaudeUsageView({
               </span>
               <span className="stats-tile-label">{text.usageKpiTop}</span>
               <span className="stats-tile-sub">
-                {data.kpi.topProject ? text.usageKpiTopShare(formatPercent(data.kpi.topProjectShare)) : ''}
+                {data.kpi.topProject
+                  ? (data.shareBasis === 'tokens' ? text.usageKpiTopShareTokens : text.usageKpiTopShare)(formatPercent(data.kpi.topProjectShare))
+                  : ''}
               </span>
             </div>
           </div>
@@ -282,8 +328,8 @@ export function ClaudeUsageView({
           <div className="usage-section">
             <div className="usage-section-head">
               <span className="stats-section-label">{text.usageChartTitle[metric]}</span>
-              <div className="stats-range-picker" role="group" data-picker="usage-metric">
-                {claudeUsageMetrics.map((candidate) => (
+              <div className="stats-range-picker" role="group" data-picker="usage-metric" hidden={metrics.length < 2}>
+                {metrics.map((candidate) => (
                   <button
                     key={candidate}
                     type="button"
@@ -422,8 +468,9 @@ export function ClaudeUsageView({
                     <th className="usage-col-rank">#</th>
                     <th>{text.usageColProject}</th>
                     <th className="usage-num">{text.usageColCost}</th>
-                    <th className="usage-col-share">{text.usageColShare}</th>
+                    <th className="usage-col-share">{data.shareBasis === 'tokens' ? text.usageColShareTokens : text.usageColShare}</th>
                     <th className="usage-num">{text.usageColTokens}</th>
+                    <th className="usage-col-models">{text.usageColProviders}</th>
                     <th className="usage-col-models">{text.usageColModels}</th>
                     <th className="usage-num">{text.usageColSessions}</th>
                     <th className="usage-num">{text.usageColPrompts}</th>
@@ -434,7 +481,7 @@ export function ClaudeUsageView({
                 <tbody>
                   {projects.length === 0 ? (
                     <tr>
-                      <td colSpan={10} className="usage-table-empty">
+                      <td colSpan={11} className="usage-table-empty">
                         {text.usageTableEmpty}
                       </td>
                     </tr>
@@ -453,16 +500,21 @@ export function ClaudeUsageView({
                             </div>
                           )}
                         </td>
-                        <td className="usage-num">{formatUsageMoney(project.costUsd)}</td>
+                        <td className="usage-num">
+                          {project.tokensByProvider.claude ? formatUsageMoney(project.costUsd) : '—'}
+                        </td>
                         <td className="usage-col-share">
                           <div className="usage-share">
                             <div className="usage-share-track">
-                              <div className="usage-share-fill" style={{ width: `${(100 * project.costUsd) / maxProjectCost}%` }} />
+                              <div className="usage-share-fill" style={{ width: `${(100 * (data.shareBasis === 'tokens' ? project.tokens : project.costUsd)) / maxProjectShareValue}%` }} />
                             </div>
                             <span>{formatPercent(project.share)}</span>
                           </div>
                         </td>
                         <td className="usage-num">{formatUsageTokens(project.tokens)}</td>
+                        <td className="usage-col-models usage-models">
+                          {summarizeUsageProviders(project.tokensByProvider, project.tokens, providerLabel)}
+                        </td>
                         <td className="usage-col-models usage-models">
                           {summarizeUsageFamilies(
                             project.costByFamily,

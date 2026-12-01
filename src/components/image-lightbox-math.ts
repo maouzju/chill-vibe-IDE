@@ -89,7 +89,8 @@ export const collectSiblingLightboxImages = (target: HTMLImageElement): { images
     : [target]
   const list = nodes.includes(target) ? nodes : [target]
   return {
-    images: list.map((node) => ({ src: node.currentSrc || node.src, alt: node.alt })),
+    // GIF 缩略图显示的是定格帧，data-lightbox-src 记着原图，看图器要拿原图才会动。
+    images: list.map((node) => ({ src: node.dataset?.lightboxSrc || node.currentSrc || node.src, alt: node.alt })),
     index: Math.max(0, list.indexOf(target)),
   }
 }

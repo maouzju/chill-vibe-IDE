@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom'
 
 import { ChevronDownIcon, CloseIcon, CopyIcon } from './Icons'
 import { useDialogFocus } from './dialog-focus'
+import { GifStillImage } from './GifStillImage'
 import {
   clampView,
   collectSiblingLightboxImages,
@@ -355,7 +356,7 @@ export const MarkdownZoomableImage = (props: ComponentProps<'img'>) => {
   const { className, onClick, ...rest } = props
   return (
     <>
-      <img
+      <GifStillImage
         {...rest}
         className={className ? `${className} message-zoomable-image` : 'message-zoomable-image'}
         onClick={(event) => {

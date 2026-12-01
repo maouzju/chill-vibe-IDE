@@ -9,6 +9,24 @@ export type ClaudeUsagePreset = (typeof claudeUsagePresets)[number]
 export const claudeUsageMetrics = ['cost', 'tokens', 'prompts', 'promptChars'] as const
 export type ClaudeUsageMetric = (typeof claudeUsageMetrics)[number]
 
+/** 来源筛选条的取值：`all` = 三个来源都要；否则只看一个。 */
+export const usageProviderFilters = ['all', 'claude', 'codex', 'gemini'] as const
+export type UsageProviderFilter = (typeof usageProviderFilters)[number]
+
+export const resolveUsageProviders = (filter: UsageProviderFilter): Array<'claude' | 'codex' | 'gemini'> =>
+  filter === 'all' ? ['claude', 'codex', 'gemini'] : [filter]
+
+/**
+ * 选中的来源里没有 Claude 时，费用 / 提示词都不适用（只有 Claude 有价格估算与提示词统计，
+ * docs/specs/claude-usage-ledger EX-2），口径只剩 Token。
+ */
+export const availableUsageMetrics = (filter: UsageProviderFilter): readonly ClaudeUsageMetric[] =>
+  filter === 'all' || filter === 'claude' ? claudeUsageMetrics : ['tokens']
+
+/** 用户上次选的口径在新的来源下不可用时，退回 Token。 */
+export const resolveUsageMetric = (metric: ClaudeUsageMetric, filter: UsageProviderFilter): ClaudeUsageMetric =>
+  availableUsageMetrics(filter).includes(metric) ? metric : 'tokens'
+
 /** 柱状图里"其余项目"的合成 id；不会与真实项目撞名（真实 id 来自目录名或 `(xxx)`）。 */
 export const OTHER_PROJECT_ID = '__other__'
 
@@ -263,6 +281,19 @@ export const summarizeUsageFamilies = (
     .sort((left, right) => right[1] - left[1])
     .filter(([, cost]) => totalCost > 0 && cost / totalCost >= 0.01)
     .map(([family, cost]) => `${labelOf(family)} ${Math.round((100 * cost) / totalCost)}%`)
+    .join(' · ')
+
+/** 项目表「来源」列：按 token 降序，占比不足 1% 的不列。 */
+export const summarizeUsageProviders = (
+  tokensByProvider: Partial<Record<string, number>>,
+  total: number,
+  labelOf: (provider: string) => string,
+) =>
+  Object.entries(tokensByProvider)
+    .filter((entry): entry is [string, number] => typeof entry[1] === 'number' && entry[1] > 0)
+    .sort((left, right) => right[1] - left[1])
+    .filter(([, tokens]) => total > 0 && tokens / total >= 0.01)
+    .map(([provider, tokens]) => `${labelOf(provider)} ${Math.round((100 * tokens) / total)}%`)
     .join(' · ')
 
 /** `2026-10-27T11:26:00.000Z` → 本地 `10-27 19:26` */

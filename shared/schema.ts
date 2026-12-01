@@ -2453,9 +2453,16 @@ export type GitFileLineDiffResponse = z.infer<typeof gitFileLineDiffSchema>
 
 const usageDayKeySchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
 
+/** 用量来源。费用估算只有 claude 有（docs/specs/claude-usage-ledger EX-2）。 */
+export const usageProviderSchema = z.enum(['claude', 'codex', 'gemini'])
+export type UsageProvider = z.infer<typeof usageProviderSchema>
+export const usageProviders = usageProviderSchema.options
+
 export const claudeUsageRequestSchema = z.object({
   from: usageDayKeySchema,
   to: usageDayKeySchema,
+  /** 要统计哪些来源；默认三个都要（EX-3）。 */
+  providers: z.array(usageProviderSchema).default(['claude', 'codex', 'gemini']),
   /** Chill Vibe 已配置的工作区路径；cwd 落在其下的会话归该工作区（FR-4）。 */
   workspaces: z.array(z.string()).default([]),
   /** 用户设置里的自动鞭策文案；提示词统计要把它们剔除（FR-5）。 */
@@ -2478,6 +2485,8 @@ export const claudeUsageProjectSchema = z.object({
   outputTokens: z.number(),
   // zod 4 的 z.record(enum) 要求键穷举；一个项目通常只用过其中一两族，必须是 partialRecord
   costByFamily: z.partialRecord(claudeUsageModelFamilySchema, z.number()),
+  /** 各来源贡献的 token（同样必须是 partialRecord）；旧响应没有这个字段时按空处理。 */
+  tokensByProvider: z.partialRecord(usageProviderSchema, z.number()).default({}),
   sessions: z.number().int(),
   prompts: z.number().int(),
   promptChars: z.number().int(),
@@ -2509,7 +2518,24 @@ export const claudeUsageResponseSchema = z.object({
     promptChars: usageDailyMetricSchema,
   }),
   projects: z.array(claudeUsageProjectSchema),
-  /** 全时段费用前 7 的项目 id，决定着色；筛时段不换色。 */
+  /**
+   * 项目 `share` / 排序 / 最大头项目按什么算：只选 Claude 时按费用（旧行为），
+   * 含 Codex / Gemini 时按 token（费用只有 Claude 有，跨来源不可比）。
+   */
+  shareBasis: z.enum(['cost', 'tokens']).default('cost'),
+  /** 每个来源在所选时段内的合计；没数据的来源不出现。 */
+  byProvider: z
+    .partialRecord(
+      usageProviderSchema,
+      z.object({
+        tokens: z.number(),
+        outputTokens: z.number(),
+        costUsd: z.number(),
+        sessions: z.number().int(),
+      }),
+    )
+    .default({}),
+  /** 全时段排名前 7 的项目 id，决定着色；筛时段不换色。只选 Claude 按费用，多来源按 token。 */
   colorOrder: z.array(z.string()),
   span: z.object({ from: usageDayKeySchema, to: usageDayKeySchema }).nullable(),
   scan: z.object({

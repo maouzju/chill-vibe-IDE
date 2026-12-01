@@ -5727,6 +5727,40 @@ body.is-card-dragging .lane-drop-zone-top {
   background: color-mix(in srgb, var(--panel) 78%, transparent);
 }
 
+/* GIF 缩略图：定格第一帧 + 右下角 GIF 角标，点开看图器才播放。pending 时先隐藏，避免动图闪一下。 */
+.gif-still-wrap {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  line-height: 0;
+}
+
+.message-attachment-frame .gif-still-wrap {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.gif-still-image.is-gif-pending {
+  opacity: 0;
+}
+
+.gif-still-wrap.has-badge::after {
+  content: 'GIF';
+  position: absolute;
+  right: 0.35rem;
+  bottom: 0.35rem;
+  padding: 0.1rem 0.35rem;
+  border-radius: var(--r-sm);
+  background: rgba(0, 0, 0, 0.62);
+  color: #fff;
+  font-size: 0.625rem;
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: 0.04em;
+  pointer-events: none;
+}
+
 /* 会话看图器：全屏暗底，滚轮以光标为锚缩放、拖动平移；两套主题都用暗底，看图不被界面色干扰。 */
 .image-lightbox {
   position: fixed;
@@ -17386,6 +17420,11 @@ body.is-col-resizing .automation-board-lane-resize-handle::after {
   align-items: center;
 }
 
+/* 2026-12-01：hidden 属性会被下面的 display 覆盖，Codex-only 时口径选择器仍露出（stats-card-theme 红） */
+.stats-range-picker[hidden] {
+  display: none;
+}
+
 .stats-range-picker {
   display: inline-flex;
   gap: 2px;
@@ -17583,6 +17622,19 @@ body.is-col-resizing .automation-board-lane-resize-handle::after {
 .usage-refresh:disabled {
   opacity: 0.55;
   cursor: default;
+}
+
+/* 来源筛选条里每项后面的 token 数：弱化一档，选中时跟随按钮文字色 */
+.usage-provider-count {
+  margin-left: 5px;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-4);
+}
+
+.stats-range-button.is-active .usage-provider-count {
+  color: inherit;
+  opacity: 0.7;
 }
 
 .usage-status {

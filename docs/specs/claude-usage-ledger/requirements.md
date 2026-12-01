@@ -130,7 +130,7 @@ stats-card 的 FR-3 当年把「扫全部 jsonl」列为非目标，理由是「
 
 - AI 项目简介（token-dashboard 的 `summarize`）。
 - git 提交量列（token-dashboard 的 `commits_by_day`）。
-- 读 `~/.codex` 的用量。
+- ~~读 `~/.codex` 的用量。~~ 2026-11-30 已由下面「扩展：Codex / Gemini」承接。
 - 自定义日期区间输入框（先只做预设）。
 - 表头点击排序（按费用固定排序）。
 
@@ -147,3 +147,52 @@ stats-card 的 FR-3 当年把「扫全部 jsonl」列为非目标，理由是「
 2. `pnpm test:quality` 绿。
 3. 主题回归：`tests/stats-card-theme.spec.ts` 补新视图的亮 / 暗 / 窄卡截图。
 4. 真实数据下近 30 天总费用与 token-dashboard 同量级。
+
+## 扩展：Codex / Gemini 用量（2026-11-30）
+
+用户反馈：统计功能除了 Claude 的，应该还包含 Codex 和 Gemini 的。「全部 Claude 用量」视图改名
+「全部用量」，数据按来源（provider）分三路，口径如下。传输层名字（`/api/claude-usage`、
+`desktop:claude-usage`、`fetchClaudeUsage`）为避免无谓的全链路改名**保持不变**。
+
+### EX-1 来源与范围
+
+- **Codex**：增量扫描 `~/.codex/sessions/**/*.jsonl`（含 `archived_sessions`），根目录复用
+  `external-history.ts` 的 Codex 目录函数（多 HOME，pitfall 32）。只读 `[offset,size)` 完整行，
+  与 FR-1 同规则（半行不吃、变小重读）。
+- **Gemini**：扫描 `~/.gemini/tmp/*/chats/session-*.json`（`GEMINI_CLI_HOME` 覆盖，与
+  `gemini-session-usage.ts` 同口径）。这是**整文件 JSON**（实测本机 436 个、共 359 MB、最大
+  94 MB），不能整读 `JSON.parse`（pitfall 55 的形状）：按行流式扫，只认 CLI 用
+  `JSON.stringify(x, null, 2)` 写出的固定缩进。文件 size 或 mtime 变了才重扫该文件，结果按文件
+  存（重扫即替换，不累加）。
+- 三路各自一个缓存文件、各自 `version`，互不作废：不能为了加 Codex 让 21.5 GB 的 Claude 缓存重扫。
+
+### EX-2 口径
+
+| | Codex | Gemini |
+|---|---|---|
+| 用量来源 | `event_msg/token_count` 的 `last_token_usage` | 每条 `type:"gemini"` 消息的 `tokens` |
+| 去重 | 同文件：只在 `total_token_usage.total_tokens` 比上次**增大**时入账（CLI 会重复发同一个 token_count）；跨文件（fork 抄历史）：`时间戳｜total` 哈希已见集合，保留 120 天 | 按文件整体替换，无跨文件去重 |
+| 模型 | 最近一条 `turn_context.model` | 消息自带 `model` |
+| 项目归属 | `session_meta.cwd` / `turn_context.cwd` | 目录名是 `sha256(项目路径)`：用「已配置工作区 + Claude/Codex 已见 cwd」反算；反算不出归 `gemini:<哈希前 8 位>` |
+| token 总数 | `total_tokens`（input 已含缓存命中，reasoning 已含在 output） | `tokens.total`；缺省退回 input+output+thoughts+tool |
+| 输出 token | `output_tokens` | `output + thoughts` |
+
+- 日期按本地时区归日；会话数 = 不同 session id。
+- **费用**：仓库没有、也不凭空编 GPT / Gemini 的价格表。费用只来自 Claude（FR-3）；Codex / Gemini
+  只统计 token，卡面注明「Codex / Gemini 暂无价格表，只统计 token」。
+- **提示词次数 / 字符数**：只统计 Claude。Codex rollout 里 user 消息混着 AGENTS.md 注入、
+  环境上下文、子 agent 任务书；Gemini 的 user 消息被 Chill Vibe 前置了 `<system_instructions>`。
+  分不清「用户亲手打的」，宁可不算也不给错数。
+
+### EX-3 API 与界面
+
+- 请求加 `providers: ('claude'|'codex'|'gemini')[]`（默认三个都要）；响应项目行加
+  `tokensByProvider`，顶层加 `byProvider`（每来源的 token / 输出 token / 费用 / 会话数）。
+- 扫描状态合并：任一路在扫即 `scanning`，`done/total` 求和，`lastScanAt` 取最早的一路。
+- `colorOrder` 在多来源下按**全时段 token** 排名（费用只有 Claude 有，跨来源不可比）。
+  只选 Claude 时仍按全时段费用，旧行为不变。
+- 界面：时段预设下加来源筛选条（全部 / Claude / Codex / Gemini，每项带该来源 token 数）；
+  项目表加「来源」列；选中的来源里没有 Claude 时，口径只剩「Token」（费用 / 提示词不适用）。
+- 验收：红→绿单测（Codex 增量 / 去重 / 重复 token_count / fork 抄历史；Gemini 流式扫描与
+  `JSON.parse` 结果一致 / 文件变化替换；哈希反算项目；多来源合并与筛选）；`pnpm test:quality`；
+  主题回归补「多来源」亮 / 暗截图；真实数据跑一遍并与文件内容对数。

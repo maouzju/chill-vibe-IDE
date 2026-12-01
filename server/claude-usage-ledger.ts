@@ -504,7 +504,13 @@ export const createClaudeUsageLedger = (options: LedgerOptions = {}) => {
     })
   }
 
-  const query = async (request: ClaudeUsageRequest): Promise<ClaudeUsageResponse> => {
+  /**
+   * 带「全时段 token 排名」的查询：多来源合并后着色要按 token 排（费用只有 Claude 有，跨来源不可比），
+   * 这个数只有遍历全部桶时才顺手拿得到（docs/specs/claude-usage-ledger EX-3）。
+   */
+  const queryDetailed = async (
+    request: ClaudeUsageRequest,
+  ): Promise<{ response: ClaudeUsageResponse; allTimeTokens: Map<string, number> }> => {
     const store = await loadCache()
     const homes = homeDirs()
     const attributionCache = new Map<string, ClaudeProjectAttribution>()
@@ -531,6 +537,7 @@ export const createClaudeUsageLedger = (options: LedgerOptions = {}) => {
     }
     const projects = new Map<string, ProjectAccumulator>()
     const allTimeCost = new Map<string, number>()
+    const allTimeTokens = new Map<string, number>()
     const daily: ClaudeUsageResponse['daily'] = { cost: {}, tokens: {}, prompts: {}, promptChars: {} }
     const addDaily = (metric: keyof typeof daily, day: string, project: string, value: number) => {
       const dayBucket = (daily[metric][day] ??= {})
@@ -578,6 +585,10 @@ export const createClaudeUsageLedger = (options: LedgerOptions = {}) => {
       })
       const attribution = attribute(cwd)
       allTimeCost.set(attribution.id, (allTimeCost.get(attribution.id) ?? 0) + cost)
+      allTimeTokens.set(
+        attribution.id,
+        (allTimeTokens.get(attribution.id) ?? 0) + bucket[0] + bucket[1] + bucket[2] + bucket[4],
+      )
       if (spanFrom === null || day < spanFrom) spanFrom = day
       if (spanTo === null || day > spanTo) spanTo = day
       if (day < request.from || day > request.to) continue
@@ -619,6 +630,7 @@ export const createClaudeUsageLedger = (options: LedgerOptions = {}) => {
         tokens: project.tokens,
         outputTokens: project.outputTokens,
         costByFamily: project.costByFamily,
+        tokensByProvider: project.tokens > 0 ? { claude: project.tokens } : {},
         sessions: project.sessions.size,
         prompts: project.prompts,
         promptChars: project.promptChars,
@@ -628,7 +640,7 @@ export const createClaudeUsageLedger = (options: LedgerOptions = {}) => {
 
     const activeDays = Object.values(daily.cost).filter((bucket) => Object.values(bucket).some((value) => value > 0)).length
     const top = rows[0]
-    return {
+    const response: ClaudeUsageResponse = {
       from: request.from,
       to: request.to,
       kpi: {
@@ -644,6 +656,18 @@ export const createClaudeUsageLedger = (options: LedgerOptions = {}) => {
       },
       daily,
       projects: rows,
+      shareBasis: 'cost',
+      byProvider:
+        rows.length > 0
+          ? {
+              claude: {
+                tokens: rows.reduce((sum, row) => sum + row.tokens, 0),
+                outputTokens: rows.reduce((sum, row) => sum + row.outputTokens, 0),
+                costUsd: totalCostUsd,
+                sessions: sessionsInRange.size,
+              },
+            }
+          : {},
       colorOrder: Array.from(allTimeCost.entries())
         .sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]))
         .slice(0, OTHER_PROJECTS_IN_COLOR_ORDER)
@@ -651,6 +675,26 @@ export const createClaudeUsageLedger = (options: LedgerOptions = {}) => {
       span: spanFrom && spanTo ? { from: spanFrom, to: spanTo } : null,
       scan: { ...scan },
     }
+    return { response, allTimeTokens }
+  }
+
+  const query = async (request: ClaudeUsageRequest): Promise<ClaudeUsageResponse> => (await queryDetailed(request)).response
+
+  /** 已见过的全部 cwd，给 Gemini 的项目哈希反算当候选。 */
+  const knownCwds = (): string[] => {
+    const cwds = new Set<string>()
+    if (!cache) return []
+    for (const bucketKey of Object.keys(cache.buckets)) {
+      let sep = -1
+      for (let count = 0; count < 3; count += 1) sep = bucketKey.indexOf('|', sep + 1)
+      if (sep >= 0) cwds.add(bucketKey.slice(sep + 1))
+    }
+    for (const promptKey of Object.keys(cache.prompts)) {
+      const sep = promptKey.indexOf('|')
+      if (sep >= 0) cwds.add(promptKey.slice(sep + 1))
+    }
+    cwds.delete('')
+    return Array.from(cwds)
   }
 
   return {
@@ -661,12 +705,24 @@ export const createClaudeUsageLedger = (options: LedgerOptions = {}) => {
       void ensureScan({ force: request.refresh })
       return query(request)
     },
+    /** 等缓存加载完（同步读 knownCwds 之前调）。 */
+    async ready() {
+      await loadCache()
+    },
+    /** 只登记鞭策名单并按需启动后台扫描，不查询（多来源入口 all-usage 用）。 */
+    async touch(request: Pick<ClaudeUsageRequest, 'urgeMessages' | 'refresh'>) {
+      await loadCache()
+      setUrgeMessages(request.urgeMessages)
+      void ensureScan({ force: request.refresh })
+    },
     /** 等一次完整扫描结束（测试与手动刷新用）。 */
     async scan() {
       await loadCache()
       await (ensureScan({ force: true }) ?? Promise.resolve())
     },
     query,
+    queryDetailed,
+    knownCwds,
     setUrgeMessages,
     flush,
     getScanState: () => ({ ...scan }),

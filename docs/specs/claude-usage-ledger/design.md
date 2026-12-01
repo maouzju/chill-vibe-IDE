@@ -156,3 +156,49 @@ SVG `viewBox="0 0 W 230"`，`W` 来自容器宽度：callback ref + `ResizeObser
   半行不吃、追加后续读、文件变小重读、项目归属、查询聚合、缓存版本作废。
 - `tests/claude-usage-view-model.test.ts`：时段预设、柱状图几何、搜索。
 - `tests/stats-card-theme.spec.ts`：新视图亮 / 暗 / 窄卡截图（mock `/api/claude-usage`）。
+
+## 扩展：Codex / Gemini（2026-11-30）
+
+```
+server/codex-usage-ledger.ts     ★ 增量扫 ~/.codex/sessions jsonl，缓存 codex-usage-ledger.json
+server/gemini-usage-ledger.ts    ★ 流式扫 ~/.gemini/tmp/*/chats/session-*.json，缓存 gemini-usage-ledger.json
+server/all-usage.ts              ★ 三路并行 + 合并（mergeUsageParts 纯函数）+ 项目归属
+shared/schema.ts                 providers / tokensByProvider / byProvider
+server/index.ts, electron/backend.ts   入口从 getClaudeUsage 换成 getAllUsage
+```
+
+### 为什么三个账本、不是一个账本三个解析器
+
+Claude 缓存是 12.7 MB、首扫 126 s。口径一变就整份作废（`ledgerCacheVersion`）；把 Codex / Gemini
+塞进同一个缓存意味着任何一方改口径都让另外两方重扫。三个文件各管各的版本。代价是
+`load / flush / scan` 骨架有三份相似代码——骨架很薄（各 40 行），而三者的「读行」和「去重」本来就
+完全不同，抽公共基类反而要给它塞一堆回调。
+
+### Codex 解析
+
+行预过滤：只 `JSON.parse` 含 `"token_count"` / `"turn_context"` / `"session_meta"` 的行（单行
+`session_meta` 的 `base_instructions` 可达几十 KB，其余行是工具输出）。每文件状态
+`{ size, offset, sessionId, cwd, model, lastTotal }` 存缓存，续读时接着用：
+
+- `session_meta`：记 `sessionId`、`cwd`。
+- `turn_context`：更新 `model`、`cwd`。
+- `token_count`：`info` 为空（只有限额信息）跳过；`total_token_usage.total_tokens <= lastTotal`
+  跳过（重复事件）；否则入账 `last_token_usage`，再用 `时间戳|total` 查跨文件已见集合。
+
+桶：`day|sessionId|model|cwd → [input, cached, output, reasoning, total, replies, lastTsMs]`。
+
+### Gemini 流式扫描
+
+CLI 用两格缩进写出：消息对象在 6 格缩进，字段（`timestamp` / `type` / `model` / `tokens`）也在 6 格，
+`tokens` 的子字段在 8 格。状态机逐行：遇 `      "timestamp"` / `"type"` / `"model"` 记下，遇
+`      "tokens": {` 进入读数模式直到 `      }`，此时若 `type === "gemini"` 且有模型就累加到
+`day|model` 桶。`content` 是转义后的单行字符串，不会破坏缩进判断。每个文件的结果存
+`files[path] = { size, mtimeMs, sessionId, projectHash, buckets }`，重扫即整体替换。
+**单测要求**：同一份 fixture，流式结果必须与 `JSON.parse` 后遍历的结果逐项相等——防止 CLI 改了
+缩进后静默算错。
+
+### 合并与归属
+
+`all-usage.ts` 对选中的来源各自 `query` 出统一的「部分响应」（项目行、按日四个口径、全时段
+token 排名、span），`mergeUsageParts` 按项目 id 求和。Gemini 的项目名要在查询时由哈希反算，
+候选路径 = 请求里的工作区 ∪ Claude / Codex 账本已见的全部 cwd（各账本暴露 `knownCwds()`）。

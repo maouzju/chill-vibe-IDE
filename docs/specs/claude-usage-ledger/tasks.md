@@ -36,3 +36,19 @@
 - 鞭策名单变化不回溯已入账的提示词计数（FR-5 明说）。
 - 已见键只保留 120 天：四个月前的会话若被新建 fork 再抄一遍，那一天会重复计一次。
 - AI 项目简介、git 提交量、`~/.codex`、自定义日期区间、表头排序：见 requirements 非目标。
+
+## Slice 5 — Codex / Gemini 扩展（2026-11-30 立项，2026-12-01 完成）
+- [x] `shared/schema.ts`：`providers` / `tokensByProvider` / `byProvider`（partialRecord，pitfall 412）。
+- [x] `tests/codex-usage-ledger.test.ts` 红 → `server/codex-usage-ledger.ts` 绿。
+- [x] `tests/gemini-usage-ledger.test.ts` 红 → `server/gemini-usage-ledger.ts` 绿（含流式 vs JSON.parse 对拍）。
+- [x] `tests/all-usage.test.ts` 红 → `server/all-usage.ts` 绿（合并、来源筛选、colorOrder）。
+- [x] 入口换成 `getAllUsage`；`src/api.ts` 带 `provider` 参数；前端来源筛选条 / 来源列 / 文案。
+- [x] 主题回归截图、`pnpm test:quality`、真实数据对数。
+
+### Slice 5 验证记录
+- 新增 Node 测试 22 条（codex 8 / gemini 7 / all-usage 7）+ view-model 3 条，连同 claude 账本 / stats-card 邻居共 105 条全绿；`pnpm test:quality` 绿。
+- 真实数据（本机）：Codex 625 个 rollout / 1.7 GB 首扫 6.2 s，1.03B token / 526 会话；Gemini 436 个会话文件 / 359 MB 首扫 3.4 s，0.27B token / 275 会话；
+  流式结果与 `JSON.parse` 对拍 447 个文件 0 不一致（>40 MB 的 1 个文件跳过对拍）；`--max-old-space-size=120` 下 Gemini 全量扫描不 OOM。
+- 11 月合并查询：24 个项目，Gemini 12 个项目哈希里 6 个反算不出（多为已删除 / 临时目录），以 `gemini:<哈希前 8 位>` 显示。
+- 主题回归：`stats-card-usage-{light,dark,narrow-light}` 三张快照按新界面刷新并人工看过；新增「只选 Codex 时费用/口径收起」断言。
+- 已知取舍：Gemini 同一会话若被拆成多个文件会各算各的；Codex 子 agent rollout 各算一个会话；未打包（未被要求）。

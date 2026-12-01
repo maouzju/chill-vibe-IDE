@@ -79,7 +79,7 @@ type StatsCardProps = {
 
 /**
  * 卡片内的两个视图：`board` 是原来的本应用统计（只读渲染进程内存），`claude` 是服务端扫
- * ~/.claude/projects 的全部 Claude 用量（docs/specs/claude-usage-ledger）。视图状态不落盘。
+ * ~/.claude、~/.codex、~/.gemini 的全部用量（docs/specs/claude-usage-ledger，视图 id 沿用 claude）。视图状态不落盘。
  */
 export type StatsCardViewMode = 'board' | 'claude'
 

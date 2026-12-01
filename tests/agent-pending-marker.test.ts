@@ -114,6 +114,25 @@ describe('stripAgentPendingMarkers', () => {
     assert.equal(stripAgentPendingMarkers('构建在跑。\n<chill-vibe-pending minutes="2'), '构建在跑。')
     assert.equal(stripAgentPendingMarkers('没有标记'), '没有标记')
   })
+
+  it('keeps the rest of a reply that merely mentions the tag name', () => {
+    // 2026-11-30 实证（state.json）：两条回复都在「带 `<chill-vibe-pending>` 挂起」处被吃到结尾。
+    const midLine = '- 未完成：正在 `streaming`、带 `<chill-vibe-pending>` 挂起、或还有待发队列。\n- 已确认干完：走到正常终态。'
+    assert.equal(stripAgentPendingMarkers(midLine), midLine)
+
+    const lastLine = '子会话带 `<chill-vibe-pending>` 就继续等。'
+    assert.equal(stripAgentPendingMarkers(lastLine), lastLine)
+
+    const bareMention = '带 <chill-vibe-pending> 的会话继续等。\n\n下一段还在。'
+    assert.equal(stripAgentPendingMarkers(bareMention), bareMention)
+
+    const streamingInlineCode = '带 `<chill-vibe-pending'
+    assert.equal(stripAgentPendingMarkers(streamingInlineCode), streamingInlineCode)
+
+    // 审计 P3：最后一行正文里讲约定（标签在行中间、带属性样式）也不能被吞掉
+    const lastLineAttr = '约定是在末尾写 <chill-vibe-pending minutes="N"> 这一行即可'
+    assert.equal(stripAgentPendingMarkers(lastLineAttr), lastLineAttr)
+  })
 })
 
 describe('isAgentDeclaredPending / planAgentPendingDeadlines', () => {

@@ -31,6 +31,7 @@ import {
   summarizeReasoningPreview,
 } from './chat-card-rendering'
 import { GitBranchIcon } from './Icons'
+import { GifStillImage } from './GifStillImage'
 import { ImageLightbox } from './ImageLightbox'
 import {
   AskUserQuestionCard,
@@ -88,9 +89,10 @@ const MessageAttachments = ({
               aria-label={labels.openDetails(altText)}
               onClick={() => setPreviewIndex(index)}
             >
-              <img
+              <GifStillImage
                 className="message-attachment-image"
                 src={images[index]!.src}
+                mimeType={attachment.mimeType}
                 alt={altText}
                 loading="lazy"
               />

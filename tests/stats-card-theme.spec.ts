@@ -184,7 +184,8 @@ const installMockApis = async (page: Page, theme: 'dark' | 'light') => {
   // 「全部 Claude 用量」视图：mock 桥上没有 getClaudeUsage，api 回落到 fetch，这里喂固定数据。
   // 区间固定，不跟请求里由「今天」算出的 from/to 走，否则每过一天截图的横轴就漂一格。
   await page.route('**/api/claude-usage**', async (route) => {
-    await route.fulfill({ json: createUsageFixture('2026-09-29', '2026-10-28') })
+    const providers = new URL(route.request().url()).searchParams.getAll('provider')
+    await route.fulfill({ json: createUsageFixture('2026-09-29', '2026-10-28', providers) })
   })
 }
 
@@ -192,7 +193,9 @@ const installMockApis = async (page: Page, theme: 'dark' | 'light') => {
  * 与 shared/schema.ts 的 claudeUsageResponseSchema 同形。四个项目 + 其他，足够画出堆叠、
  * 图例折叠与表格的次要列；日期写死，截图不随"今天"漂移。
  */
-const createUsageFixture = (from: string, to: string) => {
+const createUsageFixture = (from: string, to: string, requested: string[] = []) => {
+  // 没带 provider = 全部来源；只选 Codex / Gemini 时不带 Claude（没有费用）
+  const onlyOthers = requested.length > 0 && !requested.includes('claude')
   const projects = ['kubi', 'score-card-game', 'TaleCity', '(temp)']
   const daily: Record<string, Record<string, number>> = {}
   const tokens: Record<string, Record<string, number>> = {}
@@ -205,13 +208,53 @@ const createUsageFixture = (from: string, to: string) => {
     prompts[day] = { kubi: 80 + offset, 'score-card-game': 55, TaleCity: 12 }
     chars[day] = { kubi: 24_000, 'score-card-game': 15_000, TaleCity: 3_000 }
   }
-  const rows = [
+  const claudeRows = [
     { id: 'kubi', path: 'D:\\Git\\demo-alpha', costUsd: 11_790, tokens: 8_670_000_000, outputTokens: 120_000_000, costByFamily: { opus: 9_500, fable: 1_900, sonnet: 390 }, sessions: 976, prompts: 3_243, promptChars: 8_400_000, lastUsedAt: '2026-10-27T11:26:00.000Z' },
     { id: 'score-card-game', path: 'D:\\Git\\demo-beta', costUsd: 7_405, tokens: 5_150_000_000, outputTokens: 60_000_000, costByFamily: { opus: 4_900, fable: 1_400, sonnet: 960, haiku: 145 }, sessions: 777, prompts: 2_479, promptChars: 6_500_000, lastUsedAt: '2026-10-27T10:52:00.000Z' },
     { id: 'TaleCity', path: 'D:\\Git\\demo-gamma', costUsd: 1_210, tokens: 913_100_000, outputTokens: 9_000_000, costByFamily: { opus: 1_210 }, sessions: 41, prompts: 209, promptChars: 1_600_000, lastUsedAt: '2026-10-16T08:44:00.000Z' },
     { id: '(temp)', path: null, costUsd: 168, tokens: 28_000_000, outputTokens: 400_000, costByFamily: { sonnet: 168 }, sessions: 9, prompts: 0, promptChars: 0, lastUsedAt: '2026-10-20T01:00:00.000Z' },
   ]
+  // Codex / Gemini 在各项目上的 token（没有费用字段：它们没有价格表）
+  const otherTokens: Record<string, { codex: number; gemini: number }> = {
+    kubi: { codex: 2_900_000_000, gemini: 410_000_000 },
+    'score-card-game': { codex: 1_100_000_000, gemini: 0 },
+    TaleCity: { codex: 0, gemini: 90_000_000 },
+    '(temp)': { codex: 0, gemini: 0 },
+  }
+  const rows = claudeRows
+    .map((row) => {
+      const other = otherTokens[row.id]!
+      const claudeTokens = onlyOthers ? 0 : row.tokens
+      const split = { claude: claudeTokens, codex: other.codex, gemini: other.gemini }
+      const picked = requested.length === 0 ? split : Object.fromEntries(Object.entries(split).filter(([key]) => requested.includes(key)))
+      const tokensByProvider = Object.fromEntries(Object.entries(picked).filter(([, value]) => value > 0))
+      const tokens = Object.values(tokensByProvider).reduce((sum, value) => sum + value, 0)
+      return {
+        ...row,
+        costUsd: onlyOthers ? 0 : row.costUsd,
+        costByFamily: onlyOthers ? {} : row.costByFamily,
+        tokens,
+        tokensByProvider,
+      }
+    })
+    .filter((row) => row.tokens > 0)
+    .sort((left, right) => right.tokens - left.tokens)
   const total = rows.reduce((sum, row) => sum + row.costUsd, 0)
+  const totalTokens = rows.reduce((sum, row) => sum + row.tokens, 0)
+  const byProvider = Object.fromEntries(
+    (['claude', 'codex', 'gemini'] as const)
+      .filter((key) => requested.length === 0 || requested.includes(key))
+      .map((key) => [
+        key,
+        {
+          tokens: rows.reduce((sum, row) => sum + ((row.tokensByProvider as Record<string, number>)[key] ?? 0), 0),
+          outputTokens: 1_000_000,
+          costUsd: key === 'claude' ? total : 0,
+          sessions: key === 'claude' ? 1_803 : key === 'codex' ? 312 : 44,
+        },
+      ])
+      .filter(([, value]) => (value as { tokens: number }).tokens > 0),
+  )
   return {
     from,
     to,
@@ -219,15 +262,17 @@ const createUsageFixture = (from: string, to: string) => {
       totalCostUsd: total,
       activeDays: 14,
       dailyAverageCostUsd: total / 14,
-      totalTokens: rows.reduce((sum, row) => sum + row.tokens, 0),
+      totalTokens,
       outputTokens: rows.reduce((sum, row) => sum + row.outputTokens, 0),
       sessions: rows.reduce((sum, row) => sum + row.sessions, 0),
       projects: rows.length,
-      topProject: 'kubi',
-      topProjectShare: rows[0]!.costUsd / total,
+      topProject: rows[0]?.id ?? null,
+      topProjectShare: rows[0] ? rows[0].tokens / totalTokens : 0,
     },
     daily: { cost: daily, tokens, prompts, promptChars: chars },
-    projects: rows.map((row) => ({ ...row, share: row.costUsd / total })),
+    projects: rows.map((row) => ({ ...row, share: row.tokens / totalTokens })),
+    shareBasis: 'tokens',
+    byProvider,
     colorOrder: projects,
     span: { from: '2026-09-01', to: '2026-10-28' },
     scan: { scanning: false, done: 120, total: 120, lastScanAt: '2026-10-28T11:27:20.000Z', error: null },
@@ -237,7 +282,7 @@ const createUsageFixture = (from: string, to: string) => {
 const openClaudeUsageView = async (page: Page) => {
   const shell = page.locator('[data-stats-card-shell]').first()
   await expect(shell).toBeVisible()
-  await shell.locator('[data-picker="view"] .stats-range-button', { hasText: 'All Claude usage' }).click()
+  await shell.locator('[data-picker="view"] .stats-range-button', { hasText: 'All usage' }).click()
   const view = shell.locator('[data-claude-usage]')
   await expect(view).toBeVisible()
   await expect(view.locator('.usage-kpis .stats-tile')).toHaveCount(5)
@@ -355,7 +400,7 @@ test('a narrow card keeps the calendar inside its bounds', async ({ page }) => {
 })
 
 for (const theme of ['light', 'dark'] as const) {
-  test(`the all-Claude usage view renders KPIs, chart and table in the ${theme} theme`, async ({ page }) => {
+  test(`the all-usage view renders KPIs, chart, provider filter and table in the ${theme} theme`, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 1000 })
     await installMockApis(page, theme)
     await page.goto(appUrl)
@@ -369,6 +414,12 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(view.locator('.usage-table tbody tr')).toHaveCount(4)
     await expect(view.locator('.usage-table tbody tr').nth(3).locator('.usage-project-name')).toHaveText('Temp folders')
     await expect(view.locator('.usage-status')).toHaveText(/Updated \d{2}:\d{2}:\d{2}/)
+
+    // 来源筛选条：默认「全部」，每个来源带自己的 token 数；表里有「来源」占比列
+    const providerPicker = view.locator('[data-picker="usage-provider"]')
+    await expect(providerPicker.locator('.stats-range-button.is-active')).toHaveText('All')
+    await expect(providerPicker.locator('.stats-range-button', { hasText: 'Codex' })).toContainText('4.00B')
+    await expect(view.locator('.usage-table tbody tr').first().locator('.usage-models').first()).toContainText('Codex')
 
     // 悬停柱子弹出当天明细（提示框绝对定位在图表容器内，不用 fixed）
     await view.locator('.usage-hit').nth(3).hover()
@@ -386,7 +437,7 @@ for (const theme of ['light', 'dark'] as const) {
   })
 }
 
-test('the all-Claude usage view folds columns on a narrow card instead of overflowing', async ({ page }) => {
+test('the all-usage view folds columns on a narrow card instead of overflowing', async ({ page }) => {
   await page.setViewportSize({ width: 560, height: 1000 })
   await installMockApis(page, 'light')
   await page.goto(appUrl)
@@ -411,4 +462,23 @@ test('the all-Claude usage view folds columns on a narrow card instead of overfl
   expect(layout.modelsHidden).toBe(true)
   expect(layout.tableClips).toBe(true)
   await expect(shell).toHaveScreenshot('stats-card-usage-narrow-light.png', { maxDiffPixelRatio: 0.01 })
+})
+
+test('picking Codex only drops cost and prompt metrics instead of showing fake zeros', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 1000 })
+  await installMockApis(page, 'light')
+  await page.goto(appUrl)
+
+  const { view } = await openClaudeUsageView(page)
+  const requested = page.waitForRequest((request) => request.url().includes('/api/claude-usage') && request.url().includes('provider=codex'))
+  await view.locator('[data-picker="usage-provider"] .stats-range-button', { hasText: 'Codex' }).click()
+  const url = new URL((await requested).url())
+  expect(url.searchParams.getAll('provider')).toEqual(['codex'])
+
+  // 没有 Claude：费用格是破折号并说明原因，口径选择器收起，表里的费用列也是破折号
+  await expect(view.locator('.usage-kpis .stats-tile-value').first()).toHaveText('—')
+  await expect(view.locator('.usage-kpis .stats-tile-sub').first()).toHaveText('Only Claude is priced')
+  await expect(view.locator('[data-picker="usage-metric"]')).toBeHidden()
+  await expect(view.locator('.usage-table tbody tr').first().locator('td.usage-num').nth(1)).toHaveText('—')
+  await expect(view.locator('.usage-table thead')).toContainText('Share (tokens)')
 })

@@ -530,6 +530,7 @@ export const fetchClaudeUsage = async (request: ClaudeUsageRequest): Promise<Cla
   const query = new URLSearchParams({ from: parsed.from, to: parsed.to })
   for (const workspace of parsed.workspaces) query.append('workspace', workspace)
   for (const urge of parsed.urgeMessages) query.append('urge', urge)
+  for (const provider of parsed.providers) query.append('provider', provider)
   if (parsed.refresh) query.set('refresh', '1')
   const response = await fetch(`/api/claude-usage?${query.toString()}`)
   if (!response.ok) throw new Error('Failed to fetch Claude usage')

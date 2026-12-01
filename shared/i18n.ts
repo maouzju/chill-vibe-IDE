@@ -490,6 +490,7 @@ type LocaleText = {
   usageKpiProjects: (count: number) => string
   usageKpiTop: string
   usageKpiTopShare: (percent: string) => string
+  usageKpiTopShareTokens: (percent: string) => string
   usageMetricCost: string
   usageMetricTokens: string
   usageMetricPrompts: string
@@ -511,6 +512,11 @@ type LocaleText = {
   usageColLastUsed: string
   usageTableEmpty: string
   usagePriceNote: (copiedOn: string) => string
+  usageProviderFilterLabel: string
+  usageProviderAll: string
+  usageColProviders: string
+  usageColShareTokens: string
+  usageKpiCostClaudeOnly: string
   usageProjectLabels: Record<'(temp)' | '(git-root)' | '(claude-config)' | '(home)' | '(unknown)', string>
   usageFamilyLabels: Record<'fable' | 'opus' | 'sonnet' | 'haiku', string>
 
@@ -1129,7 +1135,7 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
 
     statsViewLabel: '统计范围',
     statsViewBoard: '本应用',
-    statsViewClaude: '全部 Claude 用量',
+    statsViewClaude: '全部用量',
     usagePresetToday: '今天',
     usagePresetYesterday: '昨天',
     usagePresetLast7: '近 7 天',
@@ -1151,6 +1157,7 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
     usageKpiProjects: (count) => `${count} 个项目`,
     usageKpiTop: '最大头',
     usageKpiTopShare: (percent) => `占 ${percent}`,
+    usageKpiTopShareTokens: (percent) => `占 ${percent} Token`,
     usageMetricCost: '费用',
     usageMetricTokens: 'Token',
     usageMetricPrompts: '提示词次数',
@@ -1177,7 +1184,12 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
     usageColLastUsed: '最近使用',
     usageTableEmpty: '这个时段没有使用记录',
     usagePriceNote: (copiedOn) =>
-      `费用按 Claude API 公开价估算（${copiedOn} 抄录，含缓存读写）；提示词只算你亲手打的部分。`,
+      `Claude 的费用按 API 公开价估算（${copiedOn} 抄录，含缓存读写）；Codex / Gemini 暂无价格表，只统计 Token，不折算费用。提示词只统计 Claude，且只算你亲手打的部分。`,
+    usageProviderFilterLabel: '统计来源',
+    usageProviderAll: '全部',
+    usageColProviders: '来源',
+    usageColShareTokens: '占比（Token）',
+    usageKpiCostClaudeOnly: '只有 Claude 有价格估算',
     usageProjectLabels: {
       '(temp)': '临时目录',
       '(git-root)': 'Git 根目录',
@@ -1821,7 +1833,7 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
 
     statsViewLabel: 'Scope',
     statsViewBoard: 'This app',
-    statsViewClaude: 'All Claude usage',
+    statsViewClaude: 'All usage',
     usagePresetToday: 'Today',
     usagePresetYesterday: 'Yesterday',
     usagePresetLast7: 'Last 7 days',
@@ -1843,6 +1855,7 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
     usageKpiProjects: (count) => `${count} ${count === 1 ? 'project' : 'projects'}`,
     usageKpiTop: 'Top project',
     usageKpiTopShare: (percent) => `${percent} of cost`,
+    usageKpiTopShareTokens: (percent) => `${percent} of tokens`,
     usageMetricCost: 'Cost',
     usageMetricTokens: 'Tokens',
     usageMetricPrompts: 'Prompts',
@@ -1869,7 +1882,12 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
     usageColLastUsed: 'Last used',
     usageTableEmpty: 'No usage in this period',
     usagePriceNote: (copiedOn) =>
-      `Cost is an estimate at public Claude API prices (copied ${copiedOn}, cache reads/writes included); prompts count only what you typed yourself.`,
+      `Claude cost is an estimate at public API prices (copied ${copiedOn}, cache reads/writes included). Codex and Gemini have no price table, so only tokens are counted. Prompts are Claude-only and count just what you typed yourself.`,
+    usageProviderFilterLabel: 'Sources',
+    usageProviderAll: 'All',
+    usageColProviders: 'Source',
+    usageColShareTokens: 'Share (tokens)',
+    usageKpiCostClaudeOnly: 'Only Claude is priced',
     usageProjectLabels: {
       '(temp)': 'Temp folders',
       '(git-root)': 'Git root',

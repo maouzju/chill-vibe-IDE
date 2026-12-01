@@ -91,10 +91,19 @@ export const getClaudeProjectsDirs = () =>
 
 /** 候选家目录本身（用量账本按它判断 `~/.claude` / `~` 的特殊归属）。 */
 export const getExternalHistoryHomeDirs = () => resolveExternalHistoryHomeDirs()
+/**
+ * 所有候选家目录下的 `~/.gemini/tmp`（用量账本从这里扫会话文件）。`GEMINI_CLI_HOME` 与
+ * `gemini-session-usage.ts` 同口径：设了就只认它，否则退回各候选家目录。
+ */
+export const getGeminiTmpDirs = () => {
+  const configured = process.env.GEMINI_CLI_HOME?.trim()
+  const homes = configured ? [path.resolve(configured)] : resolveExternalHistoryHomeDirs()
+  return homes.map((homeDir) => path.join(homeDir, '.gemini', 'tmp'))
+}
 const getCodexBaseDirs = () =>
   resolveExternalHistoryHomeDirs().map((homeDir) => path.join(homeDir, '.codex'))
-const getCodexSessionsDirs = () => getCodexBaseDirs().map((baseDir) => path.join(baseDir, 'sessions'))
-const getCodexArchivedDirs = () =>
+export const getCodexSessionsDirs = () => getCodexBaseDirs().map((baseDir) => path.join(baseDir, 'sessions'))
+export const getCodexArchivedDirs = () =>
   getCodexBaseDirs().map((baseDir) => path.join(baseDir, 'archived_sessions'))
 const getCodexSessionIndexPaths = () =>
   getCodexBaseDirs().map((baseDir) => path.join(baseDir, 'session_index.jsonl'))

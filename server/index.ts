@@ -50,7 +50,7 @@ import { resolveImageAttachmentPath, storeImageAttachment } from './attachments.
 import { getAppDataDir, getDefaultWorkspacePath } from './app-paths.js'
 import { importCcSwitchProfiles } from './cc-switch-import.js'
 import { listExternalSessions, loadExternalSession } from './external-history.js'
-import { getClaudeUsage } from './claude-usage-ledger.js'
+import { getAllUsage } from './all-usage.js'
 import { forkProviderSession } from './session-fork.js'
 import {
   getNativeTurnCompletion,
@@ -883,16 +883,18 @@ app.get('/api/claude-usage', async (request, response) => {
     to: request.query.to,
     workspaces: asList(request.query.workspace),
     urgeMessages: asList(request.query.urge),
+    // 没带 provider 参数 = 全部来源（schema 默认值）
+    providers: asList(request.query.provider).length > 0 ? asList(request.query.provider) : undefined,
     refresh: request.query.refresh === '1' || request.query.refresh === 'true',
   })
 
   if (!parsed.success) {
-    response.status(400).json({ message: 'from/to must be YYYY-MM-DD.' })
+    response.status(400).json({ message: 'from/to must be YYYY-MM-DD and provider must be claude, codex or gemini.' })
     return
   }
 
   try {
-    response.json(await getClaudeUsage(parsed.data))
+    response.json(await getAllUsage(parsed.data))
   } catch (error) {
     response.status(500).json({
       message: error instanceof Error ? error.message : 'Unable to read Claude usage.',

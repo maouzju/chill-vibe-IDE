@@ -21,7 +21,13 @@ export type AgentPendingMarker = {
 }
 
 const markerGlobalPattern = /<chill-vibe-pending\b([^>]*)>([\s\S]*?)<\/chill-vibe-pending\s*>/gi
-const unclosedTailPattern = /<chill-vibe-pending\b(?![\s\S]*<\/chill-vibe-pending)[\s\S]*$/i
+// 症状（2026-11-30 用户报「Gemini 会话截断」）：回复正文里只是提到 `<chill-vibe-pending>`（讲约定、
+//   没有闭合标签），界面就从那里一直吃到消息结尾，看起来像回复被截断；原文在 state.json 里是完整的。
+// 根因：旧写法 `[\s\S]*$` 把「没闭合」一律当成流式中还没写完的标记，跨行吞到底。
+// 现在只认真正的流式尾巴：标记必须从某一行行首开始（流式写标记时总是独占一行），且拖到消息结尾。
+//   行中间出现的（讲约定、包在反引号里）一律保留。审计 P3 指出「最后一行正文里带标签」仍会被吞，
+//   故再加行首约束；否则同一症状只是从跨行缩到了最后一行。
+const unclosedTailPattern = /^[ \t]*<chill-vibe-pending\b[^\n]*$/im
 const minutesAttributePattern = /\bminutes\s*=\s*["']?([^"'\s>]*)/i
 const fencedCodePattern = /```[\s\S]*?(?:```|$)/g
 

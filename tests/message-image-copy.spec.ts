@@ -139,3 +139,29 @@ test('clicks inside the lightbox of a linked image do not trigger the outer link
   const opened = await page.evaluate(() => (window as unknown as { __openedLinks: string[] }).__openedLinks)
   expect(opened).toEqual([])
 })
+
+// 2026-12-01：GIF 在屏幕上就播放原图；滚出视口换首帧定格（blob: 海报），滚回来接着播。
+const twoFrameGif = 'data:image/gif;base64,R0lGODlhoABaAIEAANw8PAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQAFAAAACwAAAAAoABaAAAIwgABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJkyhTqlzJsqXLlzBjypxJs6bNmzhz6tzJs6fPn0CDCh1KtKjRo0iTKl3KtKnTp1CjSp1KtarVq1izat3KtavXr2DDih1LtqzZs2jTql3Ltq3bt3Djyp1Lt67du3jz6t3Lt6/fv4ADCx5MuLDhw4gTK17MuLHjx5AjS55MubLly5gza97MubPnz6BDix5NurTp06hTjwwIACH5BAEUAAEALAAAAACgAFoAgTyg3AAAAAAAAAAAAAjCAAEIHEiwoMGDCBMqXMiwocOHECNKnEixosWLGDNq3Mixo8ePIEOKHEmypMmTKFOqXMmypcuXMGPKnEmzps2bOHPq3Mmzp8+fQIMKHUq0qNGjSJMqXcq0qdOnUKNKnUq1qtWrWLNq3cq1q9evYMOKHUu2rNmzaNOqXcu2rdu3cOPKnUu3rt27ePPq3cu3r9+/gAMLHky4sOHDiBMrXsy4sePHkCNLnky5suXLmDNr3sy5s+fPoEOLHk26tOnTqFOPDAgAOw=='
+
+test('chat gifs animate while on screen and freeze to a still poster once scrolled away', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 820 })
+  const filler = Array.from({ length: 80 }, (_, i) => `第 ${i + 1} 行说明文字。`).join('\n\n')
+  await installChatWithImage(page, `动图一：\n\n![一](${twoFrameGif})\n\n${filler}\n\n动图二：\n\n![二](${twoFrameGif})\n`)
+  await page.goto(appUrl)
+
+  const images = page.locator('.message-list img.message-zoomable-image')
+  await expect(images).toHaveCount(2)
+  const first = images.first()
+  const last = images.last()
+
+  await last.scrollIntoViewIfNeeded()
+  await expect(last).toHaveAttribute('src', /^data:image\/gif/)
+  await expect(first).toHaveAttribute('src', /^blob:/)
+  await page.screenshot({ path: 'test-results/gif-playback-visible.png' })
+
+  await first.scrollIntoViewIfNeeded()
+  await expect(first).toHaveAttribute('src', /^data:image\/gif/)
+  await expect(last).toHaveAttribute('src', /^blob:/)
+  // 看图器仍拿原图
+  await expect(last).toHaveAttribute('data-lightbox-src', /^data:image\/gif/)
+})

@@ -24,3 +24,16 @@ test('lightbox collection prefers the original src over a frozen poster', () => 
   const result = collectSiblingLightboxImages(target)
   assert.equal(result.images[0]?.src, 'https://e.com/a.gif')
 })
+
+test('gif plays only while on screen and the page is visible; otherwise it shows the still poster', async () => {
+  const { resolveGifDisplay } = await import('../src/components/gif-still.ts')
+  const original = 'https://e.com/a.gif'
+  // 在视口里、页面可见：播原图（不用等首帧生成）
+  assert.deepEqual(resolveGifDisplay({ src: original, inView: true, pageVisible: true, posterUrl: null }), { src: original, frozen: false })
+  assert.deepEqual(resolveGifDisplay({ src: original, inView: true, pageVisible: true, posterUrl: 'blob:p' }), { src: original, frozen: false })
+  // 滚出视口或窗口隐藏：换成首帧，停掉解码
+  assert.deepEqual(resolveGifDisplay({ src: original, inView: false, pageVisible: true, posterUrl: 'blob:p' }), { src: 'blob:p', frozen: true })
+  assert.deepEqual(resolveGifDisplay({ src: original, inView: true, pageVisible: false, posterUrl: 'blob:p' }), { src: 'blob:p', frozen: true })
+  // 首帧还没好：退回原图，宁可动也不裂图
+  assert.deepEqual(resolveGifDisplay({ src: original, inView: false, pageVisible: true, posterUrl: null }), { src: original, frozen: false })
+})

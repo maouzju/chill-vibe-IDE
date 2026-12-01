@@ -5849,26 +5849,6 @@ body.is-card-dragging .lane-drop-zone-top {
   height: 100%;
 }
 
-.gif-still-image.is-gif-pending {
-  opacity: 0;
-}
-
-.gif-still-wrap.has-badge::after {
-  content: 'GIF';
-  position: absolute;
-  right: 0.35rem;
-  bottom: 0.35rem;
-  padding: 0.1rem 0.35rem;
-  border-radius: var(--r-sm);
-  background: rgba(0, 0, 0, 0.62);
-  color: #fff;
-  font-size: 0.625rem;
-  font-weight: 700;
-  line-height: 1.3;
-  letter-spacing: 0.04em;
-  pointer-events: none;
-}
-
 /* 会话看图器：全屏暗底，滚轮以光标为锚缩放、拖动平移；两套主题都用暗底，看图不被界面色干扰。 */
 .image-lightbox {
   position: fixed;

@@ -1,6 +1,7 @@
 // 局域网远程派发（docs/specs/lan-remote-dispatch）：同一个监工服务上的「按链接限定范围」。
 // 守的是三条红线：默认看不到也碰不到主机的会话、放开权限也越不出绑定的项目、作废立刻失效。
 import assert from 'node:assert/strict'
+import http from 'node:http'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -437,6 +438,53 @@ test('revoking a dispatch link kills its token and disconnects its viewers', asy
     await harness.manager.revokeDispatchLink(other.id)
     assert.equal(harness.tapCount(), 0)
     await assert.rejects(fetch(`${baseOf(other.url)}/api/snapshot?token=${tokenOf(other.url)}`))
+  } finally {
+    await harness.manager.stop()
+  }
+})
+
+test('a write command whose body is still in flight when its link is revoked is never dispatched', async () => {
+  // 症状：作废后，正在途中（请求头已到、请求体未发完）的写命令仍被转发给渲染进程。
+  // 根因：令牌只在请求开头校验一次，读请求体与范围快照是异步等待，中间没有再确认链接有效。
+  const harness = createHarness()
+  try {
+    const link = await createLink(harness)
+    // 另留一条链接，服务不因作废而整体关闭，在途请求才能收到 401。
+    await createLink(harness, 'col-b')
+    const url = new URL(link.url)
+    // 先开一个它自己的会话：只有自有会话的命令在范围内，才能走到「读完请求体→转发」这一步。
+    assert.equal((await postAction(link.url, { type: 'add-tab', columnId: 'col-a' })).status, 202)
+    const ownCardId = harness.dispatchedCommands[0].type === 'add-tab' ? harness.dispatchedCommands[0].cardId : undefined
+    assert.ok(ownCardId)
+    const before = harness.dispatchedCommands.length
+    const body = JSON.stringify({ type: 'send-message', cardId: ownCardId, prompt: '作废后不该送到' })
+
+    const status = await new Promise<number>((resolve, reject) => {
+      const request = http.request(
+        {
+          host: url.hostname,
+          port: url.port,
+          method: 'POST',
+          path: `/api/actions?token=${tokenOf(link.url)}`,
+          headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) },
+        },
+        (response) => {
+          response.resume()
+          resolve(response.statusCode ?? 0)
+        },
+      )
+      request.on('error', reject)
+      request.write(body.slice(0, 8))
+      // 等服务端已经收到请求头、进入读请求体的等待，再作废；否则会在入口就被 401，测不到竞态。
+      void new Promise((done) => setTimeout(done, 150))
+        .then(() => harness.manager.revokeDispatchLink(link.id))
+        .then(() => {
+          request.end(body.slice(8))
+        })
+    })
+
+    assert.equal(status, 401)
+    assert.equal(harness.dispatchedCommands.length, before, '作废之后的命令不能转发给渲染进程')
   } finally {
     await harness.manager.stop()
   }

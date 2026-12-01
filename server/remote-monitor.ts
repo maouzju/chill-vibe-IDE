@@ -641,7 +641,17 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
     request: http.IncomingMessage,
     response: http.ServerResponse,
     scope: AccessScope,
+    token: string | null,
   ) => {
+    // 令牌在请求开头已校验过一次；读请求体、范围快照都是异步等待，期间可能被作废或关掉监工。
+    // 派发前用同一令牌再验一次，否则作废后的在途命令仍会送进主机的 agent。
+    const stillAuthorized = () => {
+      const current = resolveAccess(token)
+      if (!current) return false
+      if (scope.kind === 'owner') return current.kind === 'owner'
+      return current.kind === 'dispatch' && current.link === scope.link
+    }
+
     let body: string
     try {
       body = await readRequestBody(request)
@@ -702,6 +712,15 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
         writeJson(response, 403, { message: 'This session is outside the shared scope.' })
         return
       }
+    }
+
+    if (!stillAuthorized()) {
+      // 作废发生在等待期间：撤销为本次 add-tab 登记的归属，免得留下一张无主的幽灵会话。
+      if (link && createdCardId) {
+        link.cardIds.delete(createdCardId)
+      }
+      writeJson(response, 401, { message: 'Unauthorized.' })
+      return
     }
 
     let dispatched = false
@@ -875,7 +894,7 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
         return
       }
 
-      void handleActionCommand(request, response, scope).catch(() => {
+      void handleActionCommand(request, response, scope, url.searchParams.get('token')).catch(() => {
         // 最后一道兜底：无论如何都要把这个请求结掉，不留悬挂连接。
         if (!response.headersSent) {
           writeJson(response, 500, { message: 'Command handling failed.' })

@@ -702,6 +702,7 @@ export const createDefaultSettings = (language: AppLanguage = defaultAppLanguage
   codexIsolatedHomeEnabled: true,
   computerUseEnabled: false,
   desktopControlEnabled: false,
+  confidentCloseEnabled: false,
   jevEnabled: false,
   jevApiKey: '',
   jevApiUrl: '',
@@ -976,6 +977,10 @@ export const normalizeAppSettings = (settings?: Partial<AppSettings> | null): Ap
       typeof settings?.desktopControlEnabled === 'boolean'
         ? settings.desktopControlEnabled
         : defaults.desktopControlEnabled,
+    confidentCloseEnabled:
+      typeof settings?.confidentCloseEnabled === 'boolean'
+        ? settings.confidentCloseEnabled
+        : defaults.confidentCloseEnabled,
     jevEnabled: typeof settings?.jevEnabled === 'boolean' ? settings.jevEnabled : defaults.jevEnabled,
     jevApiKey: typeof settings?.jevApiKey === 'string' ? settings.jevApiKey.trim() : defaults.jevApiKey,
     jevApiUrl: typeof settings?.jevApiUrl === 'string' ? settings.jevApiUrl.trim() : defaults.jevApiUrl,

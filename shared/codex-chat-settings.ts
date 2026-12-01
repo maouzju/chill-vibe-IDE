@@ -18,7 +18,7 @@ export type CodexChatSettings = Pick<
       | 'memoryBudgetMinCommitGb'
     >
   > &
-  Partial<Pick<AppSettings, 'desktopControlEnabled' | 'jevEnabled' | 'jevApiUrl'>>
+  Partial<Pick<AppSettings, 'desktopControlEnabled' | 'confidentCloseEnabled' | 'jevEnabled' | 'jevApiUrl'>>
 type CodexChatRequestOverrides = Pick<
   ChatRequest,
   | 'personality'
@@ -29,6 +29,7 @@ type CodexChatRequestOverrides = Pick<
   | 'attackPatternProtectionEnabled'
   | 'computerUseEnabled'
   | 'desktopControlEnabled'
+  | 'confidentCloseEnabled'
   | 'jevEnabled'
   | 'jevApiUrl'
   | 'memoryBudget'
@@ -43,6 +44,7 @@ export const defaultCodexChatSettings: CodexChatSettings = {
   codexIsolatedHomeEnabled: true,
   computerUseEnabled: false,
   desktopControlEnabled: false,
+  confidentCloseEnabled: false,
   jevEnabled: false,
   jevApiUrl: '',
   memoryBudgetEnabled: false,
@@ -75,6 +77,7 @@ export const buildCodexChatRequestOverrides = (
       ...buildMemoryBudgetOverride(settings),
       ...(settings.computerUseEnabled ? { computerUseEnabled: true as const } : {}),
       ...(settings.desktopControlEnabled ? { desktopControlEnabled: true as const } : {}),
+      ...(settings.confidentCloseEnabled ? { confidentCloseEnabled: true as const } : {}),
       ...(settings.jevEnabled ? { jevEnabled: true as const, ...(settings.jevApiUrl ? { jevApiUrl: settings.jevApiUrl } : {}) } : {}),
     }
   }
@@ -88,6 +91,7 @@ export const buildCodexChatRequestOverrides = (
     // 只在打开时带字段：请求 schema 默认 false，省略即关闭，旧断言的默认形状不变。
     ...(settings.computerUseEnabled ? { computerUseEnabled: true as const } : {}),
     ...(settings.desktopControlEnabled ? { desktopControlEnabled: true as const } : {}),
+    ...(settings.confidentCloseEnabled ? { confidentCloseEnabled: true as const } : {}),
     ...(settings.jevEnabled ? { jevEnabled: true as const, ...(settings.jevApiUrl ? { jevApiUrl: settings.jevApiUrl } : {}) } : {}),
     ...(settings.codexPersonality === 'default'
       ? {}

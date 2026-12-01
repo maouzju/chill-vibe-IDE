@@ -955,6 +955,8 @@ export const appSettingsSchema = z.object({
   computerUseEnabled: z.boolean().default(false),
   // 允许 Agent 操控 Windows 桌面（docs/specs/desktop-control-toggle）。默认关：会动真实鼠标键盘。
   desktopControlEnabled: z.boolean().default(false),
+  // 自信关闭（docs/specs/confident-close）：Agent 非常确定已解决时自动关会话。默认关。
+  confidentCloseEnabled: z.boolean().default(false),
   // JEV 快速判断 MCP（docs/specs/jev-mcp-toggle）。默认关；key 只在服务端读，不进 ChatRequest。
   jevEnabled: z.boolean().default(false),
   jevApiKey: z.string().default(''),
@@ -1274,6 +1276,7 @@ export const appStateSchema = z.object({
     codexIsolatedHomeEnabled: true,
     computerUseEnabled: false,
     desktopControlEnabled: false,
+    confidentCloseEnabled: false,
     jevEnabled: false,
     jevApiKey: '',
     jevApiUrl: '',
@@ -1546,6 +1549,8 @@ export const chatRequestSchema = z.object({
   computerUseEnabled: z.boolean().optional(),
   // 同上：注入 Windows 桌面操控 MCP（docs/specs/desktop-control-toggle）。
   desktopControlEnabled: z.boolean().optional(),
+  // 同上：系统提示里带不带「自信关闭」约定（docs/specs/confident-close）。
+  confidentCloseEnabled: z.boolean().optional(),
   // 同上：只在设置打开时带，服务端只认 === true；key 由服务端从 state 读取。
   jevEnabled: z.boolean().optional(),
   jevApiUrl: z.string().optional(),

@@ -251,6 +251,7 @@ import {
   parseAgentPendingMarker,
   planAgentPendingDeadlines,
 } from '../shared/agent-pending-marker'
+import { parseConfidentCloseMarker, resolveConfidentClose } from '../shared/confident-close-marker'
 import { resolveAppLoadError } from './app-load-error'
 import { clearDragPayload, peekDragPayload, readDragPayload, releaseDragPayloadIfStale } from './dnd'
 import { resolveDockInsertion, type DockInsertion } from './components/docked-chip-insertion'
@@ -903,6 +904,7 @@ function App() {
       codexFastMode: appState.settings.codexFastMode,
       computerUseEnabled: appState.settings.computerUseEnabled,
       desktopControlEnabled: appState.settings.desktopControlEnabled,
+      confidentCloseEnabled: appState.settings.confidentCloseEnabled,
       jevEnabled: appState.settings.jevEnabled,
       jevApiUrl: appState.settings.jevApiUrl,
       agentOutsideWorkspaceWriteEnabled:
@@ -925,6 +927,7 @@ function App() {
       appState.settings.codexFastMode,
       appState.settings.computerUseEnabled,
       appState.settings.desktopControlEnabled,
+      appState.settings.confidentCloseEnabled,
       appState.settings.jevEnabled,
       appState.settings.jevApiUrl,
       appState.settings.codexIsolatedHomeEnabled,
@@ -981,6 +984,10 @@ function App() {
   // 等主机确认要不要关的「对方开的会话」。一次批量关闭（关闭其他 / 左侧 / 右侧）可能带来多张，攒在一起只问一次。
   const [remoteCloseConfirmTargets, setRemoteCloseConfirmTargets] = useState<
     Array<{ columnId: string; paneId: string; cardId: string }>
+  >([])
+  // 「自信关闭」自动关掉的会话留下的通知（docs/specs/confident-close）。只在内存里：重启即清，会话本身仍在历史。
+  const [confidentCloseNotices, setConfidentCloseNotices] = useState<
+    Array<{ id: string; columnId: string; workspacePath: string; title: string; summary: string; entryId?: string }>
   >([])
   const workspaceOpenRequestRef = useRef(new Map<string, string>())
   const [appVersion, setAppVersion] = useState('')
@@ -1411,6 +1418,8 @@ function App() {
     | null
   >(null)
   const wakeTimerCompletionTimersRef = useRef(new Map<string, number>())
+  const confidentCloseTimersRef = useRef(new Map<string, number>())
+  const scheduleConfidentCloseRef = useRef<((columnId: string, cardId: string) => void) | null>(null)
   // agent 声明未完成：每张卡连续自动自查了几次 / 哪个截止时间已经发过自查。
   const agentPendingFiredRef = useRef(new Map<string, string>())
   const allAgentsDoneSoundTimerRef = useRef<number | null>(null)
@@ -6638,6 +6647,14 @@ function App() {
           persistAfterAction(stripAction.type, applyAction(stripAction))
           if (runSuccessCallbacks) {
             scheduleStableWakeTimerCompletion(card.id)
+            // 自信关闭：这里只看「有没有资格排队」，真正关不关在稳定窗口过后按当时的卡片状态重判。
+            if (
+              appStateRef.current.settings.confidentCloseEnabled &&
+              !repeatLoopPlan &&
+              parseConfidentCloseMarker(getLatestAssistantTurnText(liveCard?.messages ?? []))
+            ) {
+              scheduleConfidentCloseRef.current?.(columnId, card.id)
+            }
           }
           dispatchNextQueuedSend(columnId, card.id)
           if (repeatLoopPlan && repeatedCardId) {
@@ -7154,6 +7171,8 @@ function App() {
     stopCompletionFallbackTimersRef.current.clear()
     wakeTimerCompletionTimersRef.current.forEach((timer) => window.clearTimeout(timer))
     wakeTimerCompletionTimersRef.current.clear()
+    confidentCloseTimersRef.current.forEach((timer) => window.clearTimeout(timer))
+    confidentCloseTimersRef.current.clear()
     if (allAgentsDoneSoundTimerRef.current !== null) {
       window.clearTimeout(allAgentsDoneSoundTimerRef.current)
       allAgentsDoneSoundTimerRef.current = null
@@ -9546,6 +9565,85 @@ function App() {
   const closeTabRef = useRef(closeTab)
   closeTabRef.current = closeTab
 
+  // 自信关闭（docs/specs/confident-close）：Agent 在最终回复里写了独立标记、且 Chill Vibe 侧硬条件全过，才自动关。
+  // 为什么不在 onDone 里立刻关：稳定窗口里还要跑自动鞭策、计时唤醒放行、自动化看板触发、完成提示音，
+  //   它们都按卡 id 找这张卡；先关掉，等它的人只能等到兜底超时。所以排在稳定窗口之后，并按**当时**的状态重判
+  //   （这段时间里用户可能已经开始打字或发了新消息）。
+  const scheduleConfidentClose = (columnId: string, cardId: string) => {
+    const previousTimer = confidentCloseTimersRef.current.get(cardId)
+    if (previousTimer !== undefined) {
+      window.clearTimeout(previousTimer)
+    }
+
+    const timer = window.setTimeout(() => {
+      confidentCloseTimersRef.current.delete(cardId)
+      const state = appStateRef.current
+      const column =
+        state.columns.find((entry) => entry.id === columnId && entry.cards[cardId]) ??
+        state.columns.find((entry) => Object.prototype.hasOwnProperty.call(entry.cards, cardId))
+      const storedCard = column?.cards[cardId]
+      // 症状（2026-12-02 端到端测试）：回合结束后用户马上接着打字，会话照样被关掉，打的字跟着没了。
+      // 根因：输入框的字空闲 3 秒才同步进 card.draft（draftSyncIdleMs），而这里 1.6 秒就判定，看到的还是空草稿。
+      // 所以以输入框里实际的字为准；卡不在屏幕上（切走的 tab）时输入框已卸载并同步过，card.draft 就是准的。
+      const liveDraft = Array.from(
+        document.querySelectorAll<HTMLTextAreaElement>('textarea[data-composer-card-id]'),
+      ).find((element) => element.dataset.composerCardId === cardId)?.value
+      const card = storedCard && liveDraft !== undefined ? { ...storedCard, draft: liveDraft } : storedCard
+      const decision = resolveConfidentClose({
+        enabled: state.settings.confidentCloseEnabled,
+        finalText: card ? getLatestAssistantTurnText(card.messages) : '',
+        card,
+        queuedSendCount: queuedSendRequestsRef.current.get(cardId)?.length ?? 0,
+        awaitedByOtherCards: state.columns.some((entry) =>
+          Object.values(entry.cards).some(
+            (other) =>
+              other.id !== cardId &&
+              ((other.wakeTimerPendingTargetIds ?? []).includes(cardId) ||
+                (other.wakeTimerTargetCardIds ?? []).includes(cardId)),
+          ),
+        ),
+      })
+      const pane = column ? findPaneForTab(column.layout, cardId) : null
+      if (!decision.close || !column || !card || !pane) {
+        if (!decision.close) {
+          console.info(`[confident-close] kept card ${cardId} open: ${decision.reason}`)
+        }
+        return
+      }
+
+      const knownEntryIds = new Set(state.sessionHistory.map((entry) => entry.id))
+      void closeTabRef.current(column.id, pane.id, cardId).then(() => {
+        const after = appStateRef.current
+        if (after.columns.some((entry) => Object.prototype.hasOwnProperty.call(entry.cards, cardId))) {
+          return
+        }
+        // 归档条目的 id 是关闭时新生成的：从关闭前后的差集里认，供通知上的「恢复」使用。
+        const archived = after.sessionHistory.find(
+          (entry) => !knownEntryIds.has(entry.id) && entry.workspacePath === column.workspacePath,
+        )
+        console.info(`[confident-close] closed card ${cardId}`)
+        setConfidentCloseNotices((current) =>
+          [
+            {
+              id: createId(),
+              columnId: column.id,
+              workspacePath: column.workspacePath,
+              title: archived?.title ?? card.title,
+              summary: decision.summary,
+              entryId: archived?.id,
+            },
+            ...current,
+          ].slice(0, 5),
+        )
+      })
+    }, wakeTimerCompletionStabilityMs + 400)
+    confidentCloseTimersRef.current.set(cardId, timer)
+  }
+  scheduleConfidentCloseRef.current = scheduleConfidentClose
+
+  const dismissConfidentCloseNotice = (noticeId: string) =>
+    setConfidentCloseNotices((current) => current.filter((entry) => entry.id !== noticeId))
+
   const cancelRemoteSessionClose = useCallback(() => setRemoteCloseConfirmTargets([]), [])
   const confirmRemoteSessionClose = () => {
     const targets = remoteCloseConfirmTargets
@@ -9738,6 +9836,8 @@ function App() {
     stopCompletionFallbackTimersRef.current.clear()
     wakeTimerCompletionTimersRef.current.forEach((timer) => window.clearTimeout(timer))
     wakeTimerCompletionTimersRef.current.clear()
+    confidentCloseTimersRef.current.forEach((timer) => window.clearTimeout(timer))
+    confidentCloseTimersRef.current.clear()
     if (allAgentsDoneSoundTimerRef.current !== null) {
       window.clearTimeout(allAgentsDoneSoundTimerRef.current)
       allAgentsDoneSoundTimerRef.current = null
@@ -9899,6 +9999,22 @@ function App() {
       }
     })()
   }, [applyActions, getColumn, persistAfterActions, resolveColumnPaneTarget])
+
+  const restoreConfidentClosedSession = (notice: { id: string; columnId: string; workspacePath: string; entryId?: string }) => {
+    // handleRestoreSession 对不存在的列也会把历史条目删掉：工作区已经关了就不动，会话留在历史里等用户自己恢复。
+    const targetColumn =
+      getColumn(notice.columnId) ??
+      appStateRef.current.columns.find((entry) => entry.workspacePath === notice.workspacePath)
+    if (
+      !notice.entryId ||
+      !targetColumn ||
+      !appStateRef.current.sessionHistory.some((entry) => entry.id === notice.entryId)
+    ) {
+      return
+    }
+    handleRestoreSession(targetColumn.id, notice.entryId)
+    dismissConfidentCloseNotice(notice.id)
+  }
 
   // 删除必须两边都做：reducer 只清 renderer 索引，磁盘上的 sidecar 正文与 catalog
   // 索引要由后端回收，否则条目会在下一次深搜或重启后原样回到列表（见
@@ -10654,6 +10770,31 @@ function App() {
           role="tooltip"
         >
           {text.desktopControlNote}
+        </p>
+      </div>
+
+      <div className="settings-hover-detail">
+        <label className="settings-toggle" htmlFor={`${idPrefix}-confident-close`}>
+          <span>{text.confidentCloseLabel}</span>
+          <input
+            id={`${idPrefix}-confident-close`}
+            type="checkbox"
+            aria-describedby={`${idPrefix}-confident-close-note`}
+            checked={appState.settings.confidentCloseEnabled}
+            onChange={(event) =>
+              applyAction({
+                type: 'updateSettings',
+                patch: { confidentCloseEnabled: event.target.checked },
+              })
+            }
+          />
+        </label>
+        <p
+          id={`${idPrefix}-confident-close-note`}
+          className="settings-note settings-hover-note"
+          role="tooltip"
+        >
+          {text.confidentCloseNote}
         </p>
       </div>
 
@@ -14619,6 +14760,32 @@ function App() {
               </div>
             </div>
           </section>
+        </div>
+      ) : null}
+
+      {confidentCloseNotices.length > 0 ? (
+        <div className="confident-close-stack" role="status" aria-live="polite">
+          {confidentCloseNotices.map((notice) => (
+            <div key={notice.id} className="confident-close-notice">
+              <div className="confident-close-notice-copy">
+                <span className="confident-close-notice-label">{text.confidentCloseNoticeLabel}</span>
+                <strong className="confident-close-notice-title" title={notice.title}>
+                  {notice.title}
+                </strong>
+                {notice.summary ? <p className="confident-close-notice-summary">{notice.summary}</p> : null}
+              </div>
+              <div className="confident-close-notice-actions">
+                {notice.entryId ? (
+                  <AppButton type="button" onClick={() => restoreConfidentClosedSession(notice)}>
+                    {text.confidentCloseNoticeRestore}
+                  </AppButton>
+                ) : null}
+                <AppButton type="button" onClick={() => dismissConfidentCloseNotice(notice.id)}>
+                  {text.confidentCloseNoticeDismiss}
+                </AppButton>
+              </div>
+            </div>
+          ))}
         </div>
       ) : null}
 

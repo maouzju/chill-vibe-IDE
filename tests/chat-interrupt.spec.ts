@@ -136,6 +136,8 @@ const installMockApis = async (
     stopDelayMs?: number
     nativeTurnCompletion?: 'completed' | 'incomplete' | 'unknown'
     wakeTimerEnabled?: boolean
+    confidentCloseEnabled?: boolean
+    theme?: 'dark' | 'light'
     peerCard?: MockCardState & { id: string; title: string }
     // 服务端能否把消息插进正在跑的回合（真实只有 Claude keepalive 能）。缺省 false = 旧路径。
     injectAccepted?: boolean
@@ -433,12 +435,20 @@ const installMockApis = async (
     stopDelayMs = 0,
     nativeTurnCompletion = 'unknown',
     wakeTimerEnabled = false,
+    confidentCloseEnabled = false,
+    theme = 'dark',
     peerCard,
   } = options
   const initialProvider = initialCard.provider ?? 'codex'
   const initialModel = initialCard.model ?? (initialProvider === 'claude' ? 'claude-opus-4-7' : 'gpt-5.5')
   let nextStreamNumber = 2
-  const chatRequests: Array<{ prompt: string; sessionId?: string; provider?: string; streamId?: string }> = []
+  const chatRequests: Array<{
+    prompt: string
+    sessionId?: string
+    provider?: string
+    streamId?: string
+    confidentCloseEnabled?: boolean
+  }> = []
   let holdChatMessageResponse = initialHoldChatMessageResponse
   const heldChatMessageResponseResolvers: Array<() => void> = []
   const waitForHeldChatMessageResponse = () => {
@@ -461,11 +471,12 @@ const installMockApis = async (
     version: 1 as const,
     settings: {
       language: 'en' as const,
-      theme: 'dark' as const,
+      theme,
       fontScale: 1,
       lineHeightScale: 1,
       resilientProxyEnabled: true,
       wakeTimerEnabled,
+      confidentCloseEnabled,
       requestModels: {
         codex: 'gpt-5.5',
         claude: 'claude-opus-4-7',
@@ -638,6 +649,7 @@ const installMockApis = async (
       sessionId: body.sessionId,
       provider: body.provider,
       streamId: body.streamId,
+      confidentCloseEnabled: body.confidentCloseEnabled,
     })
     await waitForHeldChatMessageResponse()
     await route.fulfill({
@@ -1107,6 +1119,102 @@ test('a reply ending with the unfinished marker keeps the card pending instead o
   await strip.getByRole('button', { name: 'Check now' }).click()
   await expect.poll(() => mock.readChatRequests().at(-1)?.prompt ?? '').toContain('[Chill Vibe check-in]')
   await expect.poll(() => mock.readChatRequests().at(-1)?.prompt ?? '').toContain('waiting for CI')
+})
+
+// docs/specs/confident-close：设置打开 + 最终回复里独占一行的标记 = 自动关闭，留一条可恢复的通知。
+for (const theme of ['dark', 'light'] as const) {
+  test(`confident close closes the session and leaves a restorable notice (${theme})`, async ({ page }) => {
+    const mock = await installMockApis(page, {
+      confidentCloseEnabled: true,
+      theme,
+      initialCard: { status: 'idle', provider: 'codex', model: 'gpt-5.5', messages: [] },
+    })
+    await page.goto(appUrl)
+
+    await getActiveComposerTextarea(page).fill('Fix the export button')
+    await page.getByRole('button', { name: 'Send message' }).click()
+    await expect.poll(() => mock.readRequests()).toEqual(['message:Fix the export button'])
+    await expect.poll(() => mock.readChatRequests().at(-1)?.confidentCloseEnabled).toBe(true)
+
+    await emitStreamEvent(page, 'stream-2', 'delta', {
+      content:
+        'Fixed and verified.\n\n<chill-vibe-confident-close>Export button now works on the first click; regression test passes and is committed.</chill-vibe-confident-close>\n\nResolved',
+    })
+    await expect(page.locator('.message-assistant')).not.toContainText('chill-vibe-confident-close')
+    await emitStreamEvent(page, 'stream-2', 'done', {})
+
+    const notice = page.locator('.confident-close-notice')
+    await expect(notice).toBeVisible({ timeout: 10_000 })
+    await expect(notice).toContainText('Closed automatically')
+    await expect(notice).toContainText('Export button now works on the first click')
+    await expect.poll(() => mock.readState().columns[0]?.cards['card-1']).toBeUndefined()
+    await expect.poll(() => mock.readState().sessionHistory?.length ?? 0).toBe(1)
+    await expect(notice).toHaveScreenshot(`confident-close-notice-${theme}.png`, { animations: 'disabled' })
+
+    await notice.getByRole('button', { name: 'Restore' }).click()
+    await expect(notice).toHaveCount(0)
+    await expect(page.locator('.message-assistant')).toContainText('Fixed and verified.')
+    await expect.poll(() => mock.readState().sessionHistory?.length ?? 0).toBe(0)
+  })
+}
+
+test('confident close keeps the session open when the reply only says resolved', async ({ page }) => {
+  const mock = await installMockApis(page, {
+    confidentCloseEnabled: true,
+    initialCard: { status: 'idle', provider: 'codex', model: 'gpt-5.5', messages: [] },
+  })
+  await page.goto(appUrl)
+
+  await getActiveComposerTextarea(page).fill('Fix the export button')
+  await page.getByRole('button', { name: 'Send message' }).click()
+  await expect.poll(() => mock.readRequests()).toEqual(['message:Fix the export button'])
+  await emitStreamEvent(page, 'stream-2', 'delta', { content: 'Fixed.\n\nResolved' })
+  await emitStreamEvent(page, 'stream-2', 'done', {})
+
+  await expect(page.locator('.message-run-duration')).toHaveCount(1)
+  await page.waitForTimeout(2500)
+  await expect(page.locator('.confident-close-notice')).toHaveCount(0)
+  expect(mock.readState().columns[0]?.cards['card-1']).toBeTruthy()
+})
+
+test('confident close does nothing while the setting is off', async ({ page }) => {
+  const mock = await installMockApis(page, {
+    initialCard: { status: 'idle', provider: 'codex', model: 'gpt-5.5', messages: [] },
+  })
+  await page.goto(appUrl)
+
+  const reply = 'Fixed.\n\n<chill-vibe-confident-close>Fixed the export button.</chill-vibe-confident-close>'
+  await getActiveComposerTextarea(page).fill('Fix the export button')
+  await page.getByRole('button', { name: 'Send message' }).click()
+  await expect.poll(() => mock.readRequests()).toEqual(['message:Fix the export button'])
+  expect(mock.readChatRequests().at(-1)?.confidentCloseEnabled).toBeUndefined()
+  await emitStreamEvent(page, 'stream-2', 'delta', { content: reply })
+  await emitStreamEvent(page, 'stream-2', 'done', {})
+  await expect(page.locator('.message-run-duration')).toHaveCount(1)
+  await page.waitForTimeout(2500)
+  await expect(page.locator('.confident-close-notice')).toHaveCount(0)
+  expect(mock.readState().columns[0]?.cards['card-1']).toBeTruthy()
+})
+
+test('confident close backs off when the user starts typing before it fires', async ({ page }) => {
+  const mock = await installMockApis(page, {
+    confidentCloseEnabled: true,
+    initialCard: { status: 'idle', provider: 'codex', model: 'gpt-5.5', messages: [] },
+  })
+  await page.goto(appUrl)
+
+  await getActiveComposerTextarea(page).fill('Fix the export button')
+  await page.getByRole('button', { name: 'Send message' }).click()
+  await expect.poll(() => mock.readRequests()).toEqual(['message:Fix the export button'])
+  await emitStreamEvent(page, 'stream-2', 'delta', {
+    content: 'Fixed.\n\n<chill-vibe-confident-close>Fixed the export button.</chill-vibe-confident-close>',
+  })
+  await emitStreamEvent(page, 'stream-2', 'done', {})
+  await getActiveComposerTextarea(page).fill('wait, one more thing')
+
+  await page.waitForTimeout(2500)
+  await expect(page.locator('.confident-close-notice')).toHaveCount(0)
+  expect(mock.readState().columns[0]?.cards['card-1']).toBeTruthy()
 })
 
 test('workspace wake timer keeps waiting while a peer declared its work unfinished', async ({ page }) => {

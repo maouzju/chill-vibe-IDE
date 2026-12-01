@@ -404,6 +404,7 @@ export type IdeAction =
           | 'codexIsolatedHomeEnabled'
           | 'computerUseEnabled'
           | 'desktopControlEnabled'
+          | 'confidentCloseEnabled'
           | 'jevEnabled'
           | 'jevApiKey'
           | 'jevApiUrl'

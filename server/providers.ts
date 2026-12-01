@@ -134,6 +134,7 @@ import {
   stageGeminiAttachmentPaths,
 } from './gemini-runtime.js'
 import { buildAgentPendingInstruction } from '../shared/agent-pending-marker.js'
+import { buildConfidentCloseInstruction } from '../shared/confident-close-marker.js'
 import {
   discoverProviderSkills,
   getReusableSkillProviders,
@@ -441,10 +442,17 @@ const getGeminiWindowsShellInstruction = () =>
   'Gemini shell on Windows: commands run in Windows PowerShell 5.1, which cannot parse `&&` or `||`. gemini-cli then rejects the whole command as "Tool execution for Shell denied by policy" — that does NOT mean the shell is disabled. Chain with `;` or `A; if ($?) { B }`, or run commands one at a time.'
 
 // Gemini 只在新会话首回合把系统提示包进 <system_instructions>；「未完成标记」约定跟着一起进。
-export const buildGeminiSystemPrompt = (request: Pick<ChatRequest, 'systemPrompt' | 'language'>) =>
+// 「自信关闭」约定只在设置打开时进系统提示（docs/specs/confident-close）；关着时一个字都不带。
+const getConfidentCloseInstructions = (request: Pick<ChatRequest, 'language' | 'confidentCloseEnabled'>) =>
+  request.confidentCloseEnabled === true ? [buildConfidentCloseInstruction(normalizeLanguage(request.language))] : []
+
+export const buildGeminiSystemPrompt = (
+  request: Pick<ChatRequest, 'systemPrompt' | 'language' | 'confidentCloseEnabled'>,
+) =>
   [
     request.systemPrompt.trim(),
     buildAgentPendingInstruction(normalizeLanguage(request.language)),
+    ...getConfidentCloseInstructions(request),
     getWindowsShellSafetyInstruction(),
     getGeminiWindowsShellInstruction(),
   ]
@@ -2256,6 +2264,7 @@ export const buildCodexAppServerBaseInstructions = (request: ChatRequest) =>
     getCodexAskUserQuestionInstruction(request.language),
     getCodexSubagentModelInstruction(request.language),
     buildAgentPendingInstruction(normalizeLanguage(request.language)),
+    ...getConfidentCloseInstructions(request),
     getWindowsShellSafetyInstruction(),
   ].join(' ')
 
@@ -4865,6 +4874,8 @@ export const buildClaudeKeepaliveSignature = (
     computerUse: request.computerUseEnabled === true,
     // 同理：桌面操控开关决定 argv 里有没有 chill_vibe_desktop MCP。
     desktopControl: request.desktopControlEnabled === true,
+    // 「自信关闭」约定是系统提示（argv）的一部分：不换进程就一直是切换前的约定。
+    confidentClose: request.confidentCloseEnabled === true,
     jev: request.jevEnabled === true,
     // JEV 的地址会进入 MCP 环境；不签它会让 Claude 常驻进程继续复用旧地址。
     jevApiUrl: request.jevEnabled === true ? request.jevApiUrl?.trim() ?? '' : '',
@@ -5217,6 +5228,7 @@ export const buildCodexArgs = (request: ChatRequest, attachmentPaths: string[]) 
     getCodexAskUserQuestionInstruction(request.language),
     getCodexSubagentModelInstruction(request.language),
     buildAgentPendingInstruction(normalizeLanguage(request.language)),
+    ...getConfidentCloseInstructions(request),
     getWindowsShellSafetyInstruction(),
   ].join(' ')
 
@@ -5562,6 +5574,7 @@ export const buildClaudeArgs = (
     getClaudeSubagentModelInstruction(request.language),
     getClaudeBackgroundCheckInInstruction(request.language),
     buildAgentPendingInstruction(normalizeLanguage(request.language)),
+    ...getConfidentCloseInstructions(request),
     getWindowsShellSafetyInstruction(),
   ].join(' ')
 

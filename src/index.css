@@ -18512,3 +18512,68 @@ body.is-col-resizing .automation-board-lane-resize-handle::after {
     animation: none;
   }
 }
+
+/* 自信关闭：自动关掉的会话留下的通知（docs/specs/confident-close）。 */
+.confident-close-stack {
+  position: fixed;
+  right: 1rem;
+  bottom: 1rem;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  width: min(22rem, calc(100vw - 2rem));
+  pointer-events: none;
+}
+
+.confident-close-notice {
+  display: grid;
+  gap: 0.55rem;
+  padding: 0.7rem 0.8rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 0.75rem;
+  background: var(--panel-strong);
+  box-shadow: var(--shadow-md);
+  pointer-events: auto;
+}
+
+.confident-close-notice-copy {
+  display: grid;
+  gap: 0.2rem;
+  min-width: 0;
+}
+
+.confident-close-notice-label {
+  color: var(--ink-3);
+  font-size: 0.72rem;
+  line-height: 1.3;
+}
+
+.confident-close-notice-title {
+  overflow: hidden;
+  color: var(--ink-1);
+  font-size: 0.84rem;
+  font-weight: 600;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.confident-close-notice-summary {
+  display: -webkit-box;
+  margin: 0;
+  overflow: hidden;
+  color: var(--ink-2);
+  font-size: 0.78rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+}
+
+.confident-close-notice-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.4rem;
+}

@@ -5297,6 +5297,8 @@ const ChatCardView = ({
                 {showsComposerModelSelect ? renderModelSelect('composer') : null}
                 <textarea
                   ref={textareaRef}
+                  // App 层靠它读「正在打、还没同步进 card.draft 的字」（草稿空闲 3 秒才同步，见 confident-close）。
+                  data-composer-card-id={card.id}
                   className="control textarea"
                   rows={1}
                   placeholder={

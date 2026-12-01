@@ -221,6 +221,8 @@ Guardrails:
 
 - **v0.21.35（2026-11-26）两条教训。** (1) Windows 上 `node --test --test-force-exit` 在测试进程里同时起本地 HTTP 服务和 `fetch` 客户端时，收尾会撞 libuv 断言 `UV_HANDLE_CLOSING`（不带该参数、或收尾前等 50ms 都不崩）；runner 默认带该参数，所以新增这类测试要在文件里加 `after()` 让出 100ms，别去改被测代码（本版先后排除了 unref、connection:close、signal、超时设置，白花一小时）。(2) `release:audit` 只扫已提交内容，改完文件要先提交再重审计；安全钩子会拦相对路径的递归删除，清理残留目录一律给绝对路径。基线 `transient-only reconnect…` 在 origin/main 单跑 6/16 红，是既有时序债，候选 3/8 同量级即放行。
 
+- **v0.22.12（2026-12-01）四条教训。** (1) `release:history-audit` 的 8 条 `external-project-path` 与 v0.21.32 豁免完全相同（类别、条数、真名前缀），但它们挂在仅本地的 `release/*`、`wip/*` 分支上，`git ls-remote --heads origin` 查不到。先做这一步分流，再决定豁免；豁免段照抄即可，根治是删掉或改写这些本地分支。(2) 在 PowerShell 里对含变量的路径做递归删除会被安全钩子拦下（报「删除目标仍包含未解析变量」）；清理用字面路径，或在 Bash 里 `rm -rf` 绝对路径。(3) 多行 `node -e` 里嵌套引号会在 Bash 报 `Expected unicode escape`；改写脚本一律先 Write 到仓库外 `.cjs` 文件再 `node` 执行。(4) 5199 被无关的 predict-needs 服务占用时，`PW_PORT=5211` 跑完整门禁有效，基线差分按标题归一化后 25 项全在既有债清单内、候选独有为 0。
+
 ## Suggested Prompt Shapes
 
 - `Use $release-pipeline to audit this checkout, bump the version, and publish a GitHub release if it is safe.`

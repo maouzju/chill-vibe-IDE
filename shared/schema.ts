@@ -327,6 +327,10 @@ export const chatCardSchema = z.object({
   // 那一刻写一次，之后不再变；tab 图标据此显示机器人而不是 provider 图标，
   // 让用户一眼分清哪些 tab 是自己开的、哪些是 agent 替自己开的。
   spawnedByAgent: z.boolean().optional(),
+  // 这个会话是别人经局域网派发链接开的，不是主机亲手建的（lan-remote-dispatch SPEC）。只在建卡
+  // 那一刻写一次。主机据此在 tab 上给出区别标识，并在关闭前确认 —— 2026-12-01 用户把对方开的
+  // 会话当成自己的关掉，对方那边就此用不了。
+  remoteDispatched: z.boolean().optional(),
   parentCardId: z.string().min(1).optional(),
   // 症状（要防的）：监工被「拖出为独立 tab」再拖回泳道之后，每答完一轮就把自己
   //   再叫起来一轮，无限自触发烧钱。

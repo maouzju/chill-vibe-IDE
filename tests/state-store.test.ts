@@ -300,6 +300,23 @@ describe('state-store persistence', () => {
     const loaded = await loadState()
     assert.equal(loaded.columns[0]?.cards[card.id]?.spawnedByAgent, true)
   })
+  // 2026-12-01：对方经派发链接开的会话靠这个标记和主机自己的区分开（tab 标识 + 关闭前确认）。
+  // 白名单漏掉它，重启后就又分不清了。
+  it('loadState keeps the remote-dispatch marker so those tabs stay distinguishable after a restart', async () => {
+    const state = createDefaultState('D:/remote-dispatched')
+    const card = getFirstCard(state)
+    assert.ok(card)
+
+    const rawState = structuredClone(state) as unknown as Record<string, unknown>
+    const rawColumns = rawState.columns as Array<Record<string, unknown>>
+    const rawCards = rawColumns[0]?.cards as Record<string, Record<string, unknown>>
+    rawCards[card.id]!.remoteDispatched = true
+    await writeFile(path.join(tmpDir, 'state.json'), JSON.stringify(rawState, null, 2), 'utf8')
+
+    const { loadState } = await import('../server/state-store.ts')
+    const loaded = await loadState()
+    assert.equal(loaded.columns[0]?.cards[card.id]?.remoteDispatched, true)
+  })
   // 2026-11-11：Claude CLI 2.1.322 起 ultracode 是与档位正交的会话勾选项，卡片上
   // 存独立布尔。normalizePersistedCard 是手抄白名单，漏掉它重启即丢勾选。
   it('loadState keeps the per-card ultracode toggle', async () => {

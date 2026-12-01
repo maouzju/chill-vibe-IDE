@@ -731,6 +731,23 @@ describe('ideReducer pane layout', () => {
     assert.equal(next.columns[0].cards[pane.activeTabId]?.model, DEFAULT_CODEX_MODEL)
   })
 
+  // 用户 2026-12-01：对方经派发链接开的会话和自己开的长得一样，被当成自己的关掉了。
+  it('marks a tab opened through a dispatch link so the host can tell it from their own', () => {
+    const next = ideReducer(createState(), {
+      type: 'addTab',
+      columnId: 'column-1',
+      paneId: 'pane-1',
+      cardId: 'remote-card',
+      remoteDispatched: true,
+    })
+
+    assert.equal(next.columns[0].cards['remote-card']?.remoteDispatched, true)
+
+    const own = ideReducer(next, { type: 'addTab', columnId: 'column-1', paneId: 'pane-1' })
+    const ownPane = own.columns[0].layout as PaneNode
+    assert.equal(own.columns[0].cards[ownPane.activeTabId]?.remoteDispatched, undefined)
+  })
+
   it('keeps auto urge manual for new chats even when the feature is enabled globally', () => {
     const state = createState()
     state.settings.autoUrgeEnabled = true

@@ -1116,6 +1116,8 @@ const normalizePersistedCard = (
     // agent 派发的会话标记：tab 图标据此显示机器人而不是 provider 图标。这个
     // return 是手抄白名单，漏掉它重启后就分不清哪些 tab 是 agent 替用户开的。
     spawnedByAgent: card.spawnedByAgent === true ? true : undefined,
+    // 派发链接开的会话标记：同样是手抄白名单，漏掉它重启后主机又分不清哪些 tab 是对方开的。
+    remoteDispatched: card.remoteDispatched === true ? true : undefined,
     // 模板血缘：项被拖出看板时盖在卡片上，拖回来时读回去还原 item.templateId。
     // 这个 return 是**手抄白名单**，漏掉它就等于每存一次盘剥一次血缘 —— 症状是
     // 重启后拖回看板的监工实例 templateId 变空串，触发器的防自触发守卫

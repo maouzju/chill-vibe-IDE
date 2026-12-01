@@ -1346,6 +1346,7 @@ const PaneViewView = ({
               isActive ? 'is-active' : '',
               isStreaming ? 'is-streaming' : '',
               isBeforeActive ? 'is-before-active' : '',
+              card.remoteDispatched === true ? 'is-remote-dispatched' : '',
               tabDropHint?.tabId === tabId ? `drop-${tabDropHint.placement}` : '',
             ].filter(Boolean).join(' ')
 
@@ -1354,7 +1355,7 @@ const PaneViewView = ({
                 key={tabId}
                 type="button"
                 className={tabClassName}
-                title={tabTitle}
+                title={card.remoteDispatched === true ? `${tabTitle} · ${text.remoteDispatchedTabHint}` : tabTitle}
                 data-pane-tab-id={tabId}
                 draggable
                 onClick={handleTabClick(tabId)}

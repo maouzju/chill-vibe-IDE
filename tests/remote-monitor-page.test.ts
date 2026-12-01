@@ -567,12 +567,21 @@ const flush = async () => {
 
 type FakeHistoryEntry = { id: string; role: string; content: string; itemId?: string }
 
-const bootMonitorPage = async (options: { failSnapshot?: boolean } = {}) => {
+const bootMonitorPage = async (options: { failSnapshot?: boolean; dispatch?: boolean } = {}) => {
   // 假主机的落库状态：测试中途改它，模拟「主机把新内容写盘了」。
-  const server: { history: FakeHistoryEntry[]; revision: string | undefined; actions: unknown[] } = {
+  const server: {
+    history: FakeHistoryEntry[]
+    revision: string | undefined
+    actions: unknown[]
+    // 主机把这张卡关了：快照里不再有它，并记进 scope.closedCardIds（只在派发链接下有意义）。
+    closedByHost: boolean
+    actionStatus: number
+  } = {
     history: [],
     revision: undefined,
     actions: [],
+    closedByHost: false,
+    actionStatus: 202,
   }
   const html = renderRemoteMonitorPage()
   const scripts = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)].map((match) => match[1])
@@ -686,6 +695,17 @@ const bootMonitorPage = async (options: { failSnapshot?: boolean } = {}) => {
       if (server.revision !== undefined) {
         snapshot.columns[0].cards[0].revision = server.revision
       }
+      if (options.dispatch) {
+        snapshot.scope = {
+          kind: 'dispatch',
+          projectName: '工作区 A',
+          access: 'own',
+          closedCardIds: server.closedByHost ? [CARD_ID] : [],
+        }
+        if (server.closedByHost) {
+          snapshot.columns[0].cards = []
+        }
+      }
       return respond(200, () => Promise.resolve(snapshot))
     }
     if (url.pathname === '/api/history') {
@@ -694,6 +714,9 @@ const bootMonitorPage = async (options: { failSnapshot?: boolean } = {}) => {
     }
     if (url.pathname === '/api/actions') {
       server.actions.push(JSON.parse(init?.body ?? 'null'))
+      if (server.actionStatus !== 202) {
+        return respond(server.actionStatus, () => Promise.resolve({ message: 'rejected' }))
+      }
       return respond(202, () => Promise.resolve({ accepted: true }))
     }
     return respond(404, () => Promise.resolve({ message: 'Not found.' }))
@@ -822,6 +845,13 @@ const bootMonitorPage = async (options: { failSnapshot?: boolean } = {}) => {
     noticeTexts,
     emitRaw,
     emit: (payload: StreamPayload) => emitRaw(JSON.stringify(payload)),
+    // 服务端推来的具名事件（scope / revoked）。
+    emitNamed: async (name: string) => {
+      for (const listener of eventSources.flatMap((source) => source.listeners.get(name) ?? [])) {
+        listener({ type: name, data: '{}' })
+      }
+      await flush()
+    },
     // 过 1.5 秒：够触发 1.2 秒后的重拉快照，不够触发提示条 4 秒后的自动收起。
     settle: () => advance(1500),
     badgeOf: (cardTitle: string) => {
@@ -1130,4 +1160,39 @@ test('回合中途重拉到半截历史：实时流优先，同一段回答不�
   assert.equal(page.countInDetail('总结：一二'), 1, '半截历史不能和完整的实时文本同时出现')
   assert.equal(page.countInDetail('写个总结'), 1)
   assert.deepEqual(page.pageErrors, [])
+})
+
+// ---------------------------------------------------------------------------
+// 会话被主机关掉
+// ---------------------------------------------------------------------------
+
+test('主机关掉了打开着的会话：退回列表，并说明是被主机关闭的', async () => {
+  // 用户 2026-12-01 现场：主机把对方开的会话当成自己的关了，对方页面毫无表示。
+  const page = await bootMonitorPage({ dispatch: true })
+  await page.openCard(CARD_TITLE)
+
+  page.server.closedByHost = true
+  await page.emitNamed('scope')
+
+  assert.equal(page.byId('detailView').hidden, true, '会话没了，详情页不能还留着')
+  assert.equal(page.byId('listView').hidden, false)
+  assert.deepEqual(page.noticeTexts(), ['这个会话已被主机关闭'])
+  assert.equal(page.byId('notice').classList.contains('is-error'), true)
+  // 提示条几秒就收起；列表空了以后得留一句常驻的说明，不能看着像从没开过会话。
+  assert.match(page.byId('listView').textContent, /之前的会话已被主机关闭/)
+  page.assertNoPageErrors()
+})
+
+test('向已被主机关闭的会话发消息：不谎报「已发送」，不留回显', async () => {
+  const page = await bootMonitorPage({ dispatch: true })
+  await page.openCard(CARD_TITLE)
+
+  page.server.closedByHost = true
+  page.server.actionStatus = 410
+  await page.sendPrompt('还在吗')
+
+  assert.deepEqual(page.noticeTexts(), ['这个会话已被主机关闭'])
+  assert.equal(page.byId('detailView').hidden, true)
+  assert.equal(page.byId('listView').hidden, false)
+  page.assertNoPageErrors()
 })

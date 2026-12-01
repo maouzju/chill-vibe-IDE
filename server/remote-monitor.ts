@@ -45,7 +45,9 @@ export type RemoteMonitorSnapshot = {
     cards: RemoteMonitorCardSnapshot[]
   }>
   // 只有派发链接的快照才带：页面据此显示项目名、知道自己看到的是哪个范围。
-  scope?: { kind: 'dispatch'; projectName: string; access: 'own' | 'project' }
+  // closedCardIds = 这条链接建过、后来被主机关掉的会话：页面据此告诉对方「已被主机关闭」，
+  // 而不是让会话凭空消失。
+  scope?: { kind: 'dispatch'; projectName: string; access: 'own' | 'project'; closedCardIds: string[] }
 }
 
 // 手机详情页的历史转录条目：落库消息经 transfer 压缩后的轻量映射。
@@ -371,6 +373,13 @@ type DispatchLink = {
   createdAt: number
   // 本链接创建的卡。卡 id 由服务端生成，所以归属不依赖任何客户端自报的信息。
   cardIds: Set<string>
+  // 本链接的卡里，确实在主机上出现过的那些 —— 「出现过又没了」才算被主机关掉；刚建、主机还没
+  // 来得及建卡的不算。两个来源各记各的，不能混：渲染进程交来的最新状态比落盘早一拍，拿前者
+  // 见过的卡去对后者，会把还没落盘的新会话误判成已关闭。
+  seenLiveCardIds: Set<string>
+  seenSavedCardIds: Set<string>
+  // 本链接建过、已被主机关掉的会话。
+  closedCardIds: Set<string>
   // 最近一次快照里绑定列的全部卡，只在 project 权限下用来判定范围。
   columnCardIds: Set<string>
   // 这条链接能读的主机图片：只有经历史接口下发过的消息里的图才进来，权限收回时清空。
@@ -412,6 +421,9 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
   // 经本服务上传的图 → 是谁传的（null = 全权链接）。发消息时附件只认这里登记过、且是自己传的：
   // 附件 id 就是主机附件目录里的文件名，不能让对方凭一个猜来的 id 把主机的图塞进自己的消息再读回去。
   const uploads = new Map<string, { attachment: ImageAttachment; link: DispatchLink | null }>()
+  // 宿主有没有把渲染进程的最新卡片名单喂进来过（noteHostCards）。喂过就不必为了确认
+  // 「这张卡还在不在」再去整份读盘。
+  let hostFeedsCards = false
 
   const formatStreamEvent = (event: ChatStreamTapEvent) => {
     const payload = {
@@ -475,9 +487,32 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
   })
 
   // ── 派发范围判定 ──────────────────────────────────────────────────────────
+  // 症状：主机关掉了对方经链接开的会话，对方接着发消息，页面照样提示「已发送」，两边都没反应。
+  // 根因：2026-12-01 用户现场 —— 卡的归属只进不出，关掉的卡仍被当成「本链接的会话」放行，
+  //       命令转给渲染进程后因为找不到卡被静默丢掉。
+  // 被否决：让渲染进程回执「执行了没有」—— 写命令是广播给所有窗口的，没有单一应答方。
+  const reconcileOwnCards = (link: DispatchLink, presentCardIds: ReadonlySet<string>, seen: Set<string>) => {
+    let closedAny = false
+    for (const cardId of [...link.cardIds]) {
+      if (presentCardIds.has(cardId)) {
+        seen.add(cardId)
+      } else if (seen.has(cardId)) {
+        link.cardIds.delete(cardId)
+        link.closedCardIds.add(cardId)
+        closedAny = true
+      }
+    }
+    return closedAny
+  }
+
   const applyColumnMembers = (link: DispatchLink, snapshot: RemoteMonitorSnapshot) => {
     const column = snapshot.columns.find((entry) => entry.id === link.columnId)
     link.columnCardIds = new Set(column?.cards.map((card) => card.id) ?? [])
+    reconcileOwnCards(
+      link,
+      new Set(snapshot.columns.flatMap((entry) => entry.cards.map((card) => card.id))),
+      link.seenSavedCardIds,
+    )
 
     const now = Date.now()
     for (const [cardId, judgedAt] of link.foreignCardIds) {
@@ -537,14 +572,20 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
         ? [
             {
               ...column,
+              // 刚关掉的卡在落盘态里还会多留一拍，project 权限下也不再发给对方。
               cards:
                 link.access === 'project'
-                  ? column.cards
+                  ? column.cards.filter((card) => !link.closedCardIds.has(card.id))
                   : column.cards.filter((card) => link.cardIds.has(card.id)),
             },
           ]
         : [],
-      scope: { kind: 'dispatch', projectName: link.projectName, access: link.access },
+      scope: {
+        kind: 'dispatch',
+        projectName: link.projectName,
+        access: link.access,
+        closedCardIds: [...link.closedCardIds],
+      },
     }
   }
 
@@ -708,9 +749,19 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
         createdCardId = crypto.randomUUID()
         command = { type: 'add-tab', columnId: link.columnId, cardId: createdCardId }
         link.cardIds.add(createdCardId)
-      } else if (!(await isCardInScope(link, command.cardId))) {
-        writeJson(response, 403, { message: 'This session is outside the shared scope.' })
-        return
+      } else {
+        // 宿主没喂过最新名单时，自己的卡要对一次落盘态才知道还在不在。
+        if (!hostFeedsCards && link.cardIds.has(command.cardId)) {
+          await refreshColumnMembers(link)
+        }
+        if (link.closedCardIds.has(command.cardId)) {
+          writeJson(response, 410, { message: 'This session was closed by the host.' })
+          return
+        }
+        if (!(await isCardInScope(link, command.cardId))) {
+          writeJson(response, 403, { message: 'This session is outside the shared scope.' })
+          return
+        }
       }
     }
 
@@ -1169,6 +1220,9 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
         access: input.access ?? 'own',
         createdAt: Date.now(),
         cardIds: new Set(),
+        seenLiveCardIds: new Set(),
+        seenSavedCardIds: new Set(),
+        closedCardIds: new Set(),
         columnCardIds: new Set(column.cards.map((card) => card.id)),
         viewableAttachmentIds: new Set(),
         uploadCount: 0,
@@ -1224,6 +1278,22 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
 
     listDispatchLinks(): RemoteDispatchLinkInfo[] {
       return [...links.values()].map(describeLink)
+    },
+
+    /**
+     * 宿主每次收到渲染进程交来的状态就喂一次全部卡 id（比落盘早一拍）。对方经链接开的会话
+     * 被主机关掉时，连着的页面当场收到通知，不用等到下次操作才发现。
+     */
+    noteHostCards(liveCardIds: ReadonlySet<string>) {
+      hostFeedsCards = true
+      for (const link of links.values()) {
+        if (!reconcileOwnCards(link, liveCardIds, link.seenLiveCardIds)) {
+          continue
+        }
+        for (const client of [...link.clients]) {
+          writeLiveSseChunk(client, 'event: scope\ndata: {}\n\n')
+        }
+      }
     },
   }
 }

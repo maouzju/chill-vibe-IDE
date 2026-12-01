@@ -104,6 +104,13 @@ const createHarness = (options?: { dispatchResult?: boolean }) => {
     materialize: (columnId: string, cardId: string) => {
       snapshot.columns.find((column) => column.id === columnId)?.cards.push(makeCard(cardId))
     },
+    // 模拟主机把这张卡关了，且已经落盘。
+    remove: (cardId: string) => {
+      for (const column of snapshot.columns) {
+        column.cards = column.cards.filter((card) => card.id !== cardId)
+      }
+    },
+    liveCardIds: () => new Set(snapshot.columns.flatMap((column) => column.cards.map((card) => card.id))),
   }
 }
 
@@ -126,7 +133,7 @@ const getSnapshot = async (url: string) => {
   const response = await fetch(`${baseOf(url)}/api/snapshot?token=${tokenOf(url)}`)
   assert.equal(response.status, 200)
   return (await response.json()) as RemoteMonitorSnapshot & {
-    scope?: { kind: string; projectName: string; access: string }
+    scope?: { kind: string; projectName: string; access: string; closedCardIds?: string[] }
   }
 }
 
@@ -249,7 +256,7 @@ test('dispatch link by default only sees the sessions it created', async () => {
     const link = await createLink(harness)
 
     const empty = await getSnapshot(link.url)
-    assert.deepEqual(empty.scope, { kind: 'dispatch', projectName: 'project-a', access: 'own' })
+    assert.deepEqual(empty.scope, { kind: 'dispatch', projectName: 'project-a', access: 'own', closedCardIds: [] })
     assert.deepEqual(empty.columns.map((column) => column.id), ['col-a'])
     assert.deepEqual(empty.columns[0].cards, [])
 
@@ -650,6 +657,74 @@ test('images in the host sessions are only readable while project access is gran
 
     harness.manager.setDispatchLinkAccess(link.id, 'own')
     assert.equal((await getAttachment(link.url, 'host-img.png')).status, 404)
+  } finally {
+    await harness.manager.stop()
+  }
+})
+
+// 用户 2026-12-01 现场：主机以为是自己开的，把对方经链接开的会话关了；对方接着发消息，
+// 页面照样提示「已发送」，命令被渲染端静默丢掉（找不到这张卡），两边都没有任何反应。
+test('a session the host closed stops accepting commands and is reported as closed', async () => {
+  const harness = createHarness()
+  try {
+    const link = await createLink(harness)
+    const cardId = await addTab(harness, link.url)
+    assert.deepEqual((await getSnapshot(link.url)).columns[0].cards.map((card) => card.id), [cardId])
+
+    harness.remove(cardId)
+    const before = harness.dispatchedCommands.length
+    const response = await postAction(link.url, { type: 'send-message', cardId, prompt: '还在吗' })
+    assert.equal(response.status, 410, '会话已被主机关闭：不能回 202 假装送到了')
+    assert.equal(harness.dispatchedCommands.length, before, '关掉的会话的命令不转发')
+
+    const snapshot = await getSnapshot(link.url)
+    assert.deepEqual(snapshot.columns[0].cards, [])
+    assert.deepEqual(snapshot.scope?.closedCardIds, [cardId])
+    assert.equal(harness.manager.listDispatchLinks()[0].cardCount, 0)
+  } finally {
+    await harness.manager.stop()
+  }
+})
+
+test('viewers hear about a closed session as soon as the host saves, before it reaches disk', async () => {
+  const harness = createHarness()
+  try {
+    const link = await createLink(harness)
+    const cardId = await addTab(harness, link.url)
+    harness.manager.noteHostCards(harness.liveCardIds())
+    const sse = await openSse(link.url)
+    await waitFor(() => harness.manager.listDispatchLinks()[0].clientCount === 1, 'client registered')
+
+    // 主机关了这张卡：渲染进程交来的最新状态里已经没有它，落盘的快照还没跟上。
+    const live = harness.liveCardIds()
+    live.delete(cardId)
+    harness.manager.noteHostCards(live)
+
+    await waitFor(() => sse.frames.some((frame) => frame.name === 'scope'), 'viewer told to refresh')
+    const snapshot = await getSnapshot(link.url)
+    assert.deepEqual(snapshot.columns[0].cards, [], '落盘态还留着这张卡，也不能再发给对方')
+    assert.deepEqual(snapshot.scope?.closedCardIds, [cardId])
+    assert.equal((await postAction(link.url, { type: 'stop-stream', cardId })).status, 410)
+    sse.close()
+  } finally {
+    await harness.manager.stop()
+  }
+})
+
+test('a session that has not reached the host state yet is not mistaken for a closed one', async () => {
+  const harness = createHarness()
+  try {
+    const link = await createLink(harness)
+    const response = await postAction(link.url, { type: 'add-tab', columnId: 'col-a' })
+    const { cardId } = (await response.json()) as { cardId: string }
+
+    // 渲染进程还没来得及建卡，先到了一次不含它的保存和一次快照。
+    harness.manager.noteHostCards(harness.liveCardIds())
+    assert.deepEqual((await getSnapshot(link.url)).scope?.closedCardIds, [])
+
+    harness.materialize('col-a', cardId)
+    assert.equal((await postAction(link.url, { type: 'send-message', cardId, prompt: '开工' })).status, 202)
+    assert.deepEqual((await getSnapshot(link.url)).columns[0].cards.map((card) => card.id), [cardId])
   } finally {
     await harness.manager.stop()
   }

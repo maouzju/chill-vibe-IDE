@@ -54,6 +54,9 @@
 
   --warn:      #a06038;
   --warn-soft: rgba(160, 96, 56, 0.1);
+  /* 别人经派发链接开的会话：与「运行中」的暖色、「有新结果」的蓝色都不撞。 */
+  --remote-guest:      #7c4fb8;
+  --remote-guest-contrast: #ffffff;
   --stream-border: rgba(160, 96, 56, 0.34);
   --stream-border-active: rgba(160, 96, 56, 0.72);
   --stream-border-glow: rgba(160, 96, 56, 0.16);
@@ -285,6 +288,8 @@
 
   --warn:      #d7a276;
   --warn-soft: rgba(215, 162, 118, 0.14);
+  --remote-guest:      #c3a4f5;
+  --remote-guest-contrast: #1d1630;
   --stream-border: rgba(215, 162, 118, 0.34);
   --stream-border-active: rgba(215, 162, 118, 0.76);
   --stream-border-glow: rgba(215, 162, 118, 0.2);
@@ -15051,6 +15056,21 @@ body.is-pane-resizing .split-resize-handle::before {
 .pane-tab:hover .pane-tab-icon,
 .pane-tab:focus-visible .pane-tab-icon {
   opacity: 1;
+}
+
+/* 别人经派发链接开的会话：图标换成带底色的人像徽章，一眼和自己开的分开。 */
+.pane-tab-icon.pane-tab-icon--remote {
+  box-sizing: content-box;
+  padding: 2px;
+  border-radius: 50%;
+  background: var(--remote-guest);
+  color: var(--remote-guest-contrast);
+  opacity: 1;
+}
+
+/* 标题也跟着换色：tab 一多，只靠一个小图标还是会看漏。 */
+.pane-tab.is-remote-dispatched .pane-tab-label {
+  color: var(--remote-guest);
 }
 
 .pane-tab-status {

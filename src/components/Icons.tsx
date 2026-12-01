@@ -370,6 +370,14 @@ export const BotIcon = (props: SVGProps<SVGSVGElement>) => (
   </BaseIcon>
 )
 
+/** Guest — session opened by someone else through a LAN dispatch link */
+export const RemoteGuestIcon = (props: SVGProps<SVGSVGElement>) => (
+  <BaseIcon {...props}>
+    <circle cx="12" cy="8.5" r="3.5" />
+    <path d="M5 19.5c.6-3.4 3.4-5.5 7-5.5s6.4 2.1 7 5.5" strokeLinecap="round" />
+  </BaseIcon>
+)
+
 /** Sparkles — AI magic / generation */
 export const SparklesIcon = (props: SVGProps<SVGSVGElement>) => (
   <BaseIcon {...props}>

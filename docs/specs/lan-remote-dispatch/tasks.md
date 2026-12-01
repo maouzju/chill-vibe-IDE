@@ -18,7 +18,14 @@
 - [x] 回车发送
 - [x] `scripts/e2e-remote-dispatch-electron.mjs`：真 Electron + 真模型端到端
 
+## 追加（2026-12-01，主机误关对方的会话）
+
+- [x] 卡片 `remoteDispatched` 标记：schema / 落盘白名单 / `addTab` / 远程执行器
+- [x] 主机 tab 标识（人像徽章 + 标题同色）与关闭前确认
+- [x] 服务端判定「被主机关掉」：`noteHostCards` + 快照兜底、`closedCardIds`、写命令 410
+- [x] 远程页面：退回列表并提示「这个会话已被主机关闭」
+- [x] 真机端到端补「主机关闭 → 对方提示」
+
 ## 后续（未做）
 
 - 远程页面 Markdown / 代码高亮渲染
-- 主机这边给「远程创建的会话」打标记

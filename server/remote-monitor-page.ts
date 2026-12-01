@@ -248,7 +248,7 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
   var followUpTimers = []
   var baseTitle = document.title
   var baseHeader = headerTitle.textContent
-  // 派发链接的快照才带 scope：{ kind: 'dispatch', projectName, access }。手机监工没有。
+  // 派发链接的快照才带 scope：{ kind: 'dispatch', projectName, access, closedCardIds }。手机监工没有。
   var scope = null
   var revoked = false
   var eventSource = null
@@ -357,6 +357,9 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
       }
       if (response.status === 401) {
         markRevoked()
+      } else if (response.status === 410) {
+        // 会话已被主机关掉：拉一次快照，由 loadSnapshot 统一退回列表并说明。
+        loadSnapshot()
       } else if (response.status === 403) {
         showNotice('没有操作这个会话的权限', true)
       } else if (response.status === 503) {
@@ -535,7 +538,10 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
     } else if (scope && !columns.some(function (column) { return column.cards.length > 0 })) {
       var hint = document.createElement('div')
       hint.className = 'empty'
-      hint.textContent = '还没有会话，点上面的「＋ 新会话」开始'
+      // 会话被主机关光了：提示条几秒就收起，这里留一句常驻的，不然看着像从没开过会话。
+      hint.textContent = (scope.closedCardIds || []).length
+        ? '之前的会话已被主机关闭，点上面的「＋ 新会话」重新开始'
+        : '还没有会话，点上面的「＋ 新会话」开始'
       listView.appendChild(hint)
     }
   }
@@ -1274,7 +1280,11 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
             renderList()
             refreshHistoryIfStale()
           } else if (scope) {
+            // 主机关掉的要说出来，不让会话凭空消失；权限被收回的照旧只退回列表。
+            var closedByHost = (scope.closedCardIds || []).indexOf(selectedCardId) >= 0
+            echoesByCard.delete(selectedCardId)
             closeDetail()
+            if (closedByHost) { showNotice('这个会话已被主机关闭', true) }
           }
         }
       })

@@ -364,6 +364,21 @@ export const createDesktopBackend = (deps: DesktopBackendDependencies = {}) => {
     return remoteMonitorManager
   }
 
+  // 渲染进程每次交来状态，顺手把卡片名单喂给远程服务：对方经派发链接开的会话被主机关掉时，
+  // 对方页面当场得知（落盘是排队的，等它要晚一拍）。服务没开过就什么都不做，不为此把它拉起来。
+  const noteHostCardsForRemoteMonitor = (state: AppState) => {
+    if (!remoteMonitorManager) {
+      return
+    }
+    const liveCardIds = new Set<string>()
+    for (const column of state.columns) {
+      for (const cardId of Object.keys(column.cards)) {
+        liveCardIds.add(cardId)
+      }
+    }
+    remoteMonitorManager.noteHostCards(liveCardIds)
+  }
+
   const getMusicManager = () => {
     if (!musicManager) {
       musicManager = deps.createMusicManager?.() ?? new MusicManager()
@@ -407,10 +422,14 @@ export const createDesktopBackend = (deps: DesktopBackendDependencies = {}) => {
     // 不能改在 state-store 里不返回：web 路由 server/index.ts:229 仍要用它回 HTTP 响应；
     // 也不能只在 api.ts 丢弃返回值——克隆发生在 IPC 层，只有 handler 不返回才省得下来。
     async saveState(state: AppState): Promise<void> {
-      await saveState(appStateSchema.parse(state))
+      const parsed = appStateSchema.parse(state)
+      noteHostCardsForRemoteMonitor(parsed)
+      await saveState(parsed)
     },
     queueStateSave(state: AppState) {
-      void queueSaveState(appStateSchema.parse(state))
+      const parsed = appStateSchema.parse(state)
+      noteHostCardsForRemoteMonitor(parsed)
+      void queueSaveState(parsed)
     },
     syncRuntimeSettings(settings: AppState['settings']) {
       const parsed = appSettingsSchema.parse(settings)

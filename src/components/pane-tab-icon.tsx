@@ -13,6 +13,7 @@ import {
   ImageIcon,
   KanbanIcon,
   NeteaseCloudMusicIcon,
+  RemoteGuestIcon,
   SparklesIcon,
   StickyNoteIcon,
 } from './Icons'
@@ -73,6 +74,12 @@ export const getPaneTabIcon = (card: ChatCardState) => {
 
   if (card.model === STATS_TOOL_MODEL) {
     return <ChartIcon className="pane-tab-icon" aria-hidden="true" />
+  }
+
+  // 对方经派发链接开的会话：同样优先于 provider 图标，并且有自己的颜色（.pane-tab-icon--remote）。
+  // 2026-12-01 用户把对方开的会话当成自己的关掉了 —— 光靠标题分不出来。
+  if (card.remoteDispatched === true) {
+    return <RemoteGuestIcon className="pane-tab-icon pane-tab-icon--remote" aria-hidden="true" />
   }
 
   // agent 派发的会话优先于 provider 图标：用户要一眼分清「我开的」和「agent 替我开的」。

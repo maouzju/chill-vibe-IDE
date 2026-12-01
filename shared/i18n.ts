@@ -248,6 +248,10 @@ type LocaleText = {
   closeWorkspaceCancel: string
   closeWorkspaceConfirm: string
   closeWorkspacePending: string
+  remoteDispatchedTabHint: string
+  closeRemoteSessionDialogTitle: (count: number) => string
+  closeRemoteSessionDialogBody: (count: number) => string
+  closeRemoteSessionConfirm: string
   empty: string
   emptyColumnTitle: string
   emptyColumnDescription: string
@@ -900,6 +904,12 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
     closeWorkspaceCancel: '取消',
     closeWorkspaceConfirm: '关闭工作区',
     closeWorkspacePending: '正在关闭...',
+    remoteDispatchedTabHint: '对方通过派发链接开的会话',
+    closeRemoteSessionDialogTitle: (count: number) =>
+      count > 1 ? `关闭对方开的 ${count} 个会话？` : '关闭对方开的会话？',
+    closeRemoteSessionDialogBody: (count: number) =>
+      `${count > 1 ? `这 ${count} 个会话` : '这个会话'}是对方通过派发链接开的。关掉后对方没法接着用，页面会提示「已被主机关闭」。`,
+    closeRemoteSessionConfirm: '关闭会话',
     empty: '空列',
     emptyColumnTitle: '这一列已经没有卡片了',
     emptyColumnDescription: '点击右上角加号可以新建会话，也可以把别的卡片拖进来。',
@@ -1598,6 +1608,12 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
     closeWorkspaceCancel: 'Cancel',
     closeWorkspaceConfirm: 'Close workspace',
     closeWorkspacePending: 'Closing...',
+    remoteDispatchedTabHint: 'Opened by someone else through a dispatch link',
+    closeRemoteSessionDialogTitle: (count: number) =>
+      count > 1 ? `Close ${count} sessions someone else opened?` : 'Close a session someone else opened?',
+    closeRemoteSessionDialogBody: (count: number) =>
+      `${count > 1 ? `These ${count} sessions were` : 'This session was'} opened through a dispatch link. Once closed, they can no longer use ${count > 1 ? 'them' : 'it'}, and their page will say it was closed by the host.`,
+    closeRemoteSessionConfirm: 'Close session',
     empty: 'Empty',
     emptyColumnTitle: 'This column has no cards yet',
     emptyColumnDescription: 'Use the add button above, or drag a card here to keep going.',

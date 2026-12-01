@@ -978,6 +978,10 @@ function App() {
   const [closeWorkspaceDialogColumnId, setCloseWorkspaceDialogColumnId] = useState<string | null>(null)
   const [closeWorkspacePending, setCloseWorkspacePending] = useState(false)
   const [closeWorkspaceError, setCloseWorkspaceError] = useState<string | null>(null)
+  // 等主机确认要不要关的「对方开的会话」。一次批量关闭（关闭其他 / 左侧 / 右侧）可能带来多张，攒在一起只问一次。
+  const [remoteCloseConfirmTargets, setRemoteCloseConfirmTargets] = useState<
+    Array<{ columnId: string; paneId: string; cardId: string }>
+  >([])
   const workspaceOpenRequestRef = useRef(new Map<string, string>())
   const [appVersion, setAppVersion] = useState('')
   const [weatherCityDraft, setWeatherCityDraft] = useState('')
@@ -7463,13 +7467,14 @@ function App() {
           if (column) {
             // cardId 只有派发链接会带：服务端先生成并登记归属，这里必须原样用它建卡。
             // 立即落盘是因为远程页面的快照读的是落盘态，晚一拍对方就看不到刚建的会话。
+            // 同一个判据给卡打上「对方开的」标记；手机监工是主机自己，不带 cardId，也就不标。
             persistAfterAction(
               'addTab',
               applyAction({
                 type: 'addTab',
                 columnId: column.id,
                 paneId: getFirstPane(column.layout).id,
-                ...(command.cardId ? { cardId: command.cardId } : {}),
+                ...(command.cardId ? { cardId: command.cardId, remoteDispatched: true } : {}),
               }),
             )
           }
@@ -9485,7 +9490,25 @@ function App() {
   manuallyRecoverStreamRef.current = manuallyRecoverStream
 
 
-  const closeTab = async (columnId: string, paneId: string, cardId: string) => {
+  const closeTab = async (
+    columnId: string,
+    paneId: string,
+    cardId: string,
+    options?: { remoteCloseConfirmed?: boolean },
+  ) => {
+    // 症状：2026-12-01 用户把对方经派发链接开的会话当成自己的关了，对方那边就此用不了。
+    // 所有关闭入口（× / 中键 / 右键批量 / Ctrl+W）都汇到这里，所以确认放在这一处；
+    // 必须在停流、清排队之前拦下，取消了才是真的什么都没动。
+    if (!options?.remoteCloseConfirmed) {
+      const target = appStateRef.current.columns.find((entry) => entry.id === columnId)?.cards[cardId]
+      if (target?.remoteDispatched === true) {
+        setRemoteCloseConfirmTargets((current) =>
+          current.some((entry) => entry.cardId === cardId) ? current : [...current, { columnId, paneId, cardId }],
+        )
+        return
+      }
+    }
+
     clearQueuedSends(cardId)
     await closeStream(cardId, true)
     // 卡没了：运行期的上下文占用和「刚自动压缩过」的记号一起丢掉。
@@ -9510,6 +9533,15 @@ function App() {
   // Global keyboard shortcuts for tab management
   const closeTabRef = useRef(closeTab)
   closeTabRef.current = closeTab
+
+  const cancelRemoteSessionClose = useCallback(() => setRemoteCloseConfirmTargets([]), [])
+  const confirmRemoteSessionClose = () => {
+    const targets = remoteCloseConfirmTargets
+    setRemoteCloseConfirmTargets([])
+    for (const target of targets) {
+      void closeTab(target.columnId, target.paneId, target.cardId, { remoteCloseConfirmed: true })
+    }
+  }
 
   useEffect(() => {
     const handleShortcut = (event: KeyboardEvent) => {
@@ -14521,6 +14553,55 @@ function App() {
                     onClick={confirmCloseWorkspace}
                   >
                     {closeWorkspacePending ? text.closeWorkspacePending : text.closeWorkspaceConfirm}
+                  </AppButton>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+      ) : null}
+
+      {remoteCloseConfirmTargets.length > 0 ? (
+        <div className="structured-preview-layer">
+          <div className="structured-preview-backdrop" onClick={cancelRemoteSessionClose} />
+          <section
+            className="structured-preview-dialog close-workspace-dialog close-remote-session-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="close-remote-session-dialog-title"
+          >
+            <div className="structured-preview-card close-workspace-card">
+              <div className="structured-preview-header">
+                <div className="structured-preview-copy">
+                  <h3 id="close-remote-session-dialog-title">
+                    {text.closeRemoteSessionDialogTitle(remoteCloseConfirmTargets.length)}
+                  </h3>
+                  <p className="settings-note">
+                    {text.closeRemoteSessionDialogBody(remoteCloseConfirmTargets.length)}
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  className="btn btn-ghost structured-preview-close"
+                  onClick={cancelRemoteSessionClose}
+                  aria-label={text.closeWorkspaceCancel}
+                >
+                  <CloseIcon />
+                </button>
+              </div>
+
+              <div className="structured-preview-body close-workspace-body">
+                <div className="settings-actions settings-danger-actions">
+                  <AppButton type="button" onClick={cancelRemoteSessionClose}>
+                    {text.closeWorkspaceCancel}
+                  </AppButton>
+                  <AppButton
+                    type="button"
+                    className="settings-danger-button settings-danger-button-confirm"
+                    onClick={confirmRemoteSessionClose}
+                  >
+                    {text.closeRemoteSessionConfirm}
                   </AppButton>
                 </div>
               </div>

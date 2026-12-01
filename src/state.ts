@@ -503,6 +503,8 @@ export type IdeAction =
       stickyNote?: string
       adminAccess?: boolean
       spawnedByAgent?: boolean
+      /** 别人经局域网派发链接开的会话（远程写命令执行器才会带）。 */
+      remoteDispatched?: boolean
       parentCardId?: string
     }
   | {
@@ -2745,6 +2747,7 @@ const ideReducerCore = (state: AppState, action: IdeAction): AppState => {
           id: action.cardId ?? createId(),
           adminAccess: !toolCardModels.has(model) && (action.adminAccess ?? state.settings.defaultAdminAccess),
           ...(action.spawnedByAgent ? { spawnedByAgent: true } : {}),
+          ...(action.remoteDispatched ? { remoteDispatched: true } : {}),
           ...(action.parentCardId ? { parentCardId: action.parentCardId } : {}),
           // 唤醒方式跟模型默认同一个语义：只喂新 Tab，不回溯改写已开的卡
           // （AGENTS.md pitfall #40）。开关本身仍默认关闭 —— 记住的是"怎么等"，

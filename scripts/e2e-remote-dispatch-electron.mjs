@@ -5,7 +5,8 @@
 //   node scripts/run-vite.mjs build && node scripts/build-electron.mjs
 //   node --import tsx scripts/e2e-remote-dispatch-electron.mjs [截图输出目录]
 //
-// 守的是用户 2026-12-01 报的现场：对方发完消息页面上什么都没有、刷新后也看不到历史对话。
+// 守的是用户 2026-12-01 报的两个现场：对方发完消息页面上什么都没有、刷新后也看不到历史对话；
+// 主机把对方开的会话当成自己的关掉，对方那边毫无表示。
 import assert from 'node:assert/strict'
 import { mkdirSync } from 'node:fs'
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
@@ -141,6 +142,14 @@ try {
   await remote.locator('#promptInput').fill('从 1 数到 300，每行一个数字，不要省略')
   await remote.locator('#sendBtn').click()
   await remote.locator('#stopBtn').waitFor({ state: 'visible', timeout: 60000 })
+  // 等这一轮真的开始往外数了再发：停止按钮在回合创建的那一刻就出现，而此后约 0.1 秒内 CLI 进程
+  // 还没起来、插不进话，主机会退回「排队 + 打断」并整段重放上下文 —— 那是另一条路径，
+  // 不是这里要守的「正在跑时再发一条」（2026-12-01 实测：不等的话 3 次里挂 1~3 次）。
+  await remote.waitForFunction(
+    () => /(^|\D)9\s+10\s+11(\D|$)/.test(document.getElementById('detailBody')?.innerText ?? ''),
+    undefined,
+    { timeout: 120000 },
+  )
   const midTurn = '数完以后最后再加一行：芝麻开门'
   await remote.locator('#promptInput').fill(midTurn)
   await remote.locator('#sendBtn').click()
@@ -176,6 +185,30 @@ try {
   step('history (with the image) survives a reload')
   if (shotDir) {
     await remote.screenshot({ path: path.join(shotDir, 'e2e-4-after-reload.png') })
+  }
+
+  // 用户 2026-12-01 现场：主机把对方开的会话当成自己的关了，对方接着发消息，两边都没反应。
+  // 主机这边：tab 有区别标识，关之前先问。对方那边：当场退回列表并说明是被主机关的。
+  const remoteTab = desktop.locator('.pane-tab.is-remote-dispatched')
+  assert.equal(await remoteTab.count(), 1, '对方开的会话在主机这边要有区别标识')
+  await remoteTab.hover()
+  await remoteTab.locator('.pane-tab-close').click()
+  const closeConfirm = desktop.locator('.close-remote-session-dialog')
+  await closeConfirm.waitFor({ timeout: 5000 })
+  await closeConfirm.locator('.settings-actions').getByRole('button', { name: '取消' }).click()
+  assert.equal(await remoteTab.count(), 1, '取消 = 什么都没动')
+  step('host is asked before closing the remote session')
+
+  await remoteTab.hover()
+  await remoteTab.locator('.pane-tab-close').click()
+  await closeConfirm.getByRole('button', { name: '关闭会话' }).click()
+  await remote.locator('#notice.show', { hasText: '这个会话已被主机关闭' }).waitFor({ timeout: 15000 })
+  await remote.locator('#listView').waitFor({ state: 'visible', timeout: 5000 })
+  assert.equal(await remote.locator('#listView .card').count(), 0)
+  step('remote page is told the host closed the session')
+  if (shotDir) {
+    await remote.waitForTimeout(600) // 等提示条淡入完
+    await remote.screenshot({ path: path.join(shotDir, 'e2e-5-closed-by-host.png') })
   }
 
   assert.deepEqual(remoteErrors, [])

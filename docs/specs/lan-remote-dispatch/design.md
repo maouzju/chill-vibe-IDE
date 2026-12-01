@@ -119,3 +119,46 @@ URL：`http://<host>:<port>/p/<encodeURIComponent(projectName)>?token=<token>`�
 - `tests/remote-dispatch.test.ts`：上传 / 带图发送 / 伪造附件 id / 跨链接隔离 / 主机图片随权限可读与收回。
 - `tests/remote-monitor-page.test.ts`：回显与交接、历史接手不重复、半截历史让位给实时流（真跑页面脚本）。
 - `scripts/e2e-remote-dispatch-electron.mjs`：真 Electron + 真模型：贴一张红图让模型说颜色、回合进行中再发一条、刷新后历史与图片都在。
+
+## 对方开的会话：主机侧标识与关闭（2026-12-01 追加）
+
+症状（2026-12-01 用户）：第二个同事拿到链接新建了会话，主机以为是自己开的顺手关了；对方接着发消息，
+页面提示「已发送」，主机这边什么都没出现。
+根因两条：① 对方建的卡就是普通 tab，主机这边没有任何区别；② 链接的 `cardIds` 只进不出，关掉的卡仍被当成
+「本链接的会话」放行，命令转给渲染进程后因为找不到卡被静默丢掉。
+
+### 主机侧
+
+- 卡片字段 `remoteDispatched`（`shared/schema.ts`，`normalizePersistedCard` 白名单同步）。渲染端执行器只在
+  `add-tab` 带 `cardId`（= 派发链接建的）时给 `addTab` action 加 `remoteDispatched: true`。
+- `getPaneTabIcon` 里优先于 provider 图标；tab 加 `is-remote-dispatched`，颜色走 `--remote-guest` /
+  `--remote-guest-contrast` 两个 token（与运行中的暖色、有新结果的蓝色都不撞）。
+- 关闭确认放在 `App.tsx` 的 `closeTab` 开头 —— 所有关闭入口都汇到这里，且必须在停流、清排队之前拦下。
+  待确认的目标攒在 `remoteCloseConfirmTargets`，批量关闭只弹一次。
+
+### 服务端：「被主机关掉」的判定
+
+- 链接多记两样：`closedCardIds`，以及「确实在主机上出现过」的卡（`seenLiveCardIds` / `seenSavedCardIds`）。
+  **出现过又没了**才算关闭；刚建、主机还没来得及建卡的不算。
+- 两个来源各记各的，不能混：
+  - `noteHostCards(liveCardIds)`：`electron/backend.ts` 在 `saveState` / `queueStateSave` 收到渲染进程的状态时喂进来，
+    比落盘早一拍；判出关闭就给这条链接的连接推 `scope` 事件，对方页面当场重拉快照。
+  - 快照（落盘态）：`applyColumnMembers` 里同样对一遍，给没有喂名单的宿主兜底。
+  拿前者见过的卡去对后者，会把还没落盘的新会话误判成已关闭。
+- 关闭的卡从 `cardIds` 挪到 `closedCardIds`：快照里不再出现（project 权限下也滤掉，落盘态会多留一拍），
+  `scope.closedCardIds` 带给页面；写命令回 `410`。宿主没喂过名单时，写命令前先对一次落盘态。
+- 被否决：让渲染进程回执「执行了没有」。写命令是广播给所有窗口的，没有单一应答方。
+
+### 远程页面
+
+- 快照里当前打开的卡没了：在 `scope.closedCardIds` 里 → 退回列表 + 「这个会话已被主机关闭」；不在（权限被收回）→ 照旧只退回列表。
+- `POST /api/actions` 回 410 → 拉一次快照，走同一条路。
+- 会话被关光后，空列表的说明换成「之前的会话已被主机关闭…」：提示条几秒就收起，得留一句常驻的。
+
+### 验证
+
+- `tests/remote-dispatch.test.ts`：关闭后 410 且不转发、快照带 `closedCardIds`；保存早于落盘时当场通知；没落盘的新会话不误判。
+- `tests/remote-monitor-page.test.ts`：打开着的会话被关 → 退回列表并说明；向已关闭的会话发消息不提示「已发送」。
+- `tests/state.test.ts` / `tests/state-store.test.ts`：建卡带标记、落盘白名单保留。
+- `tests/theme-check.spec.ts`：tab 标识与关闭确认弹窗，两套主题。
+- `scripts/e2e-remote-dispatch-electron.mjs`：真机走「主机点关闭 → 取消 → 再关并确认 → 对方页面提示」。

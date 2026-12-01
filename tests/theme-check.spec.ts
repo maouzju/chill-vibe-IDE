@@ -9617,6 +9617,59 @@ for (const theme of ['dark', 'light'] as const) {
   }
 }
 
+// 对方经派发链接开的会话：tab 上的人像徽章 + 关闭前确认。
+// 2026-12-01 用户把对方开的会话当成自己的关掉了，对方那边就此用不了。
+for (const theme of ['dark', 'light'] as const) {
+  test(`remote dispatched session tab and close confirm in ${theme}`, async ({ page }) => {
+    const state = createMockState()
+    state.settings.theme = theme
+    state.settings.language = 'zh-CN'
+    const own = state.columns[0]!.cards[0]!
+    own.title = '我自己开的会话'
+    state.columns[0]!.cards.push({
+      ...own,
+      id: 'card-remote',
+      title: '首页轮播图改成三张',
+      remoteDispatched: true,
+    })
+    await mockAppApis(page, { state })
+    await page.setViewportSize({ width: 900, height: 720 })
+    await page.goto(appUrl)
+
+    const remoteTab = page.locator('.pane-tab.is-remote-dispatched')
+    await expect(remoteTab).toHaveCount(1)
+    await expect(remoteTab).toHaveAttribute('title', '首页轮播图改成三张 · 对方通过派发链接开的会话')
+    await expect(remoteTab.locator('.pane-tab-icon--remote')).toBeVisible()
+    await expect(page.locator('.pane-tab .pane-tab-icon--remote')).toHaveCount(1)
+    await expect(page.locator('.pane-tab-strip').first()).toHaveScreenshot(`remote-dispatched-tab-${theme}.png`, {
+      animations: 'disabled',
+    })
+
+    // 关它要先问；取消 = 什么都没动。
+    await remoteTab.hover()
+    await remoteTab.locator('.pane-tab-close').click()
+    const dialog = page.locator('.close-remote-session-dialog')
+    await expect(dialog.getByRole('heading', { name: '关闭对方开的会话？' })).toBeVisible()
+    await expect(dialog).toHaveScreenshot(`close-remote-session-dialog-${theme}.png`, { animations: 'disabled' })
+    await dialog.locator('.settings-actions').getByRole('button', { name: '取消' }).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(remoteTab).toHaveCount(1)
+
+    await remoteTab.hover()
+    await remoteTab.locator('.pane-tab-close').click()
+    await dialog.getByRole('button', { name: '关闭会话' }).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(remoteTab).toHaveCount(0)
+
+    // 自己开的会话照旧直接关，不多问一句。
+    const ownTab = page.locator('.pane-tab', { hasText: '我自己开的会话' })
+    await ownTab.hover()
+    await ownTab.locator('.pane-tab-close').click()
+    await expect(dialog).toHaveCount(0)
+    await expect(ownTab).toHaveCount(0)
+  })
+}
+
 // 局域网远程派发（docs/specs/lan-remote-dispatch）：监工弹窗右侧的派发区，两套主题各一张。
 for (const theme of ['dark', 'light'] as const) {
   test(`remote dispatch section in ${theme}`, async ({ page }) => {

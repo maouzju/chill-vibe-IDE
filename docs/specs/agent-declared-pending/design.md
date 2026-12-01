@@ -18,7 +18,7 @@
 - `buildAgentPendingCheckInPrompt(reason, language)`：到点自查消息
 - `isAgentDeclaredPending(card)`：`backgroundWorkPending === true && agentPendingUntil` 非空
 - `planAgentPendingDeadlines(cards, now)` → `{ due, nextAt }`
-- 常量 `AGENT_PENDING_MAX_CHECK_INS = 8`
+- 常量 `AGENT_PENDING_MAX_CHECK_INS = 8`；`resolveAgentPendingCheckIn(card.agentPendingCheckIns)` 决定「再查一次 / 放弃」，次数存卡片字段而不是内存 ref（2026-12-01：内存计数重启清零，上限形同虚设）
 
 ## 卡片字段（运行时）
 

@@ -239,7 +239,7 @@ import {
 } from './components/chat-auto-urge'
 import { buildWorkflowFailureWakePrompt, detectWorkflowCatastrophicFailure } from './components/workflow-failure-wake'
 import {
-  AGENT_PENDING_MAX_CHECK_INS,
+  resolveAgentPendingCheckIn,
   buildAgentPendingCheckInPrompt,
   buildAgentPendingGiveUpNotice,
   isAgentDeclaredPending,
@@ -1184,6 +1184,8 @@ function App() {
   const appStateRef = useRef(appState)
   const activePaneTargetRef = useRef<PaneTarget | null>(null)
   const streamRetryCountRef = useRef(new Map<string, number>())
+  // 占位符错误（不占预算）的连续次数，只用来退避；与 streamRetryCountRef 同生共死。
+  const transientRetryStreakRef = useRef(new Map<string, number>())
   // 断线后「在等下一次续传」的可撤销句柄；停止要先撤它（原因见 createStreamRecoveryRetryScheduler）。
   const streamRecoveryRetrySchedulerRef = useRef(
     createStreamRecoveryRetryScheduler<number>({
@@ -1394,7 +1396,6 @@ function App() {
   >(null)
   const wakeTimerCompletionTimersRef = useRef(new Map<string, number>())
   // agent 声明未完成：每张卡连续自动自查了几次 / 哪个截止时间已经发过自查。
-  const agentPendingCheckInCountRef = useRef(new Map<string, number>())
   const agentPendingFiredRef = useRef(new Map<string, string>())
   const allAgentsDoneSoundTimerRef = useRef<number | null>(null)
   const workspaceDoneSoundTimersRef = useRef(new Map<string, number>())
@@ -3355,6 +3356,7 @@ function App() {
     if (!active) {
       runStartedAtRef.current.delete(cardId)
       streamRetryCountRef.current.delete(cardId)
+      transientRetryStreakRef.current.delete(cardId)
       resumeSessionLoopCountRef.current.delete(cardId)
       streamRecoveryTurnRef.current.delete(cardId)
       queueFollowUpDuringStreamRef.current.delete(cardId)
@@ -3373,6 +3375,7 @@ function App() {
     runStartedAtRef.current.delete(cardId)
     clearStopCompletionFallbackTimer(cardId)
     streamRetryCountRef.current.delete(cardId)
+    transientRetryStreakRef.current.delete(cardId)
     resumeSessionLoopCountRef.current.delete(cardId)
     streamRecoveryTurnRef.current.delete(cardId)
     queueFollowUpDuringStreamRef.current.delete(cardId)
@@ -3459,6 +3462,7 @@ function App() {
         activeStreamsRef.current.delete(cardId)
         clearStopCompletionFallbackTimer(cardId)
         streamRetryCountRef.current.delete(cardId)
+        transientRetryStreakRef.current.delete(cardId)
         resumeSessionLoopCountRef.current.delete(cardId)
         streamRecoveryTurnRef.current.delete(cardId)
         queueFollowUpDuringStreamRef.current.delete(cardId)
@@ -3637,6 +3641,7 @@ function App() {
     activeStreamsRef.current.delete(cardId)
     clearStopCompletionFallbackTimer(cardId)
     streamRetryCountRef.current.delete(cardId)
+    transientRetryStreakRef.current.delete(cardId)
     resumeSessionLoopCountRef.current.delete(cardId)
     streamRecoveryTurnRef.current.delete(cardId)
     queueFollowUpDuringStreamRef.current.delete(cardId)
@@ -4473,15 +4478,15 @@ function App() {
         }
         agentPendingFiredRef.current.set(dueCardId, until)
         const language = state.settings.language
-        const count = agentPendingCheckInCountRef.current.get(dueCardId) ?? 0
-        if (count >= AGENT_PENDING_MAX_CHECK_INS) {
-          agentPendingCheckInCountRef.current.delete(dueCardId)
+        // 次数记在卡片上随存档走：记在内存里重启就清零，上限形同虚设（2026-12-01 token 审计）。
+        const checkIn = resolveAgentPendingCheckIn(entry.card.agentPendingCheckIns)
+        if (checkIn.kind === 'give-up') {
           const actions: IdeAction[] = [
             {
               type: 'updateCard',
               columnId: entry.columnId,
               cardId: dueCardId,
-              patch: { backgroundWorkPending: false },
+              patch: { backgroundWorkPending: false, agentPendingCheckIns: undefined },
             },
             {
               type: 'appendMessages',
@@ -4493,7 +4498,13 @@ function App() {
           persistAfterActions(actions, applyActions(actions))
           continue
         }
-        agentPendingCheckInCountRef.current.set(dueCardId, count + 1)
+        const countAction: IdeAction = {
+          type: 'updateCard',
+          columnId: entry.columnId,
+          cardId: dueCardId,
+          patch: { agentPendingCheckIns: checkIn.nextCount },
+        }
+        persistAfterAction(countAction.type, applyAction(countAction))
         void sendMessageRef.current?.(
           entry.columnId,
           dueCardId,
@@ -4512,7 +4523,7 @@ function App() {
         window.clearTimeout(timer)
       }
     }
-  }, [agentPendingSignature, applyActions, persistAfterActions])
+  }, [agentPendingSignature, applyAction, applyActions, persistAfterAction, persistAfterActions])
 
   // 不再只给 duration 排定时器：wakeAt 现在是所有批次的硬上界（超管注册的等待
   // 靠它兜底），漏排就等于那条上界不存在。
@@ -5909,6 +5920,7 @@ function App() {
         onSession: ({ sessionId }) => {
           if (shouldResetStreamRecoveryAttemptsForActivity('session')) {
             streamRetryCountRef.current.delete(card.id)
+            transientRetryStreakRef.current.delete(card.id)
             markRecoveryResumedIfActive(card.id)
           }
           const action: IdeAction = {
@@ -5937,6 +5949,7 @@ function App() {
 
           if (shouldResetStreamRecoveryAttemptsForText(content)) {
             streamRetryCountRef.current.delete(card.id)
+            transientRetryStreakRef.current.delete(card.id)
             streamMeaningfulProgressRef.current.add(card.id)
             markRecoveryResumedIfActive(card.id)
           }
@@ -5955,6 +5968,7 @@ function App() {
 
           if (shouldResetStreamRecoveryAttemptsForActivity('log')) {
             streamRetryCountRef.current.delete(card.id)
+            transientRetryStreakRef.current.delete(card.id)
             streamMeaningfulProgressRef.current.add(card.id)
             markRecoveryResumedIfActive(card.id)
           }
@@ -5978,6 +5992,7 @@ function App() {
             shouldResetStreamRecoveryAttemptsForText(payload.content)
           ) {
             streamRetryCountRef.current.delete(card.id)
+            transientRetryStreakRef.current.delete(card.id)
             streamMeaningfulProgressRef.current.add(card.id)
             markRecoveryResumedIfActive(card.id)
           }
@@ -6051,6 +6066,7 @@ function App() {
 
           if (shouldResetStreamRecoveryAttemptsForActivity('activity', payload.kind)) {
             streamRetryCountRef.current.delete(card.id)
+            transientRetryStreakRef.current.delete(card.id)
             streamMeaningfulProgressRef.current.add(card.id)
             markRecoveryResumedIfActive(card.id)
           }
@@ -6249,6 +6265,7 @@ function App() {
           activeStreamsRef.current.delete(card.id)
           clearStopCompletionFallbackTimer(card.id)
           streamRetryCountRef.current.delete(card.id)
+          transientRetryStreakRef.current.delete(card.id)
           resumeSessionLoopCountRef.current.delete(card.id)
           freshClaudeRecoveryAttemptRef.current.delete(card.id)
           streamRecoveryTurnRef.current.delete(card.id)
@@ -6400,6 +6417,8 @@ function App() {
                 ...(isAutoCompactRun ? {} : { unread }),
                 completionGlow: !isAutoCompactRun,
                 backgroundWorkPending: false,
+                // 这一轮没再声明未完成：连续自查到此为止。
+                agentPendingCheckIns: undefined,
                 sessionModel: card.model,
               },
             })
@@ -6668,8 +6687,14 @@ function App() {
               } else {
                 resumeSessionLoopCountRef.current.delete(card.id)
               }
+              const transientOnlyStreak = shouldCountAgainstBudget
+                ? 0
+                : transientRetryStreakRef.current.get(card.id) ?? 0
               if (shouldCountAgainstBudget) {
                 streamRetryCountRef.current.set(card.id, retryCount + 1)
+                transientRetryStreakRef.current.delete(card.id)
+              } else {
+                transientRetryStreakRef.current.set(card.id, transientOnlyStreak + 1)
               }
               // Show the reconnecting banner. The helper adds 1 internally so the
               // visible label becomes "n/max" where n is the attempt about to run.
@@ -6740,13 +6765,14 @@ function App() {
 
                   attachStreamToCard(columnId, liveCard)
                 }
-              }, getRecoverableStreamRetryDelayMs(retryCount, shouldCountAgainstBudget))
+              }, getRecoverableStreamRetryDelayMs(retryCount, shouldCountAgainstBudget, transientOnlyStreak))
 
               return
             }
           }
 
           streamRetryCountRef.current.delete(card.id)
+          transientRetryStreakRef.current.delete(card.id)
           resumeSessionLoopCountRef.current.delete(card.id)
           queueFollowUpDuringStreamRef.current.delete(card.id)
           pendingAskUserDuringStreamRef.current.delete(card.id)
@@ -7058,6 +7084,7 @@ function App() {
     streamRenderCycleColumnIdsRef.current.length = 0
     stoppedRunReasonRef.current.clear()
     streamRetryCountRef.current.clear()
+    transientRetryStreakRef.current.clear()
     streamRecoveryRetrySchedulerRef.current.clear()
     resumeSessionLoopCountRef.current.clear()
     streamRecoveryTurnRef.current.clear()
@@ -7969,8 +7996,14 @@ function App() {
 
     const sendOrigin = options.origin ?? 'user'
     // 自动自查只数「连续」的：任何别的来源发出的消息都说明有人接手了，计数归零。
-    if (sendOrigin !== 'agent-pending-checkin') {
-      agentPendingCheckInCountRef.current.delete(cardId)
+    if (sendOrigin !== 'agent-pending-checkin' && card.agentPendingCheckIns !== undefined) {
+      const resetAction: IdeAction = {
+        type: 'updateCard',
+        columnId,
+        cardId,
+        patch: { agentPendingCheckIns: undefined },
+      }
+      persistAfterAction(resetAction.type, applyAction(resetAction))
     }
     const answersPendingAskUser =
       card.status === 'streaming' &&
@@ -8228,6 +8261,7 @@ function App() {
     // stream to own the normal cleanup path.
     runStartedAtRef.current.delete(cardId)
     streamRetryCountRef.current.delete(cardId)
+    transientRetryStreakRef.current.delete(cardId)
     freshClaudeRecoveryAttemptRef.current.delete(cardId)
     resumeSessionLoopCountRef.current.delete(cardId)
     streamRecoveryTurnRef.current.delete(cardId)
@@ -8298,6 +8332,7 @@ function App() {
 
     if (isProviderStatusExplicitlyUnavailable(providerStatus)) {
       streamRetryCountRef.current.delete(cardId)
+      transientRetryStreakRef.current.delete(cardId)
       resumeSessionLoopCountRef.current.delete(cardId)
       const durationMessage = consumeRunDurationMessage(runStartedAtRef.current, cardId)
       const actions: IdeAction[] = [
@@ -8746,6 +8781,7 @@ function App() {
       attachStream(columnId, liveCard)
     } catch (error) {
       streamRetryCountRef.current.delete(cardId)
+      transientRetryStreakRef.current.delete(cardId)
       resumeSessionLoopCountRef.current.delete(cardId)
       const settledLocalRecoveryStats = settleLocalRecoveryStatsRun(
         localRecoveryStatsRef.current.get(cardId),
@@ -8843,6 +8879,7 @@ function App() {
 
     if (isProviderStatusExplicitlyUnavailable(providerStatus)) {
       streamRetryCountRef.current.delete(cardId)
+      transientRetryStreakRef.current.delete(cardId)
       resumeSessionLoopCountRef.current.delete(cardId)
       const durationMessage = consumeRunDurationMessage(runStartedAtRef.current, cardId)
       const actions: IdeAction[] = [
@@ -8958,6 +8995,7 @@ function App() {
       if (completion === 'completed') {
         cancelFallbackRetry(cardId, { resetCount: true })
         streamRetryCountRef.current.delete(cardId)
+        transientRetryStreakRef.current.delete(cardId)
         resumeSessionLoopCountRef.current.delete(cardId)
         streamRecoveryTurnRef.current.delete(cardId)
         forceResetRecoveryStatus(cardId)
@@ -9178,6 +9216,7 @@ function App() {
       return true
     } catch (error) {
       streamRetryCountRef.current.delete(cardId)
+      transientRetryStreakRef.current.delete(cardId)
       resumeSessionLoopCountRef.current.delete(cardId)
       const settledLocalRecoveryStats = settleLocalRecoveryStatsRun(
         localRecoveryStatsRef.current.get(cardId),
@@ -9298,6 +9337,7 @@ function App() {
       }
 
       streamRetryCountRef.current.delete(cardId)
+      transientRetryStreakRef.current.delete(cardId)
       resumeSessionLoopCountRef.current.delete(cardId)
       queueFollowUpDuringStreamRef.current.delete(cardId)
       pendingAskUserDuringStreamRef.current.delete(cardId)

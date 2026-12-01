@@ -15,6 +15,17 @@ export const AGENT_PENDING_MAX_MINUTES = 240
 /** 连续自动自查的上限；超过就清标记，不再自动发。 */
 export const AGENT_PENDING_MAX_CHECK_INS = 8
 
+/**
+ * 连续自查次数记在卡片上（`agentPendingCheckIns`），随存档走。
+ * 2026-12-01 token 审计：原先只记在渲染进程内存里，重启应用就清零，上限形同虚设。
+ */
+export const resolveAgentPendingCheckIn = (
+  previousCheckIns: number | undefined,
+): { kind: 'check-in'; nextCount: number } | { kind: 'give-up' } => {
+  const count = Number.isFinite(previousCheckIns) ? Math.max(0, Math.floor(previousCheckIns!)) : 0
+  return count >= AGENT_PENDING_MAX_CHECK_INS ? { kind: 'give-up' } : { kind: 'check-in', nextCount: count + 1 }
+}
+
 export type AgentPendingMarker = {
   reason: string
   minutes: number

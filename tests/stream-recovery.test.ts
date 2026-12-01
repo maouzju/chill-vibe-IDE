@@ -574,9 +574,31 @@ test('recoverable retries back off once a failure streak outlasts the fast windo
   }
   assert.ok(attempts < 60, `expected a bounded retry storm, got ${attempts} attempts`)
 
-  // 不计预算的占位符错误没有连续失败计数可用，保持原样。
+  // 不计预算的占位符错误不传连续次数时保持原样。
   assert.equal(getRecoverableStreamRetryDelayMs(0, false), 250)
   assert.equal(getRecoverableStreamRetryDelayMs(40, false), 250)
+})
+
+// 2026-12-01 token 审计：占位符错误不占预算、固定 250ms，连续撞同一种错时没有任何节流，
+// 且每连续 2 次就清会话整段重建。用它自己的连续次数退避，节奏与计预算的重试一致。
+test('placeholder-only retries back off on their own failure streak', () => {
+  assert.deepEqual(
+    [0, 1, 5].map((streak) => getRecoverableStreamRetryDelayMs(0, false, streak)),
+    [250, 250, 250],
+  )
+  assert.deepEqual(
+    [6, 7, 8].map((streak) => getRecoverableStreamRetryDelayMs(0, false, streak)),
+    [3_000, 6_000, 12_000],
+  )
+  assert.equal(getRecoverableStreamRetryDelayMs(0, false, 500), 300_000)
+
+  let elapsedMs = 0
+  let attempts = 0
+  while (elapsedMs < 60 * 60 * 1000) {
+    elapsedMs += getRecoverableStreamRetryDelayMs(0, false, attempts) + 5_000
+    attempts += 1
+  }
+  assert.ok(attempts < 40, `expected a bounded placeholder retry storm, got ${attempts} attempts`)
 })
 
 // 2026-11-18 用户反馈「手动停止的会话过一会又自己开了」。断线后等下一次续传的那段时间

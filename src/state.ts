@@ -617,6 +617,7 @@ export type IdeAction =
           | 'backgroundWorkPending'
           | 'agentPendingReason'
           | 'agentPendingUntil'
+          | 'agentPendingCheckIns'
           | 'stickyNote'
           | 'stickyNoteId'
           | 'stickyNoteViewState'

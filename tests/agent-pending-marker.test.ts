@@ -10,10 +10,12 @@ import {
   isAgentDeclaredPending,
   parseAgentPendingMarker,
   planAgentPendingDeadlines,
+  resolveAgentPendingCheckIn,
   stripAgentPendingMarkers,
 } from '../shared/agent-pending-marker.ts'
 import { createCard, createDefaultSettings } from '../shared/default-state.ts'
 import { DEFAULT_CODEX_MODEL } from '../shared/models.ts'
+import { chatCardSchema } from '../shared/schema.ts'
 import type { AppState, ChatCard, ChatRequest } from '../shared/schema.ts'
 import { defaultSystemPrompt } from '../shared/system-prompt.ts'
 import { ideReducer, selectDockedColumnStatus } from '../src/state.ts'
@@ -241,5 +243,39 @@ describe('system prompts carry the convention for every provider', () => {
     assert.match(buildAgentPendingInstruction('en'), /chill-vibe-pending/)
     assert.match(buildAgentPendingInstruction('zh-CN'), /chill-vibe-pending/)
     assert.match(buildAgentPendingCheckInPrompt('等 CI', 'zh-CN'), /等 CI/)
+  })
+})
+
+// 2026-12-01 token 审计：连续自查次数原先只记在渲染进程内存里，重启应用就清零，
+// 8 次上限形同虚设（每次自查隔 30 分钟，基本都要整段重写缓存）。
+describe('consecutive check-in budget lives on the card', () => {
+  it('counts up from the persisted value and gives up at the cap', () => {
+    assert.deepEqual(resolveAgentPendingCheckIn(undefined), { kind: 'check-in', nextCount: 1 })
+    assert.deepEqual(resolveAgentPendingCheckIn(7), { kind: 'check-in', nextCount: 8 })
+    assert.deepEqual(resolveAgentPendingCheckIn(8), { kind: 'give-up' })
+    assert.deepEqual(resolveAgentPendingCheckIn(99), { kind: 'give-up' })
+  })
+
+  it('survives a save/load round trip', () => {
+    const parsed = chatCardSchema.parse({ ...card('a'), agentPendingCheckIns: 5 })
+    assert.equal(parsed.agentPendingCheckIns, 5)
+  })
+
+  it('survives the check-in turn itself (backgroundWorkPending drops while it runs)', () => {
+    const state = buildState({
+      a: card('a', {
+        backgroundWorkPending: true,
+        agentPendingReason: '等 CI',
+        agentPendingUntil: '2026-11-27T10:10:00.000Z',
+        agentPendingCheckIns: 3,
+      }),
+    })
+    const next = ideReducer(state, {
+      type: 'updateCard',
+      columnId: 'column-1',
+      cardId: 'a',
+      patch: { status: 'streaming', backgroundWorkPending: false },
+    })
+    assert.equal(next.columns[0]!.cards.a!.agentPendingCheckIns, 3)
   })
 })

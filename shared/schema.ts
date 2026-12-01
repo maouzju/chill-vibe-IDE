@@ -262,6 +262,8 @@ export const chatCardSchema = z.object({
   // backgroundWorkPending === true 时有意义，reducer 的 updateCard 会随它一起清（见 agent-declared-pending SPEC）。
   agentPendingReason: z.string().optional(),
   agentPendingUntil: z.string().optional(),
+  // 已连续自动自查几次；不随 backgroundWorkPending 清（自查回合进行中也要留着），由发送/完成路径显式归零。
+  agentPendingCheckIns: z.number().int().min(0).optional(),
   draft: z.string().default(''),
   draftAttachments: z.array(imageAttachmentSchema).default([]),
   queuedSends: z.array(queuedSendRequestSchema).default([]),

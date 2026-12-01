@@ -179,9 +179,22 @@ const recoverableStreamRetryBackoffCapMs = 5 * 60 * 1000
 // 被否决：把无限改成有上限——用户要的是「不出永久失败」（pitfall #401）；改的是节奏不是次数。
 //   前 6 次保持原节奏，短抖动照旧秒接；封顶 5 分钟与兜底续传的起步间隔对齐。
 //   连续失败计数在出现真实进展时清零（shouldResetStreamRecoveryAttemptsFor*），退避随之复位。
-export const getRecoverableStreamRetryDelayMs = (retryCount: number, countsAgainstBudget: boolean) => {
+//
+// 症状（2026-12-01 token 审计）：占位符错误（transientOnly）不占预算、固定 250ms，连续撞同一种错时
+//   没有任何节流，而每连续 2 次失败就清会话整段重建。
+// 决策：给它单独的连续次数（transientOnlyStreak），前 6 次照旧秒接，之后走同一条翻倍退避。
+// 被否决：让它占预算——预算耗尽会提前落进 5 分钟起步的兜底续传，短暂的占位符抖动就接不上了。
+export const getRecoverableStreamRetryDelayMs = (
+  retryCount: number,
+  countsAgainstBudget: boolean,
+  transientOnlyStreak = 0,
+) => {
   if (!countsAgainstBudget) {
-    return 250
+    if (transientOnlyStreak < recoverableStreamRetryFastAttempts) {
+      return 250
+    }
+    const doublings = Math.min(transientOnlyStreak - recoverableStreamRetryFastAttempts + 1, 20)
+    return Math.min(recoverableStreamRetryBackoffCapMs, recoverableStreamRetryFastCapMs * 2 ** doublings)
   }
 
   if (retryCount < recoverableStreamRetryFastAttempts) {

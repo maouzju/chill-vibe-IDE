@@ -34,6 +34,8 @@ export type RemoteMonitorCardSnapshot = {
   reasoningEffort?: string
   modelOptions?: Array<{ provider: Provider; model: string; label: string }>
   reasoningOptions?: Array<{ value: string; label: string }>
+  // 只有派发链接的快照才带：这张卡是不是本链接开的。页面据此给不给「关闭会话」。
+  closable?: boolean
 }
 
 export type RemoteMonitorSnapshot = {
@@ -380,6 +382,8 @@ type DispatchLink = {
   seenSavedCardIds: Set<string>
   // 本链接建过、已被主机关掉的会话。
   closedCardIds: Set<string>
+  // 对方自己关掉的会话：不算「被主机关闭」，但落盘态跟上之前同样不能再发给对方。
+  selfClosedCardIds: Set<string>
   // 最近一次快照里绑定列的全部卡，只在 project 权限下用来判定范围。
   columnCardIds: Set<string>
   // 这条链接能读的主机图片：只有经历史接口下发过的消息里的图才进来，权限收回时清空。
@@ -573,10 +577,12 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
             {
               ...column,
               // 刚关掉的卡在落盘态里还会多留一拍，project 权限下也不再发给对方。
-              cards:
-                link.access === 'project'
-                  ? column.cards.filter((card) => !link.closedCardIds.has(card.id))
-                  : column.cards.filter((card) => link.cardIds.has(card.id)),
+              cards: (link.access === 'project'
+                ? column.cards.filter(
+                    (card) => !link.closedCardIds.has(card.id) && !link.selfClosedCardIds.has(card.id),
+                  )
+                : column.cards.filter((card) => link.cardIds.has(card.id))
+              ).map((card) => ({ ...card, closable: link.cardIds.has(card.id) })),
             },
           ]
         : [],
@@ -758,6 +764,11 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
           writeJson(response, 410, { message: 'This session was closed by the host.' })
           return
         }
+        // 关会话只能关本链接开的：放开了项目权限，主机的会话看得到、说得上话，但关不掉。
+        if (command.type === 'close-tab' && !link.cardIds.has(command.cardId)) {
+          writeJson(response, 403, { message: 'Only sessions opened through this link can be closed.' })
+          return
+        }
         if (!(await isCardInScope(link, command.cardId))) {
           writeJson(response, 403, { message: 'This session is outside the shared scope.' })
           return
@@ -793,6 +804,16 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
       }
       writeJson(response, 503, { message: 'No desktop window can execute commands right now.' })
       return
+    }
+
+    if (link && command.type === 'close-tab') {
+      // 对方自己关的：直接从归属里拿掉，不走「出现过又没了 = 被主机关闭」那条判定；
+      // 同一条链接上的其他页面刷新一下列表。
+      link.cardIds.delete(command.cardId)
+      link.selfClosedCardIds.add(command.cardId)
+      for (const client of [...link.clients]) {
+        writeLiveSseChunk(client, 'event: scope\ndata: {}\n\n')
+      }
     }
 
     writeJson(response, 202, createdCardId ? { accepted: true, cardId: createdCardId } : { accepted: true })
@@ -1223,6 +1244,7 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
         seenLiveCardIds: new Set(),
         seenSavedCardIds: new Set(),
         closedCardIds: new Set(),
+        selfClosedCardIds: new Set(),
         columnCardIds: new Set(column.cards.map((card) => card.id)),
         viewableAttachmentIds: new Set(),
         uploadCount: 0,

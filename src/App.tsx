@@ -7480,6 +7480,16 @@ function App() {
           }
           return
         }
+        case 'close-tab': {
+          // 对方关掉了自己开的会话：主机这边跟着关，不再问一遍（确认是防主机误关，这次是对方本人要关）。
+          // 范围由服务端把关（只放行那条链接自己开的卡）；这里再认一次标记，全权链接也碰不到主机自己的 tab。
+          const column = appStateRef.current.columns.find((entry) => Boolean(entry.cards[command.cardId]))
+          const pane = column ? findPaneForTab(column.layout, command.cardId) : null
+          if (column && pane && column.cards[command.cardId]?.remoteDispatched === true) {
+            void closeTabRef.current(column.id, pane.id, command.cardId, { remoteCloseConfirmed: true })
+          }
+          return
+        }
         case 'set-card-model': {
           const columnId = findColumnIdForCard(command.cardId)
           if (columnId) {

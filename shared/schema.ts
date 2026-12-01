@@ -1605,6 +1605,12 @@ export const remoteMonitorCommandSchema = z.discriminatedUnion('type', [
     type: z.literal('stop-stream'),
     cardId: z.string().min(1),
   }),
+  // 对方关掉自己经派发链接开的会话；主机这边对应的 tab 跟着关（进历史会话，可恢复）。
+  // 服务端只放行「本链接创建的卡」，放开了项目权限也关不了主机的会话。
+  z.object({
+    type: z.literal('close-tab'),
+    cardId: z.string().min(1),
+  }),
   z.object({
     type: z.literal('add-tab'),
     columnId: z.string().min(1),

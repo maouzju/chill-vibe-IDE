@@ -567,7 +567,9 @@ const flush = async () => {
 
 type FakeHistoryEntry = { id: string; role: string; content: string; itemId?: string }
 
-const bootMonitorPage = async (options: { failSnapshot?: boolean; dispatch?: boolean } = {}) => {
+const bootMonitorPage = async (
+  options: { failSnapshot?: boolean; dispatch?: boolean; closable?: boolean } = {},
+) => {
   // 假主机的落库状态：测试中途改它，模拟「主机把新内容写盘了」。
   const server: {
     history: FakeHistoryEntry[]
@@ -575,12 +577,18 @@ const bootMonitorPage = async (options: { failSnapshot?: boolean; dispatch?: boo
     actions: unknown[]
     // 主机把这张卡关了：快照里不再有它，并记进 scope.closedCardIds（只在派发链接下有意义）。
     closedByHost: boolean
+    // 对方自己关的：快照里没有它，也不进 closedCardIds。
+    closedBySelf: boolean
+    // 这张卡是不是本链接开的（页面据此给不给「关闭会话」）。
+    closable: boolean
     actionStatus: number
   } = {
     history: [],
     revision: undefined,
     actions: [],
     closedByHost: false,
+    closedBySelf: false,
+    closable: options.closable ?? true,
     actionStatus: 202,
   }
   const html = renderRemoteMonitorPage()
@@ -702,8 +710,10 @@ const bootMonitorPage = async (options: { failSnapshot?: boolean; dispatch?: boo
           access: 'own',
           closedCardIds: server.closedByHost ? [CARD_ID] : [],
         }
-        if (server.closedByHost) {
+        if (server.closedByHost || server.closedBySelf) {
           snapshot.columns[0].cards = []
+        } else {
+          ;(snapshot.columns[0].cards[0] as { closable?: boolean }).closable = server.closable
         }
       }
       return respond(200, () => Promise.resolve(snapshot))
@@ -713,7 +723,11 @@ const bootMonitorPage = async (options: { failSnapshot?: boolean; dispatch?: boo
       return respond(200, () => Promise.resolve({ messages }))
     }
     if (url.pathname === '/api/actions') {
-      server.actions.push(JSON.parse(init?.body ?? 'null'))
+      const action = JSON.parse(init?.body ?? 'null') as { type?: string } | null
+      server.actions.push(action)
+      if (action?.type === 'close-tab' && server.actionStatus === 202) {
+        server.closedBySelf = true
+      }
       if (server.actionStatus !== 202) {
         return respond(server.actionStatus, () => Promise.resolve({ message: 'rejected' }))
       }
@@ -797,6 +811,9 @@ const bootMonitorPage = async (options: { failSnapshot?: boolean; dispatch?: boo
     },
     __reportSwallowed: reportPageError,
   }
+  // 页面的二次确认走 window.confirm；测试里由用例决定点「确定」还是「取消」。
+  const controls = { confirmAnswer: true }
+  sandbox.confirm = () => controls.confirmAnswer
   sandbox.window = sandbox
   sandbox.self = sandbox
 
@@ -827,6 +844,12 @@ const bootMonitorPage = async (options: { failSnapshot?: boolean; dispatch?: boo
 
   return {
     server,
+    get confirmAnswer() {
+      return controls.confirmAnswer
+    },
+    set confirmAnswer(value: boolean) {
+      controls.confirmAnswer = value
+    },
     // 在输入框里写字并点发送，等 /api/actions 回来。
     sendPrompt: async (text: string) => {
       ;(byId('promptInput') as unknown as { value: string }).value = text
@@ -1195,4 +1218,39 @@ test('向已被主机关闭的会话发消息：不谎报「已发送」，不�
   assert.equal(page.byId('detailView').hidden, true)
   assert.equal(page.byId('listView').hidden, false)
   page.assertNoPageErrors()
+})
+
+test('对方自己关闭会话：确认后发 close-tab，退回列表，不说成「被主机关闭」', async () => {
+  // 用户 2026-12-01：对方不用了的会话，主机这边最好也跟着关掉 —— 页面得先有个关的入口。
+  const page = await bootMonitorPage({ dispatch: true })
+  await page.openCard(CARD_TITLE)
+  const closeBtn = page.byId('closeSessionBtn')
+  assert.equal(closeBtn.hidden, false, '自己开的会话要有「关闭会话」')
+
+  page.confirmAnswer = false
+  closeBtn.click()
+  await page.settle()
+  assert.deepEqual(page.server.actions, [], '点了取消就什么都不发')
+
+  page.confirmAnswer = true
+  closeBtn.click()
+  await page.settle()
+  assert.deepEqual(page.server.actions, [{ type: 'close-tab', cardId: CARD_ID }])
+  assert.equal(page.byId('detailView').hidden, true)
+  assert.equal(page.byId('listView').hidden, false)
+  assert.deepEqual(page.noticeTexts(), ['会话已关闭'])
+  assert.doesNotMatch(page.byId('listView').textContent, /主机关闭/)
+  page.assertNoPageErrors()
+})
+
+test('不是自己开的会话、手机监工：没有「关闭会话」', async () => {
+  const shared = await bootMonitorPage({ dispatch: true, closable: false })
+  await shared.openCard(CARD_TITLE)
+  assert.equal(shared.byId('closeSessionBtn').hidden, true, '主机的会话放开了也不给关')
+  shared.assertNoPageErrors()
+
+  const owner = await bootMonitorPage()
+  await owner.openCard(CARD_TITLE)
+  assert.equal(owner.byId('closeSessionBtn').hidden, true)
+  owner.assertNoPageErrors()
 })

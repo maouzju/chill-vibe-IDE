@@ -92,6 +92,18 @@ try {
   )
   step('session created on the host')
 
+  // 用户 2026-12-01：对方一开会话，主机正在打字的 tab 就被顶走。对方开的只加在后台，
+  // 主机想看的时候自己点过去。
+  const remoteTab = desktop.locator('.pane-tab.is-remote-dispatched')
+  assert.equal(await remoteTab.count(), 1, '对方开的会话在主机这边要有区别标识')
+  assert.equal(
+    await desktop.locator('.pane-tab.is-active.is-remote-dispatched').count(),
+    0,
+    '对方开的会话不能抢走主机正在用的 tab',
+  )
+  step('remote session stays in the background on the host')
+  await remoteTab.click()
+
   // 对方发需求 → 对方页面上必须看得到自己发的话和 agent 的回复。
   const prompt = '只回复两个字：收到'
   await remote.locator('#promptInput').fill(prompt)
@@ -189,8 +201,6 @@ try {
 
   // 用户 2026-12-01 现场：主机把对方开的会话当成自己的关了，对方接着发消息，两边都没反应。
   // 主机这边：tab 有区别标识，关之前先问。对方那边：当场退回列表并说明是被主机关的。
-  const remoteTab = desktop.locator('.pane-tab.is-remote-dispatched')
-  assert.equal(await remoteTab.count(), 1, '对方开的会话在主机这边要有区别标识')
   await remoteTab.hover()
   await remoteTab.locator('.pane-tab-close').click()
   const closeConfirm = desktop.locator('.close-remote-session-dialog')
@@ -210,6 +220,22 @@ try {
     await remote.waitForTimeout(600) // 等提示条淡入完
     await remote.screenshot({ path: path.join(shotDir, 'e2e-5-closed-by-host.png') })
   }
+
+  // 反过来：对方自己关掉会话，主机这边对应的 tab 跟着关，不用主机再点一遍。
+  await remote.getByRole('button', { name: '＋ 新会话' }).click()
+  await remote.locator('#composer').waitFor({ state: 'visible', timeout: 20000 })
+  await remoteTab.waitFor({ timeout: 15000 })
+  remote.once('dialog', (dialog) => void dialog.accept())
+  await remote.locator('#closeSessionBtn').click()
+  await remote.locator('#notice.show', { hasText: '会话已关闭' }).waitFor({ timeout: 15000 })
+  await remote.locator('#listView').waitFor({ state: 'visible', timeout: 5000 })
+  await desktop.waitForFunction(
+    () => document.querySelectorAll('.pane-tab.is-remote-dispatched').length === 0,
+    undefined,
+    { timeout: 15000 },
+  )
+  assert.equal(await closeConfirm.count(), 0, '对方本人要关的，主机这边不再问一遍')
+  step('closing a session on the remote page closes it on the host')
 
   assert.deepEqual(remoteErrors, [])
   console.log('remote dispatch electron e2e: OK')

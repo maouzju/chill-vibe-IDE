@@ -743,6 +743,14 @@ describe('ideReducer pane layout', () => {
 
     assert.equal(next.columns[0].cards['remote-card']?.remoteDispatched, true)
 
+    // 用户 2026-12-01：对方一开会话，主机正在打字的 tab 就被顶走、输入被打断。
+    // 和 agent 派发的会话同一个规矩：静默加在后台，活动 tab 不动。
+    const before = createState().columns[0].layout as PaneNode
+    const pane = next.columns[0].layout as PaneNode
+    assert.ok(before.activeTabId)
+    assert.equal(pane.activeTabId, before.activeTabId)
+    assert.equal(pane.tabs.at(-1), 'remote-card')
+
     const own = ideReducer(next, { type: 'addTab', columnId: 'column-1', paneId: 'pane-1' })
     const ownPane = own.columns[0].layout as PaneNode
     assert.equal(own.columns[0].cards[ownPane.activeTabId]?.remoteDispatched, undefined)

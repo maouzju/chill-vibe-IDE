@@ -2770,10 +2770,14 @@ const ideReducerCore = (state: AppState, action: IdeAction): AppState => {
           //   普通 tab 会话一落地就成为活动 tab，把用户的视图顶走。
           // 修法：agent 派发的 tab 静默追加在后台，活动 tab 不动；用户点「＋」仍照旧切过去。
           //   空 pane（没有活动 tab）才让它顶上，否则用户面对一个空白面板。
+          // 2026-12-01 同一症状换了个来源：对方经派发链接开会话，主机正在打字的 tab 被顶走、
+          //   输入被打断。同一条规矩，对方开的也只加在后台。
           layout: updatePaneNode(column.layout, action.paneId, (pane) =>
             createPane(
               [...pane.tabs, newCard.id],
-              action.spawnedByAgent && pane.activeTabId ? pane.activeTabId : newCard.id,
+              (action.spawnedByAgent || action.remoteDispatched) && pane.activeTabId
+                ? pane.activeTabId
+                : newCard.id,
               pane.id,
               pane.tabHistory,
             ),

@@ -64,6 +64,13 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
   .back-btn { flex: none; border: none; background: none; color: var(--accent); font-size: 14px; padding: 5px 0; }
   .detail-title { font-size: 17px; margin: 4px 0 8px; }
   .picker-row { display: flex; gap: 8px; margin-bottom: 12px; }
+  .close-session-btn {
+    flex: 0 0 auto;
+    background: transparent; color: var(--muted);
+    border: 1px solid var(--border); border-radius: 8px;
+    padding: 7px 10px; font-size: 13px; cursor: pointer;
+  }
+  .close-session-btn:hover { color: var(--err); border-color: var(--err); }
   .picker-row select {
     flex: 1; min-width: 0;
     background: var(--panel); color: var(--text);
@@ -195,6 +202,7 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
   <div class="picker-row">
     <select id="modelSelect" aria-label="模型"></select>
     <select id="effortSelect" aria-label="推理档位"></select>
+    <button class="close-session-btn" id="closeSessionBtn" type="button" hidden>关闭会话</button>
   </div>
   <div id="detailBody"></div>
 </main>
@@ -232,6 +240,7 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
   var promptInput = document.getElementById('promptInput')
   var sendBtn = document.getElementById('sendBtn')
   var stopBtn = document.getElementById('stopBtn')
+  var closeSessionBtn = document.getElementById('closeSessionBtn')
   var modelSelect = document.getElementById('modelSelect')
   var effortSelect = document.getElementById('effortSelect')
   var jumpBottomBtn = document.getElementById('jumpBottomBtn')
@@ -874,6 +883,22 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
     sendPrompt()
   })
 
+  // 对方不用了的会话：这边关掉，主机那边对应的 tab 跟着关。
+  closeSessionBtn.addEventListener('click', function () {
+    var card = selectedCardId ? cardsById.get(selectedCardId) : null
+    if (!card || !card.closable) { return }
+    if (!window.confirm('关闭这个会话？主机那边也会一起关掉，正在跑的任务会停止。')) { return }
+    postAction({ type: 'close-tab', cardId: card.id }, '会话已关闭').then(function (ok) {
+      if (!ok) { return }
+      echoesByCard.delete(card.id)
+      cardsById.delete(card.id)
+      columns.forEach(function (column) {
+        column.cards = column.cards.filter(function (entry) { return entry.id !== card.id })
+      })
+      if (selectedCardId === card.id) { closeDetail() }
+    })
+  })
+
   stopBtn.addEventListener('click', function () {
     var card = selectedCardId ? cardsById.get(selectedCardId) : null
     if (!card) { return }
@@ -1227,6 +1252,8 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
   function updateComposerState(card) {
     var running = card ? isCardRunning(card) : false
     stopBtn.hidden = !running
+    // 只有经这条链接开的会话才能在这儿关；主机的会话、手机监工都不给。
+    closeSessionBtn.hidden = !(card && card.closable)
   }
 
   function renderDetail() {

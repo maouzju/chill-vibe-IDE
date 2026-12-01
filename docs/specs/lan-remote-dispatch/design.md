@@ -162,3 +162,17 @@ URL：`http://<host>:<port>/p/<encodeURIComponent(projectName)>?token=<token>`�
 - `tests/state.test.ts` / `tests/state-store.test.ts`：建卡带标记、落盘白名单保留。
 - `tests/theme-check.spec.ts`：tab 标识与关闭确认弹窗，两套主题。
 - `scripts/e2e-remote-dispatch-electron.mjs`：真机走「主机点关闭 → 取消 → 再关并确认 → 对方页面提示」。
+
+### 不打断主机 / 对方关闭会话（2026-12-01 追加）
+
+- `addTab` 里 `remoteDispatched` 与 `spawnedByAgent` 走同一个分支：面板已有活动 tab 时新卡只追加、不激活。
+  症状是「对方一开会话，主机正在打字的 tab 被顶走」。
+- 新写命令 `close-tab { cardId }`（`remoteMonitorCommandSchema`）：
+  - 服务端：派发链接下只放行 `link.cardIds` 里的卡，否则 403（project 权限也一样）；转发成功后把卡从 `cardIds`
+    挪到 `selfClosedCardIds` —— 不能走「出现过又没了 = 被主机关闭」那条判定，否则对方自己关的会被说成主机关的；
+    同链接的其他连接收一条 `scope` 事件。
+  - 渲染端执行器：只认带 `remoteDispatched` 的卡（全权链接也碰不到主机自己的 tab），
+    用 `closeTab(..., { remoteCloseConfirmed: true })` 直接关，不弹主机侧的确认。
+- 快照里派发范围的卡带 `closable`（= 是不是本链接开的），页面据此显示「关闭会话」；手机监工的快照没有这个字段，也就没有按钮。
+- 验证：`tests/state.test.ts`（不抢活动 tab）、`tests/remote-dispatch.test.ts`（can close the sessions it created, and only those）、
+  `tests/remote-monitor-page.test.ts`（对方自己关闭会话 / 不是自己开的没有按钮）、真机 e2e 末尾两步。

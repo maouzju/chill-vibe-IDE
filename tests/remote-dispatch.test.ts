@@ -729,3 +729,45 @@ test('a session that has not reached the host state yet is not mistaken for a cl
     await harness.manager.stop()
   }
 })
+
+// 用户 2026-12-01：对方不用了的会话，主机这边最好也跟着关掉。
+test('a dispatch link can close the sessions it created, and only those', async () => {
+  const harness = createHarness()
+  try {
+    const link = await createLink(harness)
+    const cardId = await addTab(harness, link.url)
+    const snapshot = await getSnapshot(link.url)
+    assert.equal(
+      (snapshot.columns[0].cards[0] as { closable?: boolean }).closable,
+      true,
+      '页面靠这个标记决定给不给「关闭会话」',
+    )
+
+    // 放开了权限也只能关自己开的：主机的会话看得到、发得了消息，但关不掉。
+    harness.manager.setDispatchLinkAccess(link.id, 'project')
+    const hostCard = (await getSnapshot(link.url)).columns[0].cards.find((card) => card.id === 'host-a1')
+    assert.equal((hostCard as { closable?: boolean } | undefined)?.closable, false)
+    const before = harness.dispatchedCommands.length
+    assert.equal((await postAction(link.url, { type: 'close-tab', cardId: 'host-a1' })).status, 403)
+    assert.equal(harness.dispatchedCommands.length, before)
+    harness.manager.setDispatchLinkAccess(link.id, 'own')
+
+    const sse = await openSse(link.url)
+    await waitFor(() => harness.manager.listDispatchLinks()[0].clientCount === 1, 'client registered')
+    assert.equal((await postAction(link.url, { type: 'close-tab', cardId })).status, 202)
+    assert.deepEqual(harness.dispatchedCommands.at(-1), { type: 'close-tab', cardId })
+    // 同一条链接上的其他查看者也要刷新列表。
+    await waitFor(() => sse.frames.some((frame) => frame.name === 'scope'), 'other viewers told to refresh')
+
+    // 主机照做之后：会话从对方列表里消失，但这是对方自己关的，不能说成「被主机关闭」。
+    harness.remove(cardId)
+    harness.manager.noteHostCards(harness.liveCardIds())
+    const after = await getSnapshot(link.url)
+    assert.deepEqual(after.columns[0].cards, [])
+    assert.deepEqual(after.scope?.closedCardIds, [])
+    assert.equal((await postAction(link.url, { type: 'send-message', cardId, prompt: '还在吗' })).status, 403)
+    sse.close()
+  } finally {
+    await harness.manager.stop()
+  }
+})

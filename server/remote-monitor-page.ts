@@ -124,6 +124,29 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
   .notice { position: fixed; left: 50%; bottom: 88px; transform: translateX(-50%); background: var(--panel); border: 1px solid var(--ok); color: var(--text); border-radius: 10px; padding: 10px 16px; font-size: 14px; box-shadow: 0 8px 24px rgba(0,0,0,0.5); opacity: 0; pointer-events: none; transition: opacity .25s; max-width: 90vw; z-index: 30; }
   .notice.show { opacity: 1; }
   .notice.is-error { border-color: var(--err); }
+  .card.is-selected { border-color: var(--accent); }
+  .revoked {
+    position: fixed; inset: 0; z-index: 50;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
+    background: var(--bg); color: var(--text); text-align: center; padding: 24px;
+  }
+  .revoked[hidden] { display: none; }
+  .revoked-title { font-size: 18px; font-weight: 600; }
+  .revoked-body { color: var(--muted); font-size: 14px; }
+  /* 宽屏且打开了会话：左边会话列表、右边对话，接近电脑端的并排体验。手机窄屏不受影响。 */
+  @media (min-width: 960px) {
+    body.has-detail #listView {
+      display: block; position: fixed; top: 50px; bottom: 0; left: 0; width: 320px;
+      max-width: none; margin: 0; padding: 4px 12px 24px; overflow-y: auto;
+      border-right: 1px solid var(--border); background: var(--bg);
+    }
+    body.has-detail #detailView { margin: 0 0 0 320px; max-width: none; padding-left: 32px; padding-right: 32px; }
+    body.has-detail #detailView > * { max-width: 860px; margin-left: auto; margin-right: auto; }
+    body.has-detail .composer { left: 320px; }
+    body.has-detail .composer-inner { max-width: 860px; }
+    body.has-detail .back-btn { display: none; }
+    body.has-detail .detail-title { display: none; }
+  }
 </style>
 </head>
 <body>
@@ -151,6 +174,10 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
 </div>
 <button class="jump-bottom" id="jumpBottomBtn" type="button" hidden>↓ 回到底部</button>
 <div class="notice" id="notice"></div>
+<div class="revoked" id="revokedView" hidden>
+  <div class="revoked-title">链接已失效</div>
+  <div class="revoked-body">分享者已经收回了这条链接，需要的话请找对方重新要一条。</div>
+</div>
 <script>
 (function () {
   'use strict'
@@ -171,7 +198,33 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
   var modelSelect = document.getElementById('modelSelect')
   var effortSelect = document.getElementById('effortSelect')
   var jumpBottomBtn = document.getElementById('jumpBottomBtn')
+  var revokedView = document.getElementById('revokedView')
   var baseTitle = document.title
+  var baseHeader = headerTitle.textContent
+  // 派发链接的快照才带 scope：{ kind: 'dispatch', projectName, access }。手机监工没有。
+  var scope = null
+  var revoked = false
+  var eventSource = null
+
+  function applyScope(next) {
+    scope = next || null
+    if (!scope) { return }
+    var nextHeader = scope.projectName + ' · 远程派发'
+    if (nextHeader === baseHeader) { return }
+    baseHeader = nextHeader
+    baseTitle = scope.projectName + ' · Chill Vibe'
+    if (doneCount === 0) { document.title = baseTitle }
+    if (!selectedCardId) { headerTitle.textContent = baseHeader }
+  }
+
+  // 分享者作废了链接：停掉自动重连，整页换成说明，不让人对着一个不会再动的页面干等。
+  function markRevoked() {
+    if (revoked) { return }
+    revoked = true
+    revokedView.hidden = false
+    connDot.classList.remove('is-on')
+    if (eventSource) { eventSource.close() }
+  }
 
   function isNearBottom() {
     return window.innerHeight + window.scrollY >= document.body.scrollHeight - 160
@@ -243,7 +296,7 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
     setTimeout(function () { noticeEl.classList.remove('show') }, 4000)
   }
 
-  function postAction(command, okText) {
+  function postAction(command, okText, onAccepted) {
     return fetch('/api/actions?token=' + encodeURIComponent(token), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -252,9 +305,14 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
       if (response.status === 202) {
         if (okText) { showNotice(okText) }
         scheduleSnapshot()
+        if (onAccepted) { response.json().then(onAccepted).catch(function () {}) }
         return true
       }
-      if (response.status === 503) {
+      if (response.status === 401) {
+        markRevoked()
+      } else if (response.status === 403) {
+        showNotice('没有操作这个会话的权限', true)
+      } else if (response.status === 503) {
         showNotice('电脑端窗口暂时不可用，稍后再试', true)
       } else {
         showNotice('操作失败（' + response.status + '）', true)
@@ -333,7 +391,8 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
     }
 
     if (selectedCardId && entry.cardId === selectedCardId) { renderDetail() }
-    else if (kind === 'done' || kind === 'error') { renderList() }
+    // 宽屏双栏下列表一直在左边，打开着详情也要更新徽章。
+    if (kind === 'done' || kind === 'error') { renderList() }
   }
 
   function streamIdsForCard(card) {
@@ -384,7 +443,9 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
       addBtn.className = 'col-add'
       addBtn.textContent = '＋ 新会话'
       addBtn.addEventListener('click', function () {
-        postAction({ type: 'add-tab', columnId: column.id }, '已创建新会话')
+        postAction({ type: 'add-tab', columnId: column.id }, '已创建新会话', function (payload) {
+          if (payload && payload.cardId) { awaitNewCard(payload.cardId, 0) }
+        })
       })
       head.appendChild(colTitle); head.appendChild(addBtn)
       listView.appendChild(head)
@@ -392,7 +453,7 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
         cardsById.set(card.id, card)
         var btn = document.createElement('button')
         btn.type = 'button'
-        btn.className = 'card'
+        btn.className = card.id === selectedCardId ? 'card is-selected' : 'card'
         var row = document.createElement('div')
         row.className = 'card-row'
         var title = document.createElement('span')
@@ -420,9 +481,24 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
     if (!hasAny) {
       var empty = document.createElement('div')
       empty.className = 'empty'
-      empty.textContent = '还没有会话卡片'
+      empty.textContent = scope ? '这个项目已经不在了' : '还没有会话卡片'
       listView.appendChild(empty)
+    } else if (scope && !columns.some(function (column) { return column.cards.length > 0 })) {
+      var hint = document.createElement('div')
+      hint.className = 'empty'
+      hint.textContent = '还没有会话，点上面的「＋ 新会话」开始'
+      listView.appendChild(hint)
     }
+  }
+
+  // 派发链接新建会话：服务端回了新卡的 id，但快照读的是电脑端落盘后的状态，会晚一小会儿。
+  // 轮询到它出现就直接打开，省得对方再去列表里找。
+  function awaitNewCard(cardId, attempt) {
+    loadSnapshot().then(function () {
+      if (revoked) { return }
+      if (cardsById.has(cardId)) { openDetail(cardId); return }
+      if (attempt < 20) { setTimeout(function () { awaitNewCard(cardId, attempt + 1) }, 500) }
+    })
   }
 
   function renderPickers(card) {
@@ -503,22 +579,27 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
     listView.hidden = true
     detailView.hidden = false
     composerEl.hidden = false
+    document.body.classList.add('has-detail')
+    renderList()
     loadCardHistory(cardId)
     renderDetail()
     window.scrollTo(0, document.body.scrollHeight)
   }
 
-  backBtn.addEventListener('click', function () {
+  function closeDetail() {
     selectedCardId = null
     backBtn.hidden = true
-    headerTitle.textContent = 'Chill Vibe 监工'
+    headerTitle.textContent = baseHeader
     detailView.hidden = true
     composerEl.hidden = true
     listView.hidden = false
+    document.body.classList.remove('has-detail')
     renderList()
     window.scrollTo(0, 0)
     updateJumpBottom()
-  })
+  }
+
+  backBtn.addEventListener('click', closeDetail)
 
   function sendPrompt() {
     var card = selectedCardId ? cardsById.get(selectedCardId) : null
@@ -839,9 +920,16 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
 
   function loadSnapshot() {
     return fetch('/api/snapshot?token=' + encodeURIComponent(token))
-      .then(function (response) { return response.json() })
+      .then(function (response) {
+        if (response.status === 401) { markRevoked(); return null }
+        return response.json()
+      })
       .then(function (snapshot) {
+        if (!snapshot) { return }
+        applyScope(snapshot.scope)
         columns = snapshot.columns || []
+        // 派发范围会变（权限被收回、会话被分享者关掉）：不在快照里的卡不能留在本地。
+        if (scope) { cardsById.clear() }
         columns.forEach(function (column) {
           column.cards.forEach(function (card) { cardsById.set(card.id, card) })
         })
@@ -853,6 +941,9 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
             headerTitle.textContent = card.title
             renderPickers(card)
             updateComposerState(card)
+            renderList()
+          } else if (scope) {
+            closeDetail()
           }
         }
       })
@@ -869,11 +960,19 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
 
   function connect() {
     var source = new EventSource('/api/events?token=' + encodeURIComponent(token))
+    eventSource = source
     source.addEventListener('stream', function (event) {
       try { handleStreamEvent(JSON.parse(event.data)) } catch (e) {}
     })
+    source.addEventListener('revoked', markRevoked)
+    // 分享者改了这条链接的权限：能看到的会话变了，重新拉一次。
+    source.addEventListener('scope', function () { loadSnapshot() })
     source.onopen = function () { connDot.classList.add('is-on') }
-    source.onerror = function () { connDot.classList.remove('is-on') }
+    source.onerror = function () {
+      connDot.classList.remove('is-on')
+      // 断线可能是链接被作废而没收到通知（比如刚好掉线）：拉一次快照，401 就落到失效页。
+      if (scope) { scheduleSnapshot() }
+    }
   }
 
   loadSnapshot()

@@ -150,6 +150,8 @@ import {
   stickyNoteSearchRequestSchema,
   stickyNoteVersionRequestSchema,
   workspaceSessionMirrorSchema,
+  remoteDispatchAccessRequestSchema,
+  remoteDispatchCreateRequestSchema,
   fileCreateRequestSchema,
   fileDeleteRequestSchema,
   fileListRequestSchema,
@@ -637,13 +639,30 @@ export const createDesktopBackend = (deps: DesktopBackendDependencies = {}) => {
       const qrDataUrl = await toDataURL(info.url, { margin: 1, width: 320 })
       return { ...info, qrDataUrl }
     },
+    // 只关手机监工的全权链接：还有有效的派发链接时服务继续为它们开着。
     async stopRemoteMonitor() {
-      await remoteMonitorManager?.stop()
+      await remoteMonitorManager?.stopOwnerAccess()
     },
     fetchRemoteMonitorStatus() {
       return (
         remoteMonitorManager?.getStatus() ?? { running: false, clientCount: 0 }
       )
+    },
+
+    // ── 局域网远程派发（docs/specs/lan-remote-dispatch）──────────────────────
+    async createRemoteDispatchLink(request: unknown) {
+      const { columnId, access } = remoteDispatchCreateRequestSchema.parse(request)
+      return getRemoteMonitorManager().createDispatchLink({ columnId, access })
+    },
+    async revokeRemoteDispatchLink(id: unknown) {
+      return typeof id === 'string' ? (await remoteMonitorManager?.revokeDispatchLink(id)) ?? false : false
+    },
+    setRemoteDispatchLinkAccess(request: unknown) {
+      const { id, access } = remoteDispatchAccessRequestSchema.parse(request)
+      return remoteMonitorManager?.setDispatchLinkAccess(id, access) ?? null
+    },
+    listRemoteDispatchLinks() {
+      return remoteMonitorManager?.listDispatchLinks() ?? []
     },
 
     // ── Workspace Admin 镜像（超管权限）──────────────────────────────────────

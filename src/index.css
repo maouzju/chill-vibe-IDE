@@ -778,12 +778,27 @@ body.is-card-dragging .lane-drop-zone-top {
   color: var(--ink-1);
 }
 
+/* 左：手机监工二维码；右：局域网派发。窄窗口下叠成一列。 */
 .remote-monitor-body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 1.1rem;
+}
+
+.remote-monitor-pane {
+  flex: 0 1 15.5rem;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 0.65rem;
+  margin: 0 auto;
   text-align: center;
+}
+
+.remote-monitor-pane .settings-note {
+  margin-top: 0;
 }
 
 .remote-monitor-qr-frame {
@@ -826,6 +841,99 @@ body.is-card-dragging .lane-drop-zone-top {
 
 .remote-monitor-actions {
   justify-content: center;
+  margin-top: 0;
+}
+
+/* 局域网派发：住在监工弹窗里的第二个区块，靠一条分隔线和监工二维码分开 */
+.remote-dispatch-section {
+  flex: 1 1 19rem;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  text-align: left;
+}
+
+.remote-dispatch-section .settings-note {
+  margin-top: 0;
+}
+
+.remote-dispatch-title {
+  margin: 0;
+  font-size: 0.95rem;
+  color: var(--ink-1);
+}
+
+.remote-dispatch-create {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.remote-dispatch-select {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.remote-dispatch-links {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.remote-dispatch-link {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  padding: 0.65rem 0.7rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 0.7rem;
+  background: var(--panel-soft);
+}
+
+.remote-dispatch-link-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+
+.remote-dispatch-link-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-1);
+}
+
+.remote-dispatch-link-meta {
+  flex: 0 0 auto;
+  color: var(--ink-3);
+  font-size: 0.78rem;
+}
+
+.remote-dispatch-url {
+  background: var(--panel-strong);
+  text-align: left;
+}
+
+.remote-dispatch-access {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  color: var(--ink-2);
+  font-size: 0.82rem;
+  cursor: pointer;
+}
+
+.remote-dispatch-link-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.45rem;
 }
 
 .app-topbar-tools {

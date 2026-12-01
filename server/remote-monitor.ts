@@ -36,6 +36,8 @@ export type RemoteMonitorSnapshot = {
     provider?: string
     cards: RemoteMonitorCardSnapshot[]
   }>
+  // 只有派发链接的快照才带：页面据此显示项目名、知道自己看到的是哪个范围。
+  scope?: { kind: 'dispatch'; projectName: string; access: 'own' | 'project' }
 }
 
 // 手机详情页的历史转录条目：落库消息经 transfer 压缩后的轻量映射。
@@ -314,11 +316,64 @@ const listenOnce = (server: http.Server, port: number, host: string) =>
     server.listen(port, host)
   })
 
+// ── 局域网远程派发（docs/specs/lan-remote-dispatch）──────────────────────────
+// 同一个服务上的第二类令牌：范围限定在一个项目（工作区列）里。默认 own = 只看得到、
+// 只碰得到本链接自己创建的会话；project = 放开到该项目的全部会话。
+export type RemoteDispatchAccess = 'own' | 'project'
+
+export type RemoteDispatchLinkInfo = {
+  id: string
+  columnId: string
+  projectName: string
+  url: string
+  access: RemoteDispatchAccess
+  createdAt: number
+  cardCount: number
+  clientCount: number
+  lanFallback: boolean
+}
+
+type DispatchLink = {
+  id: string
+  token: string
+  columnId: string
+  projectName: string
+  access: RemoteDispatchAccess
+  createdAt: number
+  // 本链接创建的卡。卡 id 由服务端生成，所以归属不依赖任何客户端自报的信息。
+  cardIds: Set<string>
+  // 最近一次快照里绑定列的全部卡，只在 project 权限下用来判定范围。
+  columnCardIds: Set<string>
+  // 判定为「不在绑定列」的卡 → 判定时间。快照来自落盘态，可能比渲染进程晚一拍，
+  // 所以否定结论只缓存一小会儿，不做永久否定（否则主人刚建的会话永远推不过去）。
+  foreignCardIds: Map<string, number>
+  clients: Set<http.ServerResponse>
+  deferredEvents: ChatStreamTapEvent[]
+  flushScheduled: boolean
+  refreshing: Promise<void> | null
+}
+
+type AccessScope = { kind: 'owner' } | { kind: 'dispatch'; link: DispatchLink }
+
+const foreignCardTtlMs = 15_000
+const maxDeferredDispatchEvents = 2_000
+
+const writeJson = (response: http.ServerResponse, status: number, body: unknown, headers?: http.OutgoingHttpHeaders) => {
+  response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', ...headers })
+  response.end(JSON.stringify(body))
+}
+
 export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
   let server: http.Server | null = null
+  let ensuring: Promise<void> | null = null
+  let listening: { port: number; advertisedHost: string; lanFallback: boolean } | null = null
   let untap: (() => void) | null = null
+  // 手机监工的全权令牌；null = 监工没开（服务可能仍为派发链接开着）。
+  let ownerToken: string | null = null
   let runtimeInfo: RemoteMonitorRuntimeInfo | null = null
-  const sseClients = new Set<http.ServerResponse>()
+  const links = new Map<string, DispatchLink>()
+  // SSE 连接 → 它所属的派发链接；null = 全权（手机监工）连接。
+  const sseClients = new Map<http.ServerResponse, DispatchLink | null>()
   const heartbeatTimers = new Map<http.ServerResponse, ReturnType<typeof setInterval>>()
   // 刚连上时的 backlog 重放是同步一口气写完的，可以远大于上限；这部分排空之前不算进「慢」。
   const sseReplayPendingBytes = new WeakMap<http.ServerResponse, number>()
@@ -341,6 +396,7 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
       clearInterval(timer)
       heartbeatTimers.delete(response)
     }
+    sseClients.get(response)?.clients.delete(response)
     sseClients.delete(response)
   }
 
@@ -356,6 +412,190 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
     response.write(chunk)
   }
 
+  const resolveAccess = (candidate: string | null): AccessScope | null => {
+    if (ownerToken && isTokenValid(candidate, ownerToken)) {
+      return { kind: 'owner' }
+    }
+    for (const link of links.values()) {
+      if (isTokenValid(candidate, link.token)) {
+        return { kind: 'dispatch', link }
+      }
+    }
+    return null
+  }
+
+  const buildUrl = (pathname: string, token: string) =>
+    `http://${listening?.advertisedHost ?? '127.0.0.1'}:${listening?.port ?? 0}${pathname}?token=${token}`
+
+  const describeLink = (link: DispatchLink): RemoteDispatchLinkInfo => ({
+    id: link.id,
+    columnId: link.columnId,
+    projectName: link.projectName,
+    url: buildUrl(`/p/${encodeURIComponent(link.projectName)}`, link.token),
+    access: link.access,
+    createdAt: link.createdAt,
+    cardCount: link.cardIds.size,
+    clientCount: link.clients.size,
+    lanFallback: listening?.lanFallback ?? false,
+  })
+
+  // ── 派发范围判定 ──────────────────────────────────────────────────────────
+  const applyColumnMembers = (link: DispatchLink, snapshot: RemoteMonitorSnapshot) => {
+    const column = snapshot.columns.find((entry) => entry.id === link.columnId)
+    link.columnCardIds = new Set(column?.cards.map((card) => card.id) ?? [])
+
+    const now = Date.now()
+    for (const [cardId, judgedAt] of link.foreignCardIds) {
+      if (link.columnCardIds.has(cardId) || now - judgedAt >= foreignCardTtlMs) {
+        link.foreignCardIds.delete(cardId)
+      }
+    }
+  }
+
+  const refreshColumnMembers = (link: DispatchLink): Promise<void> => {
+    if (!link.refreshing) {
+      link.refreshing = deps
+        .loadSnapshot()
+        .then((snapshot) => applyColumnMembers(link, snapshot))
+        .catch(() => undefined)
+        .finally(() => {
+          link.refreshing = null
+        })
+    }
+    return link.refreshing
+  }
+
+  const cardVerdict = (link: DispatchLink, cardId: string): 'allow' | 'deny' | 'unknown' => {
+    if (link.cardIds.has(cardId)) {
+      return 'allow'
+    }
+    if (link.access !== 'project') {
+      return 'deny'
+    }
+    if (link.columnCardIds.has(cardId)) {
+      return 'allow'
+    }
+    const judgedAt = link.foreignCardIds.get(cardId)
+    if (judgedAt !== undefined && Date.now() - judgedAt < foreignCardTtlMs) {
+      return 'deny'
+    }
+    return 'unknown'
+  }
+
+  const isCardInScope = async (link: DispatchLink, cardId: string) => {
+    let verdict = cardVerdict(link, cardId)
+    if (verdict === 'unknown') {
+      await refreshColumnMembers(link)
+      verdict = cardVerdict(link, cardId)
+      if (verdict === 'unknown') {
+        link.foreignCardIds.set(cardId, Date.now())
+      }
+    }
+    return verdict === 'allow'
+  }
+
+  const scopeSnapshot = (link: DispatchLink, snapshot: RemoteMonitorSnapshot): RemoteMonitorSnapshot => {
+    const column = snapshot.columns.find((entry) => entry.id === link.columnId)
+    return {
+      generatedAt: snapshot.generatedAt,
+      columns: column
+        ? [
+            {
+              ...column,
+              cards:
+                link.access === 'project'
+                  ? column.cards
+                  : column.cards.filter((card) => link.cardIds.has(card.id)),
+            },
+          ]
+        : [],
+      scope: { kind: 'dispatch', projectName: link.projectName, access: link.access },
+    }
+  }
+
+  const deliverToLink = (link: DispatchLink, event: ChatStreamTapEvent) => {
+    const chunk = formatStreamEvent(event)
+    for (const client of [...link.clients]) {
+      writeLiveSseChunk(client, chunk)
+    }
+  }
+
+  // 症状：放开权限后，主人新建的会话在对方页面上缺开头几条事件，或者前后颠倒。
+  // 根因：2026-12-01 设计时确认 —— 「这张卡在不在绑定的项目里」只有快照知道，而快照是异步的。
+  // 所以未知卡的事件一律先挂起，刷新列成员后按到达顺序统一放行或丢弃；同一张卡在结论出来
+  // 之前的所有事件都在同一个队列里，顺序不会乱。
+  // 不做「先放行、事后发现不该看再撤回」：发出去的内容撤不回，这是权限边界。
+  const routeEventToLink = (link: DispatchLink, event: ChatStreamTapEvent) => {
+    if (!event.cardId || link.clients.size === 0) {
+      return
+    }
+
+    const verdict = cardVerdict(link, event.cardId)
+    if (verdict === 'allow') {
+      deliverToLink(link, event)
+      return
+    }
+    if (verdict === 'deny') {
+      return
+    }
+
+    if (link.deferredEvents.length < maxDeferredDispatchEvents) {
+      link.deferredEvents.push(event)
+    }
+    if (link.flushScheduled) {
+      return
+    }
+
+    link.flushScheduled = true
+    // 已经在飞的那次刷新可能早于这张卡出现，拿它的结果会把新卡误判成「不在本列」；
+    // 等它落地后再刷一次。
+    const inFlight = link.refreshing
+    const fresh = inFlight ? inFlight.then(() => refreshColumnMembers(link)) : refreshColumnMembers(link)
+    void fresh.then(() => {
+      link.flushScheduled = false
+      const queued = link.deferredEvents
+      link.deferredEvents = []
+      for (const queuedEvent of queued) {
+        const cardId = queuedEvent.cardId
+        if (!cardId) {
+          continue
+        }
+        const settled = cardVerdict(link, cardId)
+        if (settled === 'allow') {
+          deliverToLink(link, queuedEvent)
+        } else if (settled === 'unknown') {
+          link.foreignCardIds.set(cardId, Date.now())
+        }
+      }
+    })
+  }
+
+  const routeTapEvent = (event: ChatStreamTapEvent) => {
+    let ownerChunk: string | null = null
+    for (const [client, link] of [...sseClients]) {
+      if (link === null) {
+        ownerChunk ??= formatStreamEvent(event)
+        writeLiveSseChunk(client, ownerChunk)
+      }
+    }
+    for (const link of links.values()) {
+      routeEventToLink(link, event)
+    }
+  }
+
+  const disconnectClients = (predicate: (link: DispatchLink | null) => boolean, farewellEvent?: string) => {
+    for (const [client, link] of [...sseClients]) {
+      if (!predicate(link)) {
+        continue
+      }
+      closeSseClient(client)
+      if (farewellEvent) {
+        client.write(`event: ${farewellEvent}\ndata: {}\n\n`)
+      }
+      client.end()
+    }
+  }
+
   // 症状：写命令送不到时手机端仍收到 202「已接受」，用户以为发出去了其实没有。
   // 根因：2026-08-12 —— 后端要整体搬进 utilityProcess（同一批 git 操作跑主进程时
   //       窗口单次停摆 6827ms / 11 次超 1s / 2 次超 5s，搬进 utilityProcess 只剩 58ms），
@@ -365,13 +605,13 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
   const handleActionCommand = async (
     request: http.IncomingMessage,
     response: http.ServerResponse,
+    scope: AccessScope,
   ) => {
     let body: string
     try {
       body = await readRequestBody(request)
     } catch {
-      response.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' })
-      response.end(JSON.stringify({ message: 'Unreadable request body.' }))
+      writeJson(response, 400, { message: 'Unreadable request body.' })
       return
     }
 
@@ -379,61 +619,128 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
     try {
       parsedBody = JSON.parse(body)
     } catch {
-      response.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' })
-      response.end(JSON.stringify({ message: 'Invalid JSON body.' }))
+      writeJson(response, 400, { message: 'Invalid JSON body.' })
       return
     }
 
-    const command = remoteMonitorCommandSchema.safeParse(parsedBody)
-    if (!command.success) {
-      response.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' })
-      response.end(JSON.stringify({ message: 'Invalid command payload.' }))
+    const parsedCommand = remoteMonitorCommandSchema.safeParse(parsedBody)
+    if (!parsedCommand.success) {
+      writeJson(response, 400, { message: 'Invalid command payload.' })
       return
+    }
+
+    let command: RemoteMonitorCommand = parsedCommand.data
+    let createdCardId: string | undefined
+    const link = scope.kind === 'dispatch' ? scope.link : null
+
+    if (!link && command.type === 'add-tab') {
+      // 卡 id 只有服务端替派发链接生成这一个来源；全权链接自报的一律丢掉，
+      // 免得拿一张已有卡的 id 去撞 addTab。
+      command = { type: 'add-tab', columnId: command.columnId }
+    }
+
+    if (link) {
+      if (command.type === 'add-tab') {
+        // 客户端自报的列和卡 id 都不作数：列强制为链接绑定的项目，卡 id 服务端生成，
+        // 归属在转发之前就登记好 —— 新卡的第一条事件到来时范围判定必须已经认得它。
+        createdCardId = crypto.randomUUID()
+        command = { type: 'add-tab', columnId: link.columnId, cardId: createdCardId }
+        link.cardIds.add(createdCardId)
+      } else if (!(await isCardInScope(link, command.cardId))) {
+        writeJson(response, 403, { message: 'This session is outside the shared scope.' })
+        return
+      }
     }
 
     let dispatched = false
     try {
-      dispatched = await deps.dispatchCommand(command.data)
+      dispatched = await deps.dispatchCommand(command)
     } catch {
       // 投递本身失败＝命令没送到，与"没有窗口"同一类，仍回 503 让手机端重试；
       // 关键是必须有响应——跨进程调用 reject 时绝不能让这个请求挂死。
-      response.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8' })
-      response.end(JSON.stringify({ message: 'Command dispatch failed.' }))
+      if (link && createdCardId) {
+        link.cardIds.delete(createdCardId)
+      }
+      writeJson(response, 503, { message: 'Command dispatch failed.' })
       return
     }
 
     if (!dispatched) {
-      response.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8' })
-      response.end(JSON.stringify({ message: 'No desktop window can execute commands right now.' }))
+      if (link && createdCardId) {
+        link.cardIds.delete(createdCardId)
+      }
+      writeJson(response, 503, { message: 'No desktop window can execute commands right now.' })
       return
     }
 
-    response.writeHead(202, { 'Content-Type': 'application/json; charset=utf-8' })
-    response.end(JSON.stringify({ accepted: true }))
+    writeJson(response, 202, createdCardId ? { accepted: true, cardId: createdCardId } : { accepted: true })
   }
 
-  const handleRequest = (request: http.IncomingMessage, response: http.ServerResponse, token: string) => {
+  const beginSseStream = (
+    request: http.IncomingMessage,
+    response: http.ServerResponse,
+    link: DispatchLink | null,
+  ) => {
+    response.writeHead(200, {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+    })
+    response.write('retry: 2000\n\n')
+
+    // Late joiners get the picture so far before live forwarding starts.
+    for (const stream of deps.listActiveStreams()) {
+      if (link && (!stream.cardId || cardVerdict(link, stream.cardId) !== 'allow')) {
+        continue
+      }
+      for (const envelope of stream.backlog) {
+        response.write(
+          formatStreamEvent({
+            streamId: stream.streamId,
+            cardId: stream.cardId,
+            origin: stream.origin,
+            envelope,
+          }),
+        )
+      }
+    }
+
+    if (response.writableNeedDrain) {
+      sseReplayPendingBytes.set(response, response.writableLength)
+      response.once('drain', () => sseReplayPendingBytes.delete(response))
+    }
+
+    sseClients.set(response, link)
+    link?.clients.add(response)
+    const heartbeat = setInterval(() => {
+      writeLiveSseChunk(response, ': heartbeat\n\n')
+    }, sseHeartbeatIntervalMs)
+    heartbeatTimers.set(response, heartbeat)
+
+    request.on('close', () => closeSseClient(response))
+  }
+
+  const handleRequest = (request: http.IncomingMessage, response: http.ServerResponse) => {
     const url = new URL(request.url ?? '/', 'http://localhost')
 
-    if (!isTokenValid(url.searchParams.get('token'), token)) {
-      response.writeHead(401, { 'Content-Type': 'application/json; charset=utf-8' })
-      response.end(JSON.stringify({ message: 'Unauthorized.' }))
+    const scope = resolveAccess(url.searchParams.get('token'))
+    if (!scope) {
+      writeJson(response, 401, { message: 'Unauthorized.' })
       return
     }
+    const link = scope.kind === 'dispatch' ? scope.link : null
 
     // 写命令只有这一个入口；其余端点保持 GET-only。
     if (url.pathname === '/api/actions') {
       if (request.method !== 'POST') {
-        response.writeHead(405, { 'Content-Type': 'application/json; charset=utf-8', Allow: 'POST' })
-        response.end(JSON.stringify({ message: 'Actions endpoint accepts POST only.' }))
+        writeJson(response, 405, { message: 'Actions endpoint accepts POST only.' }, { Allow: 'POST' })
         return
       }
 
-      void handleActionCommand(request, response).catch(() => {
+      void handleActionCommand(request, response, scope).catch(() => {
         // 最后一道兜底：无论如何都要把这个请求结掉，不留悬挂连接。
         if (!response.headersSent) {
-          response.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' })
-          response.end(JSON.stringify({ message: 'Command handling failed.' }))
+          writeJson(response, 500, { message: 'Command handling failed.' })
           return
         }
         response.end()
@@ -442,12 +749,12 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
     }
 
     if (request.method !== 'GET') {
-      response.writeHead(405, { 'Content-Type': 'application/json; charset=utf-8', Allow: 'GET' })
-      response.end(JSON.stringify({ message: 'Only GET is allowed outside /api/actions.' }))
+      writeJson(response, 405, { message: 'Only GET is allowed outside /api/actions.' }, { Allow: 'GET' })
       return
     }
 
-    if (url.pathname === '/') {
+    // 派发链接的路径带项目名（/p/<项目名>），页面本身是同一张。
+    if (url.pathname === '/' || url.pathname.startsWith('/p/')) {
       response.writeHead(200, {
         'Content-Type': 'text/html; charset=utf-8',
         'Cache-Control': 'no-store',
@@ -460,15 +767,15 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
       void deps
         .loadSnapshot()
         .then((snapshot) => {
-          response.writeHead(200, {
-            'Content-Type': 'application/json; charset=utf-8',
+          if (link) {
+            applyColumnMembers(link, snapshot)
+          }
+          writeJson(response, 200, link ? scopeSnapshot(link, snapshot) : snapshot, {
             'Cache-Control': 'no-store',
           })
-          response.end(JSON.stringify(snapshot))
         })
         .catch(() => {
-          response.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' })
-          response.end(JSON.stringify({ message: 'Snapshot unavailable.' }))
+          writeJson(response, 500, { message: 'Snapshot unavailable.' })
         })
       return
     }
@@ -476,86 +783,65 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
     if (url.pathname === '/api/history') {
       const cardId = url.searchParams.get('cardId')
       if (!cardId) {
-        response.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' })
-        response.end(JSON.stringify({ message: 'cardId is required.' }))
+        writeJson(response, 400, { message: 'cardId is required.' })
         return
       }
 
-      void deps
-        .loadCardHistory(cardId)
+      void (async () => {
+        // 范围外的卡与不存在的卡同码，不向对方泄露「这张卡存在」。
+        if (link && !(await isCardInScope(link, cardId))) {
+          return null
+        }
+        return deps.loadCardHistory(cardId)
+      })()
         .then((messages) => {
           if (!messages) {
-            response.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' })
-            response.end(JSON.stringify({ message: 'Card not found.' }))
+            writeJson(response, 404, { message: 'Card not found.' })
             return
           }
-          response.writeHead(200, {
-            'Content-Type': 'application/json; charset=utf-8',
-            'Cache-Control': 'no-store',
-          })
-          response.end(JSON.stringify({ messages }))
+          writeJson(response, 200, { messages }, { 'Cache-Control': 'no-store' })
         })
         .catch(() => {
-          response.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' })
-          response.end(JSON.stringify({ message: 'History unavailable.' }))
+          writeJson(response, 500, { message: 'History unavailable.' })
         })
       return
     }
 
     if (url.pathname === '/api/events') {
-      response.writeHead(200, {
-        'Content-Type': 'text/event-stream',
-        'Cache-Control': 'no-cache, no-transform',
-        Connection: 'keep-alive',
-      })
-      response.write('retry: 2000\n\n')
+      if (!link || link.access !== 'project') {
+        beginSseStream(request, response, link)
+        return
+      }
 
-      // Late joiners get the picture so far before live forwarding starts.
-      for (const stream of deps.listActiveStreams()) {
-        for (const envelope of stream.backlog) {
-          response.write(
-            formatStreamEvent({
-              streamId: stream.streamId,
-              cardId: stream.cardId,
-              origin: stream.origin,
-              envelope,
-            }),
-          )
+      // project 权限下回放要先知道绑定列里有哪些卡。
+      void refreshColumnMembers(link).then(() => {
+        if (response.destroyed) {
+          return
         }
-      }
-
-      if (response.writableNeedDrain) {
-        sseReplayPendingBytes.set(response, response.writableLength)
-        response.once('drain', () => sseReplayPendingBytes.delete(response))
-      }
-
-      sseClients.add(response)
-      const heartbeat = setInterval(() => {
-        writeLiveSseChunk(response, ': heartbeat\n\n')
-      }, sseHeartbeatIntervalMs)
-      heartbeatTimers.set(response, heartbeat)
-
-      request.on('close', () => closeSseClient(response))
+        if (links.get(link.id) !== link) {
+          writeJson(response, 401, { message: 'Unauthorized.' })
+          return
+        }
+        beginSseStream(request, response, link)
+      })
       return
     }
 
-    response.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' })
-    response.end(JSON.stringify({ message: 'Not found.' }))
+    writeJson(response, 404, { message: 'Not found.' })
   }
 
-  return {
-    async start(options?: { port?: number; host?: string }): Promise<RemoteMonitorRuntimeInfo> {
-      if (server && runtimeInfo) {
-        return runtimeInfo
-      }
+  const ensureServer = (options?: { port?: number; host?: string }): Promise<void> => {
+    if (server && listening) {
+      return Promise.resolve()
+    }
+    if (ensuring) {
+      return ensuring
+    }
 
-      const token = crypto.randomBytes(16).toString('hex')
+    ensuring = (async () => {
       const host = options?.host ?? '0.0.0.0'
       const preferredPort = resolvePreferredPort(options?.port)
-
-      const nextServer = http.createServer((request, response) => {
-        handleRequest(request, response, token)
-      })
+      const nextServer = http.createServer(handleRequest)
 
       try {
         await listenOnce(nextServer, preferredPort, host)
@@ -571,56 +857,170 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
 
       const port = (nextServer.address() as AddressInfo).port
       const lanAddress = host === '0.0.0.0' ? resolveLanIPv4() : null
-      const advertisedHost = host === '0.0.0.0' ? lanAddress ?? '127.0.0.1' : host
-      const lanFallback = host === '0.0.0.0' && !lanAddress
 
       server = nextServer
-      untap = deps.tapStreams((event) => {
-        for (const client of sseClients) {
-          writeLiveSseChunk(client, formatStreamEvent(event))
-        }
-      })
-
-      runtimeInfo = {
-        url: `http://${advertisedHost}:${port}/?token=${token}`,
+      listening = {
         port,
-        token,
-        lanFallback,
+        advertisedHost: host === '0.0.0.0' ? lanAddress ?? '127.0.0.1' : host,
+        lanFallback: host === '0.0.0.0' && !lanAddress,
+      }
+      untap = deps.tapStreams(routeTapEvent)
+    })().finally(() => {
+      ensuring = null
+    })
+
+    return ensuring
+  }
+
+  const stopServer = async () => {
+    untap?.()
+    untap = null
+    ownerToken = null
+    runtimeInfo = null
+    links.clear()
+
+    disconnectClients(() => true)
+
+    const closingServer = server
+    server = null
+    listening = null
+
+    if (closingServer) {
+      await new Promise<void>((resolve) => {
+        closingServer.close(() => resolve())
+        // close() waits for idle keep-alive sockets; sever them so stop()
+        // settles promptly.
+        closingServer.closeAllConnections?.()
+      })
+    }
+  }
+
+  // 服务只为「监工开着」或「还有有效派发链接」而存在；两者都没了就不留监听端口。
+  const stopServerIfIdle = async () => {
+    if (!ownerToken && links.size === 0) {
+      await stopServer()
+    }
+  }
+
+  return {
+    /** 开手机监工（全权链接）。幂等：已开着就返回现状。 */
+    async start(options?: { port?: number; host?: string }): Promise<RemoteMonitorRuntimeInfo> {
+      if (server && runtimeInfo) {
+        return runtimeInfo
+      }
+
+      await ensureServer(options)
+      if (!listening) {
+        throw new Error('Remote monitor server is not listening.')
+      }
+
+      ownerToken ??= crypto.randomBytes(16).toString('hex')
+      runtimeInfo = {
+        url: buildUrl('/', ownerToken),
+        port: listening.port,
+        token: ownerToken,
+        lanFallback: listening.lanFallback,
       }
 
       return runtimeInfo
     },
 
+    /** 全停：监工、所有派发链接、监听端口。 */
     async stop() {
-      untap?.()
-      untap = null
+      await stopServer()
+    },
 
-      for (const client of [...sseClients]) {
-        closeSseClient(client)
-        client.end()
-      }
-
-      const closingServer = server
-      server = null
+    /** 只关手机监工的全权链接；还有派发链接时服务继续为它们开着。 */
+    async stopOwnerAccess() {
+      ownerToken = null
       runtimeInfo = null
-
-      if (closingServer) {
-        await new Promise<void>((resolve) => {
-          closingServer.close(() => resolve())
-          // close() waits for idle keep-alive sockets; sever them so stop()
-          // settles promptly.
-          closingServer.closeAllConnections?.()
-        })
-      }
+      disconnectClients((link) => link === null)
+      await stopServerIfIdle()
     },
 
     getStatus(): RemoteMonitorStatus {
+      let ownerClientCount = 0
+      for (const link of sseClients.values()) {
+        if (link === null) {
+          ownerClientCount += 1
+        }
+      }
+
       return {
-        running: server !== null,
+        running: server !== null && ownerToken !== null,
         url: runtimeInfo?.url,
         port: runtimeInfo?.port,
-        clientCount: sseClients.size,
+        clientCount: ownerClientCount,
       }
+    },
+
+    async createDispatchLink(
+      input: { columnId: string; access?: RemoteDispatchAccess },
+      options?: { port?: number; host?: string },
+    ): Promise<RemoteDispatchLinkInfo> {
+      // 先确认项目存在再开端口：选了个已经关掉的项目不该留下一个空转的监听。
+      const snapshot = await deps.loadSnapshot()
+      const column = snapshot.columns.find((entry) => entry.id === input.columnId)
+      if (!column) {
+        throw new Error('Project not found.')
+      }
+
+      await ensureServer(options)
+
+      const link: DispatchLink = {
+        id: crypto.randomUUID(),
+        token: crypto.randomBytes(16).toString('hex'),
+        columnId: column.id,
+        projectName: column.title,
+        access: input.access ?? 'own',
+        createdAt: Date.now(),
+        cardIds: new Set(),
+        columnCardIds: new Set(column.cards.map((card) => card.id)),
+        foreignCardIds: new Map(),
+        clients: new Set(),
+        deferredEvents: [],
+        flushScheduled: false,
+        refreshing: null,
+      }
+      links.set(link.id, link)
+
+      return describeLink(link)
+    },
+
+    /** 作废一条派发链接：令牌立刻失效，已连上的页面被断开。返回 false = 没有这条链接。 */
+    async revokeDispatchLink(id: string): Promise<boolean> {
+      const link = links.get(id)
+      if (!link) {
+        return false
+      }
+
+      links.delete(id)
+      link.deferredEvents = []
+      disconnectClients((owner) => owner === link, 'revoked')
+      await stopServerIfIdle()
+      return true
+    },
+
+    setDispatchLinkAccess(id: string, access: RemoteDispatchAccess): RemoteDispatchLinkInfo | null {
+      const link = links.get(id)
+      if (!link) {
+        return null
+      }
+
+      if (link.access !== access) {
+        link.access = access
+        // 收回权限时，挂起等判定的只可能是主人的卡，一并丢掉。
+        link.deferredEvents = []
+        for (const client of [...link.clients]) {
+          writeLiveSseChunk(client, 'event: scope\ndata: {}\n\n')
+        }
+      }
+
+      return describeLink(link)
+    },
+
+    listDispatchLinks(): RemoteDispatchLinkInfo[] {
+      return [...links.values()].map(describeLink)
     },
   }
 }

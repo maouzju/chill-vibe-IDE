@@ -173,3 +173,11 @@ token 从"只读观看"升级为"远程操作"。i18n `remoteMonitorSecurityNote
 - 手机端 `<option>` 同时保存 provider 与 model；change 事件从当前选项读取两者并发送 `set-card-model`，从 Codex 切 Claude（或反向）时复用现有 renderer handler 完成 session 作废与状态更新。
 - `backBtn` 移入已有 `position: sticky` 的全局 `<header>`，详情页显示、列表页隐藏。打开详情时页头标题改为卡片名，返回列表时恢复“Chill Vibe 监工”，保证长会话中随时能返回。
 - 根文档使用 `min-height: 100%` 而不是固定 `height: 100%`；固定高度会把 sticky 元素的包含块限制为一个视口，长会话滚过首屏后页头仍会被带走。
+
+## V3 — 与局域网派发共用服务（2026-12-01）
+
+同一个 HTTP/SSE 服务现在还承载「局域网远程派发」的按项目限定范围的链接，见 `docs/specs/lan-remote-dispatch/`。
+对监工本身的影响只有两点：
+
+- 监听端口与全权令牌解耦：「停止监工」调 `stopOwnerAccess()`，只作废全权令牌；还有有效派发链接时服务继续开着。
+- `getStatus().running` 表示「全权链接是否开着」，`clientCount` 只数全权连接。

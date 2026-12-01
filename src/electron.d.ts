@@ -186,6 +186,10 @@ declare global {
       startRemoteMonitor?: () => Promise<unknown>
       stopRemoteMonitor?: () => Promise<void>
       fetchRemoteMonitorStatus?: () => Promise<unknown>
+      createRemoteDispatchLink?: (request: unknown) => Promise<unknown>
+      revokeRemoteDispatchLink?: (id: string) => Promise<unknown>
+      setRemoteDispatchLinkAccess?: (request: unknown) => Promise<unknown>
+      listRemoteDispatchLinks?: () => Promise<unknown>
 
       // Music
       fetchMusicLoginStatus?: () => Promise<unknown>

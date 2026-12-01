@@ -1601,6 +1601,8 @@ export const remoteMonitorCommandSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('add-tab'),
     columnId: z.string().min(1),
+    // 派发链接建会话时由服务端生成并登记归属（lan-remote-dispatch SPEC）；手机监工不传。
+    cardId: z.string().min(1).optional(),
   }),
   z.object({
     type: z.literal('set-card-model'),
@@ -1616,6 +1618,34 @@ export const remoteMonitorCommandSchema = z.discriminatedUnion('type', [
   }),
 ])
 export type RemoteMonitorCommand = z.infer<typeof remoteMonitorCommandSchema>
+
+// 局域网远程派发（docs/specs/lan-remote-dispatch）：own = 对方只看得到自己建的会话；
+// project = 放开到绑定项目的全部会话。
+export const remoteDispatchAccessSchema = z.enum(['own', 'project'])
+export type RemoteDispatchAccess = z.infer<typeof remoteDispatchAccessSchema>
+
+export const remoteDispatchCreateRequestSchema = z.object({
+  columnId: z.string().min(1),
+  access: remoteDispatchAccessSchema.optional(),
+})
+
+export const remoteDispatchAccessRequestSchema = z.object({
+  id: z.string().min(1),
+  access: remoteDispatchAccessSchema,
+})
+
+export const remoteDispatchLinkSchema = z.object({
+  id: z.string().min(1),
+  columnId: z.string().min(1),
+  projectName: z.string(),
+  url: z.string().min(1),
+  access: remoteDispatchAccessSchema,
+  createdAt: z.number(),
+  cardCount: z.number().int(),
+  clientCount: z.number().int(),
+  lanFallback: z.boolean(),
+})
+export type RemoteDispatchLink = z.infer<typeof remoteDispatchLinkSchema>
 
 // 超管权限 MCP 的写命令。与手机监工同一条规矩：桥接服务自身绝不改 state，
 // 命令一律转发进渲染进程复用电脑端 handler（"移到某道"因此自动带上正确的

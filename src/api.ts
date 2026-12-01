@@ -55,6 +55,9 @@ import {
   onboardingStatusSchema,
   workspaceAdminCommandSchema,
   remoteMonitorCommandSchema,
+  remoteDispatchLinkSchema,
+  type RemoteDispatchAccess,
+  type RemoteDispatchLink,
   type WorkspaceAdminCommand,
   type WorkspaceSessionMirror,
   type RemoteMonitorCommand,
@@ -278,6 +281,35 @@ export const fetchRemoteMonitorStatus = async (): Promise<RemoteMonitorStatusRes
     requireDesktopAction(getDesktopApi()?.fetchRemoteMonitorStatus),
     remoteMonitorStatusSchema,
   )
+
+// ── 局域网远程派发（docs/specs/lan-remote-dispatch，仅桌面端）─────────────────
+export const isRemoteDispatchSupported = () =>
+  typeof getDesktopApi()?.createRemoteDispatchLink === 'function'
+
+export const createRemoteDispatchLink = async (request: {
+  columnId: string
+  access?: RemoteDispatchAccess
+}): Promise<RemoteDispatchLink> =>
+  remoteDispatchLinkSchema.parse(
+    await requireDesktopAction(getDesktopApi()?.createRemoteDispatchLink)(request),
+  )
+
+export const revokeRemoteDispatchLink = async (id: string): Promise<void> => {
+  await requireDesktopAction(getDesktopApi()?.revokeRemoteDispatchLink)(id)
+}
+
+export const setRemoteDispatchLinkAccess = async (
+  id: string,
+  access: RemoteDispatchAccess,
+): Promise<RemoteDispatchLink | null> =>
+  remoteDispatchLinkSchema
+    .nullable()
+    .parse(await requireDesktopAction(getDesktopApi()?.setRemoteDispatchLinkAccess)({ id, access }))
+
+export const listRemoteDispatchLinks = async (): Promise<RemoteDispatchLink[]> =>
+  z
+    .array(remoteDispatchLinkSchema)
+    .parse(await requireDesktopAction(getDesktopApi()?.listRemoteDispatchLinks)())
 
 export const loadSessionHistoryEntry = async (
   request: InternalSessionHistoryLoadRequest,

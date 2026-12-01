@@ -1,0 +1,438 @@
+// 局域网远程派发（docs/specs/lan-remote-dispatch）：同一个监工服务上的「按链接限定范围」。
+// 守的是三条红线：默认看不到也碰不到主人的会话、放开权限也越不出绑定的项目、作废立刻失效。
+import assert from 'node:assert/strict'
+import test from 'node:test'
+
+import { createRemoteMonitorManager, type RemoteMonitorSnapshot } from '../server/remote-monitor.ts'
+import type { ChatStreamTapEvent } from '../server/chat-stream-tap.ts'
+import type { RemoteMonitorCommand } from '../shared/schema.ts'
+
+type SnapshotCard = RemoteMonitorSnapshot['columns'][number]['cards'][number]
+
+const makeCard = (id: string, title = id): SnapshotCard => ({
+  id,
+  title,
+  provider: 'claude',
+  model: 'claude-fable-5',
+  status: 'idle',
+})
+
+const createHarness = (options?: { dispatchResult?: boolean }) => {
+  const listeners = new Set<(event: ChatStreamTapEvent) => void>()
+  const dispatchedCommands: RemoteMonitorCommand[] = []
+  const snapshot: RemoteMonitorSnapshot = {
+    generatedAt: 1,
+    columns: [
+      { id: 'col-a', title: 'project-a', cards: [makeCard('host-a1', '主人的会话')] },
+      { id: 'col-b', title: 'project-b', cards: [makeCard('host-b1', '别的项目')] },
+    ],
+  }
+  const activeStreams: Array<{ streamId: string; cardId?: string; backlog: ChatStreamTapEvent['envelope'][] }> = []
+
+  const manager = createRemoteMonitorManager({
+    loadSnapshot: async () => snapshot,
+    loadCardHistory: async (cardId) =>
+      snapshot.columns.some((column) => column.cards.some((card) => card.id === cardId))
+        ? [{ id: `m-${cardId}`, role: 'user', content: `history of ${cardId}` }]
+        : null,
+    tapStreams: (listener) => {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    listActiveStreams: () => activeStreams,
+    dispatchCommand: (command) => {
+      dispatchedCommands.push(command)
+      return options?.dispatchResult ?? true
+    },
+  })
+
+  return {
+    manager,
+    snapshot,
+    activeStreams,
+    dispatchedCommands,
+    tapCount: () => listeners.size,
+    emit: (cardId: string, content: string) => {
+      for (const listener of listeners) {
+        listener({
+          streamId: `s-${cardId}`,
+          cardId,
+          envelope: { event: 'delta', data: { content } } as ChatStreamTapEvent['envelope'],
+        })
+      }
+    },
+    // 模拟渲染进程执行了 add-tab：新卡出现在列里。
+    materialize: (columnId: string, cardId: string) => {
+      snapshot.columns.find((column) => column.id === columnId)?.cards.push(makeCard(cardId))
+    },
+  }
+}
+
+type Harness = ReturnType<typeof createHarness>
+
+const createLink = (harness: Harness, columnId = 'col-a') =>
+  harness.manager.createDispatchLink({ columnId }, { host: '127.0.0.1', port: 0 })
+
+const tokenOf = (url: string) => new URL(url).searchParams.get('token') ?? ''
+const baseOf = (url: string) => new URL(url).origin
+
+const postAction = (url: string, command: unknown) =>
+  fetch(`${baseOf(url)}/api/actions?token=${tokenOf(url)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(command),
+  })
+
+const getSnapshot = async (url: string) => {
+  const response = await fetch(`${baseOf(url)}/api/snapshot?token=${tokenOf(url)}`)
+  assert.equal(response.status, 200)
+  return (await response.json()) as RemoteMonitorSnapshot & {
+    scope?: { kind: string; projectName: string; access: string }
+  }
+}
+
+const addTab = async (harness: Harness, url: string) => {
+  const response = await postAction(url, { type: 'add-tab', columnId: 'col-a' })
+  assert.equal(response.status, 202)
+  const { cardId } = (await response.json()) as { cardId: string }
+  assert.ok(cardId, 'add-tab 必须把服务端生成的 cardId 回给页面')
+  harness.materialize('col-a', cardId)
+  return cardId
+}
+
+type SseFrame = { name: string; data: string }
+
+// 持续读一条 SSE 连接；frames 随到随加，closed 在服务端断开时置真。
+const openSse = async (url: string) => {
+  const controller = new AbortController()
+  const response = await fetch(`${baseOf(url)}/api/events?token=${tokenOf(url)}`, {
+    signal: controller.signal,
+  })
+  const frames: SseFrame[] = []
+  const state = { closed: false }
+
+  if (response.status === 200 && response.body) {
+    const reader = response.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    void (async () => {
+      try {
+        for (;;) {
+          const { done, value } = await reader.read()
+          if (done) {
+            break
+          }
+          buffer += decoder.decode(value, { stream: true })
+          let separator = buffer.indexOf('\n\n')
+          while (separator >= 0) {
+            const frame = buffer.slice(0, separator)
+            buffer = buffer.slice(separator + 2)
+            const name = /^event: (.+)$/m.exec(frame)?.[1]
+            const data = frame
+              .split('\n')
+              .filter((line) => line.startsWith('data: '))
+              .map((line) => line.slice(6))
+              .join('\n')
+            if (name) {
+              frames.push({ name, data })
+            }
+            separator = buffer.indexOf('\n\n')
+          }
+        }
+      } catch {
+        // aborted / reset
+      }
+      state.closed = true
+    })()
+  }
+
+  return {
+    status: response.status,
+    frames,
+    state,
+    contents: () =>
+      frames
+        .filter((frame) => frame.name === 'stream')
+        .map((frame) => (JSON.parse(frame.data) as { data: { content: string } }).data.content),
+    close: () => controller.abort(),
+  }
+}
+
+const waitFor = async (predicate: () => boolean, label: string, timeoutMs = 3000) => {
+  const deadline = Date.now() + timeoutMs
+  while (!predicate()) {
+    if (Date.now() > deadline) {
+      throw new Error(`Timed out waiting for: ${label}`)
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+}
+
+test('dispatch link url carries the project name and its own token', async () => {
+  const harness = createHarness()
+  try {
+    const link = await createLink(harness)
+    const url = new URL(link.url)
+    assert.equal(decodeURIComponent(url.pathname), '/p/project-a')
+    assert.equal(link.projectName, 'project-a')
+    assert.equal(link.access, 'own')
+    assert.match(tokenOf(link.url), /^[0-9a-f]{32}$/)
+
+    const page = await fetch(link.url)
+    assert.equal(page.status, 200)
+    assert.match(page.headers.get('content-type') ?? '', /text\/html/)
+
+    // 没开手机监工：全权链接不存在。
+    assert.equal(harness.manager.getStatus().running, false)
+    assert.deepEqual(
+      harness.manager.listDispatchLinks().map((entry) => entry.id),
+      [link.id],
+    )
+  } finally {
+    await harness.manager.stop()
+  }
+})
+
+test('creating a dispatch link for an unknown project fails without leaving a server behind', async () => {
+  const harness = createHarness()
+  try {
+    await assert.rejects(createLink(harness, 'col-missing'))
+    assert.equal(harness.manager.listDispatchLinks().length, 0)
+    assert.equal(harness.tapCount(), 0)
+  } finally {
+    await harness.manager.stop()
+  }
+})
+
+test('dispatch link by default only sees the sessions it created', async () => {
+  const harness = createHarness()
+  try {
+    const link = await createLink(harness)
+
+    const empty = await getSnapshot(link.url)
+    assert.deepEqual(empty.scope, { kind: 'dispatch', projectName: 'project-a', access: 'own' })
+    assert.deepEqual(empty.columns.map((column) => column.id), ['col-a'])
+    assert.deepEqual(empty.columns[0].cards, [])
+
+    const cardId = await addTab(harness, link.url)
+    // 客户端给的列和卡 id 都不作数：列强制为链接绑定的项目，卡 id 服务端生成。
+    assert.deepEqual(harness.dispatchedCommands, [{ type: 'add-tab', columnId: 'col-a', cardId }])
+
+    const after = await getSnapshot(link.url)
+    assert.deepEqual(after.columns[0].cards.map((card) => card.id), [cardId])
+
+    const ownHistory = await fetch(`${baseOf(link.url)}/api/history?cardId=${cardId}&token=${tokenOf(link.url)}`)
+    assert.equal(ownHistory.status, 200)
+    for (const foreign of ['host-a1', 'host-b1']) {
+      const denied = await fetch(`${baseOf(link.url)}/api/history?cardId=${foreign}&token=${tokenOf(link.url)}`)
+      assert.equal(denied.status, 404)
+    }
+
+    assert.equal(harness.manager.listDispatchLinks()[0].cardCount, 1)
+  } finally {
+    await harness.manager.stop()
+  }
+})
+
+test('dispatch link cannot create sessions outside its project or act on sessions it does not own', async () => {
+  const harness = createHarness()
+  try {
+    const link = await createLink(harness)
+
+    const hijack = await postAction(link.url, { type: 'add-tab', columnId: 'col-b', cardId: 'host-a1' })
+    assert.equal(hijack.status, 202)
+    const created = harness.dispatchedCommands[0]
+    assert.equal(created.type, 'add-tab')
+    assert.equal(created.type === 'add-tab' && created.columnId, 'col-a')
+    assert.notEqual(created.type === 'add-tab' && created.cardId, 'host-a1')
+
+    const before = harness.dispatchedCommands.length
+    for (const command of [
+      { type: 'send-message', cardId: 'host-a1', prompt: 'rm -rf' },
+      { type: 'stop-stream', cardId: 'host-a1' },
+      { type: 'set-card-model', cardId: 'host-b1', provider: 'claude', model: '' },
+      { type: 'set-card-reasoning-effort', cardId: 'host-a1', reasoningEffort: 'high' },
+    ]) {
+      const response = await postAction(link.url, command)
+      assert.equal(response.status, 403, `${command.type} 必须被拒`)
+    }
+    assert.equal(harness.dispatchedCommands.length, before, '被拒的命令不能转发给渲染进程')
+
+    const ownCardId = created.type === 'add-tab' ? created.cardId : undefined
+    const own = await postAction(link.url, { type: 'send-message', cardId: ownCardId, prompt: '开始' })
+    assert.equal(own.status, 202)
+    assert.deepEqual(harness.dispatchedCommands.at(-1), {
+      type: 'send-message',
+      cardId: ownCardId,
+      prompt: '开始',
+    })
+  } finally {
+    await harness.manager.stop()
+  }
+})
+
+test('a failed add-tab dispatch does not leave a phantom session owned by the link', async () => {
+  const harness = createHarness({ dispatchResult: false })
+  try {
+    const link = await createLink(harness)
+    const response = await postAction(link.url, { type: 'add-tab', columnId: 'col-a' })
+    assert.equal(response.status, 503)
+    assert.equal(harness.manager.listDispatchLinks()[0].cardCount, 0)
+  } finally {
+    await harness.manager.stop()
+  }
+})
+
+test('dispatch link event stream only carries its own sessions, on replay and live', async () => {
+  const harness = createHarness()
+  try {
+    const link = await createLink(harness)
+    const cardId = await addTab(harness, link.url)
+
+    harness.activeStreams.push(
+      {
+        streamId: 's-host-a1',
+        cardId: 'host-a1',
+        backlog: [{ event: 'delta', data: { content: 'host-backlog' } } as ChatStreamTapEvent['envelope']],
+      },
+      {
+        streamId: `s-${cardId}`,
+        cardId,
+        backlog: [{ event: 'delta', data: { content: 'own-backlog' } } as ChatStreamTapEvent['envelope']],
+      },
+    )
+
+    const sse = await openSse(link.url)
+    assert.equal(sse.status, 200)
+    await waitFor(() => sse.contents().length >= 1, 'own backlog replay')
+    await waitFor(() => harness.manager.listDispatchLinks()[0].clientCount === 1, 'client registered')
+
+    harness.emit('host-a1', 'host-live')
+    harness.emit('host-b1', 'other-project-live')
+    harness.emit(cardId, 'own-live')
+    await waitFor(() => sse.contents().includes('own-live'), 'own live event')
+
+    assert.deepEqual(sse.contents(), ['own-backlog', 'own-live'])
+    sse.close()
+  } finally {
+    await harness.manager.stop()
+  }
+})
+
+test('granting project access opens the bound project only, and it can be taken back', async () => {
+  const harness = createHarness()
+  try {
+    const link = await createLink(harness)
+    const cardId = await addTab(harness, link.url)
+    const sse = await openSse(link.url)
+    await waitFor(() => harness.manager.listDispatchLinks()[0].clientCount === 1, 'client registered')
+
+    const granted = harness.manager.setDispatchLinkAccess(link.id, 'project')
+    assert.equal(granted?.access, 'project')
+    await waitFor(() => sse.frames.some((frame) => frame.name === 'scope'), 'scope event on grant')
+
+    const open = await getSnapshot(link.url)
+    assert.equal(open.scope?.access, 'project')
+    assert.deepEqual(open.columns.map((column) => column.id), ['col-a'])
+    assert.deepEqual(open.columns[0].cards.map((card) => card.id).sort(), ['host-a1', cardId].sort())
+
+    assert.equal((await postAction(link.url, { type: 'send-message', cardId: 'host-a1', prompt: '帮你看看' })).status, 202)
+    assert.equal((await postAction(link.url, { type: 'send-message', cardId: 'host-b1', prompt: '越界' })).status, 403)
+    assert.equal(
+      (await fetch(`${baseOf(link.url)}/api/history?cardId=host-a1&token=${tokenOf(link.url)}`)).status,
+      200,
+    )
+    assert.equal(
+      (await fetch(`${baseOf(link.url)}/api/history?cardId=host-b1&token=${tokenOf(link.url)}`)).status,
+      404,
+    )
+
+    harness.emit('host-b1', 'other-project')
+    harness.emit('host-a1', 'host-visible')
+    await waitFor(() => sse.contents().includes('host-visible'), 'host event after grant')
+    assert.equal(sse.contents().includes('other-project'), false)
+
+    // 主人在放开权限之后才新建的会话：列成员是按需刷新的，事件不能丢也不能乱序。
+    harness.materialize('col-a', 'host-a2')
+    harness.emit('host-a2', 'new-1')
+    harness.emit('host-a2', 'new-2')
+    await waitFor(() => sse.contents().includes('new-2'), 'events of a session created after the grant')
+    const seen = sse.contents()
+    assert.ok(seen.indexOf('new-1') >= 0 && seen.indexOf('new-1') < seen.indexOf('new-2'))
+
+    harness.manager.setDispatchLinkAccess(link.id, 'own')
+    const closed = await getSnapshot(link.url)
+    assert.deepEqual(closed.columns[0].cards.map((card) => card.id), [cardId])
+    assert.equal((await postAction(link.url, { type: 'stop-stream', cardId: 'host-a1' })).status, 403)
+
+    harness.emit('host-a1', 'host-hidden-again')
+    harness.emit(cardId, 'own-still-visible')
+    await waitFor(() => sse.contents().includes('own-still-visible'), 'own event after revoke of access')
+    assert.equal(sse.contents().includes('host-hidden-again'), false)
+    sse.close()
+  } finally {
+    await harness.manager.stop()
+  }
+})
+
+test('revoking a dispatch link kills its token and disconnects its viewers', async () => {
+  const harness = createHarness()
+  try {
+    const link = await createLink(harness)
+    const other = await createLink(harness, 'col-b')
+    const sse = await openSse(link.url)
+    await waitFor(() => harness.manager.listDispatchLinks()[0].clientCount === 1, 'client registered')
+
+    assert.equal(await harness.manager.revokeDispatchLink(link.id), true)
+    await waitFor(() => sse.state.closed, 'server closes the revoked viewer')
+    assert.ok(sse.frames.some((frame) => frame.name === 'revoked'))
+
+    assert.equal((await fetch(`${baseOf(link.url)}/api/snapshot?token=${tokenOf(link.url)}`)).status, 401)
+    assert.equal((await postAction(link.url, { type: 'add-tab', columnId: 'col-a' })).status, 401)
+    assert.equal((await fetch(link.url)).status, 401)
+
+    // 另一条链接不受影响。
+    assert.equal((await getSnapshot(other.url)).columns[0].id, 'col-b')
+    assert.equal(await harness.manager.revokeDispatchLink(link.id), false)
+
+    // 最后一条也作废、手机监工也没开 → 服务整个关掉。
+    await harness.manager.revokeDispatchLink(other.id)
+    assert.equal(harness.tapCount(), 0)
+    await assert.rejects(fetch(`${baseOf(other.url)}/api/snapshot?token=${tokenOf(other.url)}`))
+  } finally {
+    await harness.manager.stop()
+  }
+})
+
+test('dispatch tokens and the phone-monitor token are separate, and stopping the monitor keeps links alive', async () => {
+  const harness = createHarness()
+  try {
+    const owner = await harness.manager.start({ host: '127.0.0.1', port: 0 })
+    const link = await createLink(harness)
+    assert.equal(new URL(link.url).port, String(owner.port))
+    assert.notEqual(tokenOf(link.url), owner.token)
+
+    const full = await getSnapshot(owner.url)
+    assert.equal(full.columns.length, 2)
+    assert.equal(full.scope, undefined)
+
+    await harness.manager.stopOwnerAccess()
+    assert.equal(harness.manager.getStatus().running, false)
+    assert.equal((await fetch(`${baseOf(owner.url)}/api/snapshot?token=${owner.token}`)).status, 401)
+    assert.equal((await getSnapshot(link.url)).columns[0].id, 'col-a')
+
+    // 重新开监工：换新令牌，旧的仍然无效。
+    const again = await harness.manager.start({ host: '127.0.0.1', port: 0 })
+    assert.notEqual(again.token, owner.token)
+    assert.equal(again.port, owner.port)
+    assert.equal(harness.manager.getStatus().running, true)
+
+    await harness.manager.revokeDispatchLink(link.id)
+    assert.equal((await getSnapshot(again.url)).columns.length, 2, '作废链接不能连带关掉还开着的监工')
+
+    await harness.manager.stopOwnerAccess()
+    assert.equal(harness.tapCount(), 0, '没有链接时停止监工 = 整个服务关掉')
+  } finally {
+    await harness.manager.stop()
+  }
+})

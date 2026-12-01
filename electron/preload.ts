@@ -189,6 +189,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
   startRemoteMonitor: () => ipcRenderer.invoke('desktop:remote-monitor-start'),
   stopRemoteMonitor: () => ipcRenderer.invoke('desktop:remote-monitor-stop'),
   fetchRemoteMonitorStatus: () => ipcRenderer.invoke('desktop:remote-monitor-status'),
+  createRemoteDispatchLink: (request: unknown) => ipcRenderer.invoke('desktop:remote-dispatch-create', request),
+  revokeRemoteDispatchLink: (id: string) => ipcRenderer.invoke('desktop:remote-dispatch-revoke', id),
+  setRemoteDispatchLinkAccess: (request: unknown) =>
+    ipcRenderer.invoke('desktop:remote-dispatch-set-access', request),
+  listRemoteDispatchLinks: () => ipcRenderer.invoke('desktop:remote-dispatch-list'),
 
   // ── Music ──────────────────────────────────────────────────────────────────
   fetchMusicLoginStatus: () => ipcRenderer.invoke('desktop:music-login-status'),

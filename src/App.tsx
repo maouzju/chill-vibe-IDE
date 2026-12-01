@@ -221,6 +221,11 @@ import {
   type CodexManagementPolicy,
   fetchRemoteMonitorStatus,
   isRemoteMonitorSupported,
+  createRemoteDispatchLink,
+  isRemoteDispatchSupported,
+  listRemoteDispatchLinks,
+  revokeRemoteDispatchLink,
+  setRemoteDispatchLinkAccess,
   startRemoteMonitor,
   stopRemoteMonitor,
   forgetWorkspaceSessionMirror,
@@ -435,6 +440,8 @@ import { buildSeededChatPromptForCard, collectSeededChatAttachments, hasSeededCh
 import { buildArchiveRecallSnapshot } from './archive-recall'
 import { getOnboardingText, getPanelText, getResilientProxyText, getTopTabText } from './app-panel-text'
 import { AppButton } from './components/AppButton'
+import { RemoteDispatchSection } from './components/RemoteDispatchSection'
+import type { RemoteDispatchAccess, RemoteDispatchLink } from '../shared/schema'
 import { CliCompatSettings } from './components/CliCompatSettings'
 import { dispatchComposerFocusRequest } from './components/composer-focus'
 import {
@@ -961,6 +968,11 @@ function App() {
   const [remoteMonitorError, setRemoteMonitorError] = useState<string | null>(null)
   const [remoteMonitorClientCount, setRemoteMonitorClientCount] = useState(0)
   const [remoteMonitorLinkCopied, setRemoteMonitorLinkCopied] = useState(false)
+  // 局域网远程派发（docs/specs/lan-remote-dispatch）：链接只活在后端内存里，这里是它的镜像。
+  const [remoteDispatchLinks, setRemoteDispatchLinks] = useState<RemoteDispatchLink[]>([])
+  const [remoteDispatchColumnId, setRemoteDispatchColumnId] = useState('')
+  const [remoteDispatchError, setRemoteDispatchError] = useState<string | null>(null)
+  const [remoteDispatchCopiedId, setRemoteDispatchCopiedId] = useState<string | null>(null)
   const [clearUserDataDialogOpen, setClearUserDataDialogOpen] = useState(false)
   const [clearUserDataPending, setClearUserDataPending] = useState(false)
   const [closeWorkspaceDialogColumnId, setCloseWorkspaceDialogColumnId] = useState<string | null>(null)
@@ -1937,6 +1949,76 @@ function App() {
       })
       .catch(() => undefined)
   }, [remoteMonitorInfo])
+
+  const refreshRemoteDispatchLinks = useCallback(() => {
+    if (!isRemoteDispatchSupported()) {
+      return
+    }
+    void listRemoteDispatchLinks()
+      .then(setRemoteDispatchLinks)
+      .catch(() => undefined)
+  }, [])
+
+  // 弹窗开着时轮询：会话数 / 在线人数是对方那边的动作带来的，本地没有事件可听。
+  useEffect(() => {
+    if (!remoteMonitorDialogOpen) {
+      return
+    }
+
+    refreshRemoteDispatchLinks()
+    const timer = window.setInterval(refreshRemoteDispatchLinks, 4000)
+    return () => window.clearInterval(timer)
+  }, [remoteMonitorDialogOpen, refreshRemoteDispatchLinks])
+
+  const handleCreateRemoteDispatchLink = useCallback((columnId: string) => {
+    if (!columnId) {
+      return
+    }
+    setRemoteDispatchError(null)
+    void createRemoteDispatchLink({ columnId })
+      .then((link) => {
+        setRemoteDispatchLinks((current) => [...current.filter((entry) => entry.id !== link.id), link])
+      })
+      .catch((error: unknown) => {
+        setRemoteDispatchError(error instanceof Error ? error.message : String(error))
+      })
+  }, [])
+
+  const handleRevokeRemoteDispatchLink = useCallback(
+    (id: string) => {
+      // 先从界面上拿掉：作废是「立刻失效」的承诺，不等往返。失败时下一次轮询会把它带回来。
+      setRemoteDispatchLinks((current) => current.filter((entry) => entry.id !== id))
+      void revokeRemoteDispatchLink(id)
+        .catch(() => undefined)
+        .then(refreshRemoteDispatchLinks)
+    },
+    [refreshRemoteDispatchLinks],
+  )
+
+  const handleSetRemoteDispatchAccess = useCallback(
+    (id: string, access: RemoteDispatchAccess) => {
+      setRemoteDispatchLinks((current) =>
+        current.map((entry) => (entry.id === id ? { ...entry, access } : entry)),
+      )
+      void setRemoteDispatchLinkAccess(id, access)
+        .catch(() => undefined)
+        .then(refreshRemoteDispatchLinks)
+    },
+    [refreshRemoteDispatchLinks],
+  )
+
+  const handleCopyRemoteDispatchLink = useCallback((link: RemoteDispatchLink) => {
+    void navigator.clipboard
+      .writeText(link.url)
+      .then(() => {
+        setRemoteDispatchCopiedId(link.id)
+        window.setTimeout(
+          () => setRemoteDispatchCopiedId((current) => (current === link.id ? null : current)),
+          2000,
+        )
+      })
+      .catch(() => undefined)
+  }, [])
 
   useEffect(() => {
     if (!remoteMonitorDialogOpen || !remoteMonitorInfo) {
@@ -7379,11 +7461,17 @@ function App() {
         case 'add-tab': {
           const column = appStateRef.current.columns.find((entry) => entry.id === command.columnId)
           if (column) {
-            applyAction({
-              type: 'addTab',
-              columnId: column.id,
-              paneId: getFirstPane(column.layout).id,
-            })
+            // cardId 只有派发链接会带：服务端先生成并登记归属，这里必须原样用它建卡。
+            // 立即落盘是因为远程页面的快照读的是落盘态，晚一拍对方就看不到刚建的会话。
+            persistAfterAction(
+              'addTab',
+              applyAction({
+                type: 'addTab',
+                columnId: column.id,
+                paneId: getFirstPane(column.layout).id,
+                ...(command.cardId ? { cardId: command.cardId } : {}),
+              }),
+            )
           }
           return
         }
@@ -7403,7 +7491,7 @@ function App() {
         }
       }
     })
-  }, [applyAction, changeCardModelSelection, changeCardReasoningEffort, requestStopForCard])
+  }, [applyAction, changeCardModelSelection, changeCardReasoningEffort, persistAfterAction, requestStopForCard])
 
   const hydrate = useCallback(async () => {
     clearTransientRuntimeState()
@@ -13194,7 +13282,7 @@ function App() {
             {isRemoteMonitorSupported() ? (
               <button
                 type="button"
-                className={`app-topbar-remote-monitor${remoteMonitorInfo ? ' is-active' : ''}`}
+                className={`app-topbar-remote-monitor${remoteMonitorInfo || remoteDispatchLinks.length > 0 ? ' is-active' : ''}`}
                 title={text.remoteMonitorButtonLabel}
                 aria-label={text.remoteMonitorButtonLabel}
                 onClick={openRemoteMonitorDialog}
@@ -14164,6 +14252,7 @@ function App() {
               </div>
 
               <div className="structured-preview-body remote-monitor-body">
+                <div className="remote-monitor-pane">
                 {remoteMonitorError ? (
                   <p className="settings-danger-warning" role="alert">
                     {text.remoteMonitorStartFailed(remoteMonitorError)}
@@ -14212,6 +14301,23 @@ function App() {
                 ) : (
                   <p className="settings-note">{text.remoteMonitorStarting}</p>
                 )}
+                </div>
+
+                {isRemoteDispatchSupported() ? (
+                  <RemoteDispatchSection
+                    text={text}
+                    columns={appState.columns}
+                    links={remoteDispatchLinks}
+                    selectedColumnId={remoteDispatchColumnId}
+                    error={remoteDispatchError}
+                    copiedLinkId={remoteDispatchCopiedId}
+                    onSelectColumn={setRemoteDispatchColumnId}
+                    onCreate={handleCreateRemoteDispatchLink}
+                    onCopy={handleCopyRemoteDispatchLink}
+                    onRevoke={handleRevokeRemoteDispatchLink}
+                    onSetAccess={handleSetRemoteDispatchAccess}
+                  />
+                ) : null}
               </div>
             </div>
           </section>

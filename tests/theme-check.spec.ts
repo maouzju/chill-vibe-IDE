@@ -9616,3 +9616,128 @@ for (const theme of ['dark', 'light'] as const) {
     })
   }
 }
+
+// 局域网远程派发（docs/specs/lan-remote-dispatch）：监工弹窗右侧的派发区，两套主题各一张。
+for (const theme of ['dark', 'light'] as const) {
+  test(`remote dispatch section in ${theme}`, async ({ page }) => {
+    const state = createMockState()
+    state.settings.theme = theme
+    state.settings.language = 'zh-CN'
+    await mockAppApis(page, { state })
+    await page.addInitScript(() => {
+      const qrDataUrl =
+        'data:image/svg+xml;utf8,' +
+        encodeURIComponent(
+          '<svg xmlns="http://www.w3.org/2000/svg" width="220" height="220"><rect width="220" height="220" fill="#fff"/><rect x="20" y="20" width="60" height="60"/><rect x="140" y="20" width="60" height="60"/><rect x="20" y="140" width="60" height="60"/></svg>',
+        )
+      type Link = {
+        id: string
+        columnId: string
+        projectName: string
+        url: string
+        access: 'own' | 'project'
+        createdAt: number
+        cardCount: number
+        clientCount: number
+        lanFallback: boolean
+      }
+      const links: Link[] = []
+
+      window.electronAPI = {
+        ...window.electronAPI,
+        startRemoteMonitor: async () => ({
+          url: 'http://192.168.1.20:8791/?token=0123456789abcdef0123456789abcdef',
+          port: 8791,
+          token: '0123456789abcdef0123456789abcdef',
+          lanFallback: false,
+          qrDataUrl,
+        }),
+        stopRemoteMonitor: async () => undefined,
+        fetchRemoteMonitorStatus: async () => ({ running: true, port: 8791, clientCount: 0 }),
+        createRemoteDispatchLink: async (request: unknown) => {
+          const { columnId } = request as { columnId: string }
+          const link: Link = {
+            id: `link-${links.length + 1}`,
+            columnId,
+            projectName: 'shop-web',
+            url: 'http://192.168.1.20:8791/p/shop-web?token=fedcba9876543210fedcba9876543210',
+            access: 'own',
+            createdAt: 1,
+            cardCount: 2,
+            clientCount: 1,
+            lanFallback: false,
+          }
+          links.push(link)
+          return link
+        },
+        revokeRemoteDispatchLink: async (id: string) => {
+          const index = links.findIndex((link) => link.id === id)
+          if (index >= 0) {
+            links.splice(index, 1)
+          }
+          return index >= 0
+        },
+        setRemoteDispatchLinkAccess: async (request: unknown) => {
+          const { id, access } = request as { id: string; access: 'own' | 'project' }
+          const link = links.find((entry) => entry.id === id)
+          if (link) {
+            link.access = access
+          }
+          return link ?? null
+        },
+        listRemoteDispatchLinks: async () => links.map((link) => ({ ...link })),
+      }
+    })
+    await page.setViewportSize({ width: 1280, height: 900 })
+    await page.goto(appUrl)
+
+    await page.locator('.app-topbar-remote-monitor').click()
+    const dialog = page.locator('.remote-monitor-dialog')
+    const section = dialog.locator('.remote-dispatch-section')
+    await expect(section.getByText('还没有派发链接。')).toBeVisible()
+
+    await section.getByRole('button', { name: '生成链接' }).click()
+    const allowProject = section.getByRole('checkbox', { name: '允许对方查看和操作我在这个项目里的会话' })
+    await expect(allowProject).not.toBeChecked()
+    await allowProject.check()
+    await expect(allowProject).toBeChecked()
+    await expect(page.locator('.app-topbar-remote-monitor')).toHaveClass(/is-active/)
+
+    // 整个弹窗一屏放得下，不需要滚动才能看全。
+    const body = dialog.locator('.remote-monitor-body')
+    expect(await body.evaluate((element) => element.scrollHeight <= element.clientHeight + 1)).toBe(true)
+    await expect(dialog).toHaveScreenshot(`remote-dispatch-dialog-${theme}.png`, { animations: 'disabled' })
+
+    await section.getByRole('button', { name: '作废链接' }).click()
+    await expect(section.getByText('还没有派发链接。')).toBeVisible()
+  })
+}
+
+// 派发链接建会话：卡 id 是服务端先生成并登记归属的，渲染端必须原样用它建卡并立刻落盘
+//（远程页面的快照读的是落盘态）。id 对不上 = 对方建的会话自己看不见。
+test('remote add-tab command creates the session under the server-assigned card id', async ({ page }) => {
+  const state = createMockState()
+  await mockAppApis(page, { state })
+  const savedCardIds: string[][] = []
+  await page.route('**/api/state', async (route) => {
+    if (route.request().method() === 'PUT' || route.request().method() === 'POST') {
+      const body = route.request().postDataJSON() as AppState | { state?: AppState }
+      const saved = 'columns' in body ? body : body.state
+      savedCardIds.push((saved?.columns ?? []).flatMap((column) => Object.keys(column.cards)))
+    }
+    await route.fallback()
+  })
+  await page.goto(appUrl)
+  const columnId = state.columns[0]!.id
+  const tabs = page.locator('.workspace-column').first().locator('.pane-tab')
+  await expect(tabs.first()).toBeVisible()
+  const before = await tabs.count()
+
+  await page.evaluate(
+    (detail) => window.dispatchEvent(new CustomEvent('chill-vibe:remote-command', { detail })),
+    { type: 'add-tab', columnId, cardId: 'dispatch-card-1' },
+  )
+
+  await expect(tabs).toHaveCount(before + 1)
+  await expect.poll(() => savedCardIds.some((ids) => ids.includes('dispatch-card-1'))).toBe(true)
+})

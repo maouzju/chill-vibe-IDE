@@ -1530,6 +1530,18 @@ function registerDesktopHandlers() {
   ipcMain.handle('desktop:remote-monitor-stop', () => desktopBackend.stopRemoteMonitor())
   ipcMain.handle('desktop:remote-monitor-status', () => desktopBackend.fetchRemoteMonitorStatus())
 
+  // ── 局域网远程派发 IPC（docs/specs/lan-remote-dispatch）────────────────────
+  ipcMain.handle('desktop:remote-dispatch-create', (_event, request: unknown) =>
+    desktopBackend.createRemoteDispatchLink(request),
+  )
+  ipcMain.handle('desktop:remote-dispatch-revoke', (_event, id: unknown) =>
+    desktopBackend.revokeRemoteDispatchLink(id),
+  )
+  ipcMain.handle('desktop:remote-dispatch-set-access', (_event, request: unknown) =>
+    desktopBackend.setRemoteDispatchLinkAccess(request),
+  )
+  ipcMain.handle('desktop:remote-dispatch-list', () => desktopBackend.listRemoteDispatchLinks())
+
   // ── Music IPC ──────────────────────────────────────────────────────────────
   ipcMain.handle('desktop:music-login-status', () => desktopBackend.fetchMusicLoginStatus())
   ipcMain.handle('desktop:music-qr-create', () => desktopBackend.createMusicQrLogin())

@@ -184,6 +184,47 @@ test('active owner-card turns continue discarding child-agent sidechain lines', 
   pool.dispose()
 })
 
+// 子 agent 统一回收（docs/specs/subagent-batch-return）：父回合整轮卡在等前台子 agent 时，
+// 2026-12-01 探针实测父流上只有 CLI 每 30 秒一行带 parent_tool_use_id 的 tool_progress 心跳。
+// 这些行不是主卡内容（上一条测试），但它们是「CLI 还活着、子 agent 还在跑」的唯一证据——
+// 池必须把它们作为存活信号报给回合，否则停滞看门狗 11 分钟后把整批子 agent 连带杀掉。
+test('sidechain lines during an active turn are reported as liveness, never as content', async () => {
+  const child = createFakeChild()
+  const pool = new ClaudeSessionPool({
+    onUnsolicited: () => {},
+    shouldIgnoreIdleLine: (line) => line.includes('toolu_parent'),
+  })
+  await pool.acquireForTurn({ key: 'card-liveness', signature: 'sig', sessionId: undefined, spawn: async () => child })
+  const heartbeat = `${JSON.stringify({
+    type: 'tool_progress',
+    tool_name: 'Agent',
+    parent_tool_use_id: 'toolu_parent',
+    heartbeat: true,
+    elapsed_time_seconds: 30,
+  })}\n`
+  try {
+    // 空闲期（没有回合挂着）：子链行照旧整行丢弃，不能凭空报存活。
+    let liveness = 0
+    const { attachment, log } = createAttachment()
+    child.stdoutStream.write(heartbeat)
+    pool.beginTurn('card-liveness', { ...attachment, onSidechainActivity: () => { liveness += 1 } })
+    assert.equal(liveness, 0)
+
+    child.stdoutStream.write(heartbeat)
+    child.stdoutStream.write(heartbeat)
+    child.stdoutStream.write('{"type":"assistant","parent_tool_use_id":null}\n')
+    await waitFor(() => log.lines.length > 0)
+    assert.equal(liveness, 2, '回合进行中的每条子链行都要报一次存活')
+    assert.equal(log.lines.length, 1, '子链行仍然不得作为内容送进回合')
+
+    pool.endTurn('card-liveness', child)
+    child.stdoutStream.write(heartbeat)
+    assert.equal(liveness, 2, '回合结束后不再向旧回合报存活')
+  } finally {
+    pool.dispose()
+  }
+})
+
 test('acquireForTurn reuses a live idle process when signature and session match', async () => {
   const pool = createPool()
   const first = createFakeChild()
@@ -587,6 +628,31 @@ test('an idle process is recycled after the idle timeout but stdout resets the t
 
   await waitFor(() => child.killed === true, 2_000)
   assert.equal(pool.hasEntry('card-1'), false)
+  pool.dispose()
+})
+
+// 同一个根因的空闲期变体：后台子 agent 在父回合结束后继续跑，它的输出全是子链行。
+// 设计 D6 写的是「任何 stdout 输出都重置空闲计时器」，子链行不是内容，但它证明进程在干活；
+// 被当成安静回收的话，后台子 agent 会连同进程一起被杀。
+test('idle sidechain output keeps the pooled process warm without waking the owner card', async () => {
+  let unsolicited = 0
+  const pool = new ClaudeSessionPool({
+    onUnsolicited: () => { unsolicited += 1 },
+    shouldIgnoreIdleLine: (line) => line.includes('toolu_parent'),
+    idleTimeoutMs: 60,
+  })
+  const child = createFakeChild()
+  await pool.acquireForTurn({ key: 'card-1', signature: 'sig-a', sessionId: undefined, spawn: async () => child })
+  pool.beginTurn('card-1', createAttachment().attachment)
+  pool.endTurn('card-1')
+
+  await new Promise((resolve) => setTimeout(resolve, 40))
+  child.stdoutStream.write('{"type":"assistant","parent_tool_use_id":"toolu_parent"}\n')
+  await new Promise((resolve) => setTimeout(resolve, 40))
+  assert.equal(child.killed, false, '子链行到达后 40ms，进程不该按原来的 60ms 期限被回收')
+  assert.equal(unsolicited, 0, '子链行不得把主卡叫醒')
+
+  await waitFor(() => child.killed === true, 2_000)
   pool.dispose()
 })
 

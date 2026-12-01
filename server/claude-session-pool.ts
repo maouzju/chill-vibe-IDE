@@ -28,6 +28,8 @@ export type ClaudeSessionPoolChild = {
 
 export type ClaudeTurnAttachment = {
   onLine: (line: string) => void
+  // 回合进行中被丢弃的子链行（子 agent 输出 / 前台 Agent 心跳）：只当存活信号，不带内容。
+  onSidechainActivity?: () => void
   onStderrLine: (line: string) => void
   onProcessClosed: (code: number | null) => void
 }
@@ -585,24 +587,27 @@ export class ClaudeSessionPool {
   }
 
   private handleStdoutLine(entry: PoolEntry, line: string) {
-    if (this.entries.get(entry.key) !== entry || this.shouldIgnoreIdleLine(line)) return
+    if (this.entries.get(entry.key) !== entry) return
+    if (this.shouldIgnoreIdleLine(line)) {
+      // Child-Agent sidechain output is never owner-card content: it must not reach the
+      // observer, the active turn, or the buffer replayed into a later task-notification turn.
+      // But it does prove the pooled process is working, so it still counts as liveness.
+      // 症状：父回合前台等子 agent（统一回收）时，子 agent 单条命令跑过 11 分钟，整批被停滞看门狗连带杀掉；
+      //   空闲期后台子 agent 只出子链行时，进程被当成安静回收。
+      // 根因：2026-12-01 探针实测前台等待期间父流只有 CLI 每 30 秒一行带 parent_tool_use_id 的 tool_progress
+      //   心跳；这里整行丢弃后看门狗和空闲计时器都看不到它（空闲那半是 9390a6b 把丢弃提到函数开头带出来的）。
+      // 被否决：把子链行放给回合解析——会把子 agent 的文本和工具调用当成主卡内容。pitfall #516。
+      if (entry.state === 'turn-active') entry.attachment?.onSidechainActivity?.()
+      else this.armIdleTimer(entry)
+      return
+    }
     entry.observer?.onLine(line)
     if (entry.state === 'turn-active' && entry.attachment) {
-      if (this.shouldIgnoreIdleLine(line)) {
-        return
-      }
       entry.attachment.onLine(line)
       return
     }
 
     this.armIdleTimer(entry)
-
-    // Child-Agent sidechain output can outlive the parent turn. It proves the
-    // pooled process is active, but it is not owner-card content and must not be
-    // buffered into a later genuine task-notification turn.
-    if (this.shouldIgnoreIdleLine(line)) {
-      return
-    }
 
     // Idle output: the CLI woke itself (e.g. a background task finished and the
     // agent resumed). Buffer eligible lines until the host attaches a stream.

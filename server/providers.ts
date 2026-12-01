@@ -422,6 +422,19 @@ const getClaudeSubagentModelInstruction = (language: AppLanguage) => {
     : `子 agent 模型自选：Agent 工具的 \`model\` 参数可填别名 haiku、sonnet、opus、fable，在这个 Chill Vibe 环境里分别对应 ${listZh}。你被明确允许按任务自己选，不必等用户点名：搜索、读文件、机械修改用 haiku 或 sonnet，实质性改动用 opus，最难的活用 fable。不填 \`model\` 则继承你当前的模型。子 agent 断线恢复：子 agent 因报错或中断结束（API 错误、429 / 过载、断网、超时）时它并没有丢——不要悄悄自己重做它的活，也不要放弃。用 SendMessage 带上该子 agent 的 id，让它从中断处继续（CLI 会带着它的转录续跑）；只有续跑失败时才用同样的任务说明重新启动 Agent。`
 }
 
+// 症状（2026-12-01 用户原话）：每个子节点返回都通知父节点，上下文反复重载，token 白花；
+//   要一个「给 Agent 的选项」——没有还在活跃的子 agent 时才统一回到父 agent，skill 里能点名。
+// 根因：CLI 2.1.322 的 Agent 工具默认后台派发，每个子 agent 结束单独发一条 task-notification 各起一轮
+//   （2026-12-01 探针实测 3 个子 agent：后台 = 父被叫醒 3 次，同一条消息 run_in_background:false = 0 次，
+//   160s 的前台子 agent 没被自动转后台）。能力原生就有，缺的是授权和判断标准，所以只加约定。
+// 被否决：拦通知凑齐再放（通知在 CLI 进程内直接触发请求，拦不到）；MCP 阻塞等待工具（每卡多一个子进程，
+//   还要另关 CLI 的 MCP 自动转后台）。别给 CLI 注入 CLAUDE_AUTO_BACKGROUND_TASKS——它会让前台 agent 满 120s
+//   静默转后台，这条约定就退化回逐个通知。规格见 docs/specs/subagent-batch-return。
+const getClaudeSubagentBatchReturnInstruction = (language: AppLanguage) =>
+  normalizeLanguage(language) === 'en'
+    ? 'Sub-agent batch return (统一回收): a sub-agent launched in the background wakes you separately when it ends, and every wake-up re-reads your whole context. When a skill, a project rule or the user asks for batch return, or when you judge that the results are only useful together and you have nothing else to do meanwhile, use batch return instead: put the whole batch of Agent calls in one message and pass `run_in_background: false` on every one of them. The CLI then hands all results back together only once none of those sub-agents is still running (finished, errored and stopped all count as ended) and never wakes you in between. When the results arrive, check for failures first and resume the failed ones individually as described above. The cost: you cannot do anything else while waiting, and a new user message is only seen after the batch ends, so keep using background launches when you need to keep working meanwhile.'
+    : '子 agent 统一回收：后台派发的子 agent 每结束一个就会单独叫醒你一次，每次都要重读整段上下文。当 skill、项目规则或用户要求「统一回收」，或者你自己判断这批结果要凑齐才有用、等待期间也没有别的事可做时，改用统一回收：把这一批 Agent 调用放进同一条消息里，并且每个都显式传 `run_in_background: false`。CLI 会等到这批里没有还在跑的子 agent（跑完、报错、被停都算结束）才把全部结果一次交还给你，中途不会叫醒你。结果回来后先看有没有失败的，失败的按上面的断线恢复办法单独续跑。代价是等待期间你做不了别的事，用户的新消息也要等这批结束才轮到，所以需要边等边干活时仍用后台派发。'
+
 // 症状（2026-10-16 用户截图）：Workflow 5 个方向里 3 个连挂 3 次（超时 + 429），剩下 2 个几十分钟零输出，
 //   父 agent 却要等整个 Workflow 结束才收到通知，一直干等、最后拿残缺结果去合成。
 // 根因：父回合发起后台 Workflow / 后台 Agent 后就结束了，中途没有任何东西叫醒它。
@@ -3776,6 +3789,8 @@ type ClaudeTurnParser = {
   handleProcessClosed: (code: number | null) => void
   handleSpawnError: (error: Error) => void
   armWatchdog: () => void
+  // 会话池丢弃的子链行（前台 Agent 每 30 秒的心跳等）：不解析，只重置停滞看门狗。
+  noteSidechainActivity: () => void
   // Drop the parser without settling (the caller is restarting the attempt).
   cancel: () => void
   settled: () => boolean
@@ -4409,6 +4424,8 @@ export const createClaudeTurnParser = (hooks: {
     // Arm the first-byte watchdog: if the CLI never produces output (or a
     // terminal event) it would otherwise hang the card indefinitely.
     armWatchdog: scheduleClaudeStallTimer,
+    // 与 handleLine 开头的「任何一行都算进展」同义，只是这行的内容不属于主卡（pitfall #516）。
+    noteSidechainActivity: scheduleClaudeStallTimer,
     // 重启 attempt 时同样要停子代理心跳，否则被丢弃的 parser 会留着 interval 继续
     // 往已经换掉的 sink 上重画面板。
     cancel: () => {
@@ -5047,6 +5064,7 @@ const launchClaudeKeepaliveRun = async (
 
     pool.beginTurn(cardId, {
       onLine: parser.handleLine,
+      onSidechainActivity: parser.noteSidechainActivity,
       onStderrLine: parser.handleStderrLine,
       onProcessClosed: (code) => {
         if (parser.settled()) {
@@ -5187,6 +5205,7 @@ export const createClaudeUnsolicitedTurnAttachment = (options: {
 
   return {
     onLine: parser.handleLine,
+    onSidechainActivity: parser.noteSidechainActivity,
     onStderrLine: parser.handleStderrLine,
     onProcessClosed: (code) => {
       if (!parser.settled()) {
@@ -5572,6 +5591,7 @@ export const buildClaudeArgs = (
     buildProviderSystemPrompt(request.language, getRequestBaseSystemPrompt(request)),
     getClaudeAskUserQuestionInstruction(request.language),
     getClaudeSubagentModelInstruction(request.language),
+    getClaudeSubagentBatchReturnInstruction(request.language),
     getClaudeBackgroundCheckInInstruction(request.language),
     buildAgentPendingInstruction(normalizeLanguage(request.language)),
     ...getConfidentCloseInstructions(request),

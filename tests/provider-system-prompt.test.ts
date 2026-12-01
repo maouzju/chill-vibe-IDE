@@ -6587,3 +6587,43 @@ test('claude append prompt maps the Agent tool aliases onto this environment and
     assert.match(prompt, language === 'en' ? /inherit/i : /继承/)
   }
 })
+
+// 症状（2026-12-01 用户原话）：每个子节点返回都通知父节点，上下文反复重载，token 白花。
+// 约定与被否决方案见 docs/specs/subagent-batch-return；实测数字见 scripts/probe-claude-subagent-batch-return.mjs
+// （后台派发 3 个子 agent 父被叫醒 3 次，同一条消息前台并行 0 次）。
+test('claude append prompt offers sub-agent batch return as an agent-side option a skill can name', () => {
+  for (const language of ['en', 'zh-CN'] as const) {
+    const args = buildClaudeArgs(
+      createRequest({ provider: 'claude', model: 'claude-opus-5', language, systemPrompt: 'Base.' }),
+      [],
+    )
+    const prompt = args[args.indexOf('--append-system-prompt') + 1] ?? ''
+
+    // 中文名两种语言都要在：用户的 skill 是中文写的，英文会话也得认得「统一回收」这四个字。
+    assert.match(prompt, /统一回收/, `${language} must carry the name a skill can cite`)
+    if (language === 'en') assert.match(prompt, /batch return/i)
+    assert.match(prompt, /skill/i, `${language} must say a skill can require it`)
+    // 做法：同一条消息 + 每个都前台。少了任何一半都会退化成串行或逐个通知。
+    assert.match(prompt, /run_in_background: false/, `${language} must name the exact parameter`)
+    assert.match(prompt, language === 'en' ? /one message/i : /同一条消息/, `${language} must require one message`)
+    // 语义：没有还在跑的才交还，报错 / 被停也算结束——用户点名要兜住出错的情况。
+    assert.match(prompt, language === 'en' ? /still running/i : /还在跑/, `${language} must state the hand-back condition`)
+    assert.match(prompt, language === 'en' ? /errored/i : /报错/, `${language} must count failures as ended`)
+    // 代价与退路：等待期间干不了别的，要边等边干活仍用后台派发。
+    assert.match(prompt, language === 'en' ? /background launches/i : /后台派发/, `${language} must keep the background path`)
+
+    // 三段子 agent 约定挨在一起：模型自选 / 断线恢复 → 统一回收 → 后台自查闹钟。
+    const batchIndex = prompt.indexOf('统一回收')
+    assert.ok(prompt.indexOf('SendMessage') < batchIndex, `${language} batch return follows the recovery rule it refers to`)
+    assert.ok(batchIndex < prompt.indexOf('CronCreate'), `${language} batch return precedes the check-in rule`)
+  }
+})
+
+test('codex instructions do not advertise batch return: wait_agent can only wait for whichever finishes first', () => {
+  for (const language of ['en', 'zh-CN'] as const) {
+    const args = buildCodexArgs(createRequest({ provider: 'codex', language, systemPrompt: 'Base.' }), [])
+    const instructions = args.find((arg) => arg.startsWith('instructions=')) ?? ''
+    assert.doesNotMatch(instructions, /统一回收/)
+    assert.doesNotMatch(instructions, /run_in_background/)
+  }
+})

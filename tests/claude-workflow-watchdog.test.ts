@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import type { ChatRequest, StreamActivity } from '../shared/schema.ts'
-import { createClaudeTurnParser } from '../server/providers.ts'
+import { createClaudeTurnParser, isClaudeSidechainLine } from '../server/providers.ts'
 
 // Regression coverage for the stall watchdog vs. synchronously-awaited background
 // tools (the Workflow tool and subagents). In headless `claude -p` mode the CLI
@@ -205,3 +205,90 @@ test('stall watchdog still kills an ordinary silent turn (control)', async () =>
     assert.equal(parser.settled(), true)
   })
 })
+
+// 子 agent 统一回收（docs/specs/subagent-batch-return）：父 agent 在同一条消息里前台并行派发一批
+// Agent，然后整轮都卡在等它们返回。2026-12-01 探针实测这段时间父流只有 CLI 每 30 秒一行的
+// tool_progress 心跳（带非空 parent_tool_use_id），子 agent 自己跑长命令时别的什么都没有。
+// 心跳到达看门狗有两条路，两条都要钉住：
+//   - 单次进程（web）：整行直接进 handleLine；
+//   - 桌面版会话池：带 parent_tool_use_id 的行被池当子链丢弃（isClaudeSidechainLine），
+//     只通过 attachment.onSidechainActivity → parser.noteSidechainActivity 报存活。
+// 心跳停了 = CLI 真死，既有窗口照常兜底。
+const foregroundAgentToolLine = JSON.stringify({
+  type: 'assistant',
+  message: {
+    content: [
+      {
+        type: 'tool_use',
+        id: 'toolu_fg_agent_1',
+        name: 'Agent',
+        input: { description: 'helper', prompt: 'do the thing', run_in_background: false },
+      },
+    ],
+  },
+})
+const agentHeartbeatLine = (index: number) =>
+  JSON.stringify({
+    type: 'tool_progress',
+    tool_use_id: `toolu_fg_agent_1-heartbeat-${index}`,
+    tool_name: 'Agent',
+    parent_tool_use_id: 'toolu_fg_agent_1',
+    elapsed_time_seconds: (index + 1) * 30,
+    heartbeat: true,
+    session_id: 's1',
+  })
+
+for (const route of ['single-shot', 'pooled'] as const) {
+  test(`batch return (${route}): a foreground Agent wait outlives any stall window while the CLI heartbeat keeps arriving`, (t) => {
+    const watchdogEnvKeys = [
+      'CHILL_VIBE_LOCAL_PROVIDER_STALL_TIMEOUT_MS',
+      'CHILL_VIBE_LOCAL_PROVIDER_FIRST_BYTE_TIMEOUT_MS',
+      'CHILL_VIBE_LOCAL_PROVIDER_ABSOLUTE_HARD_CAP_MS',
+      'CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS',
+    ]
+    const savedEnv = watchdogEnvKeys.map((key) => [key, process.env[key]] as const)
+    for (const key of watchdogEnvKeys) delete process.env[key]
+    t.mock.timers.enable({ apis: ['Date', 'setInterval', 'setTimeout'], now: 1_000_000 })
+    const { record, sink } = createRecordingSink()
+    const parser = createClaudeTurnParser({
+      request: baseRequest,
+      sink,
+      language: 'zh-CN',
+      killChild: () => {
+        record.killed = true
+      },
+    })
+    // 与 ClaudeSessionPool.handleStdoutLine 同一个分流：子链行只报存活，其余才是内容。
+    const deliver = (line: string) => {
+      if (route === 'pooled' && isClaudeSidechainLine(line)) parser.noteSidechainActivity()
+      else parser.handleLine(line)
+    }
+    try {
+      assert.equal(isClaudeSidechainLine(agentHeartbeatLine(0)), true, '心跳行带 parent_tool_use_id，会被池当子链丢弃')
+      parser.armWatchdog()
+      deliver(initLine)
+      deliver(foregroundAgentToolLine)
+
+      // 40 分钟：远超普通停滞窗口（2 分钟）、Agent 工具锁存的窗口（11 分钟）和绝对上限（30 分钟）。
+      for (let index = 0; index < 80; index += 1) {
+        t.mock.timers.tick(30_000)
+        deliver(agentHeartbeatLine(index))
+      }
+      assert.deepEqual(record.errors, [], '心跳还在，看门狗不得触发')
+      assert.equal(record.killed, false, '整批前台子 agent 不得被连带杀掉')
+      assert.equal(parser.settled(), false)
+
+      // 心跳停了：11 分钟窗口内必须收口，不能因为「在等子 agent」就永远挂着。
+      t.mock.timers.tick(11 * 60_000 + 1_000)
+      assert.equal(record.errors.length, 1, '心跳停止后既有窗口仍要兜底')
+      assert.equal(record.killed, true)
+    } finally {
+      parser.cancel()
+      t.mock.timers.reset()
+      for (const [key, value] of savedEnv) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
+    }
+  })
+}

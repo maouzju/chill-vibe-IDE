@@ -4661,6 +4661,9 @@ const launchGeminiRun = async (
   }
   const parser = createGeminiStreamParser(geminiSink, {
     language,
+    onLoopAbort: () => {
+      child.kill()
+    },
     formatExit: (code) => formatProviderExit(language, request.provider, code),
     describeAuthMissing: (raw) =>
       language === 'en'

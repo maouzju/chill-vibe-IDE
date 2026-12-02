@@ -351,16 +351,42 @@ const parseGeminiTodos = (params: Record<string, unknown>): StreamTodoItem[] | n
   })
 }
 
+// 症状：Gemini 卡反复读同几段代码，一跑两个多小时、几百次工具调用，直到手动停（2026-12-02 截图）。
+// 根因：中转站不回 thoughtSignature，模型退化成无思考工具循环、在几处之间轮流 read_file；CLI 自带检测
+//   只认「连续相同调用」，认不出轮流读。全量会话实测：正常回合同一调用最多重复 9 次，出事回合 18~74 次。
+// 做法：同一回合内一模一样的调用（工具名+参数）到第 12 次就停进程、按正常收尾。被否决：报错收尾——
+//   终态报错会被兜底续传接着跑，又进同一个循环；成功改过文件后重读是正当的，所以计数清零。
+export const GEMINI_REPEATED_TOOL_CALL_LIMIT = 12
+
+const describeLoopedCall = (language: AppLanguage, toolName: string, params: Record<string, unknown>) => {
+  const alias = geminiToolAliases[toolName]
+  if (!alias) return describeToolCall(toolName, params)
+  const summary = summarizeClaudeToolUse(language, alias, toClaudeToolInput(toolName, params))
+  const offset = typeof params.offset === 'number' ? params.offset : undefined
+  if (toolName !== 'read_file' || offset === undefined) return summary
+  const limit = typeof params.limit === 'number' ? params.limit : undefined
+  const range = limit ? `${offset + 1}-${offset + limit}` : `${offset + 1}`
+  return language === 'en' ? `${summary}, lines ${range}` : `${summary} 第 ${range} 行`
+}
+
+const formatLoopGuardMessage = (language: AppLanguage, call: string, count: number) =>
+  language === 'en'
+    ? `Stopped automatically: Gemini repeated the same call ${count} times in this turn (${call}) and looks stuck in a loop. Rephrase the request or switch this card to another model.`
+    : `已自动停下：Gemini 这一轮把同一个操作重复了 ${count} 次（${call}），像是在原地打转。可以换个说法重新提，或把这张卡换成别的模型。`
+
 export const createGeminiStreamParser = (
   sink: GeminiSink,
   options: {
     formatExit?: (code: number | null) => string
     describeAuthMissing?: (raw: string) => string
     language?: AppLanguage
+    // 防空转护栏触发时调用：停掉 CLI 进程（解析器已按正常收尾结算，进程退出码不再影响结果）。
+    onLoopAbort?: () => void
   } = {},
 ) => {
   const language = options.language ?? 'zh-CN'
   let settled = false
+  const repeatedCalls = new Map<string, number>()
   const stderrLines: string[] = []
   const tools = new Map<string, string>()
   const pendingEdits = new Map<string, { toolName: string; params: Record<string, unknown> }>()
@@ -426,6 +452,15 @@ export const createGeminiStreamParser = (
         const itemId = readString(event, 'tool_id') || `gemini-tool-${tools.size + pendingEdits.size + 1}`
         const toolName = readString(event, 'tool_name')
         const params = isRecord(event.parameters) ? event.parameters : {}
+        const callKey = `${toolName}\u0000${JSON.stringify(params)}`
+        const repeats = (repeatedCalls.get(callKey) ?? 0) + 1
+        repeatedCalls.set(callKey, repeats)
+        if (repeats >= GEMINI_REPEATED_TOOL_CALL_LIMIT) {
+          sink.onLog(formatLoopGuardMessage(language, describeLoopedCall(language, toolName, params), repeats))
+          settle(() => sink.onDone(), 'interrupted')
+          options.onLoopAbort?.()
+          return
+        }
         if (toolName === 'write_file' || toolName === 'replace') {
           pendingEdits.set(itemId, { toolName, params })
           return
@@ -483,6 +518,9 @@ export const createGeminiStreamParser = (
         const edit = pendingEdits.get(itemId)
         if (edit) {
           pendingEdits.delete(itemId)
+          if (!failed) {
+            repeatedCalls.clear()
+          }
           const files = failed ? [] : buildGeminiEditedFiles(edit.toolName, edit.params)
           if (files.length > 0) {
             sink.onActivity({ itemId, kind: 'edits', status: 'completed', files })

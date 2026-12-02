@@ -193,6 +193,56 @@ describe('gemini runtime', () => {
     assert.equal(parser.settled(), true)
   })
 
+  // 2026-12-02 实证：中转站不回 thoughtSignature 时 gemini-4-neon 退化成无思考工具循环，在 4 处之间轮流
+  // read_file，CLI 自带的「连续相同调用」检测认不出，空转 2h33m / 350 次调用。全量会话统计：正常回合同一调用
+  // 最多重复 9 次，出事回合 18~74 次。
+  it('stops the run when the same tool call repeats in one turn', () => {
+    const readCall = (id: string, offset: number) =>
+      JSON.stringify({
+        type: 'tool_use',
+        tool_name: 'read_file',
+        tool_id: id,
+        parameters: { file_path: 'src/core/battle.js', offset, limit: 30 },
+      })
+    const ok = (id: string) => JSON.stringify({ type: 'tool_result', tool_id: id, status: 'success', output: '' })
+    const { calls, sink } = createSink()
+    let aborted = 0
+    const parser = createGeminiStreamParser(sink, { onLoopAbort: () => (aborted += 1) })
+    let n = 0
+    const rotate = (times: number) => {
+      for (let i = 0; i < times; i += 1) {
+        for (const offset of [330, 450, 520]) {
+          n += 1
+          parser.handleLine(readCall(`r${n}`, offset))
+          parser.handleLine(ok(`r${n}`))
+        }
+      }
+    }
+
+    rotate(11)
+    // 中间成功改过文件，重读是正当的：计数清零。
+    parser.handleLine(
+      JSON.stringify({ type: 'tool_use', tool_name: 'replace', tool_id: 'e1', parameters: { file_path: 'src/a.js', old_string: 'a', new_string: 'b' } }),
+    )
+    parser.handleLine(ok('e1'))
+    rotate(11)
+    assert.equal(parser.settled(), false)
+    assert.equal(aborted, 0)
+
+    rotate(1)
+    assert.equal(parser.settled(), true)
+    assert.equal(aborted, 1)
+    const log = calls.find(([kind, message]) => kind === 'log' && /battle\.js/.test(String(message)))
+    assert.ok(log, 'explains which call looped')
+    assert.match(String(log[1]), /12 次/)
+    assert.match(String(log[1]), /第 331-360 行/)
+    // 正常收尾而不是报错：报错会被兜底续传接着跑，又进同一个循环。
+    assert.equal(calls.at(-1)?.[0], 'done')
+    assert.equal(calls.filter(([kind]) => kind === 'error').length, 0)
+    parser.handleProcessClosed(1)
+    assert.equal(calls.filter(([kind]) => kind === 'error').length, 0)
+  })
+
   it('reports a result error and an unexpected exit', () => {
     const failed = createSink()
     const parser = createGeminiStreamParser(failed.sink)

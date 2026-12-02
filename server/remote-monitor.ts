@@ -1247,7 +1247,8 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
     /** 开手机监工（全权链接）。幂等：已开着就返回现状。 */
     async start(options?: { port?: number; host?: string }): Promise<RemoteMonitorRuntimeInfo> {
       // 启动恢复还没跑完时先等它：否则这里会抢先生成新令牌，把对方手里的旧链接顶掉。
-      await restoring
+      // 恢复失败只影响那一次自动恢复，不能让之后每次手动开启都抛同一个错误。
+      await restoring?.catch(() => undefined)
       if (server && runtimeInfo) {
         return runtimeInfo
       }

@@ -928,3 +928,29 @@ test('remote monitor start is idempotent and reports status', async () => {
     await harness.manager.stop()
   }
 })
+
+test('remote monitor start still works after a failed startup restore', async () => {
+  // 盘上有 ownerToken 时 restore 会去开服务；绑定到本机不存在的地址必然失败。
+  // 失败只应影响这一次恢复，用户之后手动「开启监工」必须照常成功，不能永远抛同一个错误。
+  const manager = createRemoteMonitorManager({
+    loadSnapshot: async () => sampleSnapshot,
+    loadCardHistory: async () => null,
+    tapStreams: () => () => undefined,
+    listActiveStreams: () => [],
+    dispatchCommand: () => true,
+    persistence: {
+      load: async () => ({ version: 1, ownerToken: 'owner-token-restore', port: 0, links: [] }),
+      save: async () => undefined,
+    },
+  })
+
+  await assert.rejects(manager.restore({ host: '192.0.2.1', port: 0 }))
+
+  try {
+    const info = await manager.start({ host: '127.0.0.1', port: 0 })
+    assert.ok(info.port > 0)
+    assert.equal(manager.getStatus().running, true)
+  } finally {
+    await manager.stop()
+  }
+})

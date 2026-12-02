@@ -453,26 +453,49 @@ export class ClaudeSessionPool {
     } catch {
       return false
     }
-    // 症状：2026-12-02 用户——「子智能体全返回才唤起」上线后发消息「都不反应了」。现场卡 45dc07e0：
-    //   父 agent 06:10 前台派 20 个子 agent（统一回收，run_in_background: false），06:22 插话
-    //   已写进 stdin（[chat-inject] injected:true），但 CLI 要等整批工具返回才进下一个工具边界，1.5 小时+没人看到。
-    // 根因：插话只在工具边界交给模型，前台阻塞的 Agent / Bash 调用把边界推迟到整批结束。
-    // 为什么这样修：CLI 自带 control_request background_tasks（= 终端 Ctrl+B，2.1.322 实测见
-    //   scripts/probe-claude-foreground-batch-interject.mjs）：前台任务转后台继续跑、阻塞调用立刻回执，
-    //   模型马上看到插话；剩下的结果改走 task_notification。用户插话本就优先于「省几次唤醒」。
-    //   写失败不影响插话本身（user 帧已经进去了），所以吞掉异常、仍回 true。
+    return true
+  }
+
+  // 旁路提问（CLI control_request side_question，= 终端 /btw）：带着当前会话上下文回一句，不打断回合、不动子 agent。
+  // 症状：2026-12-02 用户——「子智能体全返回才唤起」上线后发消息「都不反应了」。现场卡 45dc07e0：
+  //   父 agent 06:10 前台派 20 个子 agent（统一回收，run_in_background: false），06:22 插话
+  //   已写进 stdin（[chat-inject] injected:true），但 CLI 要等整批工具返回才进下一个工具边界，1.5 小时+没人看到。
+  // 根因：插话只在工具边界交给模型，前台阻塞的 Agent 调用把边界推迟到整批结束。
+  // 为什么不用 control_request background_tasks（Ctrl+B，e737cd5 曾这么修）：它把整批转后台，结果改成逐个
+  //   task_notification 回来，打破了用户要的「一起回」，子 agent 视图也跟着变——用户 12-02 当场否决。
+  //   side_question 实测（scripts/probe-claude-foreground-batch-interject.mjs PROBE_SIDE=1，2.1.322）：
+  //   3.7 秒拿到回答，子 agent 照跑、整批照旧一起返回，批次结束后主流程也照常处理那条插话。
+  sendSideQuestion(
+    key: string,
+    requestId: string,
+    question: string,
+    expectedChild: ClaudeSessionPoolChild,
+    expectedTurnSerial: number,
+  ) {
+    const entry = this.entries.get(key)
+    if (
+      !entry ||
+      entry.child !== expectedChild ||
+      entry.turnSerial !== expectedTurnSerial ||
+      entry.closed ||
+      entry.state !== 'turn-active' ||
+      entry.interruptRequested ||
+      !entry.child.stdin
+    ) {
+      return false
+    }
     try {
       entry.child.stdin.write(
         `${JSON.stringify({
           type: 'control_request',
-          request_id: `chill-vibe-background-${randomUUID()}`,
-          request: { subtype: 'background_tasks' },
+          request_id: requestId,
+          request: { subtype: 'side_question', question },
         })}\n`,
       )
+      return true
     } catch {
-      // 见上
+      return false
     }
-    return true
   }
 
   updateSessionId(key: string, sessionId: string, expectedChild?: ClaudeSessionPoolChild) {

@@ -2,6 +2,7 @@
 // 用户插话写进 stdin 后再发 control_request {subtype:'background_tasks'}（= 终端 Ctrl+B），
 // 父 agent 能否立刻看到插话并作答、子代理是否存活、之后还有没有 task_notification。
 // 对照：PROBE_NO_BG=1 只写插话不发 background_tasks（预期要等子代理跑完才作答）。
+// 现行修法：PROBE_SIDE=1 插话后发 side_question（2.1.322 实测 3.7 秒回答，批次不动、整批一起返回；pitfall #517）。
 //
 // 用法：node scripts/probe-claude-foreground-batch-interject.mjs   （PROBE_MODEL 可覆盖模型）
 import { spawn, spawnSync } from 'node:child_process'
@@ -14,8 +15,10 @@ const MARKER = `FGBATCH_PROBE_SUB_${RUN}`
 const MAIN_MARKER = `FGBATCH_PROBE_MAIN_${RUN}`
 const CODEWORD = 'BLUEHERON77'
 const MODEL = process.env.PROBE_MODEL || 'claude-haiku-5-5'
-const SUB_SLEEP = 120
+const SUB_SLEEP = Number(process.env.PROBE_SUB_SLEEP || 120)
 const NO_BG = process.env.PROBE_NO_BG === '1'
+// PROBE_SIDE=1：插话后发 side_question（不打断回合、不动子 agent），看能否立刻得到回答。
+const SIDE = process.env.PROBE_SIDE === '1'
 
 const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-fgbatch-'))
 const eventsPath = path.join(workDir, 'events.jsonl')
@@ -93,7 +96,7 @@ child.stdout.on('data', (chunk) => {
     if (sub.startsWith('task') || sub === 'background_tasks_changed' || sub === 'agents_killed') {
       note(`EVENT ${sub} ${JSON.stringify(evt).slice(0, 160)}`)
     }
-    if (evt.type === 'control_response') note(`EVENT control_response ${line.slice(0, 200)}`)
+    if (evt.type === 'control_response') note(`EVENT control_response ${line.slice(0, 600)}`)
     if (evt.type === 'user' && line.includes('tool_result')) note(`EVENT tool_result ${line.slice(0, 220)}`)
     if (evt.type === 'system' && !sub.startsWith('task') && sub !== 'init') note(`EVENT system:${sub} ${line.slice(0, 200)}`)
     if (evt.type === 'result') {
@@ -117,7 +120,10 @@ const watcher = setInterval(() => {
     sample('before mid-turn message')
     writeUser(`Quick side note from me: when you read this, please answer with the word ${CODEWORD}.`)
     note('>>> mid-turn user message written (NO interrupt)')
-    if (!NO_BG) {
+    if (SIDE) {
+      child.stdin.write(JSON.stringify({ type: 'control_request', request_id: 'probe-side-1', request: { subtype: 'side_question', question: `Quick side note from me: when you read this, please answer with the word ${CODEWORD}.` } }) + '\n')
+      note('>>> control_request side_question written')
+    } else if (!NO_BG) {
       child.stdin.write(JSON.stringify({ type: 'control_request', request_id: 'probe-bg-1', request: { subtype: 'background_tasks' } }) + '\n')
       note('>>> control_request background_tasks written')
     }

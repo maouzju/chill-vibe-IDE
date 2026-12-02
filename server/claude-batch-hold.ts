@@ -92,7 +92,11 @@ export class ClaudeBatchHold {
   private releaseArmed = false
   private sawToolBoundarySinceRelease = false
 
-  constructor(readonly holdPath: string) {}
+  readonly holdPath: string
+
+  constructor(holdPath: string) {
+    this.holdPath = holdPath
+  }
 
   get active() {
     return this.pending.size > 0

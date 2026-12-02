@@ -962,7 +962,7 @@ test('a failed startup restore never overwrites the saved dispatch links on disk
     token: 'token-saved-1',
     columnId: 'column-1',
     projectName: 'project',
-    access: 'own',
+    access: 'own' as const,
     createdAt: 1,
     cardIds: ['card-1'],
     closedCardIds: [],

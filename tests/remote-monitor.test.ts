@@ -954,3 +954,43 @@ test('remote monitor start still works after a failed startup restore', async ()
     await manager.stop()
   }
 })
+
+test('a failed startup restore never overwrites the saved dispatch links on disk', async () => {
+  // 症状：盘上有派发链接，启动恢复因端口失败；之后手动开启监工时 persistLinks 用空 links 覆盖磁盘，链接永久丢失。
+  const savedLink = {
+    id: 'link-saved-1',
+    token: 'token-saved-1',
+    columnId: 'column-1',
+    projectName: 'project',
+    access: 'own',
+    createdAt: 1,
+    cardIds: ['card-1'],
+    closedCardIds: [],
+    selfClosedCardIds: [],
+  }
+  const savedRecords: unknown[] = []
+  const manager = createRemoteMonitorManager({
+    loadSnapshot: async () => sampleSnapshot,
+    loadCardHistory: async () => null,
+    tapStreams: () => () => undefined,
+    listActiveStreams: () => [],
+    dispatchCommand: () => true,
+    persistence: {
+      load: async () => ({ version: 1, ownerToken: 'owner-token-restore', port: 0, links: [savedLink] }),
+      save: async (data: unknown) => {
+        savedRecords.push(data)
+      },
+    },
+  })
+
+  await assert.rejects(manager.restore({ host: '192.0.2.1', port: 0 }))
+
+  try {
+    await manager.start({ host: '127.0.0.1', port: 0 })
+  } finally {
+    await manager.stop()
+  }
+
+  const wipedRecords = savedRecords.filter((data) => (data as { links: unknown[] }).links.length === 0)
+  assert.deepEqual(wipedRecords, [])
+})

@@ -464,6 +464,9 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
   // 注意：stop()（应用退出）只关服务、不改盘；只有停止监工 / 作废链接才把令牌从盘上去掉。
   let lastPort: number | null = null
   let restoring: Promise<void> | null = null
+  // 症状：盘上有派发链接，启动恢复失败（端口被系统保留等）后手动开启监工，链接被 links: [] 覆盖、永久丢失。
+  // 根因：恢复失败时内存里没有这些链接，任何一次写盘都会用空快照整份覆盖。这里一旦恢复失败就冻结写盘，直到下次启动恢复成功。
+  let keepSavedRecord = false
   let saveChain: Promise<void> = Promise.resolve()
 
   const snapshotForDisk = (): PersistedRemoteLinks => ({
@@ -486,7 +489,7 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
   // 调用当下就取快照（之后 links.clear() 也不影响这次要写的内容），按顺序串行写，后写覆盖先写。
   const persistLinks = () => {
     const persistence = deps.persistence
-    if (!persistence) {
+    if (!persistence || keepSavedRecord) {
       return
     }
     const data = snapshotForDisk()
@@ -1300,8 +1303,14 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
           return
         }
 
-        await ensureServer({ host: options?.host, port: options?.port ?? lastPort ?? undefined })
+        try {
+          await ensureServer({ host: options?.host, port: options?.port ?? lastPort ?? undefined })
+        } catch (error) {
+          keepSavedRecord = true
+          throw error
+        }
         if (!listening) {
+          keepSavedRecord = true
           return
         }
 

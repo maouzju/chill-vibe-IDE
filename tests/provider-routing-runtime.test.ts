@@ -669,8 +669,8 @@ describe('cc-switch provider profile import merge', () => {
   })
 
   // 2026-12-02：钉住的 CLI 2.1.322 默认最多同时跑 20 个子 agent（CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS，
-  // 只收 ≥1 的整数，没有「0=不限」），用户要求取消上限，注入一个够大的数等效不限（pitfall #518）。
-  it('lifts the Claude CLI concurrent subagent cap', async () => {
+  // 只收 ≥1 的整数，没有「0=不限」）。用户要求改成设置项、默认 50（pitfall #518）。
+  it('drives the Claude CLI concurrent subagent cap from settings', async () => {
     const { resolveProviderRuntime, setProviderRuntimeSettingsOverride } = await import(
       '../server/providers.ts'
     )
@@ -679,27 +679,39 @@ describe('cc-switch provider profile import merge', () => {
     delete process.env[key]
 
     try {
-      setProviderRuntimeSettingsOverride(stageSettings([localEntry]))
+      const routedSettings = stageSettings([localEntry])
+      assert.equal(routedSettings.claudeMaxConcurrentSubagents, 50)
+      setProviderRuntimeSettingsOverride(routedSettings)
       const routed = await resolveProviderRuntime('claude')
-      assert.ok(Number(routed.env[key]) >= 10000, `expected a huge cap, got ${routed.env[key]}`)
+      assert.equal(routed.env[key], '50')
 
       const unrouted = stageSettings([])
       unrouted.cliRoutingEnabled = false
+      unrouted.claudeMaxConcurrentSubagents = 120
       setProviderRuntimeSettingsOverride(unrouted)
       const plain = await resolveProviderRuntime('claude')
-      assert.ok(Number(plain.env[key]) >= 10000)
+      assert.equal(plain.env[key], '120')
 
       const codex = await resolveProviderRuntime('codex')
       assert.equal(codex.env[key], undefined)
 
+      // 设置界面是用户明确的选择，压过进程环境里残留的旧值。
       process.env[key] = '8'
       const overridden = await resolveProviderRuntime('claude')
-      assert.equal(overridden.env[key], '8')
+      assert.equal(overridden.env[key], '120')
     } finally {
       setProviderRuntimeSettingsOverride(null)
       if (typeof original === 'string') process.env[key] = original
       else delete process.env[key]
     }
+  })
+
+  it('normalizes the subagent cap setting', async () => {
+    const { normalizeAppSettings } = await import('../shared/default-state.ts')
+    assert.equal(normalizeAppSettings({}).claudeMaxConcurrentSubagents, 50)
+    assert.equal(normalizeAppSettings({ claudeMaxConcurrentSubagents: 0 }).claudeMaxConcurrentSubagents, 1)
+    assert.equal(normalizeAppSettings({ claudeMaxConcurrentSubagents: 77.6 }).claudeMaxConcurrentSubagents, 78)
+    assert.equal(normalizeAppSettings({ claudeMaxConcurrentSubagents: 'x' as never }).claudeMaxConcurrentSubagents, 50)
   })
 
   // 条目被删掉后仍有卡片指向它：不能注入端点，更不能静默回落到云端 profile

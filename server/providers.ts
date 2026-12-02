@@ -103,7 +103,7 @@ import { resolveCompatCommand } from './cli-compat-manager.js'
 import { writeServerLog } from './crash-logger.js'
 import {
   claudeStreamingOnlyEnv,
-  claudeSubagentConcurrencyEnv,
+  buildClaudeSubagentConcurrencyEnv,
   claudeTodoToolsEnv,
   resolveClaudeRuntimeEnvironment,
 } from './claude-runtime-environment.js'
@@ -799,6 +799,15 @@ export const resolveProviderRuntime = async (
     : runtime
 }
 
+const loadClaudeSubagentCap = async () => {
+  try {
+    const settings = providerRuntimeSettingsOverride ?? (await loadStateForRenderer()).state.settings
+    return settings.claudeMaxConcurrentSubagents
+  } catch {
+    return 50
+  }
+}
+
 const resolveProviderRuntimeCore = async (
   provider: Provider,
   options: { localModelId?: string; model?: string } = {},
@@ -807,7 +816,7 @@ const resolveProviderRuntimeCore = async (
   // 用户自己在环境里配过的别名优先，不覆盖。
   // claudeStreamingOnlyEnv 关掉 CLI 的非流式降级（pitfall #498），同样让用户环境优先。
   // claudeTodoToolsEnv 让新模型也拿到 TodoWrite 任务清单工具（pitfall #505）。
-  // claudeSubagentConcurrencyEnv 取消 CLI 同时 20 个子 agent 的上限（pitfall #518）。
+  // 子 agent 并发上限来自设置（默认 50，CLI 自带 20），放在 process.env 之后：设置界面是用户明确的选择（pitfall #518）。
   const baseEnv =
     provider === 'claude'
       ? await resolveClaudeRuntimeEnvironment({
@@ -815,8 +824,8 @@ const resolveProviderRuntimeCore = async (
             ...buildClaudeAgentAliasModelEnv(),
             ...claudeStreamingOnlyEnv,
             ...claudeTodoToolsEnv,
-            ...claudeSubagentConcurrencyEnv,
             ...process.env,
+            ...buildClaudeSubagentConcurrencyEnv(await loadClaudeSubagentCap()),
           },
         })
       : process.env

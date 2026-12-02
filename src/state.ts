@@ -399,6 +399,7 @@ export type IdeAction =
           | 'memoryBudgetEnabled'
           | 'memoryBudgetMinFreeGb'
           | 'memoryBudgetMinCommitGb'
+          | 'claudeMaxConcurrentSubagents'
           | 'defaultAdminAccess'
           | 'pinNewSessionDefaults'
           | 'codexIsolatedHomeEnabled'

@@ -2138,6 +2138,14 @@ body.is-card-dragging .lane-drop-zone-top {
   margin-top: 0;
 }
 
+/* 和开关同一行式样的小数字框（Claude 子 agent 同时运行上限，pitfall #518）。
+ * 要两级选择器：后面的 .control { width: 100% } 同优先级、写得更晚，单类名压不住。 */
+.settings-toggle .settings-inline-number {
+  width: 5.5rem;
+  flex: none;
+  text-align: right;
+}
+
 .font-preview-card {
   margin-top: 0.72rem;
   padding: 0.78rem 0.86rem;

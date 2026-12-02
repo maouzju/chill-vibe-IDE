@@ -10997,6 +10997,40 @@ function App() {
           ))}
         </div>
       ) : null}
+
+      <div className="settings-hover-detail is-note-above">
+        <label className="settings-toggle" htmlFor={`${idPrefix}-claude-max-subagents`}>
+          <span>{text.claudeMaxConcurrentSubagentsLabel}</span>
+          <input
+            id={`${idPrefix}-claude-max-subagents`}
+            className="control settings-input settings-inline-number"
+            type="number"
+            inputMode="numeric"
+            min={1}
+            max={1000}
+            step={1}
+            aria-describedby={`${idPrefix}-claude-max-subagents-note`}
+            value={appState.settings.claudeMaxConcurrentSubagents}
+            onChange={(event) => {
+              const next = Number(event.target.value)
+              if (event.target.value.trim() === '' || !Number.isFinite(next)) {
+                return
+              }
+              applyAction({
+                type: 'updateSettings',
+                patch: { claudeMaxConcurrentSubagents: Math.round(Math.min(1000, Math.max(1, next))) },
+              })
+            }}
+          />
+        </label>
+        <p
+          id={`${idPrefix}-claude-max-subagents-note`}
+          className="settings-note settings-hover-note"
+          role="tooltip"
+        >
+          {text.claudeMaxConcurrentSubagentsNote}
+        </p>
+      </div>
     </div>
   )
 

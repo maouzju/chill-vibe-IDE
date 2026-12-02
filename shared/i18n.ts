@@ -203,6 +203,8 @@ type LocaleText = {
   memoryBudgetNote: string
   memoryBudgetMinFreeLabel: string
   memoryBudgetMinCommitLabel: string
+  claudeMaxConcurrentSubagentsLabel: string
+  claudeMaxConcurrentSubagentsNote: string
   codexDestructiveCommandProtectionNote: string
   codexIsolatedHomeLabel: string
   codexIsolatedHomeNote: string
@@ -863,6 +865,9 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
       '默认关闭。打开后，Agent 要跑 node、pnpm、python、测试、打包、eslint 这类吃内存的命令前，先看整机：空闲内存或剩余可提交内存低于下限，这条命令就不执行，Agent 会收到当前数字和最大的几个进程，按提示等一会儿、降低并发，或先停掉它自己开的进程。git、看文件、查看和结束进程不受影响；检查本身出错时照常放行。Claude、Codex、Gemini 都生效。',
     memoryBudgetMinFreeLabel: '最低空闲内存（GB）',
     memoryBudgetMinCommitLabel: '最低剩余可提交内存（GB）',
+    claudeMaxConcurrentSubagentsLabel: 'Claude 子 agent 同时运行上限',
+    claudeMaxConcurrentSubagentsNote:
+      '默认 50。一个 Claude 会话最多同时跑多少个子 agent，超出的会被拒绝派发；Claude Code 自带的默认是 20。开得越多越容易被中转站限流、也越吃内存。改动对新启动的 Claude 进程生效。不影响 Workflow 内部的并发。',
     codexIsolatedHomeLabel: '使用隔离的 Codex Agent 主目录',
     codexIsolatedHomeNote:
       '默认开启。在 Windows 隔离 USERPROFILE 和 PowerShell 的 $HOME；其他平台隔离 HOME，降低主目录变量展开错误的风险。Codex 登录、配置及 Windows Git 全局配置仍沿用原位置。它不能隔离绝对路径或任意外部程序，需与上方命令防护配合。',
@@ -1576,6 +1581,9 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
       'Off by default. When on, before an Agent runs a memory-hungry command (node, pnpm, python, tests, builds, eslint…), the whole machine is checked. If free memory or remaining commit memory is below the limit, the command does not run. The Agent gets the current numbers and the biggest processes, and is told to wait, lower its parallelism, or stop processes it started itself. git, reading files, and listing or stopping processes are never held. If the check itself fails, the command runs. Applies to Claude, Codex and Gemini.',
     memoryBudgetMinFreeLabel: 'Min free memory (GB)',
     memoryBudgetMinCommitLabel: 'Min commit memory left (GB)',
+    claudeMaxConcurrentSubagentsLabel: 'Max concurrent Claude sub-agents',
+    claudeMaxConcurrentSubagentsNote:
+      'Default 50. How many sub-agents one Claude session may run at once; launches beyond that are refused. Claude Code itself defaults to 20. Higher values hit relay rate limits and use more memory. Applies to newly started Claude processes. Does not change Workflow concurrency.',
     codexIsolatedHomeLabel: 'Use an isolated Codex Agent home',
     codexIsolatedHomeNote:
       'On by default. Windows isolates USERPROFILE and PowerShell $HOME while other platforms isolate HOME, reducing damage from home-variable expansion mistakes. Codex login/configuration and Windows Git global config stay in their original location. Absolute paths and arbitrary external programs are not isolated, so keep the command guard above enabled too.',

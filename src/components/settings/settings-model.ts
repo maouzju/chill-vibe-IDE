@@ -282,6 +282,7 @@ export const settingsItemCatalog: readonly SettingsItemMeta[] = [
     keywords: [
       'safety', '安全', 'sandbox', '沙箱', 'policy', '策略', 'admin', '超管', 'destructive', 'computer use', '浏览器', 'browser', 'isolated', '隔离', 'workspace', 'permission', '权限', 'memory', '内存', 'budget', '预算',
       'desktop control', '操控电脑', '桌面',
+      'subagent', 'sub-agent', '子 agent', '子agent', 'concurrent', '并发', '同时运行', '上限',
     ],
   },
 

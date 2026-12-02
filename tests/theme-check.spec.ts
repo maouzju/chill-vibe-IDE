@@ -3280,8 +3280,9 @@ for (const theme of ['dark', 'light'] as const) {
     // 计数原为 3，但 main（eda37cf）上实测就有 4 个 checkbox —— 那笔 3 是历史遗留的
     // 陈旧计数（超管开关后加时没同步），不是本次新增开关引入的。攻形检测开关让它变 5。
     // 索引断言换成按 id 定位：新开关插在中间，.last() 这类索引依赖是静默红的温床。
-    // 浏览器控制（computer use）开关让它变 6，桌面操控开关让它变 7，AI 内存预算让它变 8，自信关闭让它变 9。
-    await expect(safetySettings.locator('input[type="checkbox"]')).toHaveCount(9)
+    // 浏览器控制（computer use）开关让它变 6，桌面操控开关让它变 7，AI 内存预算让它变 8，自信关闭让它变 9；
+    // 784b0b6 把自信关闭搬去独立一节，回到 8（这里的计数当时没跟着改）。
+    await expect(safetySettings.locator('input[type="checkbox"]')).toHaveCount(8)
     // AI 内存预算默认关闭、阈值收起；打开后只有两条内存线，默认 8 GB / 8 GB
     // （2026-11-29 去掉「大进程上限」，docs/specs/agent-memory-budget）。
     const memoryBudgetToggle = safetySettings.locator('input[id$="-memory-budget"]')
@@ -3323,9 +3324,8 @@ for (const theme of ['dark', 'light'] as const) {
     await expect(safetySettings).toContainText(
       theme === 'dark' ? '允许 Agent 操控电脑桌面（Windows）' : 'Allow Agent to control the desktop (Windows)',
     )
-    // 自信关闭默认关闭：自动关会话必须由用户显式打开（docs/specs/confident-close）。
-    await expect(safetySettings.locator('input[id$="-confident-close"]')).not.toBeChecked()
-    await expect(safetySettings).toContainText(theme === 'dark' ? '自信关闭' : 'Confident close')
+    // 自信关闭已搬去独立一节（784b0b6），不在这里。
+    await expect(safetySettings.locator('input[id$="-confident-close"]')).toHaveCount(0)
     await expect(safetySettings).toContainText(
       theme === 'dark'
         ? '允许 Agent 修改项目文件夹外的文件'
@@ -3344,6 +3344,11 @@ for (const theme of ['dark', 'light'] as const) {
       theme === 'dark'
         ? '检测到疑似攻击形状时立即中断会话'
         : 'Stop the session when an attack shape is detected',
+    )
+    // Claude 子 agent 同时运行上限：数字输入框，默认 50（pitfall #518）。它让悬停说明从 8 变 9。
+    await expect(safetySettings.locator('input[id$="-claude-max-subagents"]')).toHaveValue('50')
+    await expect(safetySettings).toContainText(
+      theme === 'dark' ? 'Claude 子 agent 同时运行上限' : 'Max concurrent Claude sub-agents',
     )
     const safetyDetails = safetySettings.locator('.settings-hover-note')
     await expect(safetyDetails).toHaveCount(9)

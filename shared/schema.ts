@@ -950,6 +950,8 @@ export const appSettingsSchema = z.object({
   memoryBudgetEnabled: z.boolean().default(false),
   memoryBudgetMinFreeGb: z.number().finite().min(0).max(256).default(8),
   memoryBudgetMinCommitGb: z.number().finite().min(0).max(256).default(8),
+  // Claude 父 agent 同时运行子 agent 的上限，注入 CLI 的 CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS（pitfall #518）。
+  claudeMaxConcurrentSubagents: z.number().int().min(1).max(1000).catch(50).default(50),
   codexIsolatedHomeEnabled: z.boolean().default(true),
   // 允许 Agent 使用浏览器（computer use）。默认关：会以用户身份操作已登录网站。
   computerUseEnabled: z.boolean().default(false),
@@ -1273,6 +1275,7 @@ export const appStateSchema = z.object({
     memoryBudgetEnabled: false,
     memoryBudgetMinFreeGb: 8,
     memoryBudgetMinCommitGb: 8,
+    claudeMaxConcurrentSubagents: 50,
     codexIsolatedHomeEnabled: true,
     computerUseEnabled: false,
     desktopControlEnabled: false,

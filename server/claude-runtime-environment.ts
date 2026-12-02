@@ -123,6 +123,16 @@ export const claudeTodoToolsEnv: Readonly<Record<string, string>> = {
   CLAUDE_CODE_ENABLE_TASKS: '0',
 }
 
+// 症状：父 agent 一次最多只能同时跑 20 个子 agent，用户要求取消上限（2026-12-02）。
+// 根因：拆钉住的 CLI 2.1.322 —— `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS ?? 20`，解析规则 int({min:1})，
+//   没有「0=不限」，只能给一个够大的数等效不限。ultracode 档位 CLI 本来就跳过这道闸。
+// 为什么不注入 Workflow 的 CLAUDE_CODE_WORKFLOW_MAX_CONCURRENT_AGENTS：那是工作流内部的并发闸，
+//   本机中转站 16 并发就限流，放开只会换来成片 429。用户自己在环境里配过的值优先。
+//   Known Pitfalls #518，守卫 tests/provider-routing-runtime.test.ts。
+export const claudeSubagentConcurrencyEnv: Readonly<Record<string, string>> = {
+  CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS: '100000',
+}
+
 export const resolveClaudeRuntimeEnvironment = async ({
   env = process.env,
   platform = process.platform,

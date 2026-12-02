@@ -668,6 +668,40 @@ describe('cc-switch provider profile import merge', () => {
     }
   })
 
+  // 2026-12-02：钉住的 CLI 2.1.322 默认最多同时跑 20 个子 agent（CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS，
+  // 只收 ≥1 的整数，没有「0=不限」），用户要求取消上限，注入一个够大的数等效不限（pitfall #518）。
+  it('lifts the Claude CLI concurrent subagent cap', async () => {
+    const { resolveProviderRuntime, setProviderRuntimeSettingsOverride } = await import(
+      '../server/providers.ts'
+    )
+    const key = 'CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS'
+    const original = process.env[key]
+    delete process.env[key]
+
+    try {
+      setProviderRuntimeSettingsOverride(stageSettings([localEntry]))
+      const routed = await resolveProviderRuntime('claude')
+      assert.ok(Number(routed.env[key]) >= 10000, `expected a huge cap, got ${routed.env[key]}`)
+
+      const unrouted = stageSettings([])
+      unrouted.cliRoutingEnabled = false
+      setProviderRuntimeSettingsOverride(unrouted)
+      const plain = await resolveProviderRuntime('claude')
+      assert.ok(Number(plain.env[key]) >= 10000)
+
+      const codex = await resolveProviderRuntime('codex')
+      assert.equal(codex.env[key], undefined)
+
+      process.env[key] = '8'
+      const overridden = await resolveProviderRuntime('claude')
+      assert.equal(overridden.env[key], '8')
+    } finally {
+      setProviderRuntimeSettingsOverride(null)
+      if (typeof original === 'string') process.env[key] = original
+      else delete process.env[key]
+    }
+  })
+
   // 条目被删掉后仍有卡片指向它：不能注入端点，更不能静默回落到云端 profile
   // ——那等于拿用户的云端 key 去跑他以为在本地跑的东西。
   // 注意必须先清掉宿主的 ANTHROPIC_*：baseEnv 继承 process.env，而开发机上这几个变量

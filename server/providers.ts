@@ -103,6 +103,7 @@ import { resolveCompatCommand } from './cli-compat-manager.js'
 import { writeServerLog } from './crash-logger.js'
 import {
   claudeStreamingOnlyEnv,
+  claudeSubagentConcurrencyEnv,
   claudeTodoToolsEnv,
   resolveClaudeRuntimeEnvironment,
 } from './claude-runtime-environment.js'
@@ -806,6 +807,7 @@ const resolveProviderRuntimeCore = async (
   // 用户自己在环境里配过的别名优先，不覆盖。
   // claudeStreamingOnlyEnv 关掉 CLI 的非流式降级（pitfall #498），同样让用户环境优先。
   // claudeTodoToolsEnv 让新模型也拿到 TodoWrite 任务清单工具（pitfall #505）。
+  // claudeSubagentConcurrencyEnv 取消 CLI 同时 20 个子 agent 的上限（pitfall #518）。
   const baseEnv =
     provider === 'claude'
       ? await resolveClaudeRuntimeEnvironment({
@@ -813,6 +815,7 @@ const resolveProviderRuntimeCore = async (
             ...buildClaudeAgentAliasModelEnv(),
             ...claudeStreamingOnlyEnv,
             ...claudeTodoToolsEnv,
+            ...claudeSubagentConcurrencyEnv,
             ...process.env,
           },
         })

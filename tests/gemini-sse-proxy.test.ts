@@ -3,7 +3,11 @@ import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { after, describe, it } from 'node:test'
 
-import { createSseCommentStripper, startGeminiSseProxyServer } from '../server/gemini-sse-proxy.ts'
+import {
+  createSseCommentStripper,
+  GEMINI_TOOL_RESULT_MARKER,
+  startGeminiSseProxyServer,
+} from '../server/gemini-sse-proxy.ts'
 
 // 2026-11-26 抓包实样（诊断抓包目录里的第 5 份响应）：首字 20.9s 的回复前面先来了两个 `: ping`。
 const pingedStream =
@@ -141,6 +145,52 @@ describe('gemini sse proxy server', () => {
           body: '{"q":1}',
         },
       ])
+    } finally {
+      await proxy.stop()
+      await upstream.close()
+    }
+  })
+
+  // 2026-12-02 重放出事会话实证：上下文变长后，最新一条只有工具结果时 gemini-4-neon（经中转站）完全不思考，
+  // 机械重读同几段代码，15 步 0 次思考；同一位置给工具结果回合补一段文字，15 步步步思考、0 次重复读。
+  it('adds a text marker to user turns that only carry tool results', async () => {
+    const seen: string[] = []
+    const upstream = await startUpstream((_request, body, response) => {
+      seen.push(body)
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end('{}')
+    })
+    const proxy = await startGeminiSseProxyServer({ upstreamBaseUrl: upstream.origin })
+    const call = { functionCall: { name: 'read_file', args: { file_path: 'a.js' } } }
+    const result = { functionResponse: { name: 'read_file', response: { output: 'x' } } }
+    const contents = [
+      { role: 'user', parts: [{ text: 'fix it' }] },
+      { role: 'model', parts: [call] },
+      { role: 'user', parts: [result] },
+      { role: 'model', parts: [call, call] },
+      { role: 'user', parts: [result, result] },
+      { role: 'model', parts: [call] },
+      { role: 'user', parts: [result, { text: 'already has text' }] },
+    ]
+    try {
+      for (const endpoint of ['streamGenerateContent?alt=sse', 'generateContent']) {
+        const response = await fetch(`${proxy.clientBaseUrl}/v1beta/models/gemini-4-neon:${endpoint}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ contents, generationConfig: { temperature: 1 } }),
+        })
+        await response.text()
+      }
+      assert.equal(seen.length, 2)
+      for (const body of seen) {
+        const sent = JSON.parse(body) as { contents: Array<{ role: string; parts: unknown[] }>; generationConfig: unknown }
+        assert.deepEqual(sent.generationConfig, { temperature: 1 })
+        assert.deepEqual(sent.contents[0], contents[0])
+        assert.deepEqual(sent.contents[1], contents[1])
+        assert.deepEqual(sent.contents[2].parts, [result, { text: GEMINI_TOOL_RESULT_MARKER }])
+        assert.deepEqual(sent.contents[4].parts, [result, result, { text: GEMINI_TOOL_RESULT_MARKER }])
+        assert.deepEqual(sent.contents[6], contents[6])
+      }
     } finally {
       await proxy.stop()
       await upstream.close()

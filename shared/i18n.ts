@@ -175,6 +175,12 @@ type LocaleText = {
   confidentCloseNoticeLabel: string
   confidentCloseNoticeRestore: string
   confidentCloseNoticeDismiss: string
+  confidentCloseLogTitle: string
+  confidentCloseLogEmpty: string
+  confidentCloseLogClear: string
+  confidentCloseLogRestored: string
+  confidentCloseLogGone: string
+  confidentCloseLogWorkspaceClosed: string
   jevExplainMcp: string
   jevExplainJev: string
   jevLabel: string
@@ -814,10 +820,16 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
       '打开后 Claude 与 Codex 会话都能截屏、读窗口、点击、打字、按快捷键、启动应用，操作的是整个 Windows 桌面上的任意软件。用的是 Windows-MCP，需要先执行 uv tool install windows-mcp（或本机能用 uvx）。它动的是你真实的鼠标键盘，挪动鼠标就能抢回控制；它自带的 PowerShell、文件、进程、注册表工具已关闭，但能点击和打字就意味着能打开终端，请只在信任当前任务时开启；只读和计划模式的回合不会挂载它。默认关闭，切换后下一条消息生效。',
     confidentCloseLabel: '自信关闭：Agent 非常确定已解决时自动关闭会话',
     confidentCloseNote:
-      '打开后，Agent 做完任务并且非常确定已经解决时，会自己把会话关掉，不用你再点开看一眼。只适用于结果能客观判定「解决了 / 没解决」的需求（明确的 bug 修复、确定性的小改动）；视觉、文案、设计、数值、方案这类要你验收好坏的不会自动关。光写「已解决」不算，它必须实际验证过、全部做完、没有要你决定的事。输入框里有草稿、有排队消息、别的会话在等它时也不会关。关掉的会话在右下角留一条通知，可以一键恢复，也能从会话历史里找回。默认关闭；切换后新开的会话生效，已经在聊的会话不一定跟上。',
+      '打开后，Agent 做完任务并且非常确定已经解决时，会自己把会话关掉，不用你再点开看一眼。只适用于结果能客观判定「解决了 / 没解决」的需求（明确的 bug 修复、确定性的小改动）；视觉、文案、设计、数值、方案这类要你验收好坏的不会自动关。光写「已解决」不算，它必须实际验证过、全部做完、没有要你决定的事。输入框里有草稿、有排队消息、别的会话在等它时也不会关。关掉时右下角弹一条通知（4 秒后自动消失，可一键恢复）；最近关过哪些可以在本节下方的「最近自动关闭」里查看和恢复，也能从会话历史里找回。默认关闭；切换后新开的会话生效，已经在聊的会话不一定跟上。',
     confidentCloseNoticeLabel: '已自动关闭',
     confidentCloseNoticeRestore: '恢复',
     confidentCloseNoticeDismiss: '知道了',
+    confidentCloseLogTitle: '最近自动关闭',
+    confidentCloseLogEmpty: '还没有自动关闭过的会话。',
+    confidentCloseLogClear: '清空记录',
+    confidentCloseLogRestored: '已恢复',
+    confidentCloseLogGone: '已不在会话历史',
+    confidentCloseLogWorkspaceClosed: '工作区未打开',
     jevExplainMcp:
       'MCP 是什么：给 AI 外接工具的通用插口。插上一个 MCP，AI 在对话里就多了一样能自己决定用不用的工具。',
     jevExplainJev:
@@ -1520,10 +1532,16 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
       'When on, both Claude and Codex sessions can capture the screen, read windows, click, type, press shortcuts, and launch apps anywhere on your Windows desktop. It uses Windows-MCP, which needs uv tool install windows-mcp (or a working uvx). It drives your real mouse and keyboard; move the mouse to take control back. Its own PowerShell, file, process, and registry tools are switched off, but being able to click and type means it can still open a terminal, so only enable it for tasks you trust. Read-only and plan-mode turns never get it. Off by default; takes effect from the next message.',
     confidentCloseLabel: 'Confident close: let the Agent close a session it is certain it resolved',
     confidentCloseNote:
-      'When on, an Agent that finishes a task and is certain it is resolved closes the session itself, so you do not have to open it just to close it. It only applies to requests with an objective solved / not solved outcome (a concrete bug fix, a deterministic small change); anything you would need to judge — visuals, copy, design, numbers, plans — is never closed automatically. Saying "resolved" is not enough: it must have verified the result, finished everything, and have nothing for you to decide. It also stays open when the composer has a draft, messages are queued, or another session is waiting on it. A closed session leaves a notice in the bottom-right corner with one-click restore, and stays in session history. Off by default; applies to new sessions after switching, and sessions already in progress may not pick it up.',
+      'When on, an Agent that finishes a task and is certain it is resolved closes the session itself, so you do not have to open it just to close it. It only applies to requests with an objective solved / not solved outcome (a concrete bug fix, a deterministic small change); anything you would need to judge — visuals, copy, design, numbers, plans — is never closed automatically. Saying "resolved" is not enough: it must have verified the result, finished everything, and have nothing for you to decide. It also stays open when the composer has a draft, messages are queued, or another session is waiting on it. A closed session shows a notice in the bottom-right corner for 4 seconds with one-click restore; the list below this setting keeps the recent ones so you can review or restore them later, and they stay in session history. Off by default; applies to new sessions after switching, and sessions already in progress may not pick it up.',
     confidentCloseNoticeLabel: 'Closed automatically',
     confidentCloseNoticeRestore: 'Restore',
     confidentCloseNoticeDismiss: 'Got it',
+    confidentCloseLogTitle: 'Recently closed automatically',
+    confidentCloseLogEmpty: 'No session has been closed automatically yet.',
+    confidentCloseLogClear: 'Clear',
+    confidentCloseLogRestored: 'Restored',
+    confidentCloseLogGone: 'No longer in history',
+    confidentCloseLogWorkspaceClosed: 'Workspace not open',
     jevExplainMcp:
       'What is MCP: a standard plug for giving the AI extra tools. Plug one in and the AI gains a tool it can choose to use during a chat.',
     jevExplainJev:

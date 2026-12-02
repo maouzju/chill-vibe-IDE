@@ -441,6 +441,14 @@ import { buildSeededChatPromptForCard, collectSeededChatAttachments, hasSeededCh
 import { buildArchiveRecallSnapshot } from './archive-recall'
 import { getOnboardingText, getPanelText, getResilientProxyText, getTopTabText } from './app-panel-text'
 import { AppButton } from './components/AppButton'
+import { ConfidentCloseNotice } from './components/ConfidentCloseNotice'
+import {
+  appendConfidentCloseLog,
+  loadConfidentCloseLog,
+  markConfidentCloseLogRestored,
+  saveConfidentCloseLog,
+  type ConfidentCloseLogEntry,
+} from './confident-close-log'
 import { RemoteDispatchSection } from './components/RemoteDispatchSection'
 import type { RemoteDispatchAccess, RemoteDispatchLink } from '../shared/schema'
 import { CliCompatSettings } from './components/CliCompatSettings'
@@ -989,6 +997,17 @@ function App() {
   const [confidentCloseNotices, setConfidentCloseNotices] = useState<
     Array<{ id: string; columnId: string; workspacePath: string; title: string; summary: string; entryId?: string }>
   >([])
+  // 「最近自动关闭」记录：通知 4 秒就走，这里留底供设置里翻看（src/confident-close-log.ts）。
+  const [confidentCloseLog, setConfidentCloseLog] = useState<ConfidentCloseLogEntry[]>(loadConfidentCloseLog)
+  const updateConfidentCloseLog = useCallback(
+    (update: (current: ConfidentCloseLogEntry[]) => ConfidentCloseLogEntry[]) =>
+      setConfidentCloseLog((current) => {
+        const next = update(current)
+        saveConfidentCloseLog(next)
+        return next
+      }),
+    [],
+  )
   const workspaceOpenRequestRef = useRef(new Map<string, string>())
   const [appVersion, setAppVersion] = useState('')
   const [weatherCityDraft, setWeatherCityDraft] = useState('')
@@ -9622,18 +9641,17 @@ function App() {
           (entry) => !knownEntryIds.has(entry.id) && entry.workspacePath === column.workspacePath,
         )
         console.info(`[confident-close] closed card ${cardId}`)
-        setConfidentCloseNotices((current) =>
-          [
-            {
-              id: createId(),
-              columnId: column.id,
-              workspacePath: column.workspacePath,
-              title: archived?.title ?? card.title,
-              summary: decision.summary,
-              entryId: archived?.id,
-            },
-            ...current,
-          ].slice(0, 5),
+        const notice = {
+          id: createId(),
+          columnId: column.id,
+          workspacePath: column.workspacePath,
+          title: archived?.title ?? card.title,
+          summary: decision.summary,
+          entryId: archived?.id,
+        }
+        setConfidentCloseNotices((current) => [notice, ...current].slice(0, 5))
+        updateConfidentCloseLog((current) =>
+          appendConfidentCloseLog(current, { ...notice, closedAt: new Date().toISOString() }),
         )
       })
     }, wakeTimerCompletionStabilityMs + 400)
@@ -10000,7 +10018,7 @@ function App() {
     })()
   }, [applyActions, getColumn, persistAfterActions, resolveColumnPaneTarget])
 
-  const restoreConfidentClosedSession = (notice: { id: string; columnId: string; workspacePath: string; entryId?: string }) => {
+  const restoreConfidentClosedSession = (notice: { columnId: string; workspacePath: string; entryId?: string }) => {
     // handleRestoreSession 对不存在的列也会把历史条目删掉：工作区已经关了就不动，会话留在历史里等用户自己恢复。
     const targetColumn =
       getColumn(notice.columnId) ??
@@ -10012,8 +10030,10 @@ function App() {
     ) {
       return
     }
-    handleRestoreSession(targetColumn.id, notice.entryId)
-    dismissConfidentCloseNotice(notice.id)
+    const entryId = notice.entryId
+    handleRestoreSession(targetColumn.id, entryId)
+    setConfidentCloseNotices((current) => current.filter((entry) => entry.entryId !== entryId))
+    updateConfidentCloseLog((current) => markConfidentCloseLogRestored(current, entryId, new Date().toISOString()))
   }
 
   // 删除必须两边都做：reducer 只清 renderer 索引，磁盘上的 sidecar 正文与 catalog
@@ -10606,8 +10626,83 @@ function App() {
           {text.confidentCloseNote}
         </p>
       </div>
+      {renderConfidentCloseLog()}
     </div>
   )
+
+  const formatConfidentCloseTime = (iso: string) => {
+    const date = new Date(iso)
+    if (Number.isNaN(date.getTime())) {
+      return ''
+    }
+    return date.toLocaleString(appState.settings.language === 'zh-CN' ? 'zh-CN' : 'en', {
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    })
+  }
+
+  const renderConfidentCloseLog = () => {
+    const historyIds = new Set(appState.sessionHistory.map((entry) => entry.id))
+    return (
+      <div className="confident-close-log" data-testid="confident-close-log">
+        <div className="confident-close-log-head">
+          <span className="confident-close-log-title">{text.confidentCloseLogTitle}</span>
+          {confidentCloseLog.length > 0 ? (
+            <button
+              type="button"
+              className="confident-close-log-clear"
+              onClick={() => updateConfidentCloseLog(() => [])}
+            >
+              {text.confidentCloseLogClear}
+            </button>
+          ) : null}
+        </div>
+        {confidentCloseLog.length === 0 ? (
+          <p className="settings-note confident-close-log-empty">{text.confidentCloseLogEmpty}</p>
+        ) : (
+          <ul className="confident-close-log-list">
+            {confidentCloseLog.map((entry) => {
+              const inHistory = Boolean(entry.entryId && historyIds.has(entry.entryId))
+              const workspaceOpen = appState.columns.some(
+                (column) => column.id === entry.columnId || column.workspacePath === entry.workspacePath,
+              )
+              const status = entry.restoredAt
+                ? text.confidentCloseLogRestored
+                : !inHistory
+                  ? text.confidentCloseLogGone
+                  : !workspaceOpen
+                    ? text.confidentCloseLogWorkspaceClosed
+                    : null
+              const workspaceName = entry.workspacePath.split(/[/\\]/).filter(Boolean).at(-1) ?? entry.workspacePath
+              return (
+                <li key={entry.id} className="confident-close-log-item">
+                  <div className="confident-close-log-copy">
+                    <div className="confident-close-log-meta">
+                      <time dateTime={entry.closedAt}>{formatConfidentCloseTime(entry.closedAt)}</time>
+                      <span title={entry.workspacePath}>{workspaceName}</span>
+                    </div>
+                    <strong className="confident-close-log-item-title" title={entry.title}>
+                      {entry.title}
+                    </strong>
+                    {entry.summary ? <p className="confident-close-log-summary">{entry.summary}</p> : null}
+                  </div>
+                  {status ? (
+                    <span className="confident-close-log-status">{status}</span>
+                  ) : (
+                    <AppButton type="button" onClick={() => restoreConfidentClosedSession(entry)}>
+                      {text.confidentCloseNoticeRestore}
+                    </AppButton>
+                  )}
+                </li>
+              )
+            })}
+          </ul>
+        )}
+      </div>
+    )
+  }
 
   const renderCodexSafetySettings = (idPrefix: string) => (
     <div className="codex-safety-settings">
@@ -14771,25 +14866,17 @@ function App() {
       {confidentCloseNotices.length > 0 ? (
         <div className="confident-close-stack" role="status" aria-live="polite">
           {confidentCloseNotices.map((notice) => (
-            <div key={notice.id} className="confident-close-notice">
-              <div className="confident-close-notice-copy">
-                <span className="confident-close-notice-label">{text.confidentCloseNoticeLabel}</span>
-                <strong className="confident-close-notice-title" title={notice.title}>
-                  {notice.title}
-                </strong>
-                {notice.summary ? <p className="confident-close-notice-summary">{notice.summary}</p> : null}
-              </div>
-              <div className="confident-close-notice-actions">
-                {notice.entryId ? (
-                  <AppButton type="button" onClick={() => restoreConfidentClosedSession(notice)}>
-                    {text.confidentCloseNoticeRestore}
-                  </AppButton>
-                ) : null}
-                <AppButton type="button" onClick={() => dismissConfidentCloseNotice(notice.id)}>
-                  {text.confidentCloseNoticeDismiss}
-                </AppButton>
-              </div>
-            </div>
+            <ConfidentCloseNotice
+              key={notice.id}
+              title={notice.title}
+              summary={notice.summary}
+              label={text.confidentCloseNoticeLabel}
+              restoreLabel={text.confidentCloseNoticeRestore}
+              dismissLabel={text.confidentCloseNoticeDismiss}
+              canRestore={Boolean(notice.entryId)}
+              onRestore={() => restoreConfidentClosedSession(notice)}
+              onDismiss={() => dismissConfidentCloseNotice(notice.id)}
+            />
           ))}
         </div>
       ) : null}

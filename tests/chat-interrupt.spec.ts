@@ -2,6 +2,7 @@ import { expect, test, type Page } from '@playwright/test'
 
 import { createPlaywrightState } from './playwright-state.ts'
 import { appUrl } from './playwright-app-url.ts'
+import { revealSettingsItem } from './settings-panel-helpers.ts'
 
 type MockCardState = {
   status: 'idle' | 'streaming'
@@ -1145,6 +1146,8 @@ for (const theme of ['dark', 'light'] as const) {
 
     const notice = page.locator('.confident-close-notice')
     await expect(notice).toBeVisible({ timeout: 10_000 })
+    // 通知 4 秒自动消失；鼠标停在上面时暂停计时，先停上去再截图和断言。
+    await notice.locator('.confident-close-notice-label').hover()
     await expect(notice).toContainText('Closed automatically')
     await expect(notice).toContainText('Export button now works on the first click')
     await expect.poll(() => mock.readState().columns[0]?.cards['card-1']).toBeUndefined()
@@ -1155,6 +1158,52 @@ for (const theme of ['dark', 'light'] as const) {
     await expect(notice).toHaveCount(0)
     await expect(page.locator('.message-assistant')).toContainText('Fixed and verified.')
     await expect.poll(() => mock.readState().sessionHistory?.length ?? 0).toBe(0)
+  })
+}
+
+// 2026-12-02：通知停留 4 秒自动消失；错过了到设置「自信关闭」下的「最近自动关闭」里看和恢复。
+for (const theme of ['dark', 'light'] as const) {
+  test(`confident close notice fades after 4s and the settings log can restore it (${theme})`, async ({ page }) => {
+    const mock = await installMockApis(page, {
+      confidentCloseEnabled: true,
+      theme,
+      initialCard: { status: 'idle', provider: 'codex', model: 'gpt-5.5', messages: [] },
+    })
+    await page.goto(appUrl)
+
+    await getActiveComposerTextarea(page).fill('Fix the export button')
+    await page.getByRole('button', { name: 'Send message' }).click()
+    await expect.poll(() => mock.readRequests()).toEqual(['message:Fix the export button'])
+    await emitStreamEvent(page, 'stream-2', 'delta', {
+      content:
+        'Fixed and verified.\n\n<chill-vibe-confident-close>Export button now works on the first click.</chill-vibe-confident-close>',
+    })
+    await emitStreamEvent(page, 'stream-2', 'done', {})
+
+    const notice = page.locator('.confident-close-notice')
+    await expect(notice).toBeVisible({ timeout: 10_000 })
+    const shownAt = Date.now()
+    await page.mouse.move(5, 5)
+    await expect(notice).toHaveCount(0, { timeout: 8_000 })
+    expect(Date.now() - shownAt).toBeGreaterThan(3_000)
+    await expect.poll(() => mock.readState().sessionHistory?.length ?? 0).toBe(1)
+
+    await page.locator('#app-tab-settings').click()
+    const item = await revealSettingsItem(page, 'confident-close')
+    const log = item.locator('[data-testid="confident-close-log"]')
+    await expect(log).toContainText('Recently closed automatically')
+    const row = log.locator('.confident-close-log-item')
+    await expect(row).toHaveCount(1)
+    await expect(row).toContainText('Export button now works on the first click.')
+    await expect(log).toHaveScreenshot(`confident-close-log-${theme}.png`, {
+      animations: 'disabled',
+      mask: [log.locator('time')],
+    })
+
+    await row.getByRole('button', { name: 'Restore' }).click()
+    await expect.poll(() => mock.readState().sessionHistory?.length ?? 0).toBe(0)
+    await expect(row).toContainText('Restored')
+    await expect(row.getByRole('button', { name: 'Restore' })).toHaveCount(0)
   })
 }
 

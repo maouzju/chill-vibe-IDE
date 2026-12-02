@@ -97,46 +97,6 @@ export const createSseCommentStripper = () => {
   }
 }
 
-// 症状：Gemini 卡反复读同几段代码、一跑几个小时，最后 CLI 报「Loop detected」（2026-12-02 截图）。
-// 根因：2026-12-02 重放出事会话实证——上下文变长后，最新一条只有工具结果时，经中转站的 gemini-4-neon
-//   完全不思考、机械重读（15 步 0 次思考）；同一位置给工具结果回合补一段文字，15 步步步思考、0 次重复读。
-//   中转站不回 thoughtSignature，模型拿不回上一步的推理，可能是诱因。
-// 被否决：只在打转时插一句提醒——实测只管 3 步，之后又不思考；把提醒拼进工具输出——不触发思考；
-//   假签名 skip_thought_signature_validator——不触发思考。标记用中性措辞，不催模型「继续」，免得它停不下来。
-// 给所有纯工具结果回合都补（不只最后一条），历史前缀逐轮不变，不破坏中转站的前缀缓存。
-export const GEMINI_TOOL_RESULT_MARKER = '[End of tool results]'
-
-const generateContentPathPattern = /:(?:stream)?generateContent(?:\?|$)/i
-
-const isRecordValue = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value)
-
-const isToolResultOnlyTurn = (content: unknown): content is { parts: unknown[] } => {
-  if (!isRecordValue(content) || (content.role !== undefined && content.role !== 'user')) return false
-  const parts = content.parts
-  return Array.isArray(parts) && parts.length > 0 && parts.every((part) => isRecordValue(part) && isRecordValue(part.functionResponse))
-}
-
-// 只改生成请求里的纯工具结果回合；解析不了或无需改动时原样返回同一个 Buffer，不动字节。
-export const markGeminiToolResultTurns = (url: string, body: Buffer): Buffer => {
-  if (body.length === 0 || !generateContentPathPattern.test(url)) return body
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(body.toString('utf8'))
-  } catch {
-    return body
-  }
-  if (!isRecordValue(parsed) || !Array.isArray(parsed.contents)) return body
-  let changed = false
-  for (const content of parsed.contents) {
-    if (isToolResultOnlyTurn(content)) {
-      content.parts.push({ text: GEMINI_TOOL_RESULT_MARKER })
-      changed = true
-    }
-  }
-  return changed ? Buffer.from(JSON.stringify(parsed), 'utf8') : body
-}
-
 const normalizeBaseUrl = (baseUrl: string) => baseUrl.trim().replace(/\/+$/, '')
 
 // 逐跳头不转发；正文长度和编码由两端各自重算（fetch 已替我们解压，下游拿到的是明文）。
@@ -201,7 +161,7 @@ export const startGeminiSseProxyServer = async (options: {
     })
 
     try {
-      const body = markGeminiToolResultTurns(request.url ?? '', await readRequestBody(request))
+      const body = await readRequestBody(request)
       const headers = new Headers()
       for (const [name, value] of Object.entries(request.headers)) {
         if (value === undefined || droppedRequestHeaders.has(name.toLowerCase())) {

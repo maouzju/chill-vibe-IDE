@@ -450,10 +450,29 @@ export class ClaudeSessionPool {
     try {
       entry.child.stdin.write(`${jsonLine}
 `)
-      return true
     } catch {
       return false
     }
+    // 症状：2026-12-02 用户——「子智能体全返回才唤起」上线后发消息「都不反应了」。现场卡 45dc07e0：
+    //   父 agent 06:10 前台派 20 个子 agent（统一回收，run_in_background: false），06:22 插话
+    //   已写进 stdin（[chat-inject] injected:true），但 CLI 要等整批工具返回才进下一个工具边界，1.5 小时+没人看到。
+    // 根因：插话只在工具边界交给模型，前台阻塞的 Agent / Bash 调用把边界推迟到整批结束。
+    // 为什么这样修：CLI 自带 control_request background_tasks（= 终端 Ctrl+B，2.1.322 实测见
+    //   scripts/probe-claude-foreground-batch-interject.mjs）：前台任务转后台继续跑、阻塞调用立刻回执，
+    //   模型马上看到插话；剩下的结果改走 task_notification。用户插话本就优先于「省几次唤醒」。
+    //   写失败不影响插话本身（user 帧已经进去了），所以吞掉异常、仍回 true。
+    try {
+      entry.child.stdin.write(
+        `${JSON.stringify({
+          type: 'control_request',
+          request_id: `chill-vibe-background-${randomUUID()}`,
+          request: { subtype: 'background_tasks' },
+        })}\n`,
+      )
+    } catch {
+      // 见上
+    }
+    return true
   }
 
   updateSessionId(key: string, sessionId: string, expectedChild?: ClaudeSessionPoolChild) {

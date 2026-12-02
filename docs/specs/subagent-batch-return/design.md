@@ -45,7 +45,7 @@ Agent 默认不这么用，是因为 CLI 自带的工具描述写着 "Set to fal
 ## 4. 已知边界
 
 - 同一条消息里的并行工具调用受 CLI 的 `CLAUDE_CODE_MAX_TOOL_USE_CONCURRENCY`（默认 10）限制，超出的排队执行，仍然统一返回。
-- 等待期间用户点停止会连前台子 agent 一起中断（既有行为，见 `claude-soft-interrupt-guard`）；用户发新消息走既有的插话排队，等这批结束才被处理。
+- 等待期间用户点停止会连前台子 agent 一起中断（既有行为，见 `claude-soft-interrupt-guard`）；用户发新消息：~~走既有的插话排队，等这批结束才被处理~~。2026-12-02 实证这个代价不可接受：现场卡父 agent 前台派 20 个子 agent，用户插话 1.5 小时+没人看到，用户以为「输入不反应了」。现在 `ClaudeSessionPool.injectUserMessage` 写完 user 帧后紧跟 `control_request {subtype:'background_tasks'}`（CLI 的 Ctrl+B 等价物）：前台子 agent 转后台继续跑，阻塞的 Agent 调用立刻回执，模型马上看到插话，剩下的结果按 task_notification 逐个回来。真 CLI 探针 `scripts/probe-claude-foreground-batch-interject.mjs`（pitfall #517）。
 - 分两条消息先后发前台 Agent 会变成串行，所以约定里强调「同一条消息」。
 
 ## 5. 验证

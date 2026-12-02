@@ -47,9 +47,29 @@ test('injectUserMessage writes a user frame into the active turn without interru
   const serial = pool.getTurnSerial('card', child)!
 
   assert.equal(pool.injectUserMessage('card', userLine, child, serial), true)
-  assert.equal(child.stdinChunks.length, 1)
   assert.equal(JSON.parse(child.stdinChunks[0]!).type, 'user')
-  assert.doesNotMatch(child.stdinChunks.join(''), /control_request/)
+  assert.doesNotMatch(child.stdinChunks.join(''), /"interrupt"/)
+  assert.equal(child.killed, false)
+  pool.dispose()
+})
+
+// 症状（2026-12-02 用户）：「子智能体全返回才唤起」上线后，父 agent 一次前台派 20 个子 agent
+//   （统一回收，run_in_background: false），用户 06:22 插话成功写进 stdin，却要等整批跑完（1.5 小时+）
+//   才被看到，像是「输入都不反应了」。
+// 修法：插话后紧跟一条 control_request background_tasks（= 终端 Ctrl+B），前台等待的子 agent
+//   转后台继续跑、父 agent 立刻拿到回执并看到插话，剩下的结果之后按通知回来。
+test('injectUserMessage backgrounds in-flight foreground tasks so a blocking batch cannot hide the message', async () => {
+  const { pool, child } = await setup()
+  pool.beginTurn('card', attachment, child)
+  const serial = pool.getTurnSerial('card', child)!
+
+  assert.equal(pool.injectUserMessage('card', userLine, child, serial), true)
+  assert.equal(child.stdinChunks.length, 2)
+  assert.equal(JSON.parse(child.stdinChunks[0]!).type, 'user', 'user frame goes first so it is queued before tools return')
+  const control = JSON.parse(child.stdinChunks[1]!)
+  assert.equal(control.type, 'control_request')
+  assert.equal(control.request.subtype, 'background_tasks')
+  assert.equal(control.request.tool_use_id, undefined, 'all foreground tasks, not one')
   assert.equal(child.killed, false)
   pool.dispose()
 })

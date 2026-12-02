@@ -247,6 +247,17 @@ export const settingsItemCatalog: readonly SettingsItemMeta[] = [
     keywords: ['repeat', '循环', 'loop'],
   },
   {
+    id: 'confident-close',
+    category: 'automation',
+    tier: 'basic',
+    label: { 'zh-CN': '自信关闭', en: 'Confident close' },
+    hint: hint(
+      'Agent 非常确定已解决时自动关闭会话，关掉后右下角可恢复；',
+      'Closes a chat on its own when the agent is certain it is solved; a notice lets you restore it.',
+    ),
+    keywords: ['confident close', '自信关闭', '自动关闭', 'auto close', 'close', '关闭会话', '已解决', 'resolved'],
+  },
+  {
     id: 'tool-cards',
     category: 'automation',
     tier: 'basic',
@@ -270,6 +281,7 @@ export const settingsItemCatalog: readonly SettingsItemMeta[] = [
     ),
     keywords: [
       'safety', '安全', 'sandbox', '沙箱', 'policy', '策略', 'admin', '超管', 'destructive', 'computer use', '浏览器', 'browser', 'isolated', '隔离', 'workspace', 'permission', '权限', 'memory', '内存', 'budget', '预算',
+      'desktop control', '操控电脑', '桌面',
     ],
   },
 

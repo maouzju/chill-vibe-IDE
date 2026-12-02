@@ -10580,6 +10580,35 @@ function App() {
     </div>
   )
 
+  const renderConfidentCloseSettings = () => (
+    <div className="codex-safety-settings">
+      <div className="settings-hover-detail">
+        <label className="settings-toggle" htmlFor="settings-confident-close">
+          <span>{text.confidentCloseLabel}</span>
+          <input
+            id="settings-confident-close"
+            type="checkbox"
+            aria-describedby="settings-confident-close-note"
+            checked={appState.settings.confidentCloseEnabled}
+            onChange={(event) =>
+              applyAction({
+                type: 'updateSettings',
+                patch: { confidentCloseEnabled: event.target.checked },
+              })
+            }
+          />
+        </label>
+        <p
+          id="settings-confident-close-note"
+          className="settings-note settings-hover-note"
+          role="tooltip"
+        >
+          {text.confidentCloseNote}
+        </p>
+      </div>
+    </div>
+  )
+
   const renderCodexSafetySettings = (idPrefix: string) => (
     <div className="codex-safety-settings">
       <div className="settings-hover-detail">
@@ -10770,31 +10799,6 @@ function App() {
           role="tooltip"
         >
           {text.desktopControlNote}
-        </p>
-      </div>
-
-      <div className="settings-hover-detail">
-        <label className="settings-toggle" htmlFor={`${idPrefix}-confident-close`}>
-          <span>{text.confidentCloseLabel}</span>
-          <input
-            id={`${idPrefix}-confident-close`}
-            type="checkbox"
-            aria-describedby={`${idPrefix}-confident-close-note`}
-            checked={appState.settings.confidentCloseEnabled}
-            onChange={(event) =>
-              applyAction({
-                type: 'updateSettings',
-                patch: { confidentCloseEnabled: event.target.checked },
-              })
-            }
-          />
-        </label>
-        <p
-          id={`${idPrefix}-confident-close-note`}
-          className="settings-note settings-hover-note"
-          role="tooltip"
-        >
-          {text.confidentCloseNote}
         </p>
       </div>
 
@@ -12796,6 +12800,7 @@ function App() {
     { id: 'wake-timer', node: <div className="settings-section">{renderWakeTimerSettings()}</div> },
     { id: 'auto-urge', node: <div className="settings-section">{renderAutoUrgeSettings()}</div> },
     { id: 'repeat-loop', node: <div className="settings-section">{renderRepeatLoopSettings()}</div> },
+    { id: 'confident-close', node: <div className="settings-section">{renderConfidentCloseSettings()}</div> },
     {
       id: 'tool-cards',
       node: (

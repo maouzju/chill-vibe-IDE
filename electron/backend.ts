@@ -66,6 +66,7 @@ import {
   createRemoteMonitorManager,
   type RemoteMonitorManager,
 } from '../server/remote-monitor.ts'
+import { createRemoteLinksFileStore } from '../server/remote-links-store.ts'
 import {
   forgetWorkspaceSessionMirror as forgetWorkspaceSessionMirrorState,
   publishWorkspaceSessionMirror as publishWorkspaceSessionMirrorState,
@@ -358,6 +359,7 @@ export const createDesktopBackend = (deps: DesktopBackendDependencies = {}) => {
         dispatchCommand: (command) => deps.dispatchRemoteCommand?.(command) ?? false,
         storeAttachment: (request) => storeImageAttachment(request),
         resolveAttachmentPath: (attachmentId) => resolveImageAttachmentPath(attachmentId),
+        persistence: createRemoteLinksFileStore(),
       })
     }
 
@@ -654,6 +656,11 @@ export const createDesktopBackend = (deps: DesktopBackendDependencies = {}) => {
     },
 
     // ── Remote Monitor（手机远程监工）────────────────────────────────────────
+    // 应用启动后主进程调一次：上次退出时还有效的监工 / 派发链接原样恢复（链接永久有效，
+    // docs/specs/lan-remote-dispatch 2026-12-02）。盘上没有有效令牌就不开端口。
+    async restoreRemoteMonitor() {
+      await getRemoteMonitorManager().restore()
+    },
     async startRemoteMonitor() {
       const info = await getRemoteMonitorManager().start()
       const { toDataURL } = await import('qrcode')

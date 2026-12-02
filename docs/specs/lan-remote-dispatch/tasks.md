@@ -28,6 +28,12 @@
 - [x] 对方开的会话只加在后台，不抢主机的活动 tab
 - [x] `close-tab` 命令：对方页面「关闭会话」→ 主机对应 tab 自动关（只限本链接开的会话）
 
+## 追加（2026-12-02，链接永久有效）
+
+- [x] `remote-links.json` 持久化：令牌、链接、归属、已关闭集合；`stop()` 不动盘
+- [x] `manager.restore()` + 后端 `restoreRemoteMonitor()`，主进程开窗后触发；`start` / `createDispatchLink` 先等恢复
+- [x] 测试：重启（新 manager 读同一份记录）后旧令牌仍可用、归属与关闭记录还在；作废 / 停止监工后重启仍无效
+
 ## 后续（未做）
 
 - 远程页面 Markdown / 代码高亮渲染

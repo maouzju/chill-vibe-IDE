@@ -79,7 +79,37 @@ export type RemoteMonitorDeps = {
   // 远程页面贴图：存进主机的附件目录 / 按 id 找回文件路径。缺省 = 这台宿主不支持贴图（端点回 404）。
   storeAttachment?: (request: AttachmentUploadRequest) => Promise<ImageAttachment>
   resolveAttachmentPath?: (attachmentId: string) => Promise<string>
+  // 链接落盘（2026-12-02 起链接一直有效到主机手动作废）。缺省 = 只在内存里，重启即失效。
+  persistence?: RemoteMonitorPersistence
 }
+
+// 盘上记录：令牌、链接和归属。运行期信息（在线连接、上传登记、列成员缓存）不入盘。
+export type PersistedRemoteLink = {
+  id: string
+  token: string
+  columnId: string
+  projectName: string
+  access: 'own' | 'project'
+  createdAt: number
+  cardIds: string[]
+  closedCardIds: string[]
+  selfClosedCardIds: string[]
+}
+
+export type PersistedRemoteLinks = {
+  version: 1
+  port: number | null
+  ownerToken: string | null
+  links: PersistedRemoteLink[]
+}
+
+export type RemoteMonitorPersistence = {
+  load: () => Promise<PersistedRemoteLinks | null>
+  save: (data: PersistedRemoteLinks) => Promise<void>
+}
+
+// 「被关掉的会话」只用来回 410 / 提示对方，旧的没必要永远留着。
+const maxPersistedClosedCardIds = 200
 
 export type RemoteMonitorRuntimeInfo = {
   url: string
@@ -428,6 +458,40 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
   // 宿主有没有把渲染进程的最新卡片名单喂进来过（noteHostCards）。喂过就不必为了确认
   // 「这张卡还在不在」再去整份读盘。
   let hostFeedsCards = false
+  // ── 链接落盘（docs/specs/lan-remote-dispatch 2026-12-02 追加）──────────────
+  // 症状：每次重启应用 / 换新包，对方打开链接就是「链接已失效」，得找主机重新要一条。
+  // 根因：令牌和链接只活在内存（2026-12-01 版有意如此），用户 12-02 明确要求改成永久链接。
+  // 注意：stop()（应用退出）只关服务、不改盘；只有停止监工 / 作废链接才把令牌从盘上去掉。
+  let lastPort: number | null = null
+  let restoring: Promise<void> | null = null
+  let saveChain: Promise<void> = Promise.resolve()
+
+  const snapshotForDisk = (): PersistedRemoteLinks => ({
+    version: 1,
+    port: listening?.port ?? lastPort,
+    ownerToken,
+    links: [...links.values()].map((link) => ({
+      id: link.id,
+      token: link.token,
+      columnId: link.columnId,
+      projectName: link.projectName,
+      access: link.access,
+      createdAt: link.createdAt,
+      cardIds: [...link.cardIds],
+      closedCardIds: [...link.closedCardIds].slice(-maxPersistedClosedCardIds),
+      selfClosedCardIds: [...link.selfClosedCardIds].slice(-maxPersistedClosedCardIds),
+    })),
+  })
+
+  // 调用当下就取快照（之后 links.clear() 也不影响这次要写的内容），按顺序串行写，后写覆盖先写。
+  const persistLinks = () => {
+    const persistence = deps.persistence
+    if (!persistence) {
+      return
+    }
+    const data = snapshotForDisk()
+    saveChain = saveChain.then(() => persistence.save(data)).catch(() => undefined)
+  }
 
   const formatStreamEvent = (event: ChatStreamTapEvent) => {
     const payload = {
@@ -505,6 +569,9 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
         link.closedCardIds.add(cardId)
         closedAny = true
       }
+    }
+    if (closedAny) {
+      persistLinks()
     }
     return closedAny
   }
@@ -819,6 +886,9 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
         writeLiveSseChunk(client, 'event: scope\ndata: {}\n\n')
       }
     }
+    if (link && (createdCardId || command.type === 'close-tab')) {
+      persistLinks()
+    }
 
     writeJson(response, 202, createdCardId ? { accepted: true, cardId: createdCardId } : { accepted: true })
   }
@@ -1125,6 +1195,7 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
       }
 
       const port = (nextServer.address() as AddressInfo).port
+      lastPort = port
       const lanAddress = host === '0.0.0.0' ? resolveLanIPv4() : null
 
       server = nextServer
@@ -1175,6 +1246,8 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
   return {
     /** 开手机监工（全权链接）。幂等：已开着就返回现状。 */
     async start(options?: { port?: number; host?: string }): Promise<RemoteMonitorRuntimeInfo> {
+      // 启动恢复还没跑完时先等它：否则这里会抢先生成新令牌，把对方手里的旧链接顶掉。
+      await restoring
       if (server && runtimeInfo) {
         return runtimeInfo
       }
@@ -1184,7 +1257,10 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
         throw new Error('Remote monitor server is not listening.')
       }
 
-      ownerToken ??= crypto.randomBytes(16).toString('hex')
+      if (!ownerToken) {
+        ownerToken = crypto.randomBytes(16).toString('hex')
+        persistLinks()
+      }
       runtimeInfo = {
         url: buildUrl('/', ownerToken),
         port: listening.port,
@@ -1195,15 +1271,89 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
       return runtimeInfo
     },
 
-    /** 全停：监工、所有派发链接、监听端口。 */
+    /** 全停：监工、所有派发链接、监听端口。应用退出走这里 —— 盘上的链接原样保留，下次启动恢复。 */
     async stop() {
+      await restoring?.catch(() => undefined)
       await stopServer()
+      await saveChain
+    },
+
+    /**
+     * 应用启动后由宿主调用一次：盘上还有有效令牌就把服务开起来，端口优先用上次的。
+     * 没有有效令牌就什么都不做，不占端口。幂等。
+     */
+    restore(options?: { port?: number; host?: string }): Promise<void> {
+      if (restoring) {
+        return restoring
+      }
+      restoring = (async () => {
+        const saved = await deps.persistence?.load().catch(() => null)
+        if (!saved || saved.version !== 1) {
+          return
+        }
+        if (typeof saved.port === 'number' && saved.port > 0) {
+          lastPort = saved.port
+        }
+        const savedLinks = Array.isArray(saved.links) ? saved.links : []
+        if (!saved.ownerToken && savedLinks.length === 0) {
+          return
+        }
+
+        await ensureServer({ host: options?.host, port: options?.port ?? lastPort ?? undefined })
+        if (!listening) {
+          return
+        }
+
+        for (const entry of savedLinks) {
+          if (!entry?.id || !entry.token || !entry.columnId || links.has(entry.id)) {
+            continue
+          }
+          const cardIds = new Set(entry.cardIds ?? [])
+          links.set(entry.id, {
+            id: entry.id,
+            token: entry.token,
+            columnId: entry.columnId,
+            projectName: entry.projectName,
+            access: entry.access === 'project' ? 'project' : 'own',
+            createdAt: entry.createdAt,
+            cardIds,
+            seenLiveCardIds: new Set(),
+            // 重启后落盘态就是权威：盘上已经没有的卡，直接判为被主机关掉。
+            seenSavedCardIds: new Set(cardIds),
+            closedCardIds: new Set(entry.closedCardIds ?? []),
+            selfClosedCardIds: new Set(entry.selfClosedCardIds ?? []),
+            columnCardIds: new Set(),
+            viewableAttachmentIds: new Set(),
+            uploadCount: 0,
+            foreignCardIds: new Map(),
+            clients: new Set(),
+            deferredEvents: [],
+            flushScheduled: false,
+            refreshing: null,
+          })
+        }
+
+        if (saved.ownerToken && !ownerToken) {
+          ownerToken = saved.ownerToken
+          runtimeInfo = {
+            url: buildUrl('/', ownerToken),
+            port: listening.port,
+            token: ownerToken,
+            lanFallback: listening.lanFallback,
+          }
+        }
+        // 端口变了（上次的被占）也写回去，下次启动接着用这个。
+        persistLinks()
+      })()
+      return restoring
     },
 
     /** 只关手机监工的全权链接；还有派发链接时服务继续为它们开着。 */
     async stopOwnerAccess() {
+      await restoring?.catch(() => undefined)
       ownerToken = null
       runtimeInfo = null
+      persistLinks()
       disconnectClients((link) => link === null)
       await stopServerIfIdle()
     },
@@ -1228,6 +1378,7 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
       input: { columnId: string; access?: RemoteDispatchAccess },
       options?: { port?: number; host?: string },
     ): Promise<RemoteDispatchLinkInfo> {
+      await restoring?.catch(() => undefined)
       // 先确认项目存在再开端口：选了个已经关掉的项目不该留下一个空转的监听。
       const snapshot = await deps.loadSnapshot()
       const column = snapshot.columns.find((entry) => entry.id === input.columnId)
@@ -1259,6 +1410,7 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
         refreshing: null,
       }
       links.set(link.id, link)
+      persistLinks()
 
       return describeLink(link)
     },
@@ -1271,6 +1423,7 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
       }
 
       links.delete(id)
+      persistLinks()
       link.deferredEvents = []
       for (const [attachmentId, record] of uploads) {
         if (record.link === link) {
@@ -1290,6 +1443,7 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
 
       if (link.access !== access) {
         link.access = access
+        persistLinks()
         // 收回权限时，挂起等判定的只可能是主机的卡，一并丢掉。
         link.deferredEvents = []
         // 之前看过的主机图片不再可读；自己会话里的图下次拉历史时会重新登记。

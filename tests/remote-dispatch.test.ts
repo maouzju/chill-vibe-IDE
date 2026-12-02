@@ -7,7 +7,12 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test, { after } from 'node:test'
 
-import { createRemoteMonitorManager, type RemoteMonitorSnapshot } from '../server/remote-monitor.ts'
+import {
+  createRemoteMonitorManager,
+  type PersistedRemoteLinks,
+  type RemoteMonitorPersistence,
+  type RemoteMonitorSnapshot,
+} from '../server/remote-monitor.ts'
 import type { ChatStreamTapEvent } from '../server/chat-stream-tap.ts'
 import type { ImageAttachment, RemoteMonitorCommand } from '../shared/schema.ts'
 
@@ -32,7 +37,7 @@ const makeCard = (id: string, title = id): SnapshotCard => ({
   status: 'idle',
 })
 
-const createHarness = (options?: { dispatchResult?: boolean }) => {
+const createHarness = (options?: { dispatchResult?: boolean; persistence?: RemoteMonitorPersistence }) => {
   const listeners = new Set<(event: ChatStreamTapEvent) => void>()
   const dispatchedCommands: RemoteMonitorCommand[] = []
   const snapshot: RemoteMonitorSnapshot = {
@@ -83,6 +88,7 @@ const createHarness = (options?: { dispatchResult?: boolean }) => {
       dispatchedCommands.push(command)
       return options?.dispatchResult ?? true
     },
+    persistence: options?.persistence,
   })
 
   return {
@@ -789,4 +795,129 @@ test('a session the dispatch link closed itself is refused even before the host 
   } finally {
     await harness.manager.stop()
   }
+})
+
+// ── 链接永久有效（2026-12-02）：重启应用 = 换一个新 manager 读同一份盘上记录 ─────────────
+
+const createMemoryPersistence = () => {
+  const store: { data: PersistedRemoteLinks | null; saves: number } = { data: null, saves: 0 }
+  const persistence: RemoteMonitorPersistence = {
+    load: async () => (store.data ? structuredClone(store.data) : null),
+    save: async (data) => {
+      store.saves += 1
+      store.data = structuredClone(data)
+    },
+  }
+  return { store, persistence }
+}
+
+test('links survive an app restart: same token, same sessions, same access, closed sessions still closed', async () => {
+  const { store, persistence } = createMemoryPersistence()
+  const before = createHarness({ persistence })
+  let ownerUrl = ''
+  let linkUrl = ''
+  let ownCard = ''
+  let closedCard = ''
+  try {
+    ownerUrl = (await before.manager.start({ host: '127.0.0.1', port: 0 })).url
+    const link = await createLink(before)
+    linkUrl = link.url
+    ownCard = await addTab(before, link.url)
+    closedCard = await addTab(before, link.url)
+    before.manager.setDispatchLinkAccess(link.id, 'project')
+    before.manager.noteHostCards(before.liveCardIds())
+    before.remove(closedCard)
+    before.manager.noteHostCards(before.liveCardIds())
+  } finally {
+    await before.manager.stop()
+  }
+  assert.ok(store.data, '链接必须落盘')
+
+  // 重启：落盘态里对方开的那张会话还在，被主机关掉的那张不在。
+  const after = createHarness({ persistence })
+  after.materialize('col-a', ownCard)
+  try {
+    await after.manager.restore({ host: '127.0.0.1' })
+    assert.equal(after.manager.getStatus().running, true, '上次开着的手机监工重启后照样开着')
+    assert.equal(after.manager.listDispatchLinks().length, 1)
+    // 同端口换了一个新服务：测试进程的 fetch 连接池里还挂着旧服务的 keep-alive 连接，第一次会被重置。
+    await fetch(`${baseOf(linkUrl)}/`).catch(() => undefined)
+
+    const snapshot = await getSnapshot(linkUrl)
+    assert.equal(snapshot.scope?.access, 'project', '放开的权限重启后不变')
+    assert.ok(
+      snapshot.columns[0].cards.some((card) => card.id === ownCard),
+      '对方开的会话重启后仍归这条链接',
+    )
+    assert.deepEqual(snapshot.scope?.closedCardIds, [closedCard])
+
+    const send = await postAction(linkUrl, { type: 'send-message', cardId: ownCard, prompt: '重启后还能发吗' })
+    assert.equal(send.status, 202)
+    const toClosed = await postAction(linkUrl, { type: 'send-message', cardId: closedCard, prompt: '这条该被拒' })
+    assert.equal(toClosed.status, 410)
+
+    assert.equal((await getSnapshot(ownerUrl)).columns.length, 2, '手机监工旧链接重启后照样能用')
+
+    // 弹窗打开时调 start()：不能换掉已恢复的令牌。
+    const reopened = await after.manager.start({ host: '127.0.0.1', port: 0 })
+    assert.equal(reopened.url, ownerUrl)
+  } finally {
+    await after.manager.stop()
+  }
+})
+
+test('revoked links and a stopped monitor stay dead after a restart, and nothing listens', async () => {
+  const { store, persistence } = createMemoryPersistence()
+  const before = createHarness({ persistence })
+  let ownerUrl = ''
+  let linkUrl = ''
+  try {
+    ownerUrl = (await before.manager.start({ host: '127.0.0.1', port: 0 })).url
+    const link = await createLink(before)
+    linkUrl = link.url
+    await before.manager.revokeDispatchLink(link.id)
+    await before.manager.stopOwnerAccess()
+  } finally {
+    await before.manager.stop()
+  }
+  assert.equal(store.data?.ownerToken ?? null, null)
+  assert.deepEqual(store.data?.links ?? [], [])
+
+  const after = createHarness({ persistence })
+  try {
+    await after.manager.restore({ host: '127.0.0.1' })
+    assert.equal(after.manager.getStatus().running, false)
+    assert.equal(after.tapCount(), 0, '盘上没有有效链接时启动不占端口')
+    await assert.rejects(fetch(`${baseOf(linkUrl)}/api/snapshot?token=${tokenOf(linkUrl)}`))
+    await assert.rejects(fetch(`${baseOf(ownerUrl)}/api/snapshot?token=${tokenOf(ownerUrl)}`))
+  } finally {
+    await after.manager.stop()
+  }
+})
+
+test('quitting the app does not wipe the saved links', async () => {
+  const { store, persistence } = createMemoryPersistence()
+  const harness = createHarness({ persistence })
+  try {
+    await createLink(harness)
+  } finally {
+    await harness.manager.stop()
+  }
+  assert.equal(store.data?.links.length, 1, 'stop()（应用退出）只关服务，不能把盘上的链接清掉')
+})
+
+test('the file store round-trips the saved links and treats a missing or broken file as no links', async () => {
+  const { createRemoteLinksFileStore } = await import('../server/remote-links-store.ts')
+  const dir = mkdtempSync(path.join(tmpdir(), 'cv-remote-links-'))
+  attachmentRoots.push(dir)
+  const file = path.join(dir, 'nested', 'remote-links.json')
+  const store = createRemoteLinksFileStore(() => file)
+
+  assert.equal(await store.load(), null)
+  const data: PersistedRemoteLinks = { version: 1, port: 8791, ownerToken: 'abc', links: [] }
+  await store.save(data)
+  assert.deepEqual(await store.load(), data)
+
+  writeFileSync(file, '{ broken')
+  assert.equal(await store.load(), null)
 })

@@ -1950,6 +1950,10 @@ app.whenReady().then(async () => {
   registerAudioProtocol()
   registerLocalImageProtocol()
   createWindow()
+  // 远程链接永久有效：把上次还开着的监工 / 派发链接恢复起来（端口被占、没有链接都只是不开，不影响启动）。
+  void desktopBackend.restoreRemoteMonitor().catch((error: unknown) => {
+    log.warn('[main] Failed to restore remote links.', error)
+  })
 
   app.on('activate', () => {
     if (!focusPrimaryWindow(BrowserWindow.getAllWindows())) {

@@ -12,7 +12,18 @@
 写命令仍然只走 `deps.dispatchCommand` → 渲染进程复用电脑端 handler（remote-monitor design 的 V2 原则不变）：
 对方建的会话因此就是用户项目里的普通 tab，「主机实时可见、可干预」不需要任何额外同步。
 
-## 链接模型（仅内存）
+## 持久化（2026-12-02）
+
+- 数据目录下 `remote-links.json`：`{ version: 1, port, ownerToken, links: [{ id, token, columnId, projectName, access, createdAt, cardIds, closedCardIds, selfClosedCardIds }] }`。
+- 由 `createRemoteMonitorManager` 的可选依赖 `persistence: { load, save }` 读写；每次令牌 / 链接 / 归属变化后排队整份重写（串行，后写覆盖先写）。
+  `stop()`（应用退出）只关服务、**不**改盘上记录；`stopOwnerAccess` / `revokeDispatchLink` 才把对应令牌从盘上去掉。
+- 启动：主进程开好窗口后调后端 `restoreRemoteMonitor()` → `manager.restore()`，盘上有有效令牌才监听，端口优先用记录的那个。
+  仍守 pitfall 79：后端构造期不读盘，恢复由主进程在数据目录配好之后显式触发。
+  `start()` / `createDispatchLink()` 先等恢复完成，免得弹窗抢先生成一个新令牌把旧的顶掉。
+- 恢复时 `seenSavedCardIds = cardIds`：重启后落盘态就是权威，盘上已经没有的卡直接判成「被主机关闭」。
+- `seenLiveCardIds`、`columnCardIds`、上传登记等运行期信息不入盘。
+
+## 链接模型
 
 ```ts
 type DispatchLink = {

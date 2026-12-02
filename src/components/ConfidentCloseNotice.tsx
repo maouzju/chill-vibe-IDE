@@ -4,7 +4,7 @@ import { AppButton } from './AppButton'
 
 // 自信关闭的右下角通知：停留 4 秒自动消失（2026-12-02 用户要求；原先不消失要手动点掉）。
 // 鼠标停在通知上时暂停计时，移开后重新计满 4 秒——否则伸手去点「恢复」的路上它就没了。
-// 错过了也不要紧：设置「自信关闭」一节下有「最近自动关闭」记录，可以在那里恢复。
+// 错过了也不要紧：关过的会话收进顶栏的数字徽标，点开能查看、恢复和清空。
 export const CONFIDENT_CLOSE_NOTICE_DURATION_MS = 4000
 
 type ConfidentCloseNoticeProps = {

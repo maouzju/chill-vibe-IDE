@@ -18582,7 +18582,76 @@ body.is-col-resizing .automation-board-lane-resize-handle::after {
 .confident-close-log {
   display: grid;
   gap: 0.45rem;
-  margin-top: 0.75rem;
+}
+
+/* 顶栏「已自动关闭」数字徽标 + 点开的托盘（2026-12-02 从设置挪到顶栏）。 */
+.app-topbar-confident-close {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  min-width: 1.15rem;
+  height: 1.15rem;
+  padding: 0 0.35rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 0.7rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  cursor: pointer;
+  animation: confident-close-badge-in 420ms var(--ease);
+  transition:
+    color 140ms var(--ease),
+    border-color 140ms var(--ease);
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+.app-topbar-confident-close:hover,
+.app-topbar-confident-close.is-open {
+  border-color: var(--accent);
+  color: var(--ink-1);
+}
+
+@keyframes confident-close-badge-in {
+  0% {
+    transform: scale(0.6);
+    opacity: 0;
+  }
+  60% {
+    transform: scale(1.15);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.confident-close-tray-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+.confident-close-tray {
+  position: fixed;
+  z-index: 61;
+  width: min(26rem, calc(100vw - 1rem));
+  max-height: min(28rem, calc(100vh - 4rem));
+  overflow-y: auto;
+  padding: 0.7rem 0.75rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 0.75rem;
+  background: var(--panel-strong);
+  box-shadow: var(--shadow-md);
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
 }
 
 .confident-close-log-head {

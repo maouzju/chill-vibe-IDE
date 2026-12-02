@@ -252,8 +252,8 @@ export const settingsItemCatalog: readonly SettingsItemMeta[] = [
     tier: 'basic',
     label: { 'zh-CN': '自信关闭', en: 'Confident close' },
     hint: hint(
-      'Agent 非常确定已解决时自动关闭会话，关掉后右下角可恢复，下方有最近自动关闭记录；',
-      'Closes a chat on its own when the agent is certain it is solved; a notice and a recent-closes list let you restore it.',
+      'Agent 非常确定已解决时自动关闭会话，关掉后收进顶栏数字徽标，点开可恢复；',
+      'Closes a chat on its own when the agent is certain it is solved; a top-bar badge lists them for restore.',
     ),
     keywords: ['confident close', '自信关闭', '自动关闭', 'auto close', 'close', '关闭会话', '已解决', 'resolved', '最近自动关闭', '自动关闭记录', 'recently closed', 'history'],
   },

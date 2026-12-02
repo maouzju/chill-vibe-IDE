@@ -997,8 +997,10 @@ function App() {
   const [confidentCloseNotices, setConfidentCloseNotices] = useState<
     Array<{ id: string; columnId: string; workspacePath: string; title: string; summary: string; entryId?: string }>
   >([])
-  // 「最近自动关闭」记录：通知 4 秒就走，这里留底供设置里翻看（src/confident-close-log.ts）。
+  // 「最近自动关闭」记录：通知 4 秒就走，这里留底供顶栏徽标点开翻看（src/confident-close-log.ts）。
   const [confidentCloseLog, setConfidentCloseLog] = useState<ConfidentCloseLogEntry[]>(loadConfidentCloseLog)
+  // 顶栏「已自动关闭」托盘（2026-12-02 用户要求：从设置挪到顶栏，平时只显示数字，点开看全部、可清空）。
+  const [confidentCloseTrayAnchor, setConfidentCloseTrayAnchor] = useState<{ top: number; left: number } | null>(null)
   const updateConfidentCloseLog = useCallback(
     (update: (current: ConfidentCloseLogEntry[]) => ConfidentCloseLogEntry[]) =>
       setConfidentCloseLog((current) => {
@@ -10626,7 +10628,6 @@ function App() {
           {text.confidentCloseNote}
         </p>
       </div>
-      {renderConfidentCloseLog()}
     </div>
   )
 
@@ -10643,6 +10644,42 @@ function App() {
     })
   }
 
+  const toggleConfidentCloseTray = (button: HTMLElement) => {
+    if (confidentCloseTrayAnchor) {
+      setConfidentCloseTrayAnchor(null)
+      return
+    }
+    const rect = button.getBoundingClientRect()
+    // 徽标在顶栏靠左：按右边缘往左展开会让弹层左半截出窗口（12-02 截图实测），改为从徽标左缘往右展开并夹在窗口内。
+    const trayWidth = Math.min(416, window.innerWidth - 16)
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - trayWidth - 8))
+    setConfidentCloseTrayAnchor({ top: rect.bottom + 6, left })
+  }
+
+  const renderConfidentCloseTray = () => {
+    if (!confidentCloseTrayAnchor || confidentCloseLog.length === 0) {
+      return null
+    }
+    return (
+      <>
+        <div className="confident-close-tray-backdrop" onClick={() => setConfidentCloseTrayAnchor(null)} />
+        <div
+          className="confident-close-tray"
+          role="dialog"
+          aria-label={text.confidentCloseLogTitle}
+          style={{ top: confidentCloseTrayAnchor.top, left: confidentCloseTrayAnchor.left }}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') {
+              setConfidentCloseTrayAnchor(null)
+            }
+          }}
+        >
+          {renderConfidentCloseLog()}
+        </div>
+      </>
+    )
+  }
+
   const renderConfidentCloseLog = () => {
     const historyIds = new Set(appState.sessionHistory.map((entry) => entry.id))
     return (
@@ -10653,7 +10690,10 @@ function App() {
             <button
               type="button"
               className="confident-close-log-clear"
-              onClick={() => updateConfidentCloseLog(() => [])}
+              onClick={() => {
+                updateConfidentCloseLog(() => [])
+                setConfidentCloseTrayAnchor(null)
+              }}
             >
               {text.confidentCloseLogClear}
             </button>
@@ -13575,6 +13615,19 @@ function App() {
                 <PhoneMonitorIcon />
               </button>
             ) : null}
+            {confidentCloseLog.length > 0 ? (
+              <button
+                key={confidentCloseLog[0]?.id}
+                type="button"
+                className={`app-topbar-confident-close${confidentCloseTrayAnchor ? ' is-open' : ''}`}
+                title={text.confidentCloseTrayButtonLabel(confidentCloseLog.length)}
+                aria-label={text.confidentCloseTrayButtonLabel(confidentCloseLog.length)}
+                aria-expanded={confidentCloseTrayAnchor !== null}
+                onClick={(event) => toggleConfidentCloseTray(event.currentTarget)}
+              >
+                {confidentCloseLog.length}
+              </button>
+            ) : null}
           </div>
 
           {appState.settings.autoUrgeEnabled && appState.settings.autoUrgeGlobalControlEnabled ? (
@@ -14881,6 +14934,7 @@ function App() {
         </div>
       ) : null}
 
+      {renderConfidentCloseTray()}
       {renderModelPromptRulesDialog()}
     </div>,
   )

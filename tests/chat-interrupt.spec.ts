@@ -2,7 +2,6 @@ import { expect, test, type Page } from '@playwright/test'
 
 import { createPlaywrightState } from './playwright-state.ts'
 import { appUrl } from './playwright-app-url.ts'
-import { revealSettingsItem } from './settings-panel-helpers.ts'
 
 type MockCardState = {
   status: 'idle' | 'streaming'
@@ -1161,15 +1160,18 @@ for (const theme of ['dark', 'light'] as const) {
   })
 }
 
-// 2026-12-02：通知停留 4 秒自动消失；错过了到设置「自信关闭」下的「最近自动关闭」里看和恢复。
+// 2026-12-02：通知停留 4 秒自动消失，随后收进顶栏数字徽标；点开能查看、恢复、清空。
 for (const theme of ['dark', 'light'] as const) {
-  test(`confident close notice fades after 4s and the settings log can restore it (${theme})`, async ({ page }) => {
+  test(`confident close notice fades after 4s into a top-bar badge that lists, restores and clears (${theme})`, async ({ page }) => {
     const mock = await installMockApis(page, {
       confidentCloseEnabled: true,
       theme,
       initialCard: { status: 'idle', provider: 'codex', model: 'gpt-5.5', messages: [] },
     })
     await page.goto(appUrl)
+
+    const badge = page.locator('.app-topbar-confident-close')
+    await expect(badge).toHaveCount(0)
 
     await getActiveComposerTextarea(page).fill('Fix the export button')
     await page.getByRole('button', { name: 'Send message' }).click()
@@ -1188,22 +1190,33 @@ for (const theme of ['dark', 'light'] as const) {
     expect(Date.now() - shownAt).toBeGreaterThan(3_000)
     await expect.poll(() => mock.readState().sessionHistory?.length ?? 0).toBe(1)
 
-    await page.locator('#app-tab-settings').click()
-    const item = await revealSettingsItem(page, 'confident-close')
-    const log = item.locator('[data-testid="confident-close-log"]')
-    await expect(log).toContainText('Recently closed automatically')
-    const row = log.locator('.confident-close-log-item')
+    // 收进顶栏：平时只有一个数字。
+    await expect(badge).toHaveText('1')
+    await expect(page.locator('.app-topbar')).toHaveScreenshot(`confident-close-badge-${theme}.png`, {
+      animations: 'disabled',
+    })
+
+    await badge.click()
+    const tray = page.locator('.confident-close-tray')
+    await expect(tray).toBeVisible()
+    await expect(tray).toContainText('Recently closed automatically')
+    const row = tray.locator('.confident-close-log-item')
     await expect(row).toHaveCount(1)
     await expect(row).toContainText('Export button now works on the first click.')
-    await expect(log).toHaveScreenshot(`confident-close-log-${theme}.png`, {
+    await expect(tray).toHaveScreenshot(`confident-close-tray-${theme}.png`, {
       animations: 'disabled',
-      mask: [log.locator('time')],
+      mask: [tray.locator('time')],
     })
 
     await row.getByRole('button', { name: 'Restore' }).click()
     await expect.poll(() => mock.readState().sessionHistory?.length ?? 0).toBe(0)
     await expect(row).toContainText('Restored')
     await expect(row.getByRole('button', { name: 'Restore' })).toHaveCount(0)
+
+    await tray.getByRole('button', { name: 'Clear' }).click()
+    await expect(tray).toHaveCount(0)
+    await expect(badge).toHaveCount(0)
+    expect(await page.evaluate(() => window.localStorage.getItem('chill-vibe:confident-close-log'))).toBeNull()
   })
 }
 

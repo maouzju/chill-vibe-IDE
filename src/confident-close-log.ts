@@ -1,4 +1,4 @@
-// 「最近自动关闭」记录（docs/specs/confident-close）：右下角通知 4 秒就走，事后要在设置里能翻到关过哪些会话。
+// 「最近自动关闭」记录（docs/specs/confident-close）：右下角通知 4 秒就走，事后在顶栏数字徽标里能翻到关过哪些会话。
 // 为什么存 localStorage 不进 state.json：它只是给人看的流水账，丢了不影响任何会话；进 AppState 要动 schema、
 // 归一化和存档迁移，换来的只是多一层「重启不丢」，localStorage 在 Electron 里本来就跨重启保留。
 

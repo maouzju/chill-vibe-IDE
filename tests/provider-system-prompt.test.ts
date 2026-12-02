@@ -6611,6 +6611,12 @@ test('claude append prompt offers sub-agent batch return as an agent-side option
     assert.match(prompt, language === 'en' ? /errored/i : /报错/, `${language} must count failures as ended`)
     // 代价与退路：等待期间干不了别的，要边等边干活仍用后台派发。
     assert.match(prompt, language === 'en' ? /background launches/i : /后台派发/, `${language} must keep the background path`)
+    // 2026-12-02 用户：等待中插话 1.5 小时没反应。现在插话会把这批转后台、马上看到消息，结果仍一次交回
+    //   （pitfall #517）。提示词不能再说「用户消息要等这批结束」，也要防模型去等 / 轮询 / 重派。
+    assert.doesNotMatch(prompt, language === 'en' ? /only seen after the batch ends/i : /新消息也要等这批结束/)
+    assert.match(prompt, language === 'en' ? /see the message right away/i : /马上看到这条消息/, `${language} must say interjections are seen at once`)
+    assert.match(prompt, language === 'en' ? /do not wait for, poll or relaunch/i : /不要去等、轮询或重派/, `${language} must forbid waiting on the detached batch`)
+    assert.match(prompt, language === 'en' ? /together in one batch/i : /一次交还给你。代价/, `${language} must keep the batch promise`)
 
     // 三段子 agent 约定挨在一起：模型自选 / 断线恢复 → 统一回收 → 后台自查闹钟。
     const batchIndex = prompt.indexOf('统一回收')

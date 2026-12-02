@@ -45,7 +45,7 @@ Agent 默认不这么用，是因为 CLI 自带的工具描述写着 "Set to fal
 ## 4. 已知边界
 
 - 同一条消息里的并行工具调用受 CLI 的 `CLAUDE_CODE_MAX_TOOL_USE_CONCURRENCY`（默认 10）限制，超出的排队执行，仍然统一返回。
-- 等待期间用户点停止会连前台子 agent 一起中断（既有行为，见 `claude-soft-interrupt-guard`）；用户发新消息：~~走既有的插话排队，等这批结束才被处理~~。2026-12-02 实证这个代价不可接受：现场卡父 agent 前台派 20 个子 agent，用户插话 1.5 小时+没人看到，用户以为「输入不反应了」。第一版修法（e737cd5）插话后发 `control_request {subtype:'background_tasks'}`（Ctrl+B）把整批转后台，用户当场否决：打破了「一起回」，子 agent 视图也变了。现行修法：插话照常只写 user 帧（排到整批返回后由父 agent 正式处理），父 agent 正阻塞在前台 Agent 批次时（回合解析器 `hasBlockingForegroundAgents`）再发 `control_request {subtype:'side_question'}`（终端 /btw 的等价物，带会话上下文、不能调工具、不打断回合），回包作为一条独立助手气泡显示。真 CLI 探针 `scripts/probe-claude-foreground-batch-interject.mjs PROBE_SIDE=1`：3.7 秒拿到回答，子 agent 照跑、整批照旧一起返回（pitfall #517）。
+- 等待期间用户点停止会连前台子 agent 一起中断（既有行为，见 `claude-soft-interrupt-guard`），同时撤掉拖住文件。用户发新消息：~~走既有的插话排队，等这批结束才被处理~~。2026-12-02 实证这个代价不可接受（现场 20 个子 agent，插话 1.5 小时+没人看到）。用户先后否决整批转后台后逐个通知、`side_question` 旁路（不能用工具）、`--fork-session` 副本（不连贯）。现行做法：插话写进 stdin 后，会话池按 tool_use_id 发 `control_request {subtype:'background_tasks', tool_use_id}` 只把这批前台 Agent 调用转后台——阻塞的调用提前回执，同一个父 agent 立刻看到插话、能用工具作答；Stop 钩子（`server/claude-batch-hold.ts`）在拖住文件存在时不返回，剩余完成通知在 CLI 里排队，这批全部结束后删文件，CLI 把排队的通知一次交给模型；拖住期间再插话写「放行一次」标记，让回合收尾去处理新消息、之后照旧拖住。子 agent 面板不变（tracker 本来就认 is_backgrounded）。真 CLI 探针 `scripts/probe-claude-batch-detach-hold.mts`（pitfall #517）。
 - 分两条消息先后发前台 Agent 会变成串行，所以约定里强调「同一条消息」。
 
 ## 5. 验证

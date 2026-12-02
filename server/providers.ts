@@ -1,6 +1,5 @@
 import type { ChildProcess } from 'node:child_process'
 import { spawn } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { stat } from 'node:fs/promises'
 import os from 'node:os'
@@ -169,6 +168,11 @@ import {
   type ClaudeSessionPoolEntryView,
   type ClaudeTurnAttachment,
 } from './claude-session-pool.js'
+import {
+  buildClaudeBatchHoldHookCommand,
+  CLAUDE_BATCH_HOLD_HOOK_TIMEOUT_SECONDS,
+  getClaudeBatchHoldPath,
+} from './claude-batch-hold.js'
 import {
   buildClaudeCompletionBoundaryHookCommand,
   clearClaudeCompletionBoundarySnapshot,
@@ -429,13 +433,14 @@ const getClaudeSubagentModelInstruction = (language: AppLanguage) => {
 // 根因：CLI 2.1.322 的 Agent 工具默认后台派发，每个子 agent 结束单独发一条 task-notification 各起一轮
 //   （2026-12-01 探针实测 3 个子 agent：后台 = 父被叫醒 3 次，同一条消息 run_in_background:false = 0 次，
 //   160s 的前台子 agent 没被自动转后台）。能力原生就有，缺的是授权和判断标准，所以只加约定。
-// 被否决：拦通知凑齐再放（通知在 CLI 进程内直接触发请求，拦不到）；MCP 阻塞等待工具（每卡多一个子进程，
+// 等待中用户插话：会话池按 tool_use_id 把这批转后台、Stop 钩子拖住收尾凑齐通知（12-02，pitfall #517）。
+// 被否决：拦通知凑齐再放（通知在 CLI 进程内直接触发请求，拦不到——只有回合收尾前的 Stop 钩子拖得住）；MCP 阻塞等待工具（每卡多一个子进程，
 //   还要另关 CLI 的 MCP 自动转后台）。别给 CLI 注入 CLAUDE_AUTO_BACKGROUND_TASKS——它会让前台 agent 满 120s
 //   静默转后台，这条约定就退化回逐个通知。规格见 docs/specs/subagent-batch-return。
 const getClaudeSubagentBatchReturnInstruction = (language: AppLanguage) =>
   normalizeLanguage(language) === 'en'
-    ? 'Sub-agent batch return (统一回收): a sub-agent launched in the background wakes you separately when it ends, and every wake-up re-reads your whole context. When a skill, a project rule or the user asks for batch return, or when you judge that the results are only useful together and you have nothing else to do meanwhile, use batch return instead: put the whole batch of Agent calls in one message and pass `run_in_background: false` on every one of them. The CLI then hands all results back together only once none of those sub-agents is still running (finished, errored and stopped all count as ended) and never wakes you in between. When the results arrive, check for failures first and resume the failed ones individually as described above. The cost: you cannot do anything else while waiting, so keep using background launches when you need to keep working meanwhile. If the user sends a message while the batch is running, the batch is left alone: you give a quick tool-less side answer right away, and the message reaches you again once the whole batch has returned, so handle it properly then.'
-    : '子 agent 统一回收：后台派发的子 agent 每结束一个就会单独叫醒你一次，每次都要重读整段上下文。当 skill、项目规则或用户要求「统一回收」，或者你自己判断这批结果要凑齐才有用、等待期间也没有别的事可做时，改用统一回收：把这一批 Agent 调用放进同一条消息里，并且每个都显式传 `run_in_background: false`。CLI 会等到这批里没有还在跑的子 agent（跑完、报错、被停都算结束）才把全部结果一次交还给你，中途不会叫醒你。结果回来后先看有没有失败的，失败的按上面的断线恢复办法单独续跑。代价是等待期间你做不了别的事，所以需要边等边干活时仍用后台派发。等待中用户发来新消息时这批不受影响：你会先以不能调用工具的旁路回答简短回应一句，这批全部返回后同一条消息会再交给你，那时再正式处理。'
+    ? 'Sub-agent batch return (统一回收): a sub-agent launched in the background wakes you separately when it ends, and every wake-up re-reads your whole context. When a skill, a project rule or the user asks for batch return, or when you judge that the results are only useful together and you have nothing else to do meanwhile, use batch return instead: put the whole batch of Agent calls in one message and pass `run_in_background: false` on every one of them. The CLI then hands all results back together only once none of those sub-agents is still running (finished, errored and stopped all count as ended) and never wakes you in between. When the results arrive, check for failures first and resume the failed ones individually as described above. If the user sends a message while you wait, the CLI moves the sub-agents still running to the background so you see the message right away (the Agent calls return early saying the agents were launched asynchronously): answer it, using tools if needed, and do not wait for, poll or relaunch those sub-agents; their results still come back to you together in one batch once all of them have ended. The cost: you cannot do anything else on your own while waiting, so keep using background launches when you need to keep working meanwhile.'
+    : '子 agent 统一回收：后台派发的子 agent 每结束一个就会单独叫醒你一次，每次都要重读整段上下文。当 skill、项目规则或用户要求「统一回收」，或者你自己判断这批结果要凑齐才有用、等待期间也没有别的事可做时，改用统一回收：把这一批 Agent 调用放进同一条消息里，并且每个都显式传 `run_in_background: false`。CLI 会等到这批里没有还在跑的子 agent（跑完、报错、被停都算结束）才把全部结果一次交还给你，中途不会叫醒你。结果回来后先看有没有失败的，失败的按上面的断线恢复办法单独续跑。等待期间用户发来新消息时，CLI 会把这批还在跑的子 agent 转到后台，让你马上看到这条消息（这些 Agent 调用会提前返回、说已转为异步运行）：直接回应，需要就用工具，不要去等、轮询或重派这些子 agent，它们的结果仍会在全部结束后一次交还给你。代价是等待期间你自己做不了别的事，所以需要边等边干活时仍用后台派发。'
 
 // 症状（2026-10-16 用户截图）：Workflow 5 个方向里 3 个连挂 3 次（超时 + 429），剩下 2 个几十分钟零输出，
 //   父 agent 却要等整个 Workflow 结束才收到通知，一直干等、最后拿残缺结果去合成。
@@ -1333,15 +1338,6 @@ export const tryInterruptProviderTurn = (child: InterruptibleChild | null | unde
     return false
   }
 }
-
-export const CLAUDE_SIDE_QUESTION_REQUEST_PREFIX = 'chill-vibe-side-'
-
-// 父 agent 前台等一批子 agent 时用户插话：side_question 的问题文本。旁路回答拿不到工具，所以要先说清处境，
-//   免得它承诺「马上去做」；那条插话本身照常排进主流程，整批返回后父 agent 会正式处理（pitfall #517）。
-export const buildClaudeSideQuestionText = (language: AppLanguage, userText: string) =>
-  normalizeLanguage(language) === 'en'
-    ? `[The user sent this while you are waiting for a foreground batch of sub-agents. You cannot use tools in this reply. Answer briefly now; the same message is also queued for you and you will handle it properly once the whole batch has returned.]\n\n${userText}`
-    : `【用户在你前台等待一批子 agent 时发来这条消息。这次回答不能调用工具，先简短回应；同一条消息也已经排给你，等这批子 agent 全部返回后你会正式处理它。】\n\n${userText}`
 
 // 插话失败一律如实返回 false：调用方据此退回「排队」，绝不能假装发出去了。
 export const tryInjectProviderTurnMessage = async (
@@ -3813,9 +3809,6 @@ type ClaudeTurnParser = {
   armWatchdog: () => void
   // 会话池丢弃的子链行（前台 Agent 每 30 秒的心跳等）：不解析，只重置停滞看门狗。
   noteSidechainActivity: () => void
-  // 主 agent 此刻是否正阻塞在前台（run_in_background 不为 true）的 Agent 调用上：插话要等整批返回才轮到模型，
-  //   这时才值得发 side_question 先回用户一句（pitfall #517）。
-  hasBlockingForegroundAgents: () => boolean
   // Drop the parser without settling (the caller is restarting the attempt).
   cancel: () => void
   settled: () => boolean
@@ -4024,43 +4017,6 @@ export const createClaudeTurnParser = (hooks: {
     }, timeoutMs)
   }
 
-  // 前台阻塞中的 Agent 调用（只认主 agent 自己发的；子链行在会话池就被丢了）。
-  const claudeForegroundAgentToolUseIds = new Set<string>()
-  const trackClaudeForegroundAgents = (event: unknown) => {
-    if (!isRecord(event) || event.parent_tool_use_id) return
-    const message = readRecord(event, 'message')
-    const content = message && Array.isArray(message.content) ? message.content : []
-    for (const block of content) {
-      if (!isRecord(block)) continue
-      if (
-        event.type === 'assistant' &&
-        block.type === 'tool_use' &&
-        (block.name === 'Agent' || block.name === 'Task') &&
-        typeof block.id === 'string' &&
-        !(isRecord(block.input) && block.input.run_in_background === true)
-      ) {
-        claudeForegroundAgentToolUseIds.add(block.id)
-      }
-      if (event.type === 'user' && block.type === 'tool_result' && typeof block.tool_use_id === 'string') {
-        claudeForegroundAgentToolUseIds.delete(block.tool_use_id)
-      }
-    }
-  }
-  // side_question 的回包（见 ClaudeSessionPool.sendSideQuestion）：作为一条独立的助手气泡显示。
-  //   其余 control_response（中断回执等）本来就没有展示意义，一并吞掉，别落进结构化解析。
-  const handleClaudeSideQuestionResponse = (event: Record<string, unknown>) => {
-    const outer = readRecord(event, 'response')
-    const requestId = outer ? readString(outer, 'request_id') : undefined
-    if (!outer || !requestId?.startsWith(CLAUDE_SIDE_QUESTION_REQUEST_PREFIX)) return
-    const inner = readRecord(outer, 'response')
-    const answer = inner ? readString(inner, 'response') : undefined
-    if (outer.subtype !== 'success' || !answer) {
-      sink.onLog(`[side-question] no answer: ${truncate(JSON.stringify(outer), 200)}`)
-      return
-    }
-    sink.onAssistantMessage({ itemId: `claude-side-answer:${requestId}`, content: answer })
-  }
-
   const handleLine = (line: string) => {
     if (!line.trim() || finished) {
       return
@@ -4072,12 +4028,6 @@ export const createClaudeTurnParser = (hooks: {
       // Any line is progress: reset the watchdog. The command-count update in
       // the activity loop below re-evaluates (and disarms) it for tool runs.
       scheduleClaudeStallTimer()
-
-      trackClaudeForegroundAgents(event)
-      if (event.type === 'control_response') {
-        handleClaudeSideQuestionResponse(event)
-        return
-      }
 
       if (event.type === 'system' && event.subtype === 'init' && typeof event.session_id === 'string') {
         emittedSessionId = event.session_id
@@ -4494,7 +4444,6 @@ export const createClaudeTurnParser = (hooks: {
     armWatchdog: scheduleClaudeStallTimer,
     // 与 handleLine 开头的「任何一行都算进展」同义，只是这行的内容不属于主卡（pitfall #516）。
     noteSidechainActivity: scheduleClaudeStallTimer,
-    hasBlockingForegroundAgents: () => claudeForegroundAgentToolUseIds.size > 0,
     // 重启 attempt 时同样要停子代理心跳，否则被丢弃的 parser 会留着 interval 继续
     // 往已经换掉的 sink 上重画面板。
     cancel: () => {
@@ -4938,6 +4887,7 @@ export const buildClaudeKeepaliveSignature = (
   attachmentPaths: string[] = [],
   safetyHookCommand?: string,
   completionBoundaryHook?: ClaudeCompletionBoundaryHook,
+  batchHoldHook?: ClaudeCompletionBoundaryHook,
 ) =>
   JSON.stringify({
     workspace: request.workspacePath,
@@ -4986,6 +4936,7 @@ export const buildClaudeKeepaliveSignature = (
     memoryBudget: request.memoryBudget ?? null,
     safetyHookCommand: safetyHookCommand ?? '',
     completionBoundaryHook: completionBoundaryHook ?? null,
+    batchHoldHook: batchHoldHook ?? null,
   })
 
 const launchClaudeKeepaliveRun = async (
@@ -5006,6 +4957,8 @@ const launchClaudeKeepaliveRun = async (
   let staleSessionFallbackAttempted = false
   const completionBoundaryPath = getClaudeCompletionBoundaryPath(cardId)
   const completionBoundaryHook = buildClaudeCompletionBoundaryHookCommand(completionBoundaryPath)
+  // 路径与会话池条目上的 ClaudeBatchHold 同算法（按 cardId），池子落文件、钩子读文件。
+  const batchHoldHook = buildClaudeBatchHoldHookCommand(getClaudeBatchHoldPath(cardId))
 
   const startAttempt = async (includeEffort: boolean): Promise<boolean> => {
     // 自动重试的空窗里被停止过就不再 acquire / 写入消息（见 createManagedChildHandle 的 stopped）。
@@ -5024,6 +4977,7 @@ const launchClaudeKeepaliveRun = async (
       attachmentPaths,
       safetyHookCommand,
       completionBoundaryHook,
+      batchHoldHook,
     )
 
     const acquired = await pool.acquireForTurn({
@@ -5038,6 +4992,7 @@ const launchClaudeKeepaliveRun = async (
             streamingInput: true,
             safetyHookCommand,
             completionBoundaryHook,
+            batchHoldHook,
             workspaceAdminMcpConfig,
             computerUseMcpConfig,
             settingsEnvOverride: runtime.claudeSettingsEnv,
@@ -5099,21 +5054,7 @@ const launchClaudeKeepaliveRun = async (
       if (!frame) {
         return false
       }
-      if (!pool.injectUserMessage(cardId, frame, child, turnSerial)) {
-        return false
-      }
-      // 前台批次阻塞中：插话要等整批返回才轮到模型，先走旁路回一句（不打断、不动子 agent，pitfall #517）。
-      //   旁路失败不影响插话本身（user 帧已经进去了）。
-      if (parser.hasBlockingForegroundAgents() && message.prompt.trim()) {
-        pool.sendSideQuestion(
-          cardId,
-          `${CLAUDE_SIDE_QUESTION_REQUEST_PREFIX}${randomUUID()}`,
-          buildClaudeSideQuestionText(language, message.prompt.trim()),
-          child,
-          turnSerial,
-        )
-      }
-      return true
+      return pool.injectUserMessage(cardId, frame, child, turnSerial)
     })
     pool.updateMeta(cardId, { backgroundWorkPending: false }, child)
     clearClaudeCompletionBoundarySnapshot(completionBoundaryPath)
@@ -5592,6 +5533,8 @@ export const buildClaudeArgs = (
     streamingInput?: boolean
     safetyHookCommand?: string
     completionBoundaryHook?: ClaudeCompletionBoundaryHook
+    // 只在 keepalive 路径给：拖住靠会话池在插话时落文件（pitfall #517）。
+    batchHoldHook?: ClaudeCompletionBoundaryHook
     platform?: NodeJS.Platform
     // 看板监工回合专属。--strict-mcp-config 让本次启动只认这里给的 MCP，
     // 不继承用户 ~/.claude 里配置的其它 server。
@@ -5646,6 +5589,7 @@ export const buildClaudeArgs = (
     : undefined
   const platform = options?.platform ?? process.platform
   const completionBoundaryHook = options?.completionBoundaryHook
+  const batchHoldHook = completionBoundaryHook ? options?.batchHoldHook : undefined
   const additionalDirectories = resolveClaudeAdditionalDirectories({
     ...options,
     attachmentPaths,
@@ -5777,6 +5721,18 @@ export const buildClaudeArgs = (
                             timeout: 5,
                             statusMessage: 'Tracking Claude background work',
                           },
+                          // 统一回收等待中插话：被转后台的那批没结束前拖住收尾，让完成通知凑齐一次交回
+                          //   （pitfall #517，见 claude-batch-hold.ts）。没有拖住文件时立即返回。
+                          ...(batchHoldHook
+                            ? [
+                                {
+                                  type: 'command',
+                                  command: batchHoldHook.command,
+                                  args: batchHoldHook.args,
+                                  timeout: CLAUDE_BATCH_HOLD_HOOK_TIMEOUT_SECONDS,
+                                },
+                              ]
+                            : []),
                         ],
                       },
                     ],

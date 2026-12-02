@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { createInterface, type Interface } from 'node:readline'
 import type { Readable } from 'node:stream'
 
+import { ClaudeBatchHold, getClaudeBatchHoldPath } from './claude-batch-hold.js'
 import { writeServerLog } from './crash-logger.js'
 
 // Long-lived Claude CLI process pool, keyed by card. The pool only understands
@@ -68,6 +69,10 @@ type PoolEntry = {
   stdoutReader: Interface | null
   stderrReader: Interface | null
   observer?: { onLine: (line: string) => void; dispose: () => void }
+  // 统一回收等待中插话：转后台 + Stop 钩子拖住收尾（pitfall #517，见 claude-batch-hold.ts）。
+  batchHold: ClaudeBatchHold
+  batchHoldHeartbeat: ReturnType<typeof setInterval> | undefined
+  lastStdoutAt: number
 }
 
 const DEFAULT_IDLE_TIMEOUT_MS = 30 * 60_000
@@ -121,6 +126,7 @@ export class ClaudeSessionPool {
   private readonly backgroundIdleTimeoutMs: number
   private readonly respawnCloseWaitMs: number
   private readonly onProcessAcquired?: (entry: ClaudeSessionPoolEntryView) => void
+  private readonly batchHoldHeartbeatMs: number
   private disposed = false
 
   constructor(options: {
@@ -144,7 +150,10 @@ export class ClaudeSessionPool {
     // 超时说明这个进程已经不听话了，必须退回硬 kill——用户点停止的心理预期是
     // 「点了就停」，不能因为协议路径卡住就把卡片挂在一个永不结束的中断态上。
     interruptDrainTimeoutMs?: number
+    // 拖住期间给当前回合发存活信号的间隔（测试用；默认 30s，远小于 120s 停滞看门狗）。
+    batchHoldHeartbeatMs?: number
   }) {
+    this.batchHoldHeartbeatMs = options.batchHoldHeartbeatMs ?? 30_000
     this.onUnsolicited = options.onUnsolicited
     this.onProcessAcquired = options.onProcessAcquired
     this.onIdleClose = options.onIdleClose
@@ -296,6 +305,9 @@ export class ClaudeSessionPool {
       idleTimer: undefined,
       stdoutReader: null,
       stderrReader: null,
+      batchHold: new ClaudeBatchHold(getClaudeBatchHoldPath(options.key)),
+      batchHoldHeartbeat: undefined,
+      lastStdoutAt: Date.now(),
     }
 
     this.entries.set(options.key, entry)
@@ -418,6 +430,9 @@ export class ClaudeSessionPool {
     // 迟到的 delta 由 host 侧的 terminal 守卫拦掉（stream 早已 finalize），
     // 这里再截一道只会让 parser 悬空。
     entry.interruptRequested = true
+    // 停止要真能停：拖住中的 Stop 钩子不撤，回合永远收不了尾（pitfall #517）。
+    entry.batchHold.clear()
+    this.syncBatchHoldHeartbeat(entry)
     this.armInterruptDrainTimer(entry)
     return true
   }
@@ -448,53 +463,63 @@ export class ClaudeSessionPool {
       return false
     }
     try {
-      entry.child.stdin.write(`${jsonLine}
-`)
+      entry.child.stdin.write(`${jsonLine}\n`)
     } catch {
       return false
     }
+    this.releaseForegroundBatch(entry)
     return true
   }
 
-  // 旁路提问（CLI control_request side_question，= 终端 /btw）：带着当前会话上下文回一句，不打断回合、不动子 agent。
-  // 症状：2026-12-02 用户——「子智能体全返回才唤起」上线后发消息「都不反应了」。现场卡 45dc07e0：
-  //   父 agent 06:10 前台派 20 个子 agent（统一回收，run_in_background: false），06:22 插话
-  //   已写进 stdin（[chat-inject] injected:true），但 CLI 要等整批工具返回才进下一个工具边界，1.5 小时+没人看到。
-  // 根因：插话只在工具边界交给模型，前台阻塞的 Agent 调用把边界推迟到整批结束。
-  // 为什么不用 control_request background_tasks（Ctrl+B，e737cd5 曾这么修）：它把整批转后台，结果改成逐个
-  //   task_notification 回来，打破了用户要的「一起回」，子 agent 视图也跟着变——用户 12-02 当场否决。
-  //   side_question 实测（scripts/probe-claude-foreground-batch-interject.mjs PROBE_SIDE=1，2.1.322）：
-  //   3.7 秒拿到回答，子 agent 照跑、整批照旧一起返回，批次结束后主流程也照常处理那条插话。
-  sendSideQuestion(
-    key: string,
-    requestId: string,
-    question: string,
-    expectedChild: ClaudeSessionPoolChild,
-    expectedTurnSerial: number,
-  ) {
-    const entry = this.entries.get(key)
-    if (
-      !entry ||
-      entry.child !== expectedChild ||
-      entry.turnSerial !== expectedTurnSerial ||
-      entry.closed ||
-      entry.state !== 'turn-active' ||
-      entry.interruptRequested ||
-      !entry.child.stdin
-    ) {
-      return false
+  // 统一回收等待中插话（pitfall #517）：父 agent 正前台等一批子 agent 时，user 帧要等整批返回才轮到模型。
+  // 症状：2026-12-02 用户——卡 45dc07e0 的插话 1.5 小时+没反应。先写 user 帧再转后台：阻塞的 Agent 调用
+  //   提前回执，CLI 把插话拼进同一个请求，同一个父 agent 马上带工具作答；剩下的完成通知由 Stop 钩子拖住凑齐
+  //   一次交回（见 claude-batch-hold.ts）。只转这批的 tool_use_id——不带 id 的 Ctrl+B 会连子 agent 自己的
+  //   前台命令一起转后台，子 agent 被打乱重跑（同日实测）。
+  // 症状（隐患，2026-12-02 自查）：拖住期间 CLI 不发任何钩子事件；插话后的新回合没有 Agent 调用，provider 停滞看门狗按
+  //   120s 算，剩下的子 agent 长时间不出声就会误杀进程、连带杀掉整批子 agent。拖住中按固定间隔给当前回合发存活信号；
+  //   进程 30 分钟一行都没吐（真死了）就不再续命，交还给看门狗兜底——与前台等待时的 30 分钟硬上限同口径。
+  private syncBatchHoldHeartbeat(entry: PoolEntry) {
+    const want = entry.batchHold.active && !entry.closed && this.entries.get(entry.key) === entry
+    if (!want) {
+      if (entry.batchHoldHeartbeat) clearInterval(entry.batchHoldHeartbeat)
+      entry.batchHoldHeartbeat = undefined
+      return
     }
-    try {
-      entry.child.stdin.write(
-        `${JSON.stringify({
-          type: 'control_request',
-          request_id: requestId,
-          request: { subtype: 'side_question', question },
-        })}\n`,
-      )
-      return true
-    } catch {
-      return false
+    if (entry.batchHoldHeartbeat) return
+    entry.batchHoldHeartbeat = setInterval(() => {
+      if (!entry.batchHold.active || entry.closed) {
+        this.syncBatchHoldHeartbeat(entry)
+        return
+      }
+      if (Date.now() - entry.lastStdoutAt > 30 * 60_000) return
+      if (entry.state === 'turn-active') entry.attachment?.onSidechainActivity?.()
+      else this.armIdleTimer(entry)
+    }, this.batchHoldHeartbeatMs)
+    entry.batchHoldHeartbeat.unref?.()
+  }
+
+  private releaseForegroundBatch(entry: PoolEntry) {
+    const toolUseIds = entry.batchHold.onUserMessage()
+    this.syncBatchHoldHeartbeat(entry)
+    for (const toolUseId of toolUseIds) {
+      try {
+        entry.child.stdin?.write(
+          `${JSON.stringify({
+            type: 'control_request',
+            request_id: `chill-vibe-batch-detach-${randomUUID()}`,
+            request: { subtype: 'background_tasks', tool_use_id: toolUseId },
+          })}\n`,
+        )
+      } catch {
+        // 写不进去最坏退回旧行为（等整批返回才看到插话），不影响消息本身已送达。
+      }
+    }
+    if (toolUseIds.length > 0) {
+      void writeServerLog('INFO', '[chat-inject] foreground batch detached for user message', {
+        cardId: entry.key,
+        agents: toolUseIds.length,
+      })
     }
   }
 
@@ -630,6 +655,7 @@ export class ClaudeSessionPool {
 
   private handleStdoutLine(entry: PoolEntry, line: string) {
     if (this.entries.get(entry.key) !== entry) return
+    entry.lastStdoutAt = Date.now()
     if (this.shouldIgnoreIdleLine(line)) {
       // Child-Agent sidechain output is never owner-card content: it must not reach the
       // observer, the active turn, or the buffer replayed into a later task-notification turn.
@@ -644,6 +670,8 @@ export class ClaudeSessionPool {
       return
     }
     entry.observer?.onLine(line)
+    entry.batchHold.handleLine(line)
+    this.syncBatchHoldHeartbeat(entry)
     if (entry.state === 'turn-active' && entry.attachment) {
       entry.attachment.onLine(line)
       return
@@ -715,6 +743,8 @@ export class ClaudeSessionPool {
 
   private handleChildClose(entry: PoolEntry, code: number | null) {
     this.disposeObserver(entry)
+    entry.batchHold.dispose()
+    this.syncBatchHoldHeartbeat(entry)
     entry.closed = true
     entry.closedCode = code
     this.clearIdleTimer(entry)
@@ -801,6 +831,8 @@ export class ClaudeSessionPool {
     this.disposeObserver(entry)
     this.clearIdleTimer(entry)
     this.clearInterruptDrainTimer(entry)
+    entry.batchHold.dispose()
+    this.syncBatchHoldHeartbeat(entry)
 
     if (
       options.notifyPendingIdleClose &&

@@ -29,6 +29,9 @@ type TrackedAgent = StreamAgentEntry & {
   startedAt: number
   // 子代理处于断线续传 / 配额等待等异常重试态时的简短说明，恢复 running 或进终态时清空。
   retryNote?: string
+  // 本次运行里进入断线续传的次数，按 attempt 变化计（同一 attempt 的重复上报不算）；悬停气泡用。
+  retryCount?: number
+  lastRetryAttempt?: number
   // Workflow 条目专用：CLI workflow_progress 按 `type:index` 合并后的整张表。
   workflow?: Map<string, JsonRecord>
 }
@@ -311,6 +314,9 @@ export const createClaudeAgentStatusTracker = ({
   const toolUseIds = new Map<string, string>()
   // tool_use_id → 派发时 input.model 的别名（haiku/opus…），等 task_started 建条目时贴上。
   const dispatchModels = new Map<string, string>()
+  // 统一回收批次（SPEC subagent-dock-details）：同一条 assistant 消息里前台派发的 Agent/Task，与 ClaudeBatchHold 同口径。
+  //   CLI stream-json 一个内容块发一条 assistant 事件，所以按 message.id 归组；只留最新一批，旧批结束即丢。
+  let batch: { messageId: string | undefined; toolUseIds: string[]; detached: boolean } | undefined
 
   const ensureAgent = (
     taskId: string,
@@ -459,6 +465,9 @@ export const createClaudeAgentStatusTracker = ({
       ...(workflowCounts ? { workflowCounts } : {}),
       ...(agent.workflowRunId ? { workflowRunId: agent.workflowRunId } : {}),
       ...(agent.workflowScriptPath ? { workflowScriptPath: agent.workflowScriptPath } : {}),
+      ...(agent.usage ? { usage: { ...agent.usage } } : {}),
+      ...(agent.retryCount ? { retryCount: agent.retryCount } : {}),
+      startedAt: agent.startedAt,
       activity: [
         ...agent.preview.map((entry) => entry.line),
         ...(summary ? [summary] : []),
@@ -468,17 +477,40 @@ export const createClaudeAgentStatusTracker = ({
     }
   }
 
+  const batchMemberAgent = (toolUseId: string) => {
+    const mapped = toolUseIds.get(toolUseId)
+    return agents.get(resolveTask(mapped ?? syntheticClaudeAgentId(toolUseId)))
+  }
+
+  // 成员「已回来」= 能找到的条目已不在运行中；还没 task_started 的成员算没回来。全部回来就丢掉这批。
+  const batchProgress = (): StreamAgentsActivity['batch'] => {
+    if (!batch || batch.toolUseIds.length < 2) return undefined
+    const returned = batch.toolUseIds.filter((id) => {
+      const agent = batchMemberAgent(id)
+      return agent !== undefined && !isRunningStatus(agent.status)
+    }).length
+    if (returned >= batch.toolUseIds.length) {
+      batch = undefined
+      return undefined
+    }
+    return { total: batch.toolUseIds.length, returned, ...(batch.detached ? { detached: true } : {}) }
+  }
+
   // itemId 固定：整轮内就地更新同一张卡片，否则每个进度心跳都会新开一张卡把聊天流冲垮。
-  const snapshot = (): StreamAgentsActivity => ({
-    itemId: claudeAgentStatusItemId,
-    kind: 'agents',
-    status: 'completed',
-    view: 'status',
-    agents: order
-      .map((taskId) => agents.get(taskId))
-      .filter((agent): agent is TrackedAgent => agent !== undefined && isRunningStatus(agent.status))
-      .map(publicAgent),
-  })
+  const snapshot = (): StreamAgentsActivity => {
+    const progress = batchProgress()
+    return {
+      itemId: claudeAgentStatusItemId,
+      kind: 'agents',
+      status: 'completed',
+      view: 'status',
+      agents: order
+        .map((taskId) => agents.get(taskId))
+        .filter((agent): agent is TrackedAgent => agent !== undefined && isRunningStatus(agent.status))
+        .map(publicAgent),
+      ...(progress ? { batch: progress } : {}),
+    }
+  }
 
   const hasRunningAgents = () =>
     order.some((taskId) => {
@@ -594,6 +626,7 @@ export const createClaudeAgentStatusTracker = ({
     if (value.type !== 'assistant') return false
     const content = readRecord(value, 'message')?.content
     if (!Array.isArray(content)) return false
+    const messageId = readString(readRecord(value, 'message'), 'id')
     let changed = false
     for (const block of content) {
       if (isRecord(block) && block.type === 'tool_use' && typeof block.name === 'string' && shellToolNames.has(block.name)) {
@@ -612,6 +645,14 @@ export const createClaudeAgentStatusTracker = ({
       }
       if (!isRecord(block) || block.type !== 'tool_use' || (block.name !== 'Agent' && block.name !== 'Task')) continue
       const id = readString(block, 'id')
+      if (id && readRecord(block, 'input')?.run_in_background !== true) {
+        const sameMessage = batch !== undefined && messageId !== undefined && batch.messageId === messageId
+        if (!sameMessage) batch = { messageId, toolUseIds: [], detached: false }
+        if (!batch!.toolUseIds.includes(id)) {
+          batch!.toolUseIds.push(id)
+          changed = true
+        }
+      }
       const model = readString(readRecord(block, 'input'), 'model')
       if (!id || !model) continue
       dispatchModels.set(id, model)
@@ -647,6 +688,20 @@ export const createClaudeAgentStatusTracker = ({
     return undefined
   }
 
+  const noteUsage = (agent: TrackedAgent, value: JsonRecord) => {
+    const usage = readRecord(value, 'usage')
+    const totalTokens = readFiniteNumber(usage, 'total_tokens')
+    const toolUses = readFiniteNumber(usage, 'tool_uses')
+    const durationMs = readFiniteNumber(usage, 'duration_ms')
+    if (totalTokens === undefined && toolUses === undefined && durationMs === undefined) return
+    agent.usage = {
+      ...agent.usage,
+      ...(totalTokens !== undefined ? { totalTokens } : {}),
+      ...(toolUses !== undefined ? { toolUses } : {}),
+      ...(durationMs !== undefined ? { durationMs } : {}),
+    }
+  }
+
   const handleToolProgress = (value: JsonRecord): ClaudeAgentTrackerUpdate => {
     const agent = resolveToolProgressAgent(value)
     if (!agent || !isRunningStatus(agent.status)) {
@@ -655,6 +710,11 @@ export const createClaudeAgentStatusTracker = ({
     const retry = readRecord(value, 'subagent_retry')
     if (retry) {
       const nextNote = formatSubagentRetryNote(retry)
+      const attempt = readFiniteNumber(retry, 'attempt')
+      if (agent.status !== 'reconnecting' || attempt !== agent.lastRetryAttempt) {
+        agent.retryCount = (agent.retryCount ?? 0) + 1
+      }
+      agent.lastRetryAttempt = attempt
       const changed = agent.status !== 'reconnecting' || agent.retryNote !== nextNote
       agent.status = 'reconnecting'
       agent.retryNote = nextNote
@@ -810,6 +870,7 @@ export const createClaudeAgentStatusTracker = ({
       const agent = ensureAgent(taskId, {
         role: readString(value, 'subagent_type'),
       })
+      noteUsage(agent, value)
       if (usageLimitWait) {
         agent.status = 'reconnecting'
         agent.retryNote = readString(value, 'summary')
@@ -871,14 +932,20 @@ export const createClaudeAgentStatusTracker = ({
       // 根因（2026-11-20 审查）：CLI 的 patch 是新旧状态差异，只改描述/暂停计时/is_backgrounded 时不带 status，
       //   mapTerminalStatus(undefined) 落进 default 被记成 completed。未知的 status 字符串仍按终态收敛（见上方 ADR），只跳过缺失。
       if (patch.is_backgrounded === true) background.add(taskId)
+      // 统一回收批次的成员被转后台，只有用户插话这一条路（不设 CLAUDE_AUTO_BACKGROUND_TASKS，pitfall #517）；
+      //   CLI 给每个成员各发一条 is_backgrounded（2026-12-02 真 CLI 2.1.322 实测）。
+      const detachedNow = patch.is_backgrounded === true && batch !== undefined && !batch.detached
+        && batch.toolUseIds.some((id) => batchMemberAgent(id) === existing)
+      if (detachedNow) batch!.detached = true
       const patchStatus = readString(patch, 'status')
       if (!patchStatus) {
-        return { handled: true }
+        return { handled: true, ...(detachedNow ? { activity: snapshot() } : {}) }
       }
       setStatus(existing, mapTerminalStatus(patchStatus))
       return { handled: true, activity: snapshot() }
     }
 
+    noteUsage(existing, value)
     setStatus(existing, mapTerminalStatus(readString(value, 'status')))
     return { handled: true, activity: snapshot() }
   }

@@ -6711,6 +6711,93 @@ for (const theme of ['dark', 'light'] as const) {
       maxDiffPixels: 200,
     })
   })
+
+  // SPEC subagent-dock-details：统一回收批次在标题处显示「已回来 N/M」，转后台时一行说明；
+  //   每个子 agent 的 token / 工具 / 耗时 / 续传 / 型号只在悬停气泡里，行里不加字。
+  test(`sub-agent dock shows batch return progress and hover details in ${theme} theme`, async ({ page }) => {
+    const state = createCodexSubAgentStatusState(theme)
+    state.settings.language = 'zh-CN'
+    const card = state.columns[0]!.cards[0]!
+    const startedAt = Date.now() - 192_000
+    card.messages = [
+      {
+        id: 'agents-batch-1',
+        role: 'assistant',
+        content: '',
+        createdAt: '2026-12-03T08:00:00.000Z',
+        meta: {
+          provider: 'claude',
+          kind: 'agents',
+          itemId: 'agent-status:claude',
+          structuredData: JSON.stringify({
+            itemId: 'agent-status:claude',
+            kind: 'agents',
+            status: 'completed',
+            view: 'status',
+            batch: { total: 5, returned: 3, detached: true },
+            agents: [
+              {
+                threadId: 'a-batch-1',
+                nickname: '检查构建脚本',
+                role: 'Explore',
+                model: 'claude-haiku-4-5',
+                status: 'running',
+                startedAt,
+                usage: { totalTokens: 48_210, toolUses: 14, durationMs: 180_000 },
+                activity: ['Reading package.json · Read · 14 tools · 3m0s', '⏳ 已运行 3分12秒'],
+              },
+              {
+                threadId: 'a-batch-2',
+                nickname: '排查接口超时',
+                role: 'Explore',
+                model: 'claude-sonnet-5-5',
+                status: 'reconnecting',
+                startedAt,
+                usage: { totalTokens: 123_456, toolUses: 31 },
+                retryCount: 2,
+                activity: ['Searching server/ · Grep', '断线续传 2/10 · 429 限流 · 4.0s 后重试', '⏳ 已运行 3分12秒'],
+              },
+            ],
+          }),
+        },
+      },
+    ]
+    await mockAppApis(page, { state })
+    await page.setViewportSize({ width: 760, height: 720 })
+    await page.goto(appUrl)
+
+    const panel = page.locator('.subagent-dock .structured-agents-card.is-status').first()
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
+    await expect(panel.locator('.structured-agents-batch')).toHaveText('已回来 3/5')
+    await expect(panel.locator('.structured-agents-batch-note')).toHaveText('这批已转后台，全部结束后一次交回')
+    await expect(panel.locator('.structured-agent-status-entry')).toHaveCount(2)
+    await expect(panel).not.toContainText('123.5k')
+    await expect(panel).toHaveScreenshot(`subagent-dock-batch-${theme}.png`, {
+      animations: 'disabled',
+      caret: 'hide',
+      maxDiffPixels: 200,
+    })
+
+    await panel.locator('.structured-agent-status-entry').nth(1).hover()
+    const tooltip = page.getByTestId('subagent-detail-tooltip')
+    await expect(tooltip).toBeVisible()
+    await expect(tooltip).toContainText('已用 token')
+    await expect(tooltip).toContainText('123.5k')
+    await expect(tooltip).toContainText('31 次')
+    await expect(tooltip).toContainText('断线续传')
+    await expect(tooltip).toContainText('2 次')
+    // 气泡挂在 body 上，必须完整落在视口里，不能被面板滚动区裁掉。
+    const box = (await tooltip.boundingBox())!
+    expect(box.y).toBeGreaterThanOrEqual(0)
+    expect(box.x + box.width).toBeLessThanOrEqual(760)
+    const cardShell = page.locator('.pane-tab-panel.is-active .card-shell').first()
+    await expect(cardShell).toHaveScreenshot(`subagent-dock-hover-${theme}.png`, {
+      animations: 'disabled',
+      caret: 'hide',
+      maxDiffPixels: 300,
+      mask: [tooltip.locator('.subagent-detail-tooltip-row').nth(2).locator('b')],
+    })
+  })
 }
 
 test('Codex sub-agent status preserves its hierarchy without horizontal overflow on a narrow viewport', async ({ page }) => {

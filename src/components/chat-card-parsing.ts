@@ -3,6 +3,7 @@ import {
   type ChatMessage,
   type Provider,
   type StreamAgentEntry,
+  type StreamAgentsActivity,
   type StreamAgentTool,
   type StreamAgentToolCallStatus,
   type StreamEditedFile,
@@ -60,6 +61,8 @@ export type StructuredAgentsMessage = {
   model?: string | null
   reasoningEffort?: string | null
   agents: StructuredAgentEntry[]
+  // 统一回收批次进度（SPEC subagent-dock-details），只有 Claude 状态快照会带。
+  batch?: StreamAgentsActivity['batch']
 }
 
 export type StructuredAskUserOption = {
@@ -554,6 +557,40 @@ const structuredAgentStatuses = new Set<StructuredAgentEntry['status']>(
   streamAgentStatusSchema.options,
 )
 
+const readNonNegative = (value: unknown) =>
+  typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined
+
+// 悬停细节（SPEC subagent-dock-details）：字段坏了就当没有，不让一个坏数把整条子 agent 丢掉。
+const readAgentHoverDetails = (record: Record<string, unknown>): Partial<StructuredAgentEntry> => {
+  const usageRecord = typeof record.usage === 'object' && record.usage !== null ? record.usage as Record<string, unknown> : null
+  const totalTokens = readNonNegative(usageRecord?.totalTokens)
+  const toolUses = readNonNegative(usageRecord?.toolUses)
+  const durationMs = readNonNegative(usageRecord?.durationMs)
+  const usage = totalTokens !== undefined || toolUses !== undefined || durationMs !== undefined
+    ? {
+        ...(totalTokens !== undefined ? { totalTokens } : {}),
+        ...(toolUses !== undefined ? { toolUses } : {}),
+        ...(durationMs !== undefined ? { durationMs } : {}),
+      }
+    : undefined
+  const retryCount = readNonNegative(record.retryCount)
+  const startedAt = readNonNegative(record.startedAt)
+  return {
+    ...(usage ? { usage } : {}),
+    ...(retryCount ? { retryCount: Math.floor(retryCount) } : {}),
+    ...(startedAt !== undefined ? { startedAt } : {}),
+  }
+}
+
+const readAgentBatch = (value: unknown): StructuredAgentsMessage['batch'] => {
+  if (typeof value !== 'object' || value === null) return undefined
+  const record = value as Record<string, unknown>
+  const total = readNonNegative(record.total)
+  const returned = readNonNegative(record.returned)
+  if (total === undefined || returned === undefined || total < 2 || returned >= total) return undefined
+  return { total, returned, ...(record.detached === true ? { detached: true } : {}) }
+}
+
 export const parseStructuredAgentsMessage = (message: ChatMessage): StructuredAgentsMessage | null => {
   if (message.meta?.kind !== 'agents') {
     return null
@@ -621,6 +658,7 @@ export const parseStructuredAgentsMessage = (message: ChatMessage): StructuredAg
         activity: Array.isArray(record.activity)
           ? record.activity.filter((entry): entry is string => typeof entry === 'string')
           : [],
+        ...readAgentHoverDetails(record),
       }
     })
     .filter((entry): entry is StructuredAgentEntry => entry !== null)
@@ -639,10 +677,13 @@ export const parseStructuredAgentsMessage = (message: ChatMessage): StructuredAg
     return null
   }
 
+  const batch = readAgentBatch(payload.batch)
+
   return {
     itemId,
     status: 'completed',
     view,
+    ...(batch ? { batch } : {}),
     ...(tool && structuredAgentTools.has(tool as StreamAgentTool)
       ? { tool: tool as StreamAgentTool }
       : {}),
@@ -675,7 +716,8 @@ export const selectDockedAgentStatus = (
     if (!parsed || parsed.view !== 'status') continue
     const running = parsed.agents.filter(isRunningAgentEntry)
     if (running.length > 0) return { ...parsed, agents: running }
-    return options.includeSettled ? parsed : null
+    // 没有在跑的就没有「已回来 N/M」可言（停止收尾只把条目改成 interrupted，batch 字段还留在快照里）。
+    return options.includeSettled ? { ...parsed, batch: undefined } : null
   }
   return null
 }

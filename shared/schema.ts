@@ -2208,6 +2208,15 @@ export const streamAgentEntrySchema = z.object({
   workflowRunId: z.string().optional(),
   workflowScriptPath: z.string().optional(),
   activity: z.array(z.string()).optional(),
+  // 悬停细节（SPEC subagent-dock-details）：只抄 CLI 已给的数，拿不到就不出现；老快照没有，保持可选。
+  usage: z.object({
+    totalTokens: z.number().nonnegative().optional(),
+    toolUses: z.number().nonnegative().optional(),
+    durationMs: z.number().nonnegative().optional(),
+  }).optional(),
+  retryCount: z.number().int().nonnegative().optional(),
+  // 条目开始时间（epoch ms）：悬停时现算耗时，免得每张快照都改一个字段。
+  startedAt: z.number().optional(),
   // Workflow 条目在跑时的结构化计数（与 📋 汇总行同源）；渲染端据此判断"子 agent 灾难性失败"去叫醒父卡。
   workflowCounts: z.object({
     done: z.number().int().nonnegative(),
@@ -2234,6 +2243,13 @@ export const streamAgentsActivitySchema = z.object({
   model: z.string().nullable().optional(),
   reasoningEffort: z.string().nullable().optional(),
   agents: z.array(streamAgentEntrySchema).default([]),
+  // 统一回收批次（同一条消息前台派发 ≥2 个子 agent）：面板标题「已回来 returned/total」；
+  //   detached = 用户插话把这批转了后台（pitfall #517），仍会全部结束后一次交回。
+  batch: z.object({
+    total: z.number().int().positive(),
+    returned: z.number().int().nonnegative(),
+    detached: z.boolean().optional(),
+  }).optional(),
 })
 export type StreamAgentsActivity = z.infer<typeof streamAgentsActivitySchema>
 

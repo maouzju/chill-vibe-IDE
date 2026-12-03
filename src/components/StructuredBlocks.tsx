@@ -15,6 +15,7 @@ import type {
 import { buildCommandPreview, cleanCommandDisplay, buildToolGroupSummary, getStructuredLabels, summarizeCommandDisplay, useFileReferenceOpener } from './chat-card-rendering'
 import { resolveReportedModelLabel } from '../../shared/models'
 import { resolveOpenableFilePath } from './structured-file-paths'
+import { SubagentDetailAnchor } from './SubagentDetailTooltip'
 import { buildReadLinePresentation, buildToolDetails } from './structured-tool-details'
 import type { ToolDetail } from './structured-tool-details'
 import {
@@ -520,6 +521,9 @@ export const StructuredAgentsCard = ({
         >
           <span className="structured-agents-icon" aria-hidden="true">•</span>
           <span className="structured-agents-title">{labels.subAgentsRunning}</span>
+          {data.batch ? (
+            <span className="structured-agents-batch">{labels.subAgentsBatchReturned(data.batch.returned, data.batch.total)}</span>
+          ) : null}
           <span className="structured-agents-summary">{collapsed ? collapsedSummary : ''}</span>
           {data.agents.length > 0 ? (
             <span className="structured-agents-count">{data.agents.length}</span>
@@ -529,6 +533,9 @@ export const StructuredAgentsCard = ({
         {collapsed ? null : (
           <div className="structured-agents-status-body">
             {childLaunchers}
+            {data.batch?.detached ? (
+              <div className="structured-agents-batch-note">{labels.subAgentsBatchDetached}</div>
+            ) : null}
             {data.agents.length === 0 ? (
               <div className="structured-agents-empty">{labels.noSubAgentsRunning}</div>
             ) : (
@@ -537,7 +544,7 @@ export const StructuredAgentsCard = ({
                   const agentLabel = agent.path || formatAgentName(agent)
                   const activity = (agent.activity ?? []).slice(-3)
                   return (
-                    <div key={agent.threadId} className="structured-agent-status-entry">
+                    <SubagentDetailAnchor key={agent.threadId} className="structured-agent-status-entry" language={language} agent={agent}>
                       <div className="structured-agent-status-title-row">
                         <code className="structured-agent-path">{agentLabel}</code>
                         {agent.model ? (
@@ -560,7 +567,7 @@ export const StructuredAgentsCard = ({
                       ) : (
                         <div className="structured-agent-no-activity">{labels.noRecentAgentActivity}</div>
                       )}
-                    </div>
+                    </SubagentDetailAnchor>
                   )
                 })}
               </div>

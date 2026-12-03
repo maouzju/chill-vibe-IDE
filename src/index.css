@@ -7008,6 +7008,69 @@ a.message-file-reference-link:focus-visible {
   font-variant-numeric: tabular-nums;
 }
 
+/* 统一回收批次进度「已回来 3/5」：跟在标题后面，和计数徽标同一套弱化字色，不抢标题。 */
+.structured-agents-batch {
+  flex: 0 0 auto;
+  color: var(--ink-3);
+  font-size: 0.66rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.structured-agents-batch-note {
+  padding-left: 1.42rem;
+  color: var(--ink-3);
+  font-size: 0.66rem;
+  line-height: 1.4;
+}
+
+/* 子 agent 悬停细节：挂在 body 上、position: fixed（见 SubagentDetailTooltip.tsx），所以不受面板滚动区裁剪。 */
+.structured-agent-status-entry[tabindex]:focus-visible {
+  outline: 1px solid var(--accent-line);
+  outline-offset: 2px;
+  border-radius: 0.3rem;
+}
+
+.subagent-detail-tooltip {
+  position: fixed;
+  z-index: 60;
+  display: grid;
+  gap: 0.18rem;
+  min-width: 9.5rem;
+  max-width: min(18rem, calc(100vw - 16px));
+  padding: 0.42rem 0.58rem;
+  border: 1px solid var(--line);
+  border-radius: 0.6rem;
+  background: color-mix(in srgb, var(--panel-strong) 94%, var(--page-bg));
+  color: var(--ink-2);
+  box-shadow: var(--shadow-md);
+  font-size: 0.68rem;
+  line-height: 1.35;
+  pointer-events: none;
+}
+
+.subagent-detail-tooltip-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.9rem;
+  min-width: 0;
+}
+
+.subagent-detail-tooltip-row span {
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.subagent-detail-tooltip-row b {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-1);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
 .structured-agents-chevron {
   flex: 0 0 auto;
   width: 0.8rem;

@@ -13,6 +13,7 @@ import {
   summarizeCommandDisplay,
 } from '../src/components/chat-card-rendering.tsx'
 import { StructuredAgentsCard } from '../src/components/StructuredBlocks.tsx'
+import { buildSubagentDetailRows } from '../src/components/subagent-detail.ts'
 import { getStructuredToolGroupRenderWindow } from '../src/components/structured-tool-group-window.ts'
 import { buildRenderableMessages, parseStructuredAgentsMessage } from '../src/components/chat-card-parsing.ts'
 
@@ -1259,4 +1260,72 @@ test('status panel renders reconnecting sub-agents with localized label and retr
   const enMarkup = renderToStaticMarkup(<StructuredAgentsCard language="en" data={data} />)
   assert.match(enMarkup, /structured-agent-status is-reconnecting/)
   assert.match(enMarkup, /Reconnecting/)
+})
+
+test('status panel shows batch return progress and the detached note, and keeps hover details off the row', () => {
+  const data = parseStructuredAgentsMessage({
+    id: 'batch',
+    role: 'assistant',
+    content: '',
+    createdAt: '2026-12-03T08:00:00.000Z',
+    meta: {
+      kind: 'agents',
+      provider: 'claude',
+      structuredData: JSON.stringify({
+        itemId: 'agent-status:claude',
+        kind: 'agents',
+        status: 'completed',
+        view: 'status',
+        batch: { total: 5, returned: 3, detached: true },
+        agents: [{
+          threadId: 'a-1',
+          nickname: 'Audit API routes',
+          role: 'Explore',
+          model: 'claude-sonnet-5-5',
+          status: 'running',
+          startedAt: 1_000,
+          usage: { totalTokens: 12_345, toolUses: 7, durationMs: 60_000 },
+          retryCount: 2,
+          activity: ['Reading routes.ts · Read · 7 tools · 1m0s'],
+        }],
+      }),
+    },
+  })!
+  assert.deepEqual(data.batch, { total: 5, returned: 3, detached: true })
+  assert.deepEqual(data.agents[0]?.usage, { totalTokens: 12_345, toolUses: 7, durationMs: 60_000 })
+  assert.equal(data.agents[0]?.retryCount, 2)
+  assert.equal(data.agents[0]?.startedAt, 1_000)
+
+  const zh = renderToStaticMarkup(<StructuredAgentsCard language="zh-CN" data={data} />)
+  assert.match(zh, /class="structured-agents-batch"[^>]*>已回来 3\/5</)
+  assert.match(zh, /这批已转后台，全部结束后一次交回/)
+  assert.doesNotMatch(zh, /12\.3k/, 'token 只在悬停气泡里，静态行不出现')
+
+  const en = renderToStaticMarkup(<StructuredAgentsCard language="en" data={{ ...data, batch: { total: 5, returned: 3 } }} />)
+  assert.match(en, /3\/5 back/)
+  assert.doesNotMatch(en, /structured-agents-batch-note/)
+})
+
+test('sub-agent hover details list only the values that exist', () => {
+  const zh = buildSubagentDetailRows('zh-CN', {
+    threadId: 'a-1',
+    status: 'running',
+    model: 'claude-sonnet-5-5',
+    reasoningEffort: 'high',
+    startedAt: 1_000,
+    usage: { totalTokens: 12_345, toolUses: 7 },
+    retryCount: 2,
+  }, 1_000 + 192_000)
+  assert.deepEqual(zh.map((row) => row.label), ['已用 token', '工具调用', '耗时', '断线续传', '型号'])
+  assert.equal(zh[0]?.value, '12.3k')
+  assert.equal(zh[1]?.value, '7 次')
+  assert.equal(zh[2]?.value, '3分12秒')
+  assert.equal(zh[3]?.value, '2 次')
+  assert.match(zh[4]?.value ?? '', /high$/)
+
+  // Codex 拿不到逐个 agent 的用量：不写假数，只剩已有项。
+  const codex = buildSubagentDetailRows('en', { threadId: 'c-1', status: 'running', model: 'gpt-6.2-astra' }, 0)
+  assert.deepEqual(codex.map((row) => row.label), ['Model'])
+  assert.deepEqual(buildSubagentDetailRows('en', { threadId: 'c-2', status: 'running' }, 0), [])
+  assert.equal(buildSubagentDetailRows('en', { threadId: 'm', status: 'running', usage: { totalTokens: 2_500_000 } }, 0)[0]?.value, '2.5M')
 })

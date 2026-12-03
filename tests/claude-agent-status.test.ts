@@ -1310,3 +1310,89 @@ test('task_progress with usage_limit_wait still marks reconnecting when descript
   )
 })
 
+
+// SPEC subagent-dock-details：悬停气泡要的细节全部来自 CLI 已有字段，行里不加字。
+test('sub-agent entries carry usage, retry count and start time for the hover details', () => {
+  let now = 50_000
+  const tracker = createClaudeAgentStatusTracker({ now: () => now, language: 'zh-CN' })
+  tracker.handleEvent({ type: 'system', subtype: 'task_started', task_id: 'a1', tool_use_id: 'toolu_1', description: 'Helper', subagent_type: 'general-purpose', task_type: 'local_agent' })
+  assert.equal(tracker.snapshot().agents[0]?.startedAt, 50_000)
+  assert.equal(tracker.snapshot().agents[0]?.usage, undefined, '没收到 usage 前不写假数')
+  assert.equal(tracker.snapshot().agents[0]?.retryCount, undefined)
+
+  now += 2_000
+  tracker.handleEvent({ type: 'system', subtype: 'task_progress', task_id: 'a1', tool_use_id: 'toolu_1', description: 'Running sleep', subagent_type: 'general-purpose', usage: { total_tokens: 32387, tool_uses: 3, duration_ms: 1818 }, last_tool_name: 'Bash' })
+  assert.deepEqual(tracker.snapshot().agents[0]?.usage, { totalTokens: 32387, toolUses: 3, durationMs: 1818 })
+
+  const retry = (attempt: number) => ({
+    type: 'tool_progress', tool_use_id: 'agent_msg_1', tool_name: 'Agent', parent_tool_use_id: 'toolu_1',
+    subagent_retry: { agent_id: 'a1', attempt, max_retries: 10, retry_delay_ms: 2000, error_status: 503, error_category: 'server_error' },
+  })
+  tracker.handleEvent(retry(1))
+  tracker.handleEvent(retry(1))
+  tracker.handleEvent(retry(2))
+  tracker.handleEvent({ type: 'tool_progress', tool_use_id: 'agent_msg_1', tool_name: 'Agent', parent_tool_use_id: 'toolu_1' })
+  tracker.handleEvent(retry(1))
+  assert.equal(tracker.snapshot().agents[0]?.retryCount, 3, '同一 attempt 重复上报只算一次')
+})
+
+const agentDispatch = (messageId: string, blocks: Array<{ id: string; background?: boolean }>) => ({
+  type: 'assistant',
+  message: {
+    id: messageId,
+    content: blocks.map((block) => ({
+      type: 'tool_use', id: block.id, name: 'Agent',
+      input: { description: block.id, prompt: 'x', ...(block.background === undefined ? {} : { run_in_background: block.background }) },
+    })),
+  },
+})
+
+test('a foreground batch exposes returned/total, flags detachment, and disappears once all return', () => {
+  const tracker = createClaudeAgentStatusTracker({ language: 'zh-CN' })
+  // CLI 的 stream-json 一个内容块发一条 assistant 事件，同一条消息靠 message.id 归组（2.1.322 实测）。
+  tracker.handleEvent(agentDispatch('msg_batch', [{ id: 'toolu_a', background: false }]))
+  tracker.handleEvent(agentDispatch('msg_batch', [{ id: 'toolu_b', background: false }]))
+  tracker.handleEvent(agentDispatch('msg_batch', [{ id: 'toolu_c' }]))
+  for (const [task, tool] of [['a1', 'toolu_a'], ['a2', 'toolu_b'], ['a3', 'toolu_c']] as const) {
+    tracker.handleEvent({ type: 'system', subtype: 'task_started', task_id: task, tool_use_id: tool, description: task, subagent_type: 'general-purpose', task_type: 'local_agent' })
+  }
+  assert.deepEqual(tracker.snapshot().batch, { total: 3, returned: 0 })
+
+  tracker.handleEvent({ type: 'system', subtype: 'task_notification', task_id: 'a1', tool_use_id: 'toolu_a', status: 'completed' })
+  assert.deepEqual(tracker.snapshot().batch, { total: 3, returned: 1 })
+  assert.equal(tracker.snapshot().agents.length, 2, '面板仍只列在跑的')
+
+  // 用户插话 → 会话池按 tool_use_id 转后台，CLI 给每个成员发 is_backgrounded（2026-12-02 真 CLI 实测）。
+  const detached = tracker.handleEvent({ type: 'system', subtype: 'task_updated', task_id: 'a2', patch: { is_backgrounded: true } })
+  assert.deepEqual(detached.activity?.batch, { total: 3, returned: 1, detached: true })
+
+  tracker.handleEvent({ type: 'system', subtype: 'task_notification', task_id: 'a2', tool_use_id: 'toolu_b', status: 'failed' })
+  assert.deepEqual(tracker.snapshot().batch, { total: 3, returned: 2, detached: true })
+  tracker.handleEvent({ type: 'system', subtype: 'task_notification', task_id: 'a3', tool_use_id: 'toolu_c', status: 'completed' })
+  assert.equal(tracker.snapshot().batch, undefined)
+  assert.equal(tracker.snapshot().agents.length, 0)
+})
+
+test('background dispatches and a lone foreground agent do not show batch progress', () => {
+  const tracker = createClaudeAgentStatusTracker()
+  tracker.handleEvent(agentDispatch('msg_bg', [{ id: 'toolu_x', background: true }, { id: 'toolu_y', background: true }]))
+  tracker.handleEvent({ type: 'system', subtype: 'task_started', task_id: 'x1', tool_use_id: 'toolu_x', description: 'x', subagent_type: 'Explore', task_type: 'local_agent' })
+  tracker.handleEvent({ type: 'system', subtype: 'task_started', task_id: 'y1', tool_use_id: 'toolu_y', description: 'y', subagent_type: 'Explore', task_type: 'local_agent' })
+  assert.equal(tracker.snapshot().batch, undefined)
+
+  tracker.handleEvent(agentDispatch('msg_fg', [{ id: 'toolu_z', background: false }]))
+  tracker.handleEvent({ type: 'system', subtype: 'task_started', task_id: 'z1', tool_use_id: 'toolu_z', description: 'z', subagent_type: 'Explore', task_type: 'local_agent' })
+  assert.equal(tracker.snapshot().batch, undefined)
+})
+
+test('a new foreground batch replaces a finished one and unstarted members count as not returned', () => {
+  const tracker = createClaudeAgentStatusTracker()
+  tracker.handleEvent(agentDispatch('msg_1', [{ id: 't1' }, { id: 't2' }]))
+  assert.deepEqual(tracker.snapshot().batch, { total: 2, returned: 0 }, '还没 task_started 也算这批')
+  tracker.handleEvent({ type: 'system', subtype: 'task_started', task_id: 'b1', tool_use_id: 't1', description: '1', subagent_type: 'Explore', task_type: 'local_agent' })
+  tracker.handleEvent({ type: 'system', subtype: 'task_started', task_id: 'b2', tool_use_id: 't2', description: '2', subagent_type: 'Explore', task_type: 'local_agent' })
+  tracker.finishTurn(false)
+  assert.equal(tracker.snapshot().batch, undefined)
+  tracker.handleEvent(agentDispatch('msg_2', [{ id: 't3' }, { id: 't4' }, { id: 't5' }]))
+  assert.deepEqual(tracker.snapshot().batch, { total: 3, returned: 0 })
+})

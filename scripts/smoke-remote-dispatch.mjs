@@ -108,20 +108,20 @@ try {
   await page.goto(link.url)
 
   // 1. 默认只看得到自己的会话：主机的那张不在。
-  await page.getByText('还没有会话，点上面的「＋ 新会话」开始').waitFor()
+  await page.getByText('还没有会话，点「＋ 新会话」开始').waitFor()
   assert.equal(await page.locator('#headerTitle').textContent(), 'shop-web · 远程派发')
-  assert.equal(await page.locator('.card').count(), 0)
+  assert.equal(await page.locator('.tab').count(), 0)
   assert.equal(await page.getByText('重构支付').count(), 0)
 
   // 2. 新建会话 → 自动打开 → 发需求 → 流式输出。
   await page.getByRole('button', { name: '＋ 新会话' }).click()
-  await page.locator('#composer').waitFor({ state: 'visible' })
-  await page.locator('#promptInput').fill('给购物车页加一个空状态')
-  await page.locator('#sendBtn').click()
+  await page.locator('.pane.is-focused .pane-composer').waitFor({ state: 'visible' })
+  await page.locator('.pane.is-focused .prompt-input').fill('给购物车页加一个空状态')
+  await page.locator('.pane.is-focused .send-btn').click()
   await page.getByText('3 个相关测试都通过').waitFor()
   await page.getByText('✅ 本轮已完成').waitFor()
   assert.equal(manager.listDispatchLinks()[0].cardCount, 1)
-  assert.equal(await page.locator('#listView .card').count(), 1, '宽屏下左侧列表应一直在')
+  assert.equal(await page.locator('.tab').count(), 1, '新会话以 tab 的形式出现')
   if (shotDir) {
     await page.waitForTimeout(4200) // 等「已发送」提示条自己收起
     await page.screenshot({ path: path.join(shotDir, 'dispatch-1-own-session.png') })
@@ -129,10 +129,18 @@ try {
 
   // 3. 主机放开权限 → 主机的会话出现；别的项目始终不出现。
   manager.setDispatchLinkAccess(link.id, 'project')
-  await page.locator('#listView').getByText('重构支付').waitFor()
+  await page.locator('.tab', { hasText: '重构支付' }).waitFor()
   assert.equal(await page.getByText('别的项目').count(), 0)
   emit('host-1', 'host-stream', 'assistant_message', { itemId: 'h1', content: '主机这边的输出' })
-  await page.locator('#listView').getByText('重构支付').click()
+  await page.locator('.tab', { hasText: '重构支付' }).click()
+  await page.getByText('主机这边的输出').waitFor()
+  // 和电脑端一样能切分：把主机的会话拖到对话区右边缘，切出第二个分栏，两边各显示各的。
+  const mainBox = await page.locator('.pane-main').first().boundingBox()
+  await page.locator('.tab', { hasText: '重构支付' }).dragTo(page.locator('.pane-main').first(), {
+    targetPosition: { x: mainBox.width - 16, y: mainBox.height / 2 },
+  })
+  await page.waitForFunction(() => document.querySelectorAll('.pane').length === 2)
+  assert.equal(await page.locator('.pane').nth(1).locator('.tab', { hasText: '重构支付' }).count(), 1)
   await page.getByText('主机这边的输出').waitFor()
   if (shotDir) {
     await page.screenshot({ path: path.join(shotDir, 'dispatch-2-project-access.png') })
@@ -140,9 +148,9 @@ try {
 
   // 4. 收回权限 → 正开着的主机会话被关掉，退回只剩自己的。
   manager.setDispatchLinkAccess(link.id, 'own')
-  await page.locator('#listView').getByText('重构支付').waitFor({ state: 'detached' })
-  assert.equal(await page.locator('#listView .card').count(), 1)
-  assert.equal(await page.locator('#detailView').isHidden(), true)
+  await page.locator('.tab', { hasText: '重构支付' }).waitFor({ state: 'detached' })
+  assert.equal(await page.locator('.tab').count(), 1)
+  assert.equal(await page.locator('.pane').count(), 1, '拖出去的分栏空了要收掉')
 
   // 5. 作废 → 整页「链接已失效」，令牌 401。
   await manager.revokeDispatchLink(link.id)
@@ -152,13 +160,13 @@ try {
   }
   await assert.rejects(fetch(link.url), '最后一条链接作废后服务应整个关掉')
 
-  // 6. 手机窄屏不受宽屏双栏影响：打开会话后列表隐藏。
+  // 6. 手机窄屏：只有一个分栏，tab 栏里是全部会话。
   const second = await manager.createDispatchLink({ columnId: 'col-shop', access: 'project' }, { host: '127.0.0.1', port: 0 })
   const phone = await browser.newPage({ viewport: { width: 390, height: 780 } })
   await phone.goto(second.url)
-  await phone.getByText('重构支付').click()
-  await phone.locator('#composer').waitFor({ state: 'visible' })
-  assert.equal(await phone.locator('#listView').isHidden(), true)
+  await phone.locator('.tab', { hasText: '重构支付' }).click()
+  await phone.locator('.pane.is-focused .pane-composer').waitFor({ state: 'visible' })
+  assert.equal(await phone.locator('.pane').count(), 1)
   if (shotDir) {
     await phone.screenshot({ path: path.join(shotDir, 'dispatch-4-phone.png') })
   }

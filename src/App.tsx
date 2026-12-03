@@ -7527,7 +7527,8 @@ function App() {
           const pane = column ? findPaneForTab(column.layout, command.cardId) : null
           // 对方已自行关掉：若主机的关闭确认框还开着这张卡，顺手撤掉，免得点确认变成空操作。
           setRemoteCloseConfirmTargets((current) => current.filter((entry) => entry.cardId !== command.cardId))
-          if (column && pane && column.cards[command.cardId]?.remoteDispatched === true) {
+          // byOwner = 主机本人在手机监工上点了 ×（服务端按全权令牌盖的戳），主机自己的会话也照关。
+          if (column && pane && (command.byOwner === true || column.cards[command.cardId]?.remoteDispatched === true)) {
             void closeTabRef.current(column.id, pane.id, command.cardId, { remoteCloseConfirmed: true })
           }
           return

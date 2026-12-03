@@ -760,7 +760,8 @@ test('a dispatch link can close the sessions it created, and only those', async 
 
     const sse = await openSse(link.url)
     await waitFor(() => harness.manager.listDispatchLinks()[0].clientCount === 1, 'client registered')
-    assert.equal((await postAction(link.url, { type: 'close-tab', cardId })).status, 202)
+    // 客户端自报「我是全权」不作数：派发链接的关闭命令一律不带 byOwner。
+    assert.equal((await postAction(link.url, { type: 'close-tab', cardId, byOwner: true })).status, 202)
     assert.deepEqual(harness.dispatchedCommands.at(-1), { type: 'close-tab', cardId })
     // 同一条链接上的其他查看者也要刷新列表。
     await waitFor(() => sse.frames.some((frame) => frame.name === 'scope'), 'other viewers told to refresh')

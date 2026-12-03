@@ -568,7 +568,17 @@ const flush = async () => {
 type FakeHistoryEntry = { id: string; role: string; content: string; itemId?: string }
 
 const bootMonitorPage = async (
-  options: { failSnapshot?: boolean; dispatch?: boolean; closable?: boolean } = {},
+  options: {
+    failSnapshot?: boolean
+    dispatch?: boolean
+    closable?: boolean
+    // 宽屏才能切分（窄屏 = 手机，只有一个分栏）。默认 390 = 手机。
+    width?: number
+    // 第一个工作区里再加几张卡（拖 tab 切分要至少两张）。
+    extraCards?: Array<{ id: string; title: string }>
+    // 两次打开页面共用的 localStorage（测「刷新后布局还在」）。
+    storage?: Map<string, string>
+  } = {},
 ) => {
   // 假主机的落库状态：测试中途改它，模拟「主机把新内容写盘了」。
   const server: {
@@ -703,6 +713,9 @@ const bootMonitorPage = async (
         return respond(200, () => Promise.reject(new Error('坏快照：JSON 解析失败')))
       }
       const snapshot = buildSnapshot()
+      for (const extra of options.extraCards ?? []) {
+        snapshot.columns[0].cards.push({ ...snapshot.columns[0].cards[0], id: extra.id, title: extra.title })
+      }
       if (server.revision !== undefined) {
         snapshot.columns[0].cards[0].revision = server.revision
       }
@@ -794,7 +807,13 @@ const bootMonitorPage = async (
     requestAnimationFrame: (callback: unknown) => schedule(callback, 16, false),
     cancelAnimationFrame: cancel,
     innerHeight: 800,
-    innerWidth: 390,
+    innerWidth: options.width ?? 390,
+    localStorage: options.storage
+      ? {
+          getItem: (key: string) => options.storage?.get(key) ?? null,
+          setItem: (key: string, value: string) => options.storage?.set(key, String(value)),
+        }
+      : undefined,
     scrollY: 0,
     pageYOffset: 0,
     scrollTo: () => {},
@@ -833,13 +852,24 @@ const bootMonitorPage = async (
     }
   }
 
-  const cardButtonOf = (cardTitle: string) => {
-    const listView = byId('listView')
-    assert.equal(listView.hidden, false, '列表页没在显示：先回到列表再看徽章')
-    const matches = listView
-      .querySelectorAll('.card')
-      .filter((card) => card.querySelectorAll('.card-title').some((element) => element.textContent === cardTitle))
-    assert.equal(matches.length, 1, `列表里应恰好有一张「${cardTitle}」卡，实际 ${matches.length} 张`)
+  // 聚焦的分栏（窄屏只有一个）。
+  const focusedPane = () => {
+    const panes = byId('workspace').querySelectorAll('.pane')
+    assert.ok(panes.length > 0, '页面上一个分栏都没有')
+    return panes.find((pane) => pane.classList.contains('is-focused')) ?? panes[0]
+  }
+  const paneEl = (selector: string) => {
+    const found = focusedPane().querySelectorAll(selector)
+    assert.ok(found.length > 0, `聚焦的分栏里找不到 ${selector}`)
+    return found[0]
+  }
+  const tabsOf = (cardTitle: string) =>
+    byId('workspace')
+      .querySelectorAll('.tab')
+      .filter((tab) => tab.querySelectorAll('.tab-title').some((element) => element.textContent === cardTitle))
+  const tabOf = (cardTitle: string) => {
+    const matches = tabsOf(cardTitle)
+    assert.equal(matches.length, 1, `应恰好有一个「${cardTitle}」tab，实际 ${matches.length} 个`)
     return matches[0]
   }
 
@@ -855,12 +885,17 @@ const bootMonitorPage = async (
     },
     // 在输入框里写字并点发送，等 /api/actions 回来。
     sendPrompt: async (text: string) => {
-      ;(byId('promptInput') as unknown as { value: string }).value = text
-      byId('sendBtn').click()
+      ;(paneEl('.prompt-input') as unknown as { value: string }).value = text
+      paneEl('.send-btn').click()
       await flush()
     },
-    // 详情页里某段文字出现了几次。
-    countInDetail: (needle: string) => byId('detailBody').textContent.split(needle).length - 1,
+    // 聚焦分栏的对话区里某段文字出现了几次。
+    countInDetail: (needle: string) => paneEl('.pane-body').textContent.split(needle).length - 1,
+    focusedPane,
+    paneEl,
+    tabOf,
+    tabsOf,
+    panes: () => byId('workspace').querySelectorAll('.pane'),
     baseTitle,
     document: fakeDocument,
     pageErrors,
@@ -905,26 +940,18 @@ const bootMonitorPage = async (
     },
     // 过 1.5 秒：够触发 1.2 秒后的重拉快照，不够触发提示条 4 秒后的自动收起。
     settle: () => advance(1500),
+    // tab 上的状态点：title 就是状态文字（运行中 / 已完成 / 出错 / 空闲）。
     badgeOf: (cardTitle: string) => {
-      const badges = cardButtonOf(cardTitle).querySelectorAll('.badge')
-      assert.equal(badges.length, 1, `「${cardTitle}」卡上应恰好有一个状态徽章`)
-      return badges[0].textContent
+      const dots = tabOf(cardTitle).querySelectorAll('.tab-dot')
+      assert.equal(dots.length, 1, `「${cardTitle}」tab 上应恰好有一个状态点`)
+      return dots[0].getAttribute('title')
     },
     openCard: async (cardTitle: string) => {
-      cardButtonOf(cardTitle).click()
-      await flush() // 等 /api/history 回来、详情页重绘
-      assert.equal(byId('detailView').hidden, false, `点了「${cardTitle}」却没进详情页`)
+      tabOf(cardTitle).click()
+      await flush() // 等 /api/history 回来、对话区重绘
+      assert.ok(tabOf(cardTitle).classList.contains('is-active'), `点了「${cardTitle}」却没切过去`)
     },
-    backToList: async () => {
-      byId('backBtn').click()
-      await flush()
-      assert.equal(byId('listView').hidden, false, '点了返回却没回到列表')
-    },
-    detailText: () => {
-      const detailView = byId('detailView')
-      assert.equal(detailView.hidden, false, '详情页没打开')
-      return detailView.textContent
-    },
+    detailText: () => paneEl('.pane-body').textContent,
     assertNotNotified: (context: string) => {
       assert.deepEqual(titleHistory, [], `${context}：不该改标题，实际改成了 ${JSON.stringify(titleHistory)}`)
       assert.equal(fakeDocument.title, baseTitle)
@@ -988,7 +1015,7 @@ test('基线：普通流 done → 提醒一次（标题 / 震动 / 提示条）�
   await page.openCard(CARD_TITLE)
   assert.match(page.detailText(), /✅ 本轮已完成/)
   assert.match(page.detailText(), /登录修好了/)
-  assert.equal(page.byId('stopBtn').hidden, true)
+  assert.equal(page.paneEl('.stop-btn').hidden, true)
   page.assertNoPageErrors()
 })
 
@@ -1021,10 +1048,10 @@ test('自动压缩流进行中：徽章「运行中」、详情页停止按钮�
   assert.equal(page.badgeOf(CARD_TITLE), '运行中')
 
   await page.openCard(CARD_TITLE)
-  assert.equal(page.byId('stopBtn').hidden, false, '自动压缩还在跑，停止按钮应该可见')
+  assert.equal(page.paneEl('.stop-btn').hidden, false, '自动压缩还在跑，停止按钮应该可见')
   emitCompactionActivity(page)
   assert.match(page.detailText(), /上下文已压缩/)
-  assert.equal(page.byId('stopBtn').hidden, false, '还没 done，停止按钮应该一直可见')
+  assert.equal(page.paneEl('.stop-btn').hidden, false, '还没 done，停止按钮应该一直可见')
   page.assertNotNotified('自动压缩流还在跑')
   page.assertNoPageErrors()
 })
@@ -1052,7 +1079,7 @@ test('自动压缩流 done：不提醒、徽章回退到快照状态「空闲」
   const text = page.detailText()
   assert.match(text, /上下文已压缩/, '前提：详情页确实渲染了这条自动压缩流')
   assert.doesNotMatch(text, /本轮已完成/)
-  assert.equal(page.byId('stopBtn').hidden, true, '压缩已结束、快照里卡是 idle，停止按钮应隐藏')
+  assert.equal(page.paneEl('.stop-btn').hidden, true, '压缩已结束、快照里卡是 idle，停止按钮应隐藏')
   page.assertNoPageErrors()
 })
 
@@ -1060,19 +1087,17 @@ test('自动压缩流 error：不提醒、详情页不落「❌ 本轮出错结�
   const page = await bootMonitorPage()
   await page.openCard(CARD_TITLE)
   startAutoCompact(page)
-  assert.equal(page.byId('stopBtn').hidden, false, '前提：压缩进行中停止按钮可见')
+  assert.equal(page.paneEl('.stop-btn').hidden, false, '前提：压缩进行中停止按钮可见')
 
   page.emit(autoCompactEvent(COMPACT_STREAM_ID, 'error', { message: 'compact failed' }))
   page.assertNotNotified('自动压缩流 error')
-  assert.equal(page.byId('stopBtn').hidden, true, '压缩已出错结束、快照里卡是 idle，停止按钮应隐藏')
+  assert.equal(page.paneEl('.stop-btn').hidden, true, '压缩已出错结束、快照里卡是 idle，停止按钮应隐藏')
   assert.doesNotMatch(page.detailText(), /本轮出错结束/)
 
   await page.settle()
   page.assertNotNotified('自动压缩流 error 之后重拉快照')
-  assert.equal(page.byId('stopBtn').hidden, true)
+  assert.equal(page.paneEl('.stop-btn').hidden, true)
   assert.doesNotMatch(page.detailText(), /本轮出错结束/)
-
-  await page.backToList()
   assert.equal(
     page.badgeOf(CARD_TITLE),
     '空闲',
@@ -1085,11 +1110,11 @@ test('自动压缩流被停（done + stopped）：详情页照常落「⏹ 已�
   const page = await bootMonitorPage()
   await page.openCard(CARD_TITLE)
   startAutoCompact(page)
-  assert.equal(page.byId('stopBtn').hidden, false, '前提：压缩进行中停止按钮可见')
+  assert.equal(page.paneEl('.stop-btn').hidden, false, '前提：压缩进行中停止按钮可见')
 
   page.emit(autoCompactEvent(COMPACT_STREAM_ID, 'done', { stopped: true }))
   assert.match(page.detailText(), /⏹ 已停止/)
-  assert.equal(page.byId('stopBtn').hidden, true)
+  assert.equal(page.paneEl('.stop-btn').hidden, true)
   page.assertNotNotified('自动压缩流被停')
 
   await page.settle()
@@ -1143,8 +1168,8 @@ test('会话正在跑时发消息：自己发的话立刻回显；主机落盘�
   await page.sendPrompt('顺便把注册页也做了')
   assert.deepEqual(page.server.actions, [{ type: 'send-message', cardId: CARD_ID, prompt: '顺便把注册页也做了' }])
   assert.equal(page.countInDetail('顺便把注册页也做了'), 1, '发出去的话必须立刻出现在对话里')
-  assert.equal(page.byId('detailBody').querySelectorAll('.pending').length, 1)
-  assert.equal((page.byId('promptInput') as unknown as { value: string }).value, '')
+  assert.equal(page.paneEl('.pane-body').querySelectorAll('.pending').length, 1)
+  assert.equal((page.paneEl('.prompt-input') as unknown as { value: string }).value, '')
 
   // 主机把这条消息落盘了（快照指纹变了）→ 页面后台重拉历史，回显交接给历史。
   page.server.history = [
@@ -1156,7 +1181,7 @@ test('会话正在跑时发消息：自己发的话立刻回显；主机落盘�
 
   assert.equal(page.countInDetail('顺便把注册页也做了'), 1)
   assert.equal(page.countInDetail('先做登录页'), 1, '流里的开场白和历史里的同一句不能出现两遍')
-  assert.equal(page.byId('detailBody').querySelectorAll('.pending').length, 0)
+  assert.equal(page.paneEl('.pane-body').querySelectorAll('.pending').length, 0)
   assert.equal(page.countInDetail('正在写…'), 1, '还在跑的这一轮照常显示实时输出')
   assert.deepEqual(page.pageErrors, [])
 })
@@ -1217,7 +1242,7 @@ test('回合中途重拉到半截历史：实时流优先，同一段回答不�
 // 会话被主机关掉
 // ---------------------------------------------------------------------------
 
-test('主机关掉了打开着的会话：退回列表，并说明是被主机关闭的', async () => {
+test('主机关掉了打开着的会话：tab 没了，并说明是被主机关闭的', async () => {
   // 用户 2026-12-01 现场：主机把对方开的会话当成自己的关了，对方页面毫无表示。
   const page = await bootMonitorPage({ dispatch: true })
   await page.openCard(CARD_TITLE)
@@ -1225,12 +1250,12 @@ test('主机关掉了打开着的会话：退回列表，并说明是被主机�
   page.server.closedByHost = true
   await page.emitNamed('scope')
 
-  assert.equal(page.byId('detailView').hidden, true, '会话没了，详情页不能还留着')
-  assert.equal(page.byId('listView').hidden, false)
+  assert.equal(page.tabsOf(CARD_TITLE).length, 0, '会话没了，tab 不能还留着')
   assert.deepEqual(page.noticeTexts(), ['这个会话已被主机关闭'])
   assert.equal(page.byId('notice').classList.contains('is-error'), true)
-  // 提示条几秒就收起；列表空了以后得留一句常驻的说明，不能看着像从没开过会话。
-  assert.match(page.byId('listView').textContent, /之前的会话已被主机关闭/)
+  // 提示条几秒就收起；空了以后得留一句常驻的说明，不能看着像从没开过会话。
+  assert.match(page.paneEl('.pane-body').textContent, /之前的会话已被主机关闭/)
+  assert.equal(page.paneEl('.pane-composer').hidden, true, '没有会话时不该留着输入框')
   page.assertNoPageErrors()
 })
 
@@ -1243,44 +1268,123 @@ test('向已被主机关闭的会话发消息：不谎报「已发送」，不�
   await page.sendPrompt('还在吗')
 
   assert.deepEqual(page.noticeTexts(), ['这个会话已被主机关闭'])
-  assert.equal(page.byId('detailView').hidden, true)
-  assert.equal(page.byId('listView').hidden, false)
+  assert.equal(page.tabsOf(CARD_TITLE).length, 0)
   page.assertNoPageErrors()
 })
 
-test('对方自己关闭会话：确认后发 close-tab，退回列表，不说成「被主机关闭」', async () => {
-  // 用户 2026-12-01：对方不用了的会话，主机这边最好也跟着关掉 —— 页面得先有个关的入口。
+// 2026-12-02 用户：远程网页加个关闭会话，「加个叉叉就行」。
+test('点 tab 上的 ×：确认后发 close-tab，tab 消失，不说成「被主机关闭」', async () => {
   const page = await bootMonitorPage({ dispatch: true })
-  await page.openCard(CARD_TITLE)
-  const closeBtn = page.byId('closeSessionBtn')
-  assert.equal(closeBtn.hidden, false, '自己开的会话要有「关闭会话」')
+  const closeBtn = page.tabOf(CARD_TITLE).querySelectorAll('.tab-close')[0]
+  assert.ok(closeBtn, '自己开的会话 tab 上要有 ×')
+  assert.equal(closeBtn.hidden, false)
 
   page.confirmAnswer = false
   closeBtn.click()
   await page.settle()
   assert.deepEqual(page.server.actions, [], '点了取消就什么都不发')
+  assert.equal(page.tabsOf(CARD_TITLE).length, 1)
 
   page.confirmAnswer = true
   closeBtn.click()
   await page.settle()
   assert.deepEqual(page.server.actions, [{ type: 'close-tab', cardId: CARD_ID }])
-  assert.equal(page.byId('detailView').hidden, true)
-  assert.equal(page.byId('listView').hidden, false)
+  assert.equal(page.tabsOf(CARD_TITLE).length, 0)
   assert.deepEqual(page.noticeTexts(), ['会话已关闭'])
-  assert.doesNotMatch(page.byId('listView').textContent, /主机关闭/)
+  assert.doesNotMatch(page.paneEl('.pane-body').textContent, /主机关闭/)
   page.assertNoPageErrors()
 })
 
-test('不是自己开的会话、手机监工：没有「关闭会话」', async () => {
+test('× 的范围：派发链接只能关自己开的；手机监工（主机本人）什么都能关', async () => {
   const shared = await bootMonitorPage({ dispatch: true, closable: false })
-  await shared.openCard(CARD_TITLE)
-  assert.equal(shared.byId('closeSessionBtn').hidden, true, '主机的会话放开了也不给关')
+  assert.equal(shared.tabOf(CARD_TITLE).querySelectorAll('.tab-close')[0].hidden, true, '主机的会话放开了也不给关')
   shared.assertNoPageErrors()
 
   const owner = await bootMonitorPage()
-  await owner.openCard(CARD_TITLE)
-  assert.equal(owner.byId('closeSessionBtn').hidden, true)
+  const ownerClose = owner.tabOf(CARD_TITLE).querySelectorAll('.tab-close')[0]
+  assert.equal(ownerClose.hidden, false)
+  ownerClose.click()
+  await owner.settle()
+  assert.deepEqual(owner.server.actions, [{ type: 'close-tab', cardId: CARD_ID }])
   owner.assertNoPageErrors()
+})
+
+// 2026-12-02 用户：远程网页的视图要和 Chill Vibe 统一，「可以随意切分分配布局的 tab」。
+const dragTabTo = async (
+  page: MonitorPage,
+  cardTitle: string,
+  targetPane: ReturnType<MonitorPage['focusedPane']>,
+  where: { x: number; y: number },
+) => {
+  const tab = page.tabOf(cardTitle)
+  assert.equal((tab as unknown as { draggable: boolean }).draggable, true, '宽屏下 tab 要能拖')
+  const main = targetPane.querySelectorAll('.pane-main')[0]
+  ;(main as unknown as { getBoundingClientRect: () => unknown }).getBoundingClientRect = () => ({
+    left: 0, top: 0, right: 1000, bottom: 800, width: 1000, height: 800, x: 0, y: 0,
+  })
+  const event = (type: string) => ({
+    type,
+    clientX: where.x,
+    clientY: where.y,
+    target: main,
+    relatedTarget: null,
+    dataTransfer: { effectAllowed: '', setData: () => {}, files: [] },
+    preventDefault: () => {},
+    stopPropagation: () => {},
+  })
+  tab.dispatchEvent(event('dragstart'))
+  main.dispatchEvent(event('dragover'))
+  main.dispatchEvent(event('drop'))
+  tab.dispatchEvent(event('dragend'))
+  await page.settle()
+}
+
+test('宽屏拖 tab 到对话区右边缘：切出一个新分栏，各显示各的会话；刷新后布局还在', async () => {
+  const storage = new Map<string, string>()
+  const extraCards = [{ id: 'card-2', title: '重构支付' }]
+  const page = await bootMonitorPage({ width: 1280, extraCards, storage })
+  assert.equal(page.panes().length, 1, '开始只有一个分栏')
+  await dragTabTo(page, '重构支付', page.focusedPane(), { x: 980, y: 400 })
+
+  const panes = page.panes()
+  assert.equal(panes.length, 2, '拖到右边缘要切出第二个分栏')
+  const titlesIn = (pane: (typeof panes)[number]) =>
+    pane.querySelectorAll('.tab-title').map((element) => element.textContent)
+  assert.deepEqual(titlesIn(panes[0]), [CARD_TITLE])
+  assert.deepEqual(titlesIn(panes[1]), ['重构支付'], '新分栏在右边')
+  assert.equal(panes[1].classList.contains('is-focused'), true, '拖过去的那个分栏聚焦')
+  assert.equal(
+    panes.every((pane) => !pane.querySelectorAll('.pane-composer')[0].hidden),
+    true,
+    '每个分栏各有输入框',
+  )
+  page.assertNoPageErrors()
+
+  const reloaded = await bootMonitorPage({ width: 1280, extraCards, storage })
+  assert.equal(reloaded.panes().length, 2, '布局存在本机，刷新后还在')
+  reloaded.assertNoPageErrors()
+})
+
+test('宽屏拖 tab 到别的分栏中间：并进去；拖空的分栏自动收掉', async () => {
+  const page = await bootMonitorPage({ width: 1280, extraCards: [{ id: 'card-2', title: '重构支付' }] })
+  await dragTabTo(page, '重构支付', page.focusedPane(), { x: 500, y: 790 })
+  assert.equal(page.panes().length, 2, '拖到底边 = 上下切分')
+  await dragTabTo(page, '重构支付', page.panes()[0], { x: 500, y: 400 })
+  assert.equal(page.panes().length, 1, '下面的分栏空了要收掉')
+  assert.deepEqual(
+    page.panes()[0].querySelectorAll('.tab-title').map((element) => element.textContent),
+    [CARD_TITLE, '重构支付'],
+  )
+  page.assertNoPageErrors()
+})
+
+test('手机窄屏：只有一个分栏，tab 栏里是全部会话；tab 不能拖', async () => {
+  const page = await bootMonitorPage({ extraCards: [{ id: 'card-2', title: '重构支付' }] })
+  assert.equal(page.panes().length, 1)
+  assert.equal((page.tabOf('重构支付') as unknown as { draggable: boolean }).draggable, false)
+  await page.openCard('重构支付')
+  assert.equal(page.tabOf(CARD_TITLE).classList.contains('is-active'), false)
+  page.assertNoPageErrors()
 })
 
 // 症状：2026-12-02 用户——局域网远程网页更新不及时，有时要刷新才有最新状态。

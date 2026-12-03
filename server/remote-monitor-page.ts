@@ -1,96 +1,156 @@
-// 手机监工页面：单文件内联 HTML/CSS/JS，零外部依赖，不进 Vite 构建管线。
-// V2 起可互动：发需求 / 停止 / 新建会话 / 调模型档位，全部 POST /api/actions
-// 由渲染进程复用电脑端 handler 执行；贴图先 POST /api/attachments 存进主机附件目录，再随消息带回执。
-// 详情页以落库历史为准，实时流只补「历史里还没有的那一截」（见 buildDetailBlocks）。
-// 所有会话文本一律走 textContent 渲染，
-// 绝不 innerHTML 插值 agent 输出。页内脚本刻意避免模板字符串，绕开外层
-// TS 模板的转义。
+// 远程网页（手机监工 / 局域网派发共用）：单文件内联 HTML/CSS/JS，零外部依赖，不进 Vite 构建管线。
+// 可互动：发需求 / 停止 / 新建 / 关闭会话 / 调模型档位，全部 POST /api/actions，由渲染进程复用电脑端 handler 执行；
+// 贴图先 POST /api/attachments 存进主机附件目录，再随消息带回执。
+// 布局（2026-12-02 起，用户要求和电脑端统一）：tab + 可任意切分的分栏。每个分栏一条 tab 栏（tab 带 ×）、
+// 一块对话区、一个输入框；把 tab 拖到别的分栏边缘就切分，拖到中间 / tab 栏就并进去。布局只存在这台设备的
+// localStorage 里，不回写主机。窄屏（手机）只显示一个分栏，tab 栏里列出全部会话。
+// 对话区以落库历史为准，实时流只补「历史里还没有的那一截」（见 buildDetailBlocks）。
+// 所有会话文本一律走 textContent 渲染，绝不 innerHTML 插值 agent 输出。
+// 页内脚本刻意避免模板字符串和反斜杠，绕开外层 TS 模板的转义。
 export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="color-scheme" content="dark">
 <title>Chill Vibe 监工</title>
 <style>
+  /* 配色取自电脑端深色主题（src/index.css :root[data-theme='dark']），两边看着是同一个应用。 */
   :root {
-    --bg: #0d1117; --panel: #161b22; --border: #30363d;
-    --text: #e6edf3; --muted: #8b949e; --accent: #58a6ff;
-    --ok: #3fb950; --run: #d29922; --err: #f85149;
+    --page: #111620; --strip: #0c1018; --panel: rgba(28,34,46,0.96); --panel-soft: rgba(21,26,36,0.78);
+    --line: rgba(226,234,255,0.1); --line-strong: rgba(226,234,255,0.18);
+    --ink-1: #eef2ff; --ink-2: #ced6eb; --ink-3: #99a6c3; --ink-4: #68738b;
+    --accent: #7e9df0; --accent-soft: rgba(126,157,240,0.15); --accent-line: rgba(126,157,240,0.42);
+    --ok: #6fcf97; --run: #d7a276; --err: #ff826b;
+    --text: var(--ink-1); --muted: var(--ink-3); --border: var(--line-strong);
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  html, body { min-height: 100%; }
+  html, body { height: 100%; }
   body {
-    background: var(--bg); color: var(--text);
-    font: 15px/1.6 -apple-system, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
-    padding-bottom: env(safe-area-inset-bottom);
+    display: flex; flex-direction: column; overflow: hidden;
+    background: var(--page); color: var(--text);
+    font: 14px/1.6 -apple-system, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
   }
+  button, select, textarea { font: inherit; }
+  button { cursor: pointer; }
   header {
-    position: sticky; top: 0; z-index: 10;
-    display: flex; align-items: center; gap: 10px;
-    padding: calc(10px + env(safe-area-inset-top)) 14px 10px;
-    background: rgba(13,17,23,0.92); backdrop-filter: blur(8px);
-    border-bottom: 1px solid var(--border);
+    flex: none; display: flex; align-items: center; gap: 10px;
+    padding: calc(6px + env(safe-area-inset-top)) 12px 6px;
+    background: var(--strip); border-bottom: 1px solid var(--line);
   }
-  header h1 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 16px; font-weight: 600; flex: 1; }
-  .conn-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--err); flex: none; }
+  header h1 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 600; flex: 1; color: var(--ink-2); }
+  .conn-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--err); flex: none; }
   .conn-dot.is-on { background: var(--ok); }
+  .header-select {
+    min-width: 0; max-width: 46vw; background: var(--panel); color: var(--ink-2);
+    border: 1px solid var(--line-strong); border-radius: 8px; padding: 3px 8px; font-size: 13px;
+  }
+  .header-select[hidden] { display: none; }
+  /* 手机上标题和工作区下拉挤不下：有下拉时标题让位（下拉本身就说明了在看哪个项目）。 */
+  @media (max-width: 760px) {
+    body.has-workspaces header h1 { display: none; }
+    body.has-workspaces .header-select { flex: 1; max-width: none; }
+  }
   .sound-btn {
-    border: 1px solid var(--border); background: var(--panel); color: var(--muted);
-    border-radius: 8px; padding: 5px 10px; font-size: 13px;
+    flex: none; border: 1px solid var(--line-strong); background: transparent; color: var(--muted);
+    border-radius: 8px; padding: 3px 10px; font-size: 13px;
   }
   .sound-btn.is-on { color: var(--ok); border-color: var(--ok); }
-  main { padding: 12px 12px 32px; max-width: 720px; margin: 0 auto; }
-  main#detailView { padding-bottom: 150px; }
-  .col-head { display: flex; align-items: center; gap: 8px; margin: 14px 4px 6px; }
-  .col-title { color: var(--muted); font-size: 12px; flex: 1; }
-  .col-add {
-    border: 1px solid var(--border); background: var(--panel); color: var(--accent);
-    border-radius: 999px; padding: 2px 10px; font-size: 12px;
+  .workspace { flex: 1; min-height: 0; display: flex; padding-bottom: env(safe-area-inset-bottom); }
+  .workspace > * { flex: 1 1 0px; min-width: 0; min-height: 0; }
+  .split { display: flex; min-width: 0; min-height: 0; }
+  .split.is-row { flex-direction: row; }
+  .split.is-column { flex-direction: column; }
+  .split-handle { flex: 0 0 5px; background: var(--strip); touch-action: none; }
+  .split.is-row > .split-handle { cursor: col-resize; }
+  .split.is-column > .split-handle { cursor: row-resize; }
+  .split-handle:hover, .split-handle.is-dragging { background: var(--accent-line); }
+  .pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--page); }
+  .tab-strip { flex: none; display: flex; align-items: stretch; height: 34px; background: var(--strip); border-bottom: 1px solid var(--line); }
+  .tab-strip.is-drop-target { background: rgba(126,157,240,0.12); }
+  .tab-list { flex: 1; min-width: 0; display: flex; overflow-x: auto; scrollbar-width: none; }
+  .tab-list::-webkit-scrollbar { display: none; }
+  .tab {
+    flex: 0 1 auto; min-width: 84px; max-width: 220px; display: flex; align-items: center; gap: 7px;
+    padding: 0 4px 0 12px; color: var(--ink-3); border-right: 1px solid var(--line);
+    border-top: 2px solid transparent; user-select: none; -webkit-user-select: none; cursor: pointer; white-space: nowrap;
   }
-  .card {
-    display: block; width: 100%; text-align: left;
-    background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
-    padding: 12px 14px; margin-bottom: 10px; color: var(--text);
+  .tab:hover { color: var(--ink-2); background: rgba(126,157,240,0.06); }
+  .tab.is-active { background: var(--page); color: var(--ink-1); }
+  .pane.is-focused .tab.is-active { border-top-color: var(--accent); }
+  .tab.is-drop-before { box-shadow: inset 2px 0 0 var(--accent); }
+  .tab-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--ink-4); }
+  .tab-dot.is-streaming { background: var(--run); animation: tab-pulse 1.2s ease-in-out infinite; }
+  .tab-dot.is-done { background: var(--ok); }
+  .tab-dot.is-error { background: var(--err); }
+  @keyframes tab-pulse { 50% { opacity: 0.35; } }
+  .tab-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 13px; }
+  .tab-close {
+    flex: none; width: 22px; height: 22px; border: none; border-radius: 5px; background: transparent;
+    color: var(--ink-4); font-size: 16px; line-height: 22px; visibility: hidden;
   }
-  .card-row { display: flex; align-items: center; gap: 8px; }
-  .card-title { font-weight: 600; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .badge { font-size: 11px; border-radius: 999px; padding: 2px 8px; border: 1px solid var(--border); color: var(--muted); flex: none; }
-  .badge.is-streaming { color: var(--run); border-color: var(--run); }
-  .badge.is-error { color: var(--err); border-color: var(--err); }
-  .badge.is-done { color: var(--ok); border-color: var(--ok); }
-  .card-meta { color: var(--muted); font-size: 12px; margin-top: 3px; }
-  .card-preview { color: var(--muted); font-size: 13px; margin-top: 6px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
-  .back-btn { flex: none; border: none; background: none; color: var(--accent); font-size: 14px; padding: 5px 0; }
-  .detail-title { font-size: 17px; margin: 4px 0 8px; }
-  .picker-row { display: flex; gap: 8px; margin-bottom: 12px; }
-  .close-session-btn {
-    flex: 0 0 auto;
-    background: transparent; color: var(--muted);
-    border: 1px solid var(--border); border-radius: 8px;
-    padding: 7px 10px; font-size: 13px; cursor: pointer;
+  .tab:hover .tab-close, .tab.is-active .tab-close { visibility: visible; }
+  .tab-close:hover { color: var(--err); background: rgba(255,130,107,0.12); }
+  .tab-close[hidden] { display: none; }
+  @media (hover: none) { .tab-close { visibility: visible; } }
+  .tab-add { flex: none; width: 36px; border: none; border-left: 1px solid var(--line); background: transparent; color: var(--ink-3); font-size: 18px; }
+  .tab-add:hover { color: var(--accent); }
+  .pane-main { flex: 1; min-height: 0; position: relative; }
+  .pane-body { position: absolute; inset: 0; overflow-y: auto; padding: 12px 14px 20px; -webkit-overflow-scrolling: touch; }
+  .pane-body > * { max-width: 860px; margin-left: auto; margin-right: auto; }
+  body.is-dragging-tab .pane-body { pointer-events: none; }
+  .drop-hint { position: absolute; pointer-events: none; background: var(--accent-soft); border: 1px solid var(--accent-line); border-radius: 6px; z-index: 5; }
+  .drop-hint[hidden] { display: none; }
+  .jump-bottom {
+    position: absolute; right: 14px; bottom: 12px; z-index: 4;
+    border: 1px solid var(--line-strong); background: var(--panel); color: var(--accent);
+    border-radius: 999px; padding: 5px 12px; font-size: 12px; box-shadow: 0 6px 18px rgba(0,0,0,0.45);
   }
-  .close-session-btn:hover { color: var(--err); border-color: var(--err); }
-  .picker-row select {
-    flex: 1; min-width: 0;
-    background: var(--panel); color: var(--text);
-    border: 1px solid var(--border); border-radius: 8px;
-    padding: 7px 8px; font-size: 13px;
+  .jump-bottom[hidden] { display: none; }
+  .pane-composer { flex: none; padding: 6px 8px 8px; border-top: 1px solid var(--line); }
+  .pane-composer[hidden] { display: none; }
+  .composer-box {
+    max-width: 860px; margin: 0 auto; background: var(--panel); border: 1px solid var(--line-strong);
+    border-radius: 12px; padding: 6px 8px; display: flex; flex-direction: column; gap: 4px;
   }
-  .msg { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; }
+  .composer-box:focus-within, .pane-composer.is-dragover .composer-box { border-color: var(--accent-line); }
+  .prompt-input {
+    width: 100%; min-height: 36px; max-height: 160px; resize: none; border: none; outline: none;
+    background: transparent; color: var(--text); padding: 4px; font-size: 14px;
+  }
+  .composer-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .composer-row select {
+    min-width: 0; max-width: 38%; background: rgba(126,157,240,0.08); color: var(--ink-2);
+    border: 1px solid var(--line); border-radius: 8px; padding: 3px 6px; font-size: 12px;
+  }
+  .composer-spacer { flex: 1; }
+  .attach-btn, .stop-btn, .send-btn { flex: none; border-radius: 8px; padding: 4px 12px; font-size: 13px; }
+  .attach-btn { border: 1px solid var(--line); background: transparent; color: var(--muted); }
+  .stop-btn { background: transparent; color: var(--err); border: 1px solid var(--err); }
+  .stop-btn[hidden] { display: none; }
+  .send-btn { border: none; background: var(--accent); color: #0d1424; font-weight: 600; }
+  .send-btn:disabled { opacity: 0.45; }
+  .composer-attachments { max-width: 860px; margin: 0 auto 6px; display: flex; flex-wrap: wrap; gap: 8px; }
+  .composer-attachments[hidden] { display: none; }
+  .attach-chip { position: relative; width: 52px; height: 52px; flex: none; border-radius: 8px; overflow: hidden; border: 1px solid var(--line-strong); background: var(--panel); }
+  .attach-chip img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .attach-chip.is-uploading img { opacity: 0.4; }
+  .attach-remove { position: absolute; top: 2px; right: 2px; width: 18px; height: 18px; padding: 0; border: none; border-radius: 50%; background: rgba(0,0,0,0.7); color: #fff; font-size: 12px; line-height: 18px; }
+  .msg { background: var(--panel-soft); border: 1px solid var(--line); border-radius: 10px; padding: 9px 12px; margin-bottom: 8px; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; }
   .msg.live { border-color: var(--run); }
-  .msg.user { border-left: 3px solid var(--accent); background: rgba(88,166,255,0.07); }
+  .msg.user { border-left: 3px solid var(--accent); background: rgba(126,157,240,0.08); }
   .msg.sys { color: var(--muted); font-size: 13px; }
+  .msg.pending { opacity: 0.6; }
   .history-loading { color: var(--muted); font-size: 13px; text-align: center; padding: 12px 0; }
-  details.tool-group { border-left: 3px solid var(--border); background: var(--panel); border-radius: 6px; margin-bottom: 8px; }
-  details.tool-group > summary { list-style: none; cursor: pointer; padding: 8px 10px; font-size: 13px; color: var(--muted); display: flex; align-items: center; gap: 8px; }
+  details.tool-group { border-left: 3px solid var(--line-strong); background: var(--panel-soft); border-radius: 6px; margin-bottom: 8px; }
+  details.tool-group > summary { list-style: none; cursor: pointer; padding: 7px 10px; font-size: 13px; color: var(--muted); display: flex; align-items: center; gap: 8px; }
   details.tool-group > summary::-webkit-details-marker { display: none; }
   .tool-group-chevron { flex: none; font-size: 10px; transition: transform .15s; }
-  details.tool-group[open] > .tool-group-chevron, details.tool-group[open] > summary .tool-group-chevron { transform: rotate(90deg); }
-  .tool-group-count { flex: none; margin-left: auto; font-size: 11px; border: 1px solid var(--border); border-radius: 999px; padding: 1px 8px; }
+  details.tool-group[open] > summary .tool-group-chevron { transform: rotate(90deg); }
+  .tool-group-count { flex: none; margin-left: auto; font-size: 11px; border: 1px solid var(--line-strong); border-radius: 999px; padding: 1px 8px; }
   .tool-group-body { padding: 0 8px 8px; }
   .tool-group-body .act { margin-bottom: 6px; }
-  .act { border-left: 3px solid var(--accent); background: var(--panel); border-radius: 6px; padding: 8px 10px; margin-bottom: 8px; font-size: 13px; color: var(--muted); word-break: break-word; }
+  .act { border-left: 3px solid var(--accent); background: var(--panel-soft); border-radius: 6px; padding: 7px 10px; margin-bottom: 8px; font-size: 13px; color: var(--muted); word-break: break-word; }
   .act.edits { border-left-color: var(--ok); }
   .act.ask { border-left-color: var(--run); color: var(--text); }
   .act-line { padding: 1px 0; }
@@ -102,63 +162,20 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
   details.patch { margin-top: 4px; }
   details.patch summary { color: var(--accent); font-size: 12px; cursor: pointer; }
   details.patch pre { overflow-x: auto; font-size: 11px; line-height: 1.45; background: #0a0d12; border-radius: 6px; padding: 8px; margin-top: 6px; }
-  .empty { color: var(--muted); text-align: center; padding: 48px 0; }
-  .composer {
-    position: fixed; left: 0; right: 0; bottom: 0; z-index: 20;
-    background: rgba(13,17,23,0.96); backdrop-filter: blur(8px);
-    border-top: 1px solid var(--border);
-    padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+  .empty { color: var(--muted); text-align: center; padding: 48px 16px; display: flex; flex-direction: column; align-items: center; gap: 14px; }
+  .empty-add {
+    border: 1px solid var(--accent-line); background: var(--accent-soft); color: var(--accent);
+    border-radius: 999px; padding: 6px 16px; font-size: 13px;
   }
-  .composer-inner { max-width: 720px; margin: 0 auto; display: flex; gap: 8px; align-items: flex-end; }
-  .composer textarea {
-    flex: 1; min-height: 42px; max-height: 120px; resize: none;
-    background: var(--panel); color: var(--text);
-    border: 1px solid var(--border); border-radius: 10px;
-    padding: 10px 12px; font: inherit; font-size: 14px;
-  }
-  .composer textarea:focus { outline: none; border-color: var(--accent); }
-  .send-btn, .stop-btn {
-    flex: none; border: none; border-radius: 10px;
-    padding: 10px 16px; font-size: 14px; font-weight: 600;
-  }
-  .send-btn { background: var(--accent); color: #08131f; }
-  .send-btn:disabled { opacity: 0.45; }
-  .stop-btn { background: transparent; color: var(--err); border: 1px solid var(--err); }
-  .jump-bottom {
-    position: fixed; right: 16px; bottom: calc(96px + env(safe-area-inset-bottom)); z-index: 25;
-    border: 1px solid var(--border); background: var(--panel); color: var(--accent);
-    border-radius: 999px; padding: 8px 14px; font-size: 13px;
-    box-shadow: 0 6px 18px rgba(0,0,0,0.45);
-  }
-  .notice { position: fixed; left: 50%; bottom: 88px; transform: translateX(-50%); background: var(--panel); border: 1px solid var(--ok); color: var(--text); border-radius: 10px; padding: 10px 16px; font-size: 14px; box-shadow: 0 8px 24px rgba(0,0,0,0.5); opacity: 0; pointer-events: none; transition: opacity .25s; max-width: 90vw; z-index: 30; }
-  .notice.show { opacity: 1; }
-  .notice.is-error { border-color: var(--err); }
-  .card.is-selected { border-color: var(--accent); }
-  .msg.pending { opacity: 0.6; }
   .msg-images { display: flex; flex-wrap: wrap; gap: 6px; }
   .msg-text + .msg-images { margin-top: 8px; }
   .msg-images img {
     display: block; max-width: 220px; max-height: 160px; border-radius: 8px;
-    border: 1px solid var(--border); cursor: zoom-in; background: #0a0d12;
+    border: 1px solid var(--line-strong); cursor: zoom-in; background: #0a0d12;
   }
-  .composer-attachments { max-width: 720px; margin: 0 auto 8px; display: flex; flex-wrap: wrap; gap: 8px; }
-  .composer-attachments[hidden] { display: none; }
-  .attach-chip {
-    position: relative; width: 56px; height: 56px; flex: none;
-    border-radius: 8px; overflow: hidden; border: 1px solid var(--border); background: var(--panel);
-  }
-  .attach-chip img { width: 100%; height: 100%; object-fit: cover; display: block; }
-  .attach-chip.is-uploading img { opacity: 0.4; }
-  .attach-remove {
-    position: absolute; top: 2px; right: 2px; width: 18px; height: 18px; padding: 0;
-    border: none; border-radius: 50%; background: rgba(0,0,0,0.7); color: #fff; font-size: 12px; line-height: 18px;
-  }
-  .attach-btn {
-    flex: none; border: 1px solid var(--border); background: var(--panel); color: var(--muted);
-    border-radius: 10px; padding: 10px 12px; font-size: 14px;
-  }
-  .composer.is-dragover textarea { border-color: var(--accent); }
-  body.has-attachments main#detailView { padding-bottom: 216px; }
+  .notice { position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%); background: var(--panel); border: 1px solid var(--ok); color: var(--text); border-radius: 10px; padding: 10px 16px; font-size: 14px; box-shadow: 0 8px 24px rgba(0,0,0,0.5); opacity: 0; pointer-events: none; transition: opacity .25s; max-width: 90vw; z-index: 30; }
+  .notice.show { opacity: 1; }
+  .notice.is-error { border-color: var(--err); }
   .lightbox {
     position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center;
     background: rgba(0,0,0,0.88); cursor: zoom-out;
@@ -168,55 +185,21 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
   .revoked {
     position: fixed; inset: 0; z-index: 50;
     display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
-    background: var(--bg); color: var(--text); text-align: center; padding: 24px;
+    background: var(--page); color: var(--text); text-align: center; padding: 24px;
   }
   .revoked[hidden] { display: none; }
   .revoked-title { font-size: 18px; font-weight: 600; }
   .revoked-body { color: var(--muted); font-size: 14px; }
-  /* 宽屏且打开了会话：左边会话列表、右边对话，接近电脑端的并排体验。手机窄屏不受影响。 */
-  @media (min-width: 960px) {
-    body.has-detail #listView {
-      display: block; position: fixed; top: 50px; bottom: 0; left: 0; width: 320px;
-      max-width: none; margin: 0; padding: 4px 12px 24px; overflow-y: auto;
-      border-right: 1px solid var(--border); background: var(--bg);
-    }
-    body.has-detail #detailView { margin: 0 0 0 320px; max-width: none; padding-left: 32px; padding-right: 32px; }
-    body.has-detail #detailView > * { max-width: 860px; margin-left: auto; margin-right: auto; }
-    body.has-detail .composer { left: 320px; }
-    body.has-detail .composer-inner, body.has-detail .composer-attachments { max-width: 860px; }
-    body.has-detail .back-btn { display: none; }
-    body.has-detail .detail-title { display: none; }
-  }
 </style>
 </head>
 <body>
 <header>
-  <button class="back-btn" id="backBtn" type="button" hidden>‹ 返回列表</button>
   <span class="conn-dot" id="connDot"></span>
   <h1 id="headerTitle">Chill Vibe 监工</h1>
+  <select class="header-select" id="workspaceSelect" aria-label="工作区" hidden></select>
   <button class="sound-btn" id="soundBtn" type="button">🔕 提醒</button>
 </header>
-<main id="listView"><div class="empty">加载中…</div></main>
-<main id="detailView" hidden>
-  <h2 class="detail-title" id="detailTitle"></h2>
-  <div class="picker-row">
-    <select id="modelSelect" aria-label="模型"></select>
-    <select id="effortSelect" aria-label="推理档位"></select>
-    <button class="close-session-btn" id="closeSessionBtn" type="button" hidden>关闭会话</button>
-  </div>
-  <div id="detailBody"></div>
-</main>
-<div class="composer" id="composer" hidden>
-  <div class="composer-attachments" id="attachRow" hidden></div>
-  <div class="composer-inner">
-    <button class="attach-btn" id="attachBtn" type="button" title="添加图片" aria-label="添加图片">图片</button>
-    <input id="fileInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
-    <textarea id="promptInput" rows="1" placeholder="输入需求，可以直接粘贴图片…"></textarea>
-    <button class="stop-btn" id="stopBtn" type="button" hidden>停止</button>
-    <button class="send-btn" id="sendBtn" type="button">发送</button>
-  </div>
-</div>
-<button class="jump-bottom" id="jumpBottomBtn" type="button" hidden>↓ 回到底部</button>
+<main class="workspace" id="workspace"><div class="empty">加载中…</div></main>
 <div class="notice" id="notice"></div>
 <div class="lightbox" id="lightbox" hidden><img id="lightboxImg" alt=""></div>
 <div class="revoked" id="revokedView" hidden>
@@ -227,31 +210,15 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
 (function () {
   'use strict'
   var token = new URLSearchParams(location.search).get('token') || ''
-  var listView = document.getElementById('listView')
-  var detailView = document.getElementById('detailView')
-  var backBtn = document.getElementById('backBtn')
+  var workspaceEl = document.getElementById('workspace')
   var headerTitle = document.getElementById('headerTitle')
-  var detailTitle = document.getElementById('detailTitle')
-  var detailBody = document.getElementById('detailBody')
+  var workspaceSelect = document.getElementById('workspaceSelect')
   var connDot = document.getElementById('connDot')
   var noticeEl = document.getElementById('notice')
   var soundBtn = document.getElementById('soundBtn')
-  var composerEl = document.getElementById('composer')
-  var promptInput = document.getElementById('promptInput')
-  var sendBtn = document.getElementById('sendBtn')
-  var stopBtn = document.getElementById('stopBtn')
-  var closeSessionBtn = document.getElementById('closeSessionBtn')
-  var modelSelect = document.getElementById('modelSelect')
-  var effortSelect = document.getElementById('effortSelect')
-  var jumpBottomBtn = document.getElementById('jumpBottomBtn')
   var revokedView = document.getElementById('revokedView')
-  var attachRow = document.getElementById('attachRow')
-  var attachBtn = document.getElementById('attachBtn')
-  var fileInput = document.getElementById('fileInput')
   var lightbox = document.getElementById('lightbox')
   var lightboxImg = document.getElementById('lightboxImg')
-  // 输入框里还没发出去的图：{ previewUrl, uploading, attachment }
-  var pendingAttachments = []
   // cardId -> [{ content, images, baseCount }]：本页刚发出、主机那边还没回显的消息。
   var echoesByCard = new Map()
   var followUpTimers = []
@@ -268,9 +235,9 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
     var nextHeader = scope.projectName + ' · 远程派发'
     if (nextHeader === baseHeader) { return }
     baseHeader = nextHeader
+    headerTitle.textContent = baseHeader
     baseTitle = scope.projectName + ' · Chill Vibe'
     if (doneCount === 0) { document.title = baseTitle }
-    if (!selectedCardId) { headerTitle.textContent = baseHeader }
   }
 
   // 主机作废了链接：停掉自动重连，整页换成说明，不让人对着一个不会再动的页面干等。
@@ -282,37 +249,15 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
     if (eventSource) { eventSource.close() }
   }
 
-  function isNearBottom() {
-    return window.innerHeight + window.scrollY >= document.body.scrollHeight - 160
-  }
-
-  // 必须在清空 detailBody 之前调用：清空瞬间页面变矮，scrollY 被浏览器
-  // 钳到顶，事后再看 isNearBottom() 会恒真，输出一来就把人拉回底部。
-  function captureScrollAnchor() {
-    return { nearBottom: isNearBottom() }
-  }
-
-  function updateJumpBottom() {
-    jumpBottomBtn.hidden = detailView.hidden || isNearBottom()
-  }
-
-  jumpBottomBtn.addEventListener('click', function () {
-    window.scrollTo(0, document.body.scrollHeight)
-    updateJumpBottom()
-  })
-  window.addEventListener('scroll', updateJumpBottom, { passive: true })
-  window.addEventListener('resize', updateJumpBottom)
-
   // streamId -> { cardId, liveText, items, texts, acts, state }
   var streams = new Map()
-  // cardId -> [streamId...]（按首次出现顺序，详情页串联渲染多轮）
+  // cardId -> [streamId...]（按首次出现顺序，对话区串联渲染多轮）
   var cardStreams = new Map()
-  // cardId -> { entries, itemIds: Set, textKeys: Set, loading }
+  // cardId -> { entries, loading, fetching, fetchedAt, revision }
   // 落库历史转录；实时流按 itemId / 文本内容与它去重。
   var historyByCard = new Map()
   var cardsById = new Map()
   var columns = []
-  var selectedCardId = null
   var doneCount = 0
   var notifiedStreams = new Set()
   var audioCtx = null
@@ -367,7 +312,7 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
       if (response.status === 401) {
         markRevoked()
       } else if (response.status === 410) {
-        // 会话已被主机关掉：拉一次快照，由 loadSnapshot 统一退回列表并说明。
+        // 会话已被主机关掉：拉一次快照，由 loadSnapshot 统一收掉 tab 并说明。
         loadSnapshot()
       } else if (response.status === 403) {
         showNotice('没有操作这个会话的权限', true)
@@ -451,9 +396,9 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
       followUpSnapshots()
     }
 
-    if (selectedCardId && entry.cardId === selectedCardId) { renderDetail() }
-    // 宽屏双栏下列表一直在左边，打开着详情也要更新徽章。
-    if (kind === 'done' || kind === 'error') { renderList() }
+    if (entry.cardId) { refreshCard(entry.cardId) }
+    // 工作区下拉里的「N 个运行中」跟着变。
+    if (kind === 'done' || kind === 'error') { renderWorkspaceSelect() }
   }
 
   function streamIdsForCard(card) {
@@ -489,128 +434,851 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
     return card.status
   }
 
-  function renderList() {
-    listView.textContent = ''
-    var hasAny = false
-    columns.forEach(function (column) {
-      hasAny = true
-      var head = document.createElement('div')
-      head.className = 'col-head'
-      var colTitle = document.createElement('span')
-      colTitle.className = 'col-title'
-      colTitle.textContent = column.title
-      var addBtn = document.createElement('button')
-      addBtn.type = 'button'
-      addBtn.className = 'col-add'
-      addBtn.textContent = '＋ 新会话'
-      addBtn.addEventListener('click', function () {
-        postAction({ type: 'add-tab', columnId: column.id }, '已创建新会话', function (payload) {
-          if (payload && payload.cardId) { awaitNewCard(payload.cardId, 0) }
-        })
-      })
-      head.appendChild(colTitle); head.appendChild(addBtn)
-      listView.appendChild(head)
-      column.cards.forEach(function (card) {
-        cardsById.set(card.id, card)
-        var btn = document.createElement('button')
-        btn.type = 'button'
-        btn.className = card.id === selectedCardId ? 'card is-selected' : 'card'
-        var row = document.createElement('div')
-        row.className = 'card-row'
-        var title = document.createElement('span')
-        title.className = 'card-title'
-        title.textContent = card.title
-        var badge = document.createElement('span')
-        var status = statusOfCard(card)
-        badge.className = 'badge is-' + status
-        badge.textContent = status === 'streaming' ? '运行中' : status === 'error' ? '出错' : status === 'done' ? '已完成' : '空闲'
-        row.appendChild(title); row.appendChild(badge)
-        var meta = document.createElement('div')
-        meta.className = 'card-meta'
-        meta.textContent = card.provider + (card.model ? ' · ' + card.model : '')
-        btn.appendChild(row); btn.appendChild(meta)
-        if (card.lastMessagePreview) {
-          var preview = document.createElement('div')
-          preview.className = 'card-preview'
-          preview.textContent = card.lastMessagePreview
-          btn.appendChild(preview)
-        }
-        btn.addEventListener('click', function () { openDetail(card.id) })
-        listView.appendChild(btn)
+  // ── 布局：每个工作区一棵切分树（和电脑端同一种「tab + 任意切分」） ─────────────
+  // 节点：{ type: 'pane', id, tabs: [cardId], active } | { type: 'split', id, dir: 'row' | 'column', ratio, a, b }
+  // 树只存在本机 localStorage，不回写主机：对方怎么摆跟主机自己的布局互不影响。
+  // 窄屏（手机）不切分，只画一个分栏，tab 栏里是全部会话；宽屏下的切分原样留着，转回宽屏还在。
+  var NARROW_MAX_WIDTH = 760
+  var layouts = new Map()
+  var currentColumnId = null
+  // paneId -> 分栏的 DOM 和状态。分栏 DOM 跨重绘复用：输入框不能因为来了一条事件就被换掉（会丢焦点 / 打断输入法）。
+  var paneViews = new Map()
+  // 派发链接新建的会话：cardId -> 点了「+」的那个分栏。
+  var pendingOpen = new Map()
+  // 手机监工新建会话时服务端不回卡 id：下一张新出现的卡就是它。
+  var pendingNewSession = null
+  // cardId -> { text, attachments }：每个会话各自的草稿，切 tab 不丢。
+  var drafts = new Map()
+  // 上一份快照里有的卡：主机关掉其中哪张，要说出来。
+  var knownCardIds = new Set()
+  var dragState = null
+  var idSeq = 0
+  var lastNarrow = null
+  var renderedShape = null
+  // 和电脑端一样：回车发送，Shift+回车换行。手机软键盘的回车留给换行。
+  var enterSends = Boolean(window.matchMedia && window.matchMedia('(pointer: fine)').matches)
+
+  function storageGet(key) {
+    try { return window.localStorage ? window.localStorage.getItem(key) : null } catch (e) { return null }
+  }
+
+  function storageSet(key, value) {
+    try { if (window.localStorage) { window.localStorage.setItem(key, value) } } catch (e) { return }
+  }
+
+  function isNarrow() { return (window.innerWidth || 1024) <= NARROW_MAX_WIDTH }
+
+  function nextId(prefix) {
+    idSeq += 1
+    return prefix + Date.now().toString(36) + idSeq
+  }
+
+  function el(tag, className, text) {
+    var node = document.createElement(tag)
+    if (className) { node.className = className }
+    if (text !== undefined) { node.textContent = text }
+    return node
+  }
+
+  function makePane(tabs, active) {
+    return { type: 'pane', id: nextId('p'), tabs: tabs, active: active || tabs[0] || null }
+  }
+
+  function eachPane(node, visit) {
+    if (!node) { return }
+    if (node.type === 'pane') { visit(node); return }
+    eachPane(node.a, visit)
+    eachPane(node.b, visit)
+  }
+
+  function listPanes(node) {
+    var out = []
+    eachPane(node, function (pane) { out.push(pane) })
+    return out
+  }
+
+  function findPane(layout, paneId) {
+    var hit = null
+    eachPane(layout.root, function (pane) { if (pane.id === paneId) { hit = pane } })
+    return hit
+  }
+
+  function paneOfCard(layout, cardId) {
+    var hit = null
+    eachPane(layout.root, function (pane) { if (pane.tabs.indexOf(cardId) >= 0) { hit = pane } })
+    return hit
+  }
+
+  function replaceNode(node, target, replacement) {
+    if (node === target) { return replacement }
+    if (node.type === 'split') {
+      node.a = replaceNode(node.a, target, replacement)
+      node.b = replaceNode(node.b, target, replacement)
+    }
+    return node
+  }
+
+  // 空分栏收掉，切分只剩一边时由那一边顶上（和电脑端关掉分栏最后一个 tab 一样）。
+  function pruneEmpty(node) {
+    if (node.type === 'pane') { return node.tabs.length ? node : null }
+    var a = pruneEmpty(node.a)
+    var b = pruneEmpty(node.b)
+    if (a && b) { node.a = a; node.b = b; return node }
+    return a || b
+  }
+
+  function isValidNode(node) {
+    if (!node || typeof node !== 'object') { return false }
+    if (node.type === 'pane') { return typeof node.id === 'string' && Array.isArray(node.tabs) }
+    return node.type === 'split' && (node.dir === 'row' || node.dir === 'column') && isValidNode(node.a) && isValidNode(node.b)
+  }
+
+  function fixActive(pane) {
+    if (!pane.active || pane.tabs.indexOf(pane.active) < 0) { pane.active = pane.tabs[0] || null }
+  }
+
+  function normalizeLayout(layout) {
+    layout.root = pruneEmpty(layout.root) || makePane([], null)
+    eachPane(layout.root, fixActive)
+    if (!findPane(layout, layout.focused)) { layout.focused = listPanes(layout.root)[0].id }
+  }
+
+  function layoutKey(columnId) { return 'chill-vibe-remote-layout:' + columnId }
+
+  function getLayout(columnId) {
+    var layout = layouts.get(columnId)
+    if (layout) { return layout }
+    var saved = storageGet(layoutKey(columnId))
+    if (saved) {
+      try {
+        var parsed = JSON.parse(saved)
+        if (parsed && isValidNode(parsed.root)) { layout = { root: parsed.root, focused: parsed.focused } }
+      } catch (e) { layout = null }
+    }
+    if (!layout) { layout = { root: makePane([], null), focused: null } }
+    normalizeLayout(layout)
+    layouts.set(columnId, layout)
+    return layout
+  }
+
+  function saveLayout(columnId) {
+    var layout = layouts.get(columnId)
+    if (layout) { storageSet(layoutKey(columnId), JSON.stringify({ root: layout.root, focused: layout.focused })) }
+  }
+
+  // 快照来了：已经没了的会话从 tab 里拿掉，新会话补进聚焦的分栏（或者点了「+」的那个分栏）。
+  function reconcileLayout(column) {
+    var layout = getLayout(column.id)
+    var present = new Set(column.cards.map(function (card) { return card.id }))
+    var placed = new Set()
+    eachPane(layout.root, function (pane) {
+      pane.tabs = pane.tabs.filter(function (id) {
+        if (!present.has(id) || placed.has(id)) { return false }
+        placed.add(id)
+        return true
       })
     })
-    if (!hasAny) {
-      var empty = document.createElement('div')
-      empty.className = 'empty'
-      empty.textContent = scope ? '这个项目已经不在了' : '还没有会话卡片'
-      listView.appendChild(empty)
-    } else if (scope && !columns.some(function (column) { return column.cards.length > 0 })) {
-      var hint = document.createElement('div')
-      hint.className = 'empty'
-      // 会话被主机关光了：提示条几秒就收起，这里留一句常驻的，不然看着像从没开过会话。
-      hint.textContent = (scope.closedCardIds || []).length
-        ? '之前的会话已被主机关闭，点上面的「＋ 新会话」重新开始'
-        : '还没有会话，点上面的「＋ 新会话」开始'
-      listView.appendChild(hint)
+    normalizeLayout(layout)
+    column.cards.forEach(function (card) {
+      if (placed.has(card.id)) { return }
+      var wantedId = pendingOpen.get(card.id) || null
+      if (!wantedId && pendingNewSession && pendingNewSession.columnId === column.id && Date.now() < pendingNewSession.until) {
+        wantedId = pendingNewSession.paneId
+        pendingNewSession = null
+      }
+      var wanted = wantedId ? findPane(layout, wantedId) || findPane(layout, layout.focused) : null
+      var target = wanted || findPane(layout, layout.focused) || listPanes(layout.root)[0]
+      target.tabs.push(card.id)
+      placed.add(card.id)
+      if (!target.active || wanted) { target.active = card.id }
+      if (wanted) { layout.focused = target.id }
+    })
+    eachPane(layout.root, fixActive)
+    saveLayout(column.id)
+  }
+
+  function currentColumn() {
+    for (var index = 0; index < columns.length; index += 1) {
+      if (columns[index].id === currentColumnId) { return columns[index] }
+    }
+    return null
+  }
+
+  function pickCurrentColumn() {
+    if (currentColumn()) { return }
+    var saved = storageGet('chill-vibe-remote-column')
+    var preferred = columns.filter(function (column) { return column.id === saved })[0] ||
+      columns.filter(function (column) { return column.cards.length > 0 })[0] ||
+      columns[0]
+    currentColumnId = preferred ? preferred.id : null
+  }
+
+  function renderWorkspaceSelect() {
+    workspaceSelect.hidden = columns.length <= 1
+    document.body.classList.toggle('has-workspaces', columns.length > 1)
+    workspaceSelect.textContent = ''
+    columns.forEach(function (column) {
+      var running = column.cards.filter(function (card) { return isCardRunning(card) }).length
+      var option = el('option', '', column.title + '（' + column.cards.length + '）' + (running ? ' · ' + running + ' 运行中' : ''))
+      option.value = column.id
+      workspaceSelect.appendChild(option)
+    })
+    if (currentColumnId) { workspaceSelect.value = currentColumnId }
+  }
+
+  workspaceSelect.addEventListener('change', function () {
+    currentColumnId = workspaceSelect.value
+    storageSet('chill-vibe-remote-column', currentColumnId)
+    renderWorkspace()
+  })
+
+  function statusLabel(status) {
+    return status === 'streaming' ? '运行中' : status === 'error' ? '出错' : status === 'done' ? '已完成' : '空闲'
+  }
+
+  // 手机监工是主机本人，什么会话都能关；派发链接只能关自己开的。
+  function canClose(card) { return !scope || Boolean(card.closable) }
+
+  function draftOf(cardId) {
+    var draft = drafts.get(cardId)
+    if (!draft) {
+      draft = { text: '', attachments: [] }
+      drafts.set(cardId, draft)
+    }
+    return draft
+  }
+
+  function activeCardOf(view) {
+    return view.model && view.model.active ? cardsById.get(view.model.active) || null : null
+  }
+
+  // ── 渲染 ─────────────────────────────────────────────────────────
+  function shapeOf(node) {
+    return node.type === 'pane' ? node.id : '(' + node.dir + ':' + shapeOf(node.a) + ',' + shapeOf(node.b) + ')'
+  }
+
+  function narrowModel(layout) {
+    var all = []
+    eachPane(layout.root, function (pane) { all = all.concat(pane.tabs) })
+    var focused = findPane(layout, layout.focused)
+    return { id: '__narrow', virtual: true, tabs: all, active: (focused && focused.active) || all[0] || null }
+  }
+
+  // 结构没变（同一工作区、同样的切分）就只更新各分栏的内容，不动 DOM 结构：
+  // 快照 / 事件来得很密，每次重搭都会把正在打字的输入框挪走、焦点和输入法一起丢。
+  function renderWorkspace() {
+    var narrow = isNarrow()
+    lastNarrow = narrow
+    renderWorkspaceSelect()
+    var column = currentColumn()
+    var layout = column ? getLayout(column.id) : null
+    var shape = !column ? 'none:' + columns.length : narrow ? 'narrow:' + column.id : column.id + ':' + shapeOf(layout.root)
+    if (shape === renderedShape && column) {
+      if (narrow) {
+        updatePane(paneViews.get('__narrow'), narrowModel(layout), true)
+      } else {
+        eachPane(layout.root, function (pane) { updatePane(paneViews.get(pane.id), pane, pane.id === layout.focused) })
+      }
+      return
+    }
+    renderedShape = shape
+    workspaceEl.textContent = ''
+    var used = new Set()
+    if (!column) {
+      paneViews.clear()
+      workspaceEl.appendChild(el('div', 'empty', scope ? '这个项目已经不在了' : '还没有会话卡片'))
+      return
+    }
+    if (narrow) {
+      workspaceEl.appendChild(mountPane(narrowModel(layout), used, true))
+    } else {
+      workspaceEl.appendChild(buildNode(layout.root, layout, used))
+    }
+    paneViews.forEach(function (view, id) { if (!used.has(id)) { paneViews.delete(id) } })
+  }
+
+  function buildNode(node, layout, used) {
+    if (node.type === 'pane') { return mountPane(node, used, node.id === layout.focused) }
+    var box = el('div', 'split ' + (node.dir === 'row' ? 'is-row' : 'is-column'))
+    var first = buildNode(node.a, layout, used)
+    var second = buildNode(node.b, layout, used)
+    var handle = el('div', 'split-handle')
+    applyRatio(node, first, second)
+    handle.addEventListener('pointerdown', function (event) { startResize(event, node, box, first, second, handle) })
+    handle.addEventListener('dblclick', function () {
+      node.ratio = 0.5
+      applyRatio(node, first, second)
+      saveLayout(currentColumnId)
+    })
+    box.appendChild(first)
+    box.appendChild(handle)
+    box.appendChild(second)
+    return box
+  }
+
+  function clampRatio(value) {
+    return Math.min(0.85, Math.max(0.15, typeof value === 'number' && value === value ? value : 0.5))
+  }
+
+  function applyRatio(node, first, second) {
+    node.ratio = clampRatio(node.ratio)
+    first.style.flex = node.ratio + ' 1 0px'
+    second.style.flex = (1 - node.ratio) + ' 1 0px'
+  }
+
+  function startResize(event, node, box, first, second, handle) {
+    event.preventDefault()
+    handle.classList.add('is-dragging')
+    var move = function (moveEvent) {
+      var rect = box.getBoundingClientRect()
+      node.ratio = node.dir === 'row'
+        ? (moveEvent.clientX - rect.left) / (rect.width || 1)
+        : (moveEvent.clientY - rect.top) / (rect.height || 1)
+      applyRatio(node, first, second)
+    }
+    var up = function () {
+      handle.classList.remove('is-dragging')
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', up)
+      saveLayout(currentColumnId)
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+  }
+
+  function mountPane(model, used, focused) {
+    var view = paneViews.get(model.id) || createPaneView(model.id)
+    used.add(model.id)
+    view.el.style.flex = ''
+    view.bodyCardId = undefined
+    updatePane(view, model, focused)
+    return view.el
+  }
+
+  function updatePane(view, model, focused) {
+    if (!view) { return }
+    view.model = model
+    view.el.classList.toggle('is-focused', Boolean(focused))
+    var card = activeCardOf(view)
+    if (card && !historyByCard.has(card.id)) { loadCardHistory(card.id) }
+    renderStrip(view)
+    renderComposer(view)
+    if (view.bodyCardId !== model.active) {
+      renderBody(view)
+      scrollToBottom(view)
     }
   }
 
+  function createPaneView(paneId) {
+    var view = { id: paneId, model: null, draftCardId: null, bodyCardId: undefined, sending: false, pickerKey: '', shownActive: null }
+    view.el = el('section', 'pane')
+    view.el.dataset.paneId = paneId
+    view.strip = el('div', 'tab-strip')
+    view.tabList = el('div', 'tab-list')
+    view.tabList.setAttribute('role', 'tablist')
+    view.addBtn = el('button', 'tab-add', '+')
+    view.addBtn.type = 'button'
+    view.addBtn.setAttribute('title', '新建会话')
+    view.addBtn.setAttribute('aria-label', '新建会话')
+    view.strip.appendChild(view.tabList)
+    view.strip.appendChild(view.addBtn)
+    view.main = el('div', 'pane-main')
+    view.body = el('div', 'pane-body')
+    view.jump = el('button', 'jump-bottom', '↓ 回到底部')
+    view.jump.type = 'button'
+    view.jump.hidden = true
+    view.hint = el('div', 'drop-hint')
+    view.hint.hidden = true
+    view.main.appendChild(view.body)
+    view.main.appendChild(view.jump)
+    view.main.appendChild(view.hint)
+    view.composer = el('div', 'pane-composer')
+    view.attachRow = el('div', 'composer-attachments')
+    view.attachRow.hidden = true
+    var box = el('div', 'composer-box')
+    view.input = el('textarea', 'prompt-input')
+    view.input.rows = 1
+    view.input.placeholder = '输入需求，可以直接粘贴图片…'
+    var row = el('div', 'composer-row')
+    view.modelSelect = el('select', 'model-select')
+    view.modelSelect.setAttribute('aria-label', '模型')
+    view.effortSelect = el('select', 'effort-select')
+    view.effortSelect.setAttribute('aria-label', '推理档位')
+    view.attachBtn = el('button', 'attach-btn', '图片')
+    view.attachBtn.type = 'button'
+    view.attachBtn.setAttribute('title', '添加图片')
+    view.fileInput = el('input')
+    view.fileInput.type = 'file'
+    view.fileInput.accept = 'image/png,image/jpeg,image/webp,image/gif'
+    view.fileInput.multiple = true
+    view.fileInput.hidden = true
+    view.stopBtn = el('button', 'stop-btn', '停止')
+    view.stopBtn.type = 'button'
+    view.stopBtn.hidden = true
+    view.sendBtn = el('button', 'send-btn', '发送')
+    view.sendBtn.type = 'button'
+    row.appendChild(view.modelSelect)
+    row.appendChild(view.effortSelect)
+    row.appendChild(el('span', 'composer-spacer'))
+    row.appendChild(view.attachBtn)
+    row.appendChild(view.fileInput)
+    row.appendChild(view.stopBtn)
+    row.appendChild(view.sendBtn)
+    box.appendChild(view.input)
+    box.appendChild(row)
+    view.composer.appendChild(view.attachRow)
+    view.composer.appendChild(box)
+    view.el.appendChild(view.strip)
+    view.el.appendChild(view.main)
+    view.el.appendChild(view.composer)
+    bindPaneView(view)
+    paneViews.set(paneId, view)
+    return view
+  }
+
+  function bindPaneView(view) {
+    view.el.addEventListener('pointerdown', function () { focusPane(view) })
+    view.el.addEventListener('focusin', function () { focusPane(view) })
+    view.addBtn.addEventListener('click', function () { createSession(view) })
+    view.body.addEventListener('scroll', function () { updateJump(view) }, { passive: true })
+    view.jump.addEventListener('click', function () { scrollToBottom(view) })
+    view.modelSelect.addEventListener('change', function () {
+      var card = activeCardOf(view)
+      var option = view.modelSelect.options[view.modelSelect.selectedIndex]
+      if (!card || !option) { return }
+      postAction(
+        { type: 'set-card-model', cardId: card.id, provider: option.dataset.provider, model: option.dataset.model || '' },
+        '模型已切换',
+      )
+    })
+    view.effortSelect.addEventListener('change', function () {
+      var card = activeCardOf(view)
+      if (!card || !view.effortSelect.value) { return }
+      postAction(
+        { type: 'set-card-reasoning-effort', cardId: card.id, reasoningEffort: view.effortSelect.value },
+        '推理档位已调整',
+      )
+    })
+    view.attachBtn.addEventListener('click', function () { view.fileInput.click() })
+    view.fileInput.addEventListener('change', function () {
+      addFiles(view, view.fileInput.files || [])
+      view.fileInput.value = ''
+    })
+    view.input.addEventListener('input', function () {
+      autosize(view)
+      if (view.draftCardId) { draftOf(view.draftCardId).text = view.input.value }
+    })
+    // 粘贴走的是 paste 事件自带的剪贴板数据，局域网 HTTP 下也能用（受限的是异步剪贴板 API）。
+    view.input.addEventListener('paste', function (event) {
+      var items = (event.clipboardData && event.clipboardData.items) || []
+      var files = []
+      for (var index = 0; index < items.length; index += 1) {
+        if (items[index].kind === 'file') {
+          var file = items[index].getAsFile()
+          if (file) { files.push(file) }
+        }
+      }
+      if (files.length) {
+        event.preventDefault()
+        addFiles(view, files)
+      }
+    })
+    view.input.addEventListener('keydown', function (event) {
+      if (!enterSends || event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) { return }
+      event.preventDefault()
+      sendPrompt(view)
+    })
+    view.stopBtn.addEventListener('click', function () {
+      var card = activeCardOf(view)
+      if (card) { postAction({ type: 'stop-stream', cardId: card.id }, '已请求停止') }
+    })
+    view.sendBtn.addEventListener('click', function () { sendPrompt(view) })
+    // 往输入框拖图片；拖的是 tab 时不归这里管。
+    view.composer.addEventListener('dragover', function (event) {
+      if (dragState) { return }
+      event.preventDefault()
+      view.composer.classList.add('is-dragover')
+    })
+    view.composer.addEventListener('dragleave', function () { view.composer.classList.remove('is-dragover') })
+    view.composer.addEventListener('drop', function (event) {
+      if (dragState) { return }
+      event.preventDefault()
+      view.composer.classList.remove('is-dragover')
+      if (event.dataTransfer && event.dataTransfer.files) { addFiles(view, event.dataTransfer.files) }
+    })
+    // 拖 tab：落在对话区边缘 = 往那边切出一个新分栏，落在中间 = 并进这个分栏。
+    view.main.addEventListener('dragover', function (event) {
+      if (!dragState || isNarrow()) { return }
+      event.preventDefault()
+      showDropHint(view, dropZone(view, event))
+    })
+    view.main.addEventListener('dragleave', function (event) {
+      if (event.relatedTarget && view.main.contains(event.relatedTarget)) { return }
+      view.hint.hidden = true
+    })
+    view.main.addEventListener('drop', function (event) {
+      if (!dragState) { return }
+      event.preventDefault()
+      var zone = dropZone(view, event)
+      view.hint.hidden = true
+      dropTab(dragState.cardId, view, zone, -1)
+    })
+    // 落在 tab 栏 = 并进这个分栏，插在指着的那个 tab 前面。
+    view.strip.addEventListener('dragover', function (event) {
+      if (!dragState || isNarrow()) { return }
+      event.preventDefault()
+      view.strip.classList.add('is-drop-target')
+    })
+    view.strip.addEventListener('dragleave', function (event) {
+      if (event.relatedTarget && view.strip.contains(event.relatedTarget)) { return }
+      view.strip.classList.remove('is-drop-target')
+      clearDropBefore(view)
+    })
+    view.strip.addEventListener('drop', function (event) {
+      if (!dragState) { return }
+      event.preventDefault()
+      var tab = event.target && event.target.closest ? event.target.closest('.tab') : null
+      var index = tab && view.model ? view.model.tabs.indexOf(tab.dataset.cardId) : -1
+      dropTab(dragState.cardId, view, 'center', index)
+    })
+  }
+
+  function focusPane(view) {
+    var column = currentColumn()
+    if (!column || !view.model || view.model.virtual) { return }
+    var layout = getLayout(column.id)
+    if (layout.focused === view.model.id) { return }
+    layout.focused = view.model.id
+    saveLayout(column.id)
+    paneViews.forEach(function (other) { other.el.classList.toggle('is-focused', other === view) })
+  }
+
+  function renderStrip(view) {
+    view.tabList.textContent = ''
+    var draggable = !isNarrow()
+    var activeTab = null
+    view.model.tabs.forEach(function (cardId) {
+      var card = cardsById.get(cardId)
+      if (!card) { return }
+      var status = statusOfCard(card)
+      var tab = el('div', 'tab' + (cardId === view.model.active ? ' is-active' : ''))
+      tab.dataset.cardId = cardId
+      tab.setAttribute('role', 'tab')
+      tab.setAttribute('title', card.title + ' · ' + card.provider + (card.model ? ' · ' + card.model : ''))
+      tab.draggable = draggable
+      var dot = el('span', 'tab-dot is-' + status)
+      dot.setAttribute('title', statusLabel(status))
+      var close = el('button', 'tab-close', '×')
+      close.type = 'button'
+      close.setAttribute('title', '关闭会话')
+      close.setAttribute('aria-label', '关闭会话')
+      close.hidden = !canClose(card)
+      close.addEventListener('click', function (event) {
+        event.stopPropagation()
+        requestCloseCard(card)
+      })
+      tab.addEventListener('click', function () { activateCard(cardId) })
+      // 和电脑端一样：中键点 tab 也是关。
+      tab.addEventListener('auxclick', function (event) {
+        if (event.button !== 1) { return }
+        event.preventDefault()
+        requestCloseCard(card)
+      })
+      tab.addEventListener('dragstart', function (event) {
+        dragState = { cardId: cardId }
+        document.body.classList.add('is-dragging-tab')
+        if (event.dataTransfer) {
+          event.dataTransfer.effectAllowed = 'move'
+          event.dataTransfer.setData('text/plain', card.title)
+        }
+      })
+      tab.addEventListener('dragend', endDrag)
+      tab.addEventListener('dragover', function () {
+        if (!dragState) { return }
+        clearDropBefore(view)
+        tab.classList.add('is-drop-before')
+      })
+      tab.appendChild(dot)
+      tab.appendChild(el('span', 'tab-title', card.title))
+      tab.appendChild(close)
+      view.tabList.appendChild(tab)
+      if (cardId === view.model.active) { activeTab = tab }
+    })
+    // 窄屏 tab 多了要横向滚：切到的 tab 滚进视野。
+    if (activeTab && view.shownActive !== view.model.active && activeTab.scrollIntoView) {
+      activeTab.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    }
+    view.shownActive = view.model.active
+  }
+
+  function clearDropBefore(view) {
+    Array.prototype.forEach.call(view.tabList.querySelectorAll('.is-drop-before'), function (node) {
+      node.classList.remove('is-drop-before')
+    })
+  }
+
+  function endDrag() {
+    dragState = null
+    document.body.classList.remove('is-dragging-tab')
+    paneViews.forEach(function (view) {
+      view.hint.hidden = true
+      view.strip.classList.remove('is-drop-target')
+      clearDropBefore(view)
+    })
+  }
+
+  function dropZone(view, event) {
+    var rect = view.main.getBoundingClientRect()
+    if (!rect.width || !rect.height) { return 'center' }
+    var x = (event.clientX - rect.left) / rect.width
+    var y = (event.clientY - rect.top) / rect.height
+    var best = null
+    ;[['left', x], ['right', 1 - x], ['top', y], ['bottom', 1 - y]].forEach(function (entry) {
+      if (entry[1] < 0.25 && (!best || entry[1] < best[1])) { best = entry }
+    })
+    return best ? best[0] : 'center'
+  }
+
+  function showDropHint(view, zone) {
+    var style = view.hint.style
+    style.left = zone === 'right' ? '50%' : '0'
+    style.top = zone === 'bottom' ? '50%' : '0'
+    style.width = zone === 'left' || zone === 'right' ? '50%' : '100%'
+    style.height = zone === 'top' || zone === 'bottom' ? '50%' : '100%'
+    view.hint.hidden = false
+  }
+
+  function dropTab(cardId, targetView, zone, index) {
+    var column = currentColumn()
+    if (!column || !targetView.model || targetView.model.virtual) { endDrag(); return }
+    var layout = getLayout(column.id)
+    var from = paneOfCard(layout, cardId)
+    var target = findPane(layout, targetView.model.id)
+    if (!from || !target) { endDrag(); return }
+    if (zone === 'center') {
+      var oldIndex = from.tabs.indexOf(cardId)
+      from.tabs.splice(oldIndex, 1)
+      var insertAt = index < 0 ? target.tabs.length : index
+      if (from === target && oldIndex < insertAt) { insertAt -= 1 }
+      target.tabs.splice(Math.min(Math.max(insertAt, 0), target.tabs.length), 0, cardId)
+      target.active = cardId
+      layout.focused = target.id
+    } else {
+      // 分栏里只有这一个 tab 时拖到自己边上：切出来另一边是空的，等于没动。
+      if (from === target && from.tabs.length === 1) { endDrag(); return }
+      from.tabs.splice(from.tabs.indexOf(cardId), 1)
+      var pane = makePane([cardId], cardId)
+      var first = zone === 'left' || zone === 'top'
+      var split = {
+        type: 'split',
+        id: nextId('s'),
+        dir: zone === 'left' || zone === 'right' ? 'row' : 'column',
+        ratio: 0.5,
+        a: first ? pane : target,
+        b: first ? target : pane,
+      }
+      layout.root = replaceNode(layout.root, target, split)
+      layout.focused = pane.id
+    }
+    fixActive(from)
+    normalizeLayout(layout)
+    saveLayout(column.id)
+    endDrag()
+    renderWorkspace()
+  }
+
+  function activateCard(cardId) {
+    var column = currentColumn()
+    if (!column) { return }
+    var layout = getLayout(column.id)
+    var pane = paneOfCard(layout, cardId)
+    if (!pane) { return }
+    pane.active = cardId
+    layout.focused = pane.id
+    saveLayout(column.id)
+    renderWorkspace()
+    // 用户点过来看：已经有一份历史的话后台补拉一次，切走期间主机落的盘不用等下一次推送。
+    if (historyByCard.has(cardId)) { loadCardHistory(cardId, true) }
+  }
+
+  function createSession(view) {
+    var column = currentColumn()
+    if (!column) { return }
+    var layout = getLayout(column.id)
+    var paneId = view.model && !view.model.virtual ? view.model.id : layout.focused
+    postAction({ type: 'add-tab', columnId: column.id }, '已创建新会话', function (payload) {
+      if (payload && payload.cardId) {
+        pendingOpen.set(payload.cardId, paneId)
+        awaitNewCard(payload.cardId, 0)
+      } else {
+        pendingNewSession = { columnId: column.id, paneId: paneId, until: Date.now() + 20000 }
+      }
+    })
+  }
+
   // 派发链接新建会话：服务端回了新卡的 id，但快照读的是电脑端落盘后的状态，会晚一小会儿。
-  // 轮询到它出现就直接打开，省得对方再去列表里找。
+  // 轮询到它出现就直接切过去，光标放进输入框。
   function awaitNewCard(cardId, attempt) {
     loadSnapshot().then(function () {
       if (revoked) { return }
-      if (cardsById.has(cardId)) { openDetail(cardId); return }
+      if (cardsById.has(cardId)) {
+        pendingOpen.delete(cardId)
+        activateCard(cardId)
+        paneViews.forEach(function (view) {
+          if (view.model && view.model.active === cardId && view.input.focus) { view.input.focus() }
+        })
+        return
+      }
       if (attempt < 20) { setTimeout(function () { awaitNewCard(cardId, attempt + 1) }, 500) }
+      else { pendingOpen.delete(cardId) }
     })
   }
 
-  function renderPickers(card) {
-    modelSelect.textContent = ''
+  function requestCloseCard(card) {
+    if (!canClose(card)) { return }
+    var question = scope
+      ? '关闭「' + card.title + '」？主机那边也会一起关掉，正在跑的任务会停止。'
+      : '关闭「' + card.title + '」？电脑端的这个会话也会关掉（能在会话历史里找回），正在跑的任务会停止。'
+    if (!window.confirm(question)) { return }
+    postAction({ type: 'close-tab', cardId: card.id }, '会话已关闭').then(function (ok) {
+      if (!ok) { return }
+      forgetCard(card.id)
+      renderWorkspace()
+    })
+  }
+
+  function forgetCard(cardId) {
+    echoesByCard.delete(cardId)
+    drafts.delete(cardId)
+    cardsById.delete(cardId)
+    knownCardIds.delete(cardId)
+    columns.forEach(function (column) {
+      column.cards = column.cards.filter(function (entry) { return entry.id !== cardId })
+    })
+    layouts.forEach(function (layout, columnId) {
+      eachPane(layout.root, function (pane) {
+        pane.tabs = pane.tabs.filter(function (id) { return id !== cardId })
+      })
+      normalizeLayout(layout)
+      saveLayout(columnId)
+    })
+  }
+
+  function renderPickers(view, card) {
+    var key = JSON.stringify([card.provider, card.model, card.reasoningEffort, card.modelOptions, card.reasoningOptions])
+    if (key === view.pickerKey) { return }
+    view.pickerKey = key
+    view.modelSelect.textContent = ''
     ;(card.modelOptions || []).forEach(function (option) {
-      var el = document.createElement('option')
-      el.value = option.provider + ':' + option.model
-      el.dataset.provider = option.provider
-      el.dataset.model = option.model
-      el.textContent = option.label
-      modelSelect.appendChild(el)
+      var node = el('option', '', option.label)
+      node.value = option.provider + ':' + option.model
+      node.dataset.provider = option.provider
+      node.dataset.model = option.model
+      view.modelSelect.appendChild(node)
     })
-    modelSelect.value = card.provider + ':' + (card.model || '')
-    effortSelect.textContent = ''
+    view.modelSelect.value = card.provider + ':' + (card.model || '')
+    view.effortSelect.textContent = ''
     ;(card.reasoningOptions || []).forEach(function (option) {
-      var el = document.createElement('option')
-      el.value = option.value
-      el.textContent = option.label
-      effortSelect.appendChild(el)
+      var node = el('option', '', option.label)
+      node.value = option.value
+      view.effortSelect.appendChild(node)
     })
-    if (card.reasoningEffort) { effortSelect.value = card.reasoningEffort }
+    view.effortSelect.hidden = !(card.reasoningOptions || []).length
+    if (card.reasoningEffort) { view.effortSelect.value = card.reasoningEffort }
   }
 
-  modelSelect.addEventListener('change', function () {
-    var card = selectedCardId ? cardsById.get(selectedCardId) : null
-    var selectedOption = modelSelect.options[modelSelect.selectedIndex]
-    if (!card || !selectedOption) { return }
-    postAction(
-      {
-        type: 'set-card-model',
-        cardId: card.id,
-        provider: selectedOption.dataset.provider,
-        model: selectedOption.dataset.model || '',
-      },
-      '模型已切换',
-    )
+  function autosize(view) {
+    view.input.style.height = ''
+    if (view.input.scrollHeight) { view.input.style.height = Math.min(view.input.scrollHeight, 160) + 'px' }
+  }
+
+  function renderComposer(view) {
+    var card = activeCardOf(view)
+    view.composer.hidden = !card
+    if (!card) { view.draftCardId = null; return }
+    if (view.draftCardId !== card.id) {
+      view.draftCardId = card.id
+      view.input.value = draftOf(card.id).text
+      autosize(view)
+    }
+    renderPickers(view, card)
+    view.stopBtn.hidden = !isCardRunning(card)
+    view.sendBtn.disabled = view.sending
+    renderAttachRow(view)
+  }
+
+  function isNearBottom(view) {
+    return view.body.scrollTop + view.body.clientHeight >= view.body.scrollHeight - 160
+  }
+
+  function updateJump(view) {
+    view.jump.hidden = !activeCardOf(view) || isNearBottom(view)
+  }
+
+  function scrollToBottom(view) {
+    view.body.scrollTop = view.body.scrollHeight
+    updateJump(view)
+  }
+
+  function renderEmptyPane(view) {
+    var column = currentColumn()
+    var box = el('div', 'empty')
+    var closedBefore = scope && (scope.closedCardIds || []).length > 0
+    box.appendChild(el('div', '', closedBefore
+      ? '之前的会话已被主机关闭，点「＋ 新会话」重新开始'
+      : '还没有会话，点「＋ 新会话」开始'))
+    if (column) {
+      var add = el('button', 'empty-add', '＋ 新会话')
+      add.type = 'button'
+      add.addEventListener('click', function () { createSession(view) })
+      box.appendChild(add)
+    }
+    view.body.appendChild(box)
+  }
+
+  function renderBody(view) {
+    var nearBottom = isNearBottom(view)
+    view.body.textContent = ''
+    var card = activeCardOf(view)
+    view.bodyCardId = view.model ? view.model.active : null
+    if (!card) {
+      renderEmptyPane(view)
+      updateJump(view)
+      return
+    }
+    var history = historyByCard.get(card.id)
+    var hasHistory = history && (history.entries.length > 0 || history.loading)
+    var known = streamIdsForCard(card).filter(function (id) { return streams.has(id) })
+    var echoes = pendingEchoes(card.id)
+    if (known.length === 0 && !hasHistory && echoes.length === 0) {
+      view.body.appendChild(el('div', 'empty', '这个会话还没有任何输出，输入需求即可开始'))
+      updateJump(view)
+      return
+    }
+    var lastStream = known.length ? streams.get(known[known.length - 1]) : null
+    var streamingActive = Boolean(lastStream && lastStream.state === 'streaming')
+    renderBlocks(view.body, buildDetailBlocks(history || null, known, echoes), streamingActive)
+    if (nearBottom) { view.body.scrollTop = view.body.scrollHeight }
+    updateJump(view)
+  }
+
+  // 一个会话的内容变了：所有含它的分栏更新 tab 状态，正显示它的分栏重画对话区。
+  function refreshCard(cardId, scrollBottom) {
+    paneViews.forEach(function (view) {
+      if (!view.model || view.model.tabs.indexOf(cardId) < 0) { return }
+      renderStrip(view)
+      if (view.model.active !== cardId) { return }
+      renderComposer(view)
+      renderBody(view)
+      if (scrollBottom) { scrollToBottom(view) }
+    })
+  }
+
+  window.addEventListener('resize', function () {
+    if (isNarrow() !== lastNarrow) { renderWorkspace() }
   })
 
-  effortSelect.addEventListener('change', function () {
-    var card = selectedCardId ? cardsById.get(selectedCardId) : null
-    if (!card || !effortSelect.value) { return }
-    postAction(
-      { type: 'set-card-reasoning-effort', cardId: card.id, reasoningEffort: effortSelect.value },
-      '推理档位已调整',
-    )
-  })
-
-  // 落库历史是详情页的底稿。silent = 已经有一份在显示，后台换新的，不闪「正在加载」也不动滚动位置。
+  // 落库历史是对话区的底稿。silent = 已经有一份在显示，后台换新的，不闪「正在加载」也不动滚动位置。
   function loadCardHistory(cardId, silent) {
     var record = silent ? historyByCard.get(cardId) : null
     if (record && record.fetching) { return }
@@ -627,67 +1295,171 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
       .then(function (payload) {
         record.loading = false
         record.fetching = false
+        var unchanged = false
         if (payload && payload.messages) {
+          // 后台补拉回来的和手上这份一样：不重画，免得正在看 / 正在选的内容被整块换掉。
+          // 上次拉取之后有回合结束的不算：那一轮要从实时流交接给历史（见 buildDetailBlocks 的 fetchedAt 判断）。
+          var previousFetch = record.fetchedAt
+          var handover = (cardStreams.get(cardId) || []).some(function (id) {
+            var entry = streams.get(id)
+            return Boolean(entry && entry.endedAt && entry.endedAt >= previousFetch)
+          })
+          unchanged = silent && previousFetch > 0 && !handover &&
+            JSON.stringify(payload.messages) === JSON.stringify(record.entries)
           record.entries = payload.messages
           record.fetchedAt = startedAt
           record.revision = revision
         }
-        if (selectedCardId === cardId) {
-          renderDetail()
-          if (!silent) { window.scrollTo(0, document.body.scrollHeight) }
-        }
+        if (!unchanged) { refreshCard(cardId, !silent) }
       })
       .catch(function () {
         record.loading = false
         record.fetching = false
-        if (selectedCardId === cardId) { renderDetail() }
+        refreshCard(cardId, false)
       })
   }
 
-  // 快照里这张卡的转录指纹变了（主机落盘了新内容）→ 后台重拉历史。
+  // 快照里会话的转录指纹变了（主机落盘了新内容）→ 后台重拉正显示着的会话的历史。
   // 症状：2026-12-01 用户——对方发完消息页面上什么都没有、也看不到历史对话。
   // 根因：历史只在点开会话那一刻拉一次；而会话正在跑时发的消息是插进当前回合 / 排队的，
   //   主机不会新开一轮，页面一条事件都收不到。
   // 不做定时轮询历史：每次都要主机整份读盘，只在「确实变了」时拉。
   function refreshHistoryIfStale() {
-    if (!selectedCardId) { return }
-    var card = cardsById.get(selectedCardId)
-    var record = historyByCard.get(selectedCardId)
-    if (!card || !record || record.fetching || card.revision === undefined) { return }
-    if (card.revision !== record.revision) { loadCardHistory(selectedCardId, true) }
+    paneViews.forEach(function (view) {
+      var card = activeCardOf(view)
+      if (!card) { return }
+      var record = historyByCard.get(card.id)
+      if (!record || record.fetching || card.revision === undefined) { return }
+      if (card.revision !== record.revision) { loadCardHistory(card.id, true) }
+    })
   }
 
-  function openDetail(cardId) {
-    selectedCardId = cardId
-    var card = cardsById.get(cardId)
-    detailTitle.textContent = card ? card.title : ''
-    headerTitle.textContent = card ? card.title : '会话详情'
-    backBtn.hidden = false
-    if (card) { renderPickers(card) }
-    listView.hidden = true
-    detailView.hidden = false
-    composerEl.hidden = false
-    document.body.classList.add('has-detail')
-    renderList()
-    loadCardHistory(cardId)
-    renderDetail()
-    window.scrollTo(0, document.body.scrollHeight)
+  function renderAttachRow(view) {
+    var items = view.draftCardId ? draftOf(view.draftCardId).attachments : []
+    var cardId = view.draftCardId
+    view.attachRow.textContent = ''
+    items.forEach(function (item) {
+      var chip = el('div', item.uploading ? 'attach-chip is-uploading' : 'attach-chip')
+      if (item.previewUrl) {
+        var img = el('img')
+        img.src = item.previewUrl
+        img.alt = ''
+        chip.appendChild(img)
+      }
+      var removeBtn = el('button', 'attach-remove', '×')
+      removeBtn.type = 'button'
+      removeBtn.setAttribute('aria-label', '移除图片')
+      removeBtn.addEventListener('click', function () { removeAttachment(cardId, item) })
+      chip.appendChild(removeBtn)
+      view.attachRow.appendChild(chip)
+    })
+    view.attachRow.hidden = items.length === 0
   }
 
-  function closeDetail() {
-    selectedCardId = null
-    backBtn.hidden = true
-    headerTitle.textContent = baseHeader
-    detailView.hidden = true
-    composerEl.hidden = true
-    listView.hidden = false
-    document.body.classList.remove('has-detail')
-    renderList()
-    window.scrollTo(0, 0)
-    updateJumpBottom()
+  function refreshAttachments(cardId) {
+    paneViews.forEach(function (view) { if (view.draftCardId === cardId) { renderAttachRow(view) } })
   }
 
-  backBtn.addEventListener('click', closeDetail)
+  function removeAttachment(cardId, item) {
+    item.removed = true
+    var draft = draftOf(cardId)
+    draft.attachments = draft.attachments.filter(function (entry) { return entry !== item })
+    refreshAttachments(cardId)
+  }
+
+  function addFiles(view, files) {
+    var cardId = view.draftCardId
+    if (!cardId) { return }
+    Array.prototype.forEach.call(files, function (file) {
+      if (['image/png', 'image/jpeg', 'image/webp', 'image/gif'].indexOf(file.type) < 0) {
+        showNotice('只支持 PNG / JPG / WebP / GIF 图片', true)
+        return
+      }
+      if (file.size > 10 * 1024 * 1024) {
+        showNotice('图片不能超过 10MB', true)
+        return
+      }
+      var item = { previewUrl: '', uploading: true, attachment: null, removed: false }
+      draftOf(cardId).attachments.push(item)
+      refreshAttachments(cardId)
+      var reader = new FileReader()
+      reader.onerror = function () {
+        removeAttachment(cardId, item)
+        showNotice('图片读取失败', true)
+      }
+      reader.onload = function () {
+        var dataUrl = String(reader.result || '')
+        item.previewUrl = dataUrl
+        refreshAttachments(cardId)
+        fetch('/api/attachments?token=' + encodeURIComponent(token), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            fileName: file.name || undefined,
+            mimeType: file.type,
+            dataBase64: dataUrl.slice(dataUrl.indexOf(',') + 1),
+          }),
+        }).then(function (response) {
+          if (response.status === 401) { markRevoked(); return null }
+          if (response.status !== 201) { throw new Error('upload rejected') }
+          return response.json()
+        }).then(function (payload) {
+          if (!payload || item.removed) { return }
+          item.uploading = false
+          item.attachment = payload.attachment
+          refreshAttachments(cardId)
+        }).catch(function () {
+          removeAttachment(cardId, item)
+          showNotice('图片上传失败', true)
+        })
+      }
+      reader.readAsDataURL(file)
+    })
+  }
+
+  function sendPrompt(view) {
+    var card = activeCardOf(view)
+    if (!card || view.sending) { return }
+    var draft = draftOf(card.id)
+    var prompt = view.input.value.trim()
+    if (draft.attachments.some(function (item) { return item.uploading })) {
+      showNotice('图片还在上传，稍等一下', true)
+      return
+    }
+    var ready = draft.attachments.slice()
+    if (!prompt && !ready.length) { return }
+    var command = { type: 'send-message', cardId: card.id, prompt: prompt }
+    if (ready.length) { command.attachments = ready.map(function (item) { return item.attachment }) }
+    var echo = {
+      content: prompt,
+      images: ready.map(function (item) { return item.previewUrl }),
+      baseCount: userMessageCount(card.id, prompt),
+    }
+    view.sending = true
+    view.sendBtn.disabled = true
+    postAction(command, '已发送').then(function (ok) {
+      view.sending = false
+      view.sendBtn.disabled = false
+      if (!ok) { return }
+      draft.text = ''
+      draft.attachments = []
+      paneViews.forEach(function (other) {
+        if (other.draftCardId !== card.id) { return }
+        other.input.value = ''
+        autosize(other)
+        renderAttachRow(other)
+      })
+      // 不等主机回显：自己发的话立刻出现在对话里。
+      var list = echoesByCard.get(card.id) || []
+      list.push(echo)
+      echoesByCard.set(card.id, list)
+      refreshCard(card.id, true)
+    })
+  }
+
+  document.addEventListener('keydown', function (event) {
+    if (event.key === 'Escape' && !lightbox.hidden) { lightbox.hidden = true }
+  })
 
   function userMessageCount(cardId, content) {
     var key = content.trim()
@@ -718,192 +1490,11 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
     return alive
   }
 
-  function renderAttachRow() {
-    attachRow.textContent = ''
-    pendingAttachments.forEach(function (item) {
-      var chip = document.createElement('div')
-      chip.className = item.uploading ? 'attach-chip is-uploading' : 'attach-chip'
-      if (item.previewUrl) {
-        var img = document.createElement('img')
-        img.src = item.previewUrl
-        img.alt = ''
-        chip.appendChild(img)
-      }
-      var removeBtn = document.createElement('button')
-      removeBtn.type = 'button'
-      removeBtn.className = 'attach-remove'
-      removeBtn.textContent = '×'
-      removeBtn.setAttribute('aria-label', '移除图片')
-      removeBtn.addEventListener('click', function () { removeAttachment(item) })
-      chip.appendChild(removeBtn)
-      attachRow.appendChild(chip)
-    })
-    attachRow.hidden = pendingAttachments.length === 0
-    document.body.classList.toggle('has-attachments', pendingAttachments.length > 0)
-  }
-
-  function removeAttachment(item) {
-    item.removed = true
-    pendingAttachments = pendingAttachments.filter(function (entry) { return entry !== item })
-    renderAttachRow()
-  }
-
-  function addFiles(files) {
-    Array.prototype.forEach.call(files, function (file) {
-      if (['image/png', 'image/jpeg', 'image/webp', 'image/gif'].indexOf(file.type) < 0) {
-        showNotice('只支持 PNG / JPG / WebP / GIF 图片', true)
-        return
-      }
-      if (file.size > 10 * 1024 * 1024) {
-        showNotice('图片不能超过 10MB', true)
-        return
-      }
-      var item = { previewUrl: '', uploading: true, attachment: null, removed: false }
-      pendingAttachments.push(item)
-      renderAttachRow()
-      var reader = new FileReader()
-      reader.onerror = function () {
-        removeAttachment(item)
-        showNotice('图片读取失败', true)
-      }
-      reader.onload = function () {
-        var dataUrl = String(reader.result || '')
-        item.previewUrl = dataUrl
-        renderAttachRow()
-        fetch('/api/attachments?token=' + encodeURIComponent(token), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            fileName: file.name || undefined,
-            mimeType: file.type,
-            dataBase64: dataUrl.slice(dataUrl.indexOf(',') + 1),
-          }),
-        }).then(function (response) {
-          if (response.status === 401) { markRevoked(); return null }
-          if (response.status !== 201) { throw new Error('upload rejected') }
-          return response.json()
-        }).then(function (payload) {
-          if (!payload || item.removed) { return }
-          item.uploading = false
-          item.attachment = payload.attachment
-          renderAttachRow()
-        }).catch(function () {
-          removeAttachment(item)
-          showNotice('图片上传失败', true)
-        })
-      }
-      reader.readAsDataURL(file)
-    })
-  }
-
-  attachBtn.addEventListener('click', function () { fileInput.click() })
-  fileInput.addEventListener('change', function () {
-    addFiles(fileInput.files || [])
-    fileInput.value = ''
-  })
-  // 粘贴走的是 paste 事件自带的剪贴板数据，局域网 HTTP 下也能用（受限的是异步剪贴板 API）。
-  promptInput.addEventListener('paste', function (event) {
-    var items = (event.clipboardData && event.clipboardData.items) || []
-    var files = []
-    for (var index = 0; index < items.length; index += 1) {
-      if (items[index].kind === 'file') {
-        var file = items[index].getAsFile()
-        if (file) { files.push(file) }
-      }
-    }
-    if (files.length) {
-      event.preventDefault()
-      addFiles(files)
-    }
-  })
-  composerEl.addEventListener('dragover', function (event) {
-    event.preventDefault()
-    composerEl.classList.add('is-dragover')
-  })
-  composerEl.addEventListener('dragleave', function () { composerEl.classList.remove('is-dragover') })
-  composerEl.addEventListener('drop', function (event) {
-    event.preventDefault()
-    composerEl.classList.remove('is-dragover')
-    if (event.dataTransfer && event.dataTransfer.files) { addFiles(event.dataTransfer.files) }
-  })
-
   function openLightbox(src) {
     lightboxImg.src = src
     lightbox.hidden = false
   }
   lightbox.addEventListener('click', function () { lightbox.hidden = true })
-
-  function sendPrompt() {
-    var card = selectedCardId ? cardsById.get(selectedCardId) : null
-    var prompt = promptInput.value.trim()
-    if (!card || sendBtn.disabled) { return }
-    if (pendingAttachments.some(function (item) { return item.uploading })) {
-      showNotice('图片还在上传，稍等一下', true)
-      return
-    }
-    var ready = pendingAttachments.slice()
-    if (!prompt && !ready.length) { return }
-    var command = { type: 'send-message', cardId: card.id, prompt: prompt }
-    if (ready.length) { command.attachments = ready.map(function (item) { return item.attachment }) }
-    var echo = {
-      content: prompt,
-      images: ready.map(function (item) { return item.previewUrl }),
-      baseCount: userMessageCount(card.id, prompt),
-    }
-    sendBtn.disabled = true
-    postAction(command, '已发送').then(function (ok) {
-      sendBtn.disabled = false
-      if (!ok) { return }
-      promptInput.value = ''
-      promptInput.style.height = ''
-      pendingAttachments = []
-      renderAttachRow()
-      // 不等主机回显：自己发的话立刻出现在对话里。
-      var list = echoesByCard.get(card.id) || []
-      list.push(echo)
-      echoesByCard.set(card.id, list)
-      if (selectedCardId === card.id) {
-        renderDetail()
-        window.scrollTo(0, document.body.scrollHeight)
-      }
-    })
-  }
-
-  sendBtn.addEventListener('click', sendPrompt)
-  promptInput.addEventListener('input', function () {
-    promptInput.style.height = ''
-    promptInput.style.height = Math.min(promptInput.scrollHeight, 120) + 'px'
-  })
-  // 和电脑端一样：回车发送，Shift+回车换行。手机软键盘的回车留给换行。
-  var enterSends = Boolean(window.matchMedia && window.matchMedia('(pointer: fine)').matches)
-  promptInput.addEventListener('keydown', function (event) {
-    if (event.key === 'Escape' && !lightbox.hidden) { lightbox.hidden = true; return }
-    if (!enterSends || event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) { return }
-    event.preventDefault()
-    sendPrompt()
-  })
-
-  // 对方不用了的会话：这边关掉，主机那边对应的 tab 跟着关。
-  closeSessionBtn.addEventListener('click', function () {
-    var card = selectedCardId ? cardsById.get(selectedCardId) : null
-    if (!card || !card.closable) { return }
-    if (!window.confirm('关闭这个会话？主机那边也会一起关掉，正在跑的任务会停止。')) { return }
-    postAction({ type: 'close-tab', cardId: card.id }, '会话已关闭').then(function (ok) {
-      if (!ok) { return }
-      echoesByCard.delete(card.id)
-      cardsById.delete(card.id)
-      columns.forEach(function (column) {
-        column.cards = column.cards.filter(function (entry) { return entry.id !== card.id })
-      })
-      if (selectedCardId === card.id) { closeDetail() }
-    })
-  })
-
-  stopBtn.addEventListener('click', function () {
-    var card = selectedCardId ? cardsById.get(selectedCardId) : null
-    if (!card) { return }
-    postAction({ type: 'stop-stream', cardId: card.id }, '已请求停止')
-  })
 
   function renderActivity(container, act) {
     var box = document.createElement('div')
@@ -1047,7 +1638,7 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
     return parts.join('，') || '工具活动'
   }
 
-  // 用户手动展开的组跨重渲染记住（renderDetail 每次全量重建 DOM）。
+  // 用户手动展开的组跨重渲染记住（renderBody 每次全量重建 DOM）。
   var expandedGroups = new Set()
 
   function renderToolGroup(container, groupBlocks, groupKey, forceOpen) {
@@ -1249,38 +1840,6 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
     }
   }
 
-  function updateComposerState(card) {
-    var running = card ? isCardRunning(card) : false
-    stopBtn.hidden = !running
-    // 只有经这条链接开的会话才能在这儿关；主机的会话、手机监工都不给。
-    closeSessionBtn.hidden = !(card && card.closable)
-  }
-
-  function renderDetail() {
-    var anchor = captureScrollAnchor()
-    detailBody.textContent = ''
-    var card = selectedCardId ? cardsById.get(selectedCardId) : null
-    updateComposerState(card)
-    var history = card ? historyByCard.get(card.id) : null
-    var hasHistory = history && (history.entries.length > 0 || history.loading)
-    var ids = card ? streamIdsForCard(card) : []
-    var known = ids.filter(function (id) { return streams.has(id) })
-    var echoes = card ? pendingEchoes(card.id) : []
-    if (!card || (known.length === 0 && !hasHistory && echoes.length === 0)) {
-      var emptyEl = document.createElement('div')
-      emptyEl.className = 'empty'
-      emptyEl.textContent = '这张卡还没有任何输出，输入需求即可开始'
-      detailBody.appendChild(emptyEl)
-      updateJumpBottom()
-      return
-    }
-    var lastStream = known.length ? streams.get(known[known.length - 1]) : null
-    var streamingActive = Boolean(lastStream && lastStream.state === 'streaming')
-    renderBlocks(detailBody, buildDetailBlocks(history || null, known, echoes), streamingActive)
-    if (anchor.nearBottom) { window.scrollTo(0, document.body.scrollHeight) }
-    updateJumpBottom()
-  }
-
   function loadSnapshot() {
     return fetch('/api/snapshot?token=' + encodeURIComponent(token))
       .then(function (response) {
@@ -1292,28 +1851,26 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
         applyScope(snapshot.scope)
         columns = snapshot.columns || []
         // 派发范围会变（权限被收回、会话被主机关掉）：不在快照里的卡不能留在本地。
-        if (scope) { cardsById.clear() }
+        cardsById.clear()
         columns.forEach(function (column) {
           column.cards.forEach(function (card) { cardsById.set(card.id, card) })
         })
-        if (!selectedCardId) { renderList() }
-        else {
-          var card = cardsById.get(selectedCardId)
-          if (card) {
-            detailTitle.textContent = card.title
-            headerTitle.textContent = card.title
-            renderPickers(card)
-            updateComposerState(card)
-            renderList()
-            refreshHistoryIfStale()
-          } else if (scope) {
-            // 主机关掉的要说出来，不让会话凭空消失；权限被收回的照旧只退回列表。
-            var closedByHost = (scope.closedCardIds || []).indexOf(selectedCardId) >= 0
-            echoesByCard.delete(selectedCardId)
-            closeDetail()
-            if (closedByHost) { showNotice('这个会话已被主机关闭', true) }
+        // 主机关掉了这边开着的会话：要说出来，不让 tab 凭空消失；权限被收回的照旧只是不见了。
+        if (scope) {
+          var closedNow = (scope.closedCardIds || []).filter(function (id) { return knownCardIds.has(id) })
+          if (closedNow.length) {
+            showNotice(closedNow.length > 1 ? '有 ' + closedNow.length + ' 个会话已被主机关闭' : '这个会话已被主机关闭', true)
           }
+          closedNow.forEach(function (id) {
+            echoesByCard.delete(id)
+            drafts.delete(id)
+          })
         }
+        knownCardIds = new Set(cardsById.keys())
+        pickCurrentColumn()
+        columns.forEach(reconcileLayout)
+        renderWorkspace()
+        refreshHistoryIfStale()
       })
       .catch(function () {})
   }
@@ -1336,6 +1893,18 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
     })
   }
 
+  // 症状：2026-12-02 用户——远程网页更新不及时，有时要刷新才有最新状态。
+  // 根因：只在流事件时重拉快照；电脑端只落盘不起新流的改动（新建 / 关会话、改名、插话）收不到，
+  //   手机切后台 / 断网回来不补拉，连接被浏览器判死（readyState CLOSED）后也不会自己重连。
+  var hasConnectedOnce = false
+  var reconnectTimer = null
+
+  function reconnectIfClosed() {
+    if (revoked || !eventSource || eventSource.readyState !== 2) { return }
+    if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null }
+    connect()
+  }
+
   function connect() {
     var source = new EventSource('/api/events?token=' + encodeURIComponent(token))
     eventSource = source
@@ -1354,32 +1923,10 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
       hasConnectedOnce = true
     }
     source.onerror = function () {
-  // 症状：2026-12-02 用户——远程网页更新不及时，有时要刷新才有最新状态。
-  // 根因：只在流事件时重拉快照；电脑端只落盘不起新流的改动（新建 / 关会话、改名、插话）收不到，
-  //   手机切后台 / 断网回来不补拉，连接被浏览器判死（readyState CLOSED）后也不会自己重连。
-  var hasConnectedOnce = false
-  var reconnectTimer = null
-
-  function reconnectIfClosed() {
-    if (revoked || !eventSource || eventSource.readyState !== 2) { return }
-    if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null }
-    connect()
-  }
-
+      if (source !== eventSource) { return }
       connDot.classList.remove('is-on')
       // 断线可能是链接被作废而没收到通知（比如刚好掉线）：拉一次快照，401 就落到失效页。
       if (scope) { scheduleSnapshot() }
-    }
-  }
-
-  loadSnapshot()
-  connect()
-})()
-</script>
-</body>
-      if (source !== eventSource) { return }
-</html>
-`
       // 浏览器放弃自动重连（CLOSED）时自己隔几秒再连。
       if (source.readyState === 2 && !revoked && !reconnectTimer) {
         reconnectTimer = setTimeout(function () {
@@ -1387,6 +1934,9 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
           reconnectIfClosed()
         }, 3000)
       }
+    }
+  }
+
   // 手机锁屏 / 切走再回来：连接多半已被系统掐过，状态也可能过时了。
   document.addEventListener('visibilitychange', function () {
     if (document.visibilityState !== 'visible' || revoked) { return }
@@ -1399,3 +1949,10 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
     scheduleSnapshot(0)
   })
 
+  loadSnapshot()
+  connect()
+})()
+</script>
+</body>
+</html>
+`

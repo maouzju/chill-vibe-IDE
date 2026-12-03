@@ -80,11 +80,11 @@ try {
   const remoteErrors = []
   remote.on('pageerror', (error) => remoteErrors.push(String(error)))
   await remote.goto(remoteUrl)
-  await remote.getByText('还没有会话，点上面的「＋ 新会话」开始').waitFor({ timeout: 15000 })
+  await remote.getByText('还没有会话，点「＋ 新会话」开始').waitFor({ timeout: 15000 })
 
   // 对方新建会话 → 主机这边多出一个 tab。
   await remote.getByRole('button', { name: '＋ 新会话' }).click()
-  await remote.locator('#composer').waitFor({ state: 'visible', timeout: 20000 })
+  await remote.locator('.pane.is-focused .pane-composer').waitFor({ state: 'visible', timeout: 20000 })
   await desktop.waitForFunction(
     (expected) => document.querySelectorAll('.workspace-column .pane-tab').length >= expected,
     hostTabCount + 1,
@@ -106,11 +106,11 @@ try {
 
   // 对方发需求 → 对方页面上必须看得到自己发的话和 agent 的回复。
   const prompt = '只回复两个字：收到'
-  await remote.locator('#promptInput').fill(prompt)
-  await remote.locator('#sendBtn').click()
-  await remote.locator('#detailBody .msg.user', { hasText: prompt }).waitFor({ timeout: 30000 })
+  await remote.locator('.pane.is-focused .prompt-input').fill(prompt)
+  await remote.locator('.pane.is-focused .send-btn').click()
+  await remote.locator('.pane.is-focused .pane-body .msg.user', { hasText: prompt }).waitFor({ timeout: 30000 })
   step('own prompt visible on the remote page')
-  await remote.locator('#detailBody .msg:not(.user):not(.sys)', { hasText: '收到' }).first().waitFor({ timeout: 180000 })
+  await remote.locator('.pane.is-focused .pane-body .msg:not(.user):not(.sys)', { hasText: '收到' }).first().waitFor({ timeout: 180000 })
   step('reply visible on the remote page')
   if (shotDir) {
     await remote.waitForTimeout(4500)
@@ -133,44 +133,44 @@ try {
     const transfer = new DataTransfer()
     transfer.items.add(new File([blob], 'image.png', { type: 'image/png' }))
     document
-      .getElementById('promptInput')
+      .querySelector('.pane.is-focused .prompt-input')
       .dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }))
   })
-  await remote.locator('#attachRow .attach-chip:not(.is-uploading)').waitFor({ timeout: 20000 })
+  await remote.locator('.pane.is-focused .composer-attachments .attach-chip:not(.is-uploading)').waitFor({ timeout: 20000 })
   step('pasted image uploaded')
   if (shotDir) {
-    await remote.locator('#promptInput').fill('这张图主要是什么颜色？只回答一个字')
+    await remote.locator('.pane.is-focused .prompt-input').fill('这张图主要是什么颜色？只回答一个字')
     await remote.screenshot({ path: path.join(shotDir, 'e2e-2-image-in-composer.png') })
   }
-  await remote.locator('#promptInput').fill('这张图主要是什么颜色？只回答一个字')
-  await remote.locator('#promptInput').press('Enter') // 回车发送
-  await remote.locator('#detailBody .msg.user .msg-images img').first().waitFor({ timeout: 15000 })
-  await remote.locator('#detailBody .msg:not(.user):not(.sys)', { hasText: '红' }).first().waitFor({ timeout: 180000 })
+  await remote.locator('.pane.is-focused .prompt-input').fill('这张图主要是什么颜色？只回答一个字')
+  await remote.locator('.pane.is-focused .prompt-input').press('Enter') // 回车发送
+  await remote.locator('.pane.is-focused .pane-body .msg.user .msg-images img').first().waitFor({ timeout: 15000 })
+  await remote.locator('.pane.is-focused .pane-body .msg:not(.user):not(.sys)', { hasText: '红' }).first().waitFor({ timeout: 180000 })
   step('model saw the pasted image')
   await desktop.locator('.pane-tab-panel.is-active img').first().waitFor({ timeout: 15000 })
   step('host sees the pasted image')
 
   // 用户 2026-12-01 报的现场：回合还在跑的时候再发一条。发出去的话必须立刻出现，之后也不能丢。
-  await remote.locator('#promptInput').fill('从 1 数到 300，每行一个数字，不要省略')
-  await remote.locator('#sendBtn').click()
-  await remote.locator('#stopBtn').waitFor({ state: 'visible', timeout: 60000 })
+  await remote.locator('.pane.is-focused .prompt-input').fill('从 1 数到 300，每行一个数字，不要省略')
+  await remote.locator('.pane.is-focused .send-btn').click()
+  await remote.locator('.pane.is-focused .stop-btn').waitFor({ state: 'visible', timeout: 60000 })
   // 等这一轮真的开始往外数了再发：停止按钮在回合创建的那一刻就出现，而此后约 0.1 秒内 CLI 进程
   // 还没起来、插不进话，主机会退回「排队 + 打断」并整段重放上下文 —— 那是另一条路径，
   // 不是这里要守的「正在跑时再发一条」（2026-12-01 实测：不等的话 3 次里挂 1~3 次）。
   await remote.waitForFunction(
-    () => /(^|\D)9\s+10\s+11(\D|$)/.test(document.getElementById('detailBody')?.innerText ?? ''),
+    () => /(^|\D)9\s+10\s+11(\D|$)/.test(document.querySelector('.pane.is-focused .pane-body')?.innerText ?? ''),
     undefined,
     { timeout: 120000 },
   )
   const midTurn = '数完以后最后再加一行：芝麻开门'
-  await remote.locator('#promptInput').fill(midTurn)
-  await remote.locator('#sendBtn').click()
-  await remote.locator('#detailBody .msg.user', { hasText: midTurn }).waitFor({ timeout: 5000 })
+  await remote.locator('.pane.is-focused .prompt-input').fill(midTurn)
+  await remote.locator('.pane.is-focused .send-btn').click()
+  await remote.locator('.pane.is-focused .pane-body .msg.user', { hasText: midTurn }).waitFor({ timeout: 5000 })
   step('mid-turn message echoed immediately')
-  await remote.locator('#stopBtn').waitFor({ state: 'hidden', timeout: 240000 })
+  await remote.locator('.pane.is-focused .stop-btn').waitFor({ state: 'hidden', timeout: 240000 })
   // 主机落盘后由历史接手：不再是「待确认」的灰色回显，也只出现一次。
-  await remote.locator('#detailBody .msg.user:not(.pending)', { hasText: midTurn }).waitFor({ timeout: 60000 })
-  assert.equal(await remote.locator('#detailBody .msg.user', { hasText: midTurn }).count(), 1)
+  await remote.locator('.pane.is-focused .pane-body .msg.user:not(.pending)', { hasText: midTurn }).waitFor({ timeout: 60000 })
+  assert.equal(await remote.locator('.pane.is-focused .pane-body .msg.user', { hasText: midTurn }).count(), 1)
   step('mid-turn message kept after the turn')
   if (shotDir) {
     await remote.waitForTimeout(4500)
@@ -180,15 +180,15 @@ try {
   // 刷新页面（= 关掉再打开链接）：历史对话必须都在，图也在。
   await remote.waitForTimeout(3000)
   await remote.reload()
-  await remote.locator('#listView .card').first().click({ timeout: 15000 })
-  await remote.locator('#detailBody .msg.user', { hasText: prompt }).waitFor({ timeout: 20000 })
-  await remote.locator('#detailBody .msg.user', { hasText: midTurn }).waitFor({ timeout: 20000 })
-  await remote.locator('#detailBody .msg:not(.user):not(.sys)', { hasText: '收到' }).first().waitFor({ timeout: 20000 })
-  const historyImage = remote.locator('#detailBody .msg.user .msg-images img').first()
-  await historyImage.scrollIntoViewIfNeeded()
+  await remote.locator('.tab').first().click({ timeout: 15000 })
+  await remote.locator('.pane.is-focused .pane-body .msg.user', { hasText: prompt }).waitFor({ timeout: 20000 })
+  await remote.locator('.pane.is-focused .pane-body .msg.user', { hasText: midTurn }).waitFor({ timeout: 20000 })
+  await remote.locator('.pane.is-focused .pane-body .msg:not(.user):not(.sys)', { hasText: '收到' }).first().waitFor({ timeout: 20000 })
+  // 图在视野外时浏览器懒加载不取；在页面里自己滚过去再看，不攥着可能被重画换掉的元素句柄。
   await remote.waitForFunction(
     () => {
-      const image = document.querySelector('#detailBody .msg.user .msg-images img')
+      const image = document.querySelector('.pane.is-focused .pane-body .msg.user .msg-images img')
+      image?.scrollIntoView({ block: 'center' })
       return Boolean(image && image.complete && image.naturalWidth > 0)
     },
     undefined,
@@ -200,7 +200,7 @@ try {
   }
 
   // 用户 2026-12-01 现场：主机把对方开的会话当成自己的关了，对方接着发消息，两边都没反应。
-  // 主机这边：tab 有区别标识，关之前先问。对方那边：当场退回列表并说明是被主机关的。
+  // 主机这边：tab 有区别标识，关之前先问。对方那边：tab 当场没了，并说明是被主机关的。
   await remoteTab.hover()
   await remoteTab.locator('.pane-tab-close').click()
   const closeConfirm = desktop.locator('.close-remote-session-dialog')
@@ -213,8 +213,8 @@ try {
   await remoteTab.locator('.pane-tab-close').click()
   await closeConfirm.getByRole('button', { name: '关闭会话' }).click()
   await remote.locator('#notice.show', { hasText: '这个会话已被主机关闭' }).waitFor({ timeout: 15000 })
-  await remote.locator('#listView').waitFor({ state: 'visible', timeout: 5000 })
-  assert.equal(await remote.locator('#listView .card').count(), 0)
+  await remote.locator('.tab').first().waitFor({ state: 'detached', timeout: 5000 })
+  assert.equal(await remote.locator('.tab').count(), 0)
   step('remote page is told the host closed the session')
   if (shotDir) {
     await remote.waitForTimeout(600) // 等提示条淡入完
@@ -223,12 +223,12 @@ try {
 
   // 反过来：对方自己关掉会话，主机这边对应的 tab 跟着关，不用主机再点一遍。
   await remote.getByRole('button', { name: '＋ 新会话' }).click()
-  await remote.locator('#composer').waitFor({ state: 'visible', timeout: 20000 })
+  await remote.locator('.pane.is-focused .pane-composer').waitFor({ state: 'visible', timeout: 20000 })
   await remoteTab.waitFor({ timeout: 15000 })
   remote.once('dialog', (dialog) => void dialog.accept())
-  await remote.locator('#closeSessionBtn').click()
+  await remote.locator('.tab.is-active .tab-close').click()
   await remote.locator('#notice.show', { hasText: '会话已关闭' }).waitFor({ timeout: 15000 })
-  await remote.locator('#listView').waitFor({ state: 'visible', timeout: 5000 })
+  assert.equal(await remote.locator('.tab').count(), 0)
   await desktop.waitForFunction(
     () => document.querySelectorAll('.pane-tab.is-remote-dispatched').length === 0,
     undefined,
@@ -236,6 +236,25 @@ try {
   )
   assert.equal(await closeConfirm.count(), 0, '对方本人要关的，主机这边不再问一遍')
   step('closing a session on the remote page closes it on the host')
+
+  // 2026-12-02 用户：远程网页 tab 带 ×。手机监工是主机本人，点 × 能关掉主机自己的会话。
+  const ownerInfo = await desktop.evaluate(() => window.electronAPI.startRemoteMonitor())
+  const ownerPage = await browser.newPage({ viewport: { width: 390, height: 780 } })
+  ownerPage.on('pageerror', (error) => remoteErrors.push(String(error)))
+  await ownerPage.goto(ownerInfo.url.replace(/\/\/[^:/]+:/, '//127.0.0.1:'))
+  const ownerTab = ownerPage.locator('.tab.is-active')
+  await ownerTab.waitFor({ timeout: 15000 })
+  const ownedCardId = await ownerTab.getAttribute('data-card-id')
+  assert.ok(ownedCardId)
+  assert.equal(await desktop.locator(`[data-pane-tab-id="${ownedCardId}"]`).count(), 1, '前提：主机这边有这个 tab')
+  ownerPage.once('dialog', (dialog) => void dialog.accept())
+  await ownerTab.locator('.tab-close').click()
+  await ownerPage.locator('#notice.show', { hasText: '会话已关闭' }).waitFor({ timeout: 15000 })
+  await desktop.locator(`[data-pane-tab-id="${ownedCardId}"]`).waitFor({ state: 'detached', timeout: 15000 })
+  step('owner monitor closes a host session with the tab ×')
+  if (shotDir) {
+    await ownerPage.screenshot({ path: path.join(shotDir, 'e2e-6-owner-phone.png') })
+  }
 
   assert.deepEqual(remoteErrors, [])
   console.log('remote dispatch electron e2e: OK')

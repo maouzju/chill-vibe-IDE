@@ -187,19 +187,14 @@ test('remote monitor serves the mobile page shell with a valid token', async () 
     const html = await response.text()
     assert.match(html, /Chill Vibe/)
     assert.match(html, /api\/events/)
+    // 2026-12-02 起和电脑端一样是 tab + 分栏：页面是一屏高的应用外壳，每个分栏的对话区自己滚。
+    assert.match(html, /html, body \{ height: 100%; \}/, 'the page is a fixed app shell like the desktop UI')
+    assert.match(html, /\.pane-body \{[^}]*overflow-y: auto/, 'each pane scrolls its own transcript')
+    assert.match(html, /tab-close/, 'every tab carries a close button')
+    assert.match(html, /split-handle/, 'panes can be split and resized')
     assert.match(
       html,
-      /<header>[\s\S]*id="backBtn"[\s\S]*<\/header>/,
-      'the detail back action must live in the sticky header instead of above the transcript',
-    )
-    assert.match(
-      html,
-      /html, body \{ min-height: 100%; \}/,
-      'the document must grow with long transcripts so the sticky header is not bounded to one viewport',
-    )
-    assert.match(
-      html,
-      /selectedOption\.dataset\.provider/,
+      /option\.dataset\.provider/,
       'the model picker must dispatch the provider carried by the selected mixed-provider option',
     )
   } finally {
@@ -239,8 +234,11 @@ test('remote monitor page renders every activity kind with real content, not a b
     // 阅读历史时新输出不得强制拉回底部：nearBottom 判定必须发生在清空
     // DOM 之前（清空瞬间 scrollY 被 clamp 会让判定恒真），且要有回到底部按钮。
     assert.match(html, /jump-bottom/, 'detail view needs a jump-to-bottom button')
+    const renderBodyAt = html.indexOf('function renderBody(view)')
+    assert.ok(renderBodyAt > 0)
     assert.ok(
-      html.indexOf('captureScrollAnchor()') < html.indexOf("detailBody.textContent = ''"),
+      html.indexOf('var nearBottom = isNearBottom(view)', renderBodyAt) <
+        html.indexOf("view.body.textContent = ''", renderBodyAt),
       'nearBottom must be captured before the DOM rebuild clears the body',
     )
     // 手机端/电脑端发出的需求要实时出现在详情页消息流：页面必须消费
@@ -1086,6 +1084,24 @@ test('remote monitor pushes a state event after a saved host change, and stays q
     assert.equal(stateEvents(), 4, '电脑端插话要推')
 
     controller.abort()
+  } finally {
+    await harness.manager.stop()
+  }
+})
+
+// 2026-12-02 用户要求远程网页每个 tab 带 × 关会话。全权链接（主机本人的手机监工）能关任意会话，
+// 命令上由服务端盖 byOwner 戳，电脑端只认这个戳放行主机自己的会话。
+test('remote monitor owner close-tab is stamped byOwner by the server', async () => {
+  const harness = createHarness()
+  const info = await startOnLoopback(harness)
+  try {
+    const response = await fetch(`http://127.0.0.1:${info.port}/api/actions?token=${info.token}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'close-tab', cardId: 'card-1' }),
+    })
+    assert.equal(response.status, 202)
+    assert.deepEqual(harness.dispatchedCommands, [{ type: 'close-tab', cardId: 'card-1', byOwner: true }])
   } finally {
     await harness.manager.stop()
   }

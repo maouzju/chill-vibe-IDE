@@ -187,3 +187,17 @@ URL：`http://<host>:<port>/p/<encodeURIComponent(projectName)>?token=<token>`�
 - 快照里派发范围的卡带 `closable`（= 是不是本链接开的），页面据此显示「关闭会话」；手机监工的快照没有这个字段，也就没有按钮。
 - 验证：`tests/state.test.ts`（不抢活动 tab）、`tests/remote-dispatch.test.ts`（can close the sessions it created, and only those）、
   `tests/remote-monitor-page.test.ts`（对方自己关闭会话 / 不是自己开的没有按钮）、真机 e2e 末尾两步。
+
+## 页面布局改成 tab + 分栏、tab 带 ×（2026-12-02 追加）
+
+用户原话：「再加个关闭会话的功能，加个叉叉就行；视图最好和 chill vibe 统一，是那种可以随意切分分配布局的 tab」。
+上面「远程页面」一节里的列表 / 详情 / 双栏已被取代：
+
+- 每个工作区一棵切分树（`{pane: tabs, active} | {split: dir, ratio, a, b}`），只存在浏览器 localStorage，不回写主机。
+  宽屏把 tab 拖到对话区边缘 = 往那边切出新分栏，拖到中间或 tab 栏 = 并进去；分栏空了自动收掉；中间的分隔条可拖可双击复位。
+  窄屏（≤760px）不切分，只画一个分栏，tab 栏里是全部会话，宽屏的切分留着。
+- 每个分栏自带输入框（模型 / 档位 / 图片 / 停止 / 发送），草稿按会话存，切 tab 不丢。
+  分栏结构不变时只更新内容不重搭 DOM，否则快照一来正在打字的输入框就丢焦点。
+- tab 上的 × 关会话（先确认）：派发链接只能关自己开的；手机监工是主机本人，任何会话都能关。
+  服务端给全权链接的 `close-tab` 盖 `byOwner: true`（客户端自报的一律覆盖），电脑端见到这个戳才关主机自己的会话。
+- 多个工作区（手机监工）用顶栏下拉切换；手机上有下拉时标题让位。

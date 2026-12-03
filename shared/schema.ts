@@ -1615,9 +1615,12 @@ export const remoteMonitorCommandSchema = z.discriminatedUnion('type', [
   }),
   // 对方关掉自己经派发链接开的会话；主机这边对应的 tab 跟着关（进历史会话，可恢复）。
   // 服务端只放行「本链接创建的卡」，放开了项目权限也关不了主机的会话。
+  // 2026-12-02 起全权链接（主机本人的手机监工）也能关任意会话：byOwner 只由服务端按令牌盖戳，
+  // 客户端自报的一律被覆盖；电脑端没有这个戳时仍只关对方经派发链接开的会话。
   z.object({
     type: z.literal('close-tab'),
     cardId: z.string().min(1),
+    byOwner: z.boolean().optional(),
   }),
   z.object({
     type: z.literal('add-tab'),

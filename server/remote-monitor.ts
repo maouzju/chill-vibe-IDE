@@ -842,6 +842,11 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
       }
     }
 
+    if (command.type === 'close-tab') {
+      // byOwner 只认令牌：全权链接盖戳，派发链接自报的丢掉。
+      command = link ? { type: 'close-tab', cardId: command.cardId } : { type: 'close-tab', cardId: command.cardId, byOwner: true }
+    }
+
     if (!link && command.type === 'add-tab') {
       // 卡 id 只有服务端替派发链接生成这一个来源；全权链接自报的一律丢掉，
       // 免得拿一张已有卡的 id 去撞 addTab。

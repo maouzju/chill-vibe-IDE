@@ -920,6 +920,12 @@ body.is-card-dragging .lane-drop-zone-top {
   font-size: 0.78rem;
 }
 
+.remote-dispatch-link-usage {
+  color: var(--ink-3);
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+}
+
 .remote-dispatch-url {
   background: var(--panel-strong);
   text-align: left;

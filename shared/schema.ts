@@ -1675,6 +1675,10 @@ export const remoteDispatchLinkSchema = z.object({
   createdAt: z.number(),
   cardCount: z.number().int(),
   clientCount: z.number().int(),
+  // 对方用量（A5）：本链接开的会话累计 token、最近活跃时间（epoch ms，null = 还没人用过）。
+  // 带默认值：主进程还是旧后端时弹窗照样能解析。
+  usageTokens: z.number().nonnegative().default(0),
+  lastActiveAt: z.number().nullable().default(null),
   lanFallback: z.boolean(),
 })
 export type RemoteDispatchLink = z.infer<typeof remoteDispatchLinkSchema>

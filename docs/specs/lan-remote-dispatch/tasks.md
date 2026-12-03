@@ -34,6 +34,12 @@
 - [x] `manager.restore()` + 后端 `restoreRemoteMonitor()`，主进程开窗后触发；`start` / `createDispatchLink` 先等恢复
 - [x] 测试：重启（新 manager 读同一份记录）后旧令牌仍可用、归属与关闭记录还在；作废 / 停止监工后重启仍无效
 
+## 追加（2026-12-03，对方用量 / 提问卡可点）
+
+- [x] 服务端按链接记账：`usageTokens` / `lastActiveAt`，落盘、重启不清零（`tests/remote-dispatch.test.ts`）
+- [x] 弹窗每条链接显示「累计用量 · 最近活跃」，theme-check 两套主题截图更新
+- [x] 远程网页提问卡选项可点：单题即发、多题逐题选完提交，格式与桌面一致（`tests/remote-monitor-page.test.ts`）
+
 ## 后续（未做）
 
 - 远程页面 Markdown / 代码高亮渲染

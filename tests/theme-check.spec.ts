@@ -10003,6 +10003,8 @@ for (const theme of ['dark', 'light'] as const) {
         createdAt: number
         cardCount: number
         clientCount: number
+        usageTokens: number
+        lastActiveAt: number | null
         lanFallback: boolean
       }
       const links: Link[] = []
@@ -10029,6 +10031,9 @@ for (const theme of ['dark', 'light'] as const) {
             createdAt: 1,
             cardCount: 2,
             clientCount: 1,
+            // 对方用量（A5）：3 分半之前还在用，累计 12345 token。
+            usageTokens: 12345,
+            lastActiveAt: Date.now() - 210_000,
             lanFallback: false,
           }
           links.push(link)
@@ -10066,6 +10071,7 @@ for (const theme of ['dark', 'light'] as const) {
     await allowProject.check()
     await expect(allowProject).toBeChecked()
     await expect(page.locator('.app-topbar-remote-monitor')).toHaveClass(/is-active/)
+    await expect(section.locator('.remote-dispatch-link-usage')).toHaveText('累计用量 12.3k token · 3 分钟前活跃')
 
     // 整个弹窗一屏放得下，不需要滚动才能看全。
     const body = dialog.locator('.remote-monitor-body')

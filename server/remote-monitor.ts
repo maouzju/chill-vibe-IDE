@@ -12,7 +12,7 @@ import {
   remoteMonitorCommandSchema,
   type RemoteMonitorCommand,
 } from '../shared/schema.js'
-import type { AttachmentUploadRequest, ChatMessage, ImageAttachment, Provider } from '../shared/schema.js'
+import type { AttachmentUploadRequest, ChatMessage, ImageAttachment, Provider, ProviderTurnUsage } from '../shared/schema.js'
 import type { ActiveStreamView, ChatStreamTapEvent } from './chat-stream-tap.js'
 import { compactSessionHistoryMessagesForTransfer } from './session-history-compaction.js'
 import { renderRemoteMonitorPage } from './remote-monitor-page.js'
@@ -94,6 +94,9 @@ export type PersistedRemoteLink = {
   cardIds: string[]
   closedCardIds: string[]
   selfClosedCardIds: string[]
+  // 对方用量（A5，2026-12-03 追加）。旧记录没有这两项，按 0 / 没用过恢复。
+  usageTokens?: number
+  lastActiveAt?: number | null
 }
 
 export type PersistedRemoteLinks = {
@@ -413,6 +416,9 @@ export type RemoteDispatchLinkInfo = {
   createdAt: number
   cardCount: number
   clientCount: number
+  // 本链接开的会话累计烧了多少 token、最近一次有动静是什么时候（null = 还没人用过）。
+  usageTokens: number
+  lastActiveAt: number | null
   lanFallback: boolean
 }
 
@@ -439,6 +445,9 @@ type DispatchLink = {
   // 这条链接能读的主机图片：只有经历史接口下发过的消息里的图才进来，权限收回时清空。
   viewableAttachmentIds: Set<string>
   uploadCount: number
+  // 对方用量（A5）：本链接开的会话每跑完一轮把 done.usage 加进来；对方发命令 / 会话有输出都算活跃。
+  usageTokens: number
+  lastActiveAt: number | null
   // 判定为「不在绑定列」的卡 → 判定时间。快照来自落盘态，可能比渲染进程晚一拍，
   // 所以否定结论只缓存一小会儿，不做永久否定（否则主机刚建的会话永远推不过去）。
   foreignCardIds: Map<string, number>
@@ -449,6 +458,19 @@ type DispatchLink = {
 }
 
 type AccessScope = { kind: 'owner' } | { kind: 'dispatch'; link: DispatchLink }
+
+// 一回合的 token：输入 + 输出 + 缓存读写，与统计卡同一口径（src/stats-card-metrics.ts）。
+// 没有分项时退回 used（Claude 的 used 本来就是这四项之和）。
+const readTurnTokens = (usage: ProviderTurnUsage | undefined): number => {
+  if (!usage) {
+    return 0
+  }
+  const parts = [usage.inputTokens, usage.outputTokens, usage.cacheReadTokens, usage.cacheCreationTokens]
+  const total = parts.some((part) => typeof part === 'number')
+    ? parts.reduce<number>((sum, part) => sum + (typeof part === 'number' && Number.isFinite(part) && part > 0 ? part : 0), 0)
+    : usage.used
+  return typeof total === 'number' && Number.isFinite(total) && total > 0 ? total : 0
+}
 
 const foreignCardTtlMs = 15_000
 const maxDeferredDispatchEvents = 2_000
@@ -509,6 +531,8 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
       cardIds: [...link.cardIds],
       closedCardIds: [...link.closedCardIds].slice(-maxPersistedClosedCardIds),
       selfClosedCardIds: [...link.selfClosedCardIds].slice(-maxPersistedClosedCardIds),
+      usageTokens: link.usageTokens,
+      lastActiveAt: link.lastActiveAt,
     })),
   })
 
@@ -580,6 +604,8 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
     createdAt: link.createdAt,
     cardCount: link.cardIds.size,
     clientCount: link.clients.size,
+    usageTokens: link.usageTokens,
+    lastActiveAt: link.lastActiveAt,
     lanFallback: listening?.lanFallback ?? false,
   })
 
@@ -752,6 +778,25 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
     })
   }
 
+  // 对方用量（A5，2026-12-03）：用户把链接发给别人，token 是主机出的，要看得到每条链接烧了多少。
+  // 只认本链接开的会话（cardIds）；放开项目权限后对方看得到的主机会话不算到对方头上。
+  // 从实时流记账而不是事后去读会话转录：对方关掉的会话进了历史就对不上卡 id 了（pitfall #521），
+  // 而 done.usage 每轮只发一次（重放 backlog 不走这里），不会重复计。
+  const tallyLinkUsage = (link: DispatchLink, event: ChatStreamTapEvent) => {
+    if (!event.cardId || !link.cardIds.has(event.cardId)) {
+      return
+    }
+    link.lastActiveAt = Date.now()
+    const name = event.envelope.event
+    if (name === 'done') {
+      link.usageTokens += readTurnTokens((event.envelope.data as { usage?: ProviderTurnUsage } | undefined)?.usage)
+    }
+    // 只在一轮结束时落盘：流式输出逐字都会过这里，不能每次整份重写。
+    if (name === 'done' || name === 'error') {
+      persistLinks()
+    }
+  }
+
   const routeTapEvent = (event: ChatStreamTapEvent) => {
     let ownerChunk: string | null = null
     for (const [client, link] of [...sseClients]) {
@@ -761,6 +806,7 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
       }
     }
     for (const link of links.values()) {
+      tallyLinkUsage(link, event)
       routeEventToLink(link, event)
     }
   }
@@ -920,7 +966,9 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
         writeLiveSseChunk(client, 'event: scope\ndata: {}\n\n')
       }
     }
-    if (link && (createdCardId || command.type === 'close-tab')) {
+    if (link) {
+      // 对方发来的每条命令都算「最近活跃」（A5）。命令是人手点出来的，频率低，每次落盘不贵。
+      link.lastActiveAt = Date.now()
       persistLinks()
     }
 
@@ -1370,6 +1418,11 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
             columnCardIds: new Set(),
             viewableAttachmentIds: new Set(),
             uploadCount: 0,
+            usageTokens:
+              typeof entry.usageTokens === 'number' && Number.isFinite(entry.usageTokens) && entry.usageTokens > 0
+                ? entry.usageTokens
+                : 0,
+            lastActiveAt: typeof entry.lastActiveAt === 'number' ? entry.lastActiveAt : null,
             foreignCardIds: new Map(),
             clients: new Set(),
             deferredEvents: [],
@@ -1448,6 +1501,8 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
         columnCardIds: new Set(column.cards.map((card) => card.id)),
         viewableAttachmentIds: new Set(),
         uploadCount: 0,
+        usageTokens: 0,
+        lastActiveAt: null,
         foreignCardIds: new Map(),
         clients: new Set(),
         deferredEvents: [],

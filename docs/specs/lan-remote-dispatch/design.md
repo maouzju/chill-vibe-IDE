@@ -201,3 +201,30 @@ URL：`http://<host>:<port>/p/<encodeURIComponent(projectName)>?token=<token>`�
 - tab 上的 × 关会话（先确认）：派发链接只能关自己开的；手机监工是主机本人，任何会话都能关。
   服务端给全权链接的 `close-tab` 盖 `byOwner: true`（客户端自报的一律覆盖），电脑端见到这个戳才关主机自己的会话。
 - 多个工作区（手机监工）用顶栏下拉切换；手机上有下拉时标题让位。
+
+## 对方用量 / 提问卡可点（2026-12-03 追加）
+
+### 对方用量（A5）
+
+- `DispatchLink` 多两项 `usageTokens` / `lastActiveAt`，`describeLink` 原样带出，`remote-links.json` 一并落盘
+  （旧记录没有这两项，按 0 / null 恢复）；`remoteDispatchLinkSchema` 两项带默认值，旧后端也解析得了。
+- 记账在 `routeTapEvent` 里（`tallyLinkUsage`）：事件的卡在 `link.cardIds` 里才算 —— 任何事件刷新 `lastActiveAt`；
+  `done.usage` 按「输入 + 输出 + 缓存读写」（无分项时退回 `used`）加进 `usageTokens`；`done` / `error` 时落盘一次。
+  backlog 重放不经过 tap，不会重复计。
+- 对方经链接发来、被接受的写命令也刷新 `lastActiveAt` 并落盘。
+- 被否决：弹窗打开时再去读会话转录汇总 —— 对方关掉的会话归档后换了 id（pitfall #521）对不上，而且每次都要整份读盘。
+- 已知局限：Codex 回合的 `done` 目前不带 `usage`，Codex 会话只记活跃时间、不记 token。
+- UI：`RemoteDispatchSection` 在链接名下面加一行 `.remote-dispatch-link-usage`；「N 分钟前」的参照时间用组件内每 20 秒走一格的状态
+  （渲染期不能取 `Date.now()`）。App 弹窗开着时本来就每 4 秒重拉列表。
+
+### 提问卡可点（A6）
+
+- `renderBlocks` 先算每张提问卡的作答状态（`askContexts`）：后面第一句用户消息（含本地回显）就是它的回答；
+  只有最后一张、后面还没有用户消息的提问能点。
+- 单题点一下直接发；多题逐题点选（存在页面内 `askPicks`），选完「提交回答」，拼成 `[n] 问题 → 选项` 一行一题。
+  以 `-` / `/` 开头的选项包一层「我选择：」（同 `src/components/ask-user-follow-up.ts`）。
+- 发送走与输入框同一个 `postMessage` → `send-message` 写命令 → 电脑端执行器的 `sendMessage`，
+  计划审批卡退出计划模式等规矩都在那里，页面不另写捷径。
+- 桌面卡的「其他」不搬：页面底部输入框就是「其他」。
+- 验证：`tests/remote-monitor-page.test.ts` 四条「提问卡」用例；`tests/remote-dispatch.test.ts`
+  「each link tallies the tokens…」；`tests/theme-check.spec.ts` 派发区两套主题截图。

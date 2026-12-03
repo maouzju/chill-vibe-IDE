@@ -238,6 +238,7 @@ type LocaleText = {
   remoteDispatchCreateFailed: (message: string) => string
   remoteDispatchEmpty: string
   remoteDispatchLinkMeta: (sessionCount: number, viewerCount: number) => string
+  remoteDispatchLinkUsage: (tokens: string, minutesAgo: number | null) => string
   remoteDispatchAllowProject: string
   remoteDispatchRevoke: string
   remoteDispatchSecurityNote: string
@@ -915,10 +916,22 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
     remoteDispatchEmpty: '还没有派发链接。',
     remoteDispatchLinkMeta: (sessionCount: number, viewerCount: number) =>
       `对方开了 ${sessionCount} 个会话 · ${viewerCount} 个页面在线`,
+    remoteDispatchLinkUsage: (tokens: string, minutesAgo: number | null) =>
+      minutesAgo === null
+        ? '累计用量 0 token · 还没用过'
+        : `累计用量 ${tokens} token · ${
+            minutesAgo < 1
+              ? '刚刚'
+              : minutesAgo < 60
+                ? `${minutesAgo} 分钟前`
+                : minutesAgo < 1440
+                  ? `${Math.floor(minutesAgo / 60)} 小时前`
+                  : `${Math.floor(minutesAgo / 1440)} 天前`
+          }活跃`,
     remoteDispatchAllowProject: '允许对方查看和操作我在这个项目里的会话',
     remoteDispatchRevoke: '作废链接',
     remoteDispatchSecurityNote:
-      '默认对方只看得到他自己开的会话。注意：对方开的会话是在你的电脑上、以你的身份运行的，能执行命令和读写文件，只把链接给信得过的人。作废后链接立刻失效；重启 Chill Vibe 后所有链接也会失效。',
+      '默认对方只看得到他自己开的会话。注意：对方开的会话是在你的电脑上、以你的身份运行的，能执行命令和读写文件，只把链接给信得过的人。作废后链接立刻失效；不作废就一直有效，重启 Chill Vibe 也不影响。',
     gitAgentModel: 'Git 卡片 AI 模型',
     gitAgentModelNote:
       '格式：模型名称 推理强度（如 gpt-6-luna medium、claude-sonnet-5-5 high）。按模型名自动选择 Codex / Claude / Gemini CLI，认不出的自定义名走 Codex；只写 claude 或 gemini 则用该 CLI 的默认模型。',
@@ -1647,10 +1660,22 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
     remoteDispatchEmpty: 'No dispatch links yet.',
     remoteDispatchLinkMeta: (sessionCount: number, viewerCount: number) =>
       `${sessionCount} session(s) opened · ${viewerCount} page(s) online`,
+    remoteDispatchLinkUsage: (tokens: string, minutesAgo: number | null) =>
+      minutesAgo === null
+        ? '0 tokens used · not used yet'
+        : `${tokens} tokens used · active ${
+            minutesAgo < 1
+              ? 'just now'
+              : minutesAgo < 60
+                ? `${minutesAgo} min ago`
+                : minutesAgo < 1440
+                  ? `${Math.floor(minutesAgo / 60)} h ago`
+                  : `${Math.floor(minutesAgo / 1440)} d ago`
+          }`,
     remoteDispatchAllowProject: 'Let them view and control my sessions in this project',
     remoteDispatchRevoke: 'Revoke link',
     remoteDispatchSecurityNote:
-      'By default they only see the sessions they opened. Note: those sessions run on your computer as you, and can run commands and read or write files, so only share the link with people you trust. Revoking takes effect immediately; restarting Chill Vibe also invalidates every link.',
+      'By default they only see the sessions they opened. Note: those sessions run on your computer as you, and can run commands and read or write files, so only share the link with people you trust. Revoking takes effect immediately; until then the link keeps working, even after Chill Vibe restarts.',
     gitAgentModel: 'Git card AI model',
     gitAgentModelNote:
       'Format: model-name reasoning-effort (e.g. gpt-6-luna medium, claude-sonnet-5-5 high). The Codex / Claude / Gemini CLI is picked from the model name; unrecognized custom names run on Codex, and a bare claude or gemini uses that CLI’s default model.',

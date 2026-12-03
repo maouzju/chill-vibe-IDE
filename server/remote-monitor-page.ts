@@ -153,6 +153,21 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
   .act { border-left: 3px solid var(--accent); background: var(--panel-soft); border-radius: 6px; padding: 7px 10px; margin-bottom: 8px; font-size: 13px; color: var(--muted); word-break: break-word; }
   .act.edits { border-left-color: var(--ok); }
   .act.ask { border-left-color: var(--run); color: var(--text); }
+  .ask-question { margin: 2px 0 6px; }
+  .ask-options { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
+  .ask-option {
+    display: flex; flex-direction: column; align-items: flex-start; gap: 1px; width: 100%; text-align: left;
+    min-height: 40px; padding: 8px 12px; border-radius: 8px;
+    border: 1px solid var(--line-strong); background: var(--panel); color: var(--text);
+  }
+  .ask-option:not(:disabled):hover, .ask-option:not(:disabled):active { border-color: var(--accent-line); background: var(--accent-soft); }
+  .ask-option.is-selected { border-color: var(--accent); background: var(--accent-soft); }
+  .ask-option:disabled { cursor: default; }
+  .ask-option:disabled:not(.is-selected) { opacity: 0.5; }
+  .ask-option-label { font-weight: 600; }
+  .ask-option-desc { font-size: 12px; color: var(--muted); }
+  .ask-submit { border: none; border-radius: 8px; padding: 6px 14px; background: var(--accent); color: #0d1424; font-weight: 600; }
+  .ask-submit:disabled { opacity: 0.45; cursor: default; }
   .act-line { padding: 1px 0; }
   .tool-input { font-family: ui-monospace, Consolas, monospace; font-size: 12px; padding: 1px 0; word-break: break-all; }
   .edit-file { display: flex; gap: 8px; align-items: baseline; padding: 2px 0; font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
@@ -1257,7 +1272,7 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
     }
     var lastStream = known.length ? streams.get(known[known.length - 1]) : null
     var streamingActive = Boolean(lastStream && lastStream.state === 'streaming')
-    renderBlocks(view.body, buildDetailBlocks(history || null, known, echoes), streamingActive)
+    renderBlocks(view.body, buildDetailBlocks(history || null, known, echoes), streamingActive, card)
     if (nearBottom) { view.body.scrollTop = view.body.scrollHeight }
     updateJump(view)
   }
@@ -1428,16 +1443,9 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
     }
     var ready = draft.attachments.slice()
     if (!prompt && !ready.length) { return }
-    var command = { type: 'send-message', cardId: card.id, prompt: prompt }
-    if (ready.length) { command.attachments = ready.map(function (item) { return item.attachment }) }
-    var echo = {
-      content: prompt,
-      images: ready.map(function (item) { return item.previewUrl }),
-      baseCount: userMessageCount(card.id, prompt),
-    }
     view.sending = true
     view.sendBtn.disabled = true
-    postAction(command, '已发送').then(function (ok) {
+    postMessage(card, prompt, ready).then(function (ok) {
       view.sending = false
       view.sendBtn.disabled = false
       if (!ok) { return }
@@ -1449,12 +1457,118 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
         autosize(other)
         renderAttachRow(other)
       })
+    })
+  }
+
+  // 发一条消息并本地回显。输入框发送和点提问卡选项共用：两边走同一个 send-message 写命令，
+  // 主机那边就是电脑端的 sendMessage（计划审批卡退出计划模式等规矩也在那里）。
+  function postMessage(card, prompt, ready) {
+    var command = { type: 'send-message', cardId: card.id, prompt: prompt }
+    if (ready.length) { command.attachments = ready.map(function (item) { return item.attachment }) }
+    var echo = {
+      content: prompt,
+      images: ready.map(function (item) { return item.previewUrl }),
+      baseCount: userMessageCount(card.id, prompt),
+    }
+    return postAction(command, '已发送').then(function (ok) {
+      if (!ok) { return false }
       // 不等主机回显：自己发的话立刻出现在对话里。
       var list = echoesByCard.get(card.id) || []
       list.push(echo)
       echoesByCard.set(card.id, list)
       refreshCard(card.id, true)
+      return true
     })
+  }
+
+  // ── 提问卡（AI 的 AskUserQuestion / 计划审批）────────────────────────────
+  // A6（2026-12-03 用户确认）：手机上直接点选项回答，不用手打。行为对齐桌面
+  // AskUserQuestionCard（src/components/StructuredBlocks.tsx）：单题点一下就发；多题逐题点选、
+  // 选完「提交回答」，格式「[n] 问题 → 选项」一行一题。回复的文字格式必须与桌面逐字一致：
+  // 主机靠它认出「这题已答」（src/components/ask-user-answer-state.ts matchesAskUserOption）。
+  // 桌面的「其他」不搬过来：页面底部的输入框就是「其他」。
+  var askPicks = new Map()
+  var askAnswers = new Map()
+  var askSending = new Set()
+
+  // 与 src/components/ask-user-follow-up.ts 一致：以 - 或 / 开头的选项包一层，免得被当成命令。
+  function formatAskChoice(label) {
+    var trimmed = String(label || '').trim()
+    return /^\\s*[-/]/.test(trimmed) ? '我选择：' + trimmed : trimmed
+  }
+
+  // 已发出的回复 → 每题选了哪个（标出答案用）。
+  function parseAskAnswer(answer, questionCount) {
+    var text = String(answer || '').trim()
+    if (questionCount <= 1) {
+      return [text.replace(/^(我选择：|My choice: )/, '').trim()]
+    }
+    return text.split('\\n').map(function (line) {
+      var normalized = line.replace(/->/g, '→')
+      var arrow = normalized.lastIndexOf('→')
+      return arrow >= 0 ? normalized.slice(arrow + 1).trim() : ''
+    })
+  }
+
+  function answerAsk(card, key, prompt) {
+    if (askSending.has(key) || askAnswers.has(key)) { return }
+    askSending.add(key)
+    refreshCard(card.id)
+    postMessage(card, prompt, []).then(function (ok) {
+      askSending.delete(key)
+      if (ok) { askAnswers.set(key, prompt) }
+      refreshCard(card.id)
+    })
+  }
+
+  function renderAskUser(box, act, ctx) {
+    box.classList.add('ask')
+    var questionList = act.questions && act.questions.length ? act.questions : [act]
+    var multi = questionList.length > 1
+    var card = ctx && ctx.card
+    var key = card ? card.id + ':' + (act.itemId || '') : ''
+    var answer = ctx && ctx.answer !== null && ctx.answer !== undefined ? ctx.answer : (askAnswers.get(key) || null)
+    var locked = !card || !ctx.answerable || answer !== null || askSending.has(key)
+    var chosen = answer !== null ? parseAskAnswer(answer, questionList.length) : (askPicks.get(key) || [])
+    questionList.forEach(function (questionEntry, questionIndex) {
+      box.appendChild(el('div', 'ask-question', '❓ ' + (questionEntry.question || '等待你的输入')))
+      var optionsRow = el('div', 'ask-options')
+      ;(questionEntry.options || []).forEach(function (option) {
+        var button = el('button', 'ask-option')
+        button.type = 'button'
+        button.disabled = locked
+        if (chosen[questionIndex] === option.label) { button.classList.add('is-selected') }
+        button.appendChild(el('span', 'ask-option-label', option.label))
+        if (option.description) { button.appendChild(el('span', 'ask-option-desc', option.description)) }
+        button.addEventListener('click', function () {
+          if (button.disabled) { return }
+          if (!multi) {
+            answerAsk(card, key, formatAskChoice(option.label))
+            return
+          }
+          var picks = (askPicks.get(key) || []).slice()
+          picks[questionIndex] = option.label
+          askPicks.set(key, picks)
+          refreshCard(card.id)
+        })
+        optionsRow.appendChild(button)
+      })
+      box.appendChild(optionsRow)
+    })
+    if (multi) {
+      var allPicked = questionList.every(function (_, index) { return Boolean(chosen[index]) })
+      var submit = el('button', 'ask-submit', answer !== null ? '已提交' : '提交回答')
+      submit.type = 'button'
+      submit.disabled = locked || !allPicked
+      submit.addEventListener('click', function () {
+        if (submit.disabled) { return }
+        var combined = questionList.map(function (questionEntry, index) {
+          return '[' + (index + 1) + '] ' + questionEntry.question + ' → ' + chosen[index]
+        }).join('\\n')
+        answerAsk(card, key, combined)
+      })
+      box.appendChild(submit)
+    }
   }
 
   document.addEventListener('keydown', function (event) {
@@ -1496,7 +1610,7 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
   }
   lightbox.addEventListener('click', function () { lightbox.hidden = true })
 
-  function renderActivity(container, act) {
+  function renderActivity(container, act, ctx) {
     var box = document.createElement('div')
     box.className = 'act' + (act.kind === 'edits' ? ' edits' : '')
     if (act.kind === 'edits' && act.files) {
@@ -1607,19 +1721,7 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
         })
       })
     } else if (act.kind === 'ask-user') {
-      box.classList.add('ask')
-      var questionList = act.questions && act.questions.length ? act.questions : [act]
-      questionList.forEach(function (questionEntry) {
-        var headQ = document.createElement('div')
-        headQ.textContent = '❓ ' + (questionEntry.question || '等待你的输入')
-        box.appendChild(headQ)
-        ;(questionEntry.options || []).forEach(function (option) {
-          var rowO = document.createElement('div')
-          rowO.className = 'act-line'
-          rowO.textContent = '· ' + option.label + (option.description ? '：' + option.description : '')
-          box.appendChild(rowO)
-        })
-      })
+      renderAskUser(box, act, ctx)
     } else if (act.kind === 'compaction') {
       box.textContent = '🗜️ 上下文已压缩，会话继续'
     } else {
@@ -1785,7 +1887,40 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
     return blocks
   }
 
-  function renderBlocks(container, blocks, streamingActive) {
+  // 提问卡的作答状态：后面跟着的第一句用户消息（含本地回显）就是它的回答；
+  // 只有最后一张、后面还没有用户消息的提问能点，答过的、被新消息越过的都锁住。
+  function askContexts(blocks, card) {
+    var contexts = new Map()
+    var lastUserIndex = -1
+    blocks.forEach(function (block, index) {
+      if (block.type === 'msg' && block.role === 'user') { lastUserIndex = index }
+    })
+    var lastAskIndex = -1
+    blocks.forEach(function (block, index) {
+      if (block.type === 'act' && block.act && block.act.kind === 'ask-user') { lastAskIndex = index }
+    })
+    blocks.forEach(function (block, index) {
+      if (block.type !== 'act' || !block.act || block.act.kind !== 'ask-user') { return }
+      var answer = null
+      for (var next = index + 1; next < blocks.length; next += 1) {
+        var later = blocks[next]
+        if (later.type === 'act' && later.act && later.act.kind === 'ask-user') { break }
+        if (later.type === 'msg' && later.role === 'user' && (later.content || '').trim()) {
+          answer = later.content.trim()
+          break
+        }
+      }
+      contexts.set(index, {
+        card: card,
+        answer: answer,
+        answerable: index === lastAskIndex && lastUserIndex < index,
+      })
+    })
+    return contexts
+  }
+
+  function renderBlocks(container, blocks, streamingActive, card) {
+    var asks = askContexts(blocks, card)
     var i = 0
     while (i < blocks.length) {
       var block = blocks[i]
@@ -1804,7 +1939,7 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
         continue
       }
       if (block.type === 'act') {
-        renderActivity(container, block.act)
+        renderActivity(container, block.act, asks.get(i))
       } else if (block.type === 'msg') {
         var msg = document.createElement('div')
         msg.className = (block.role === 'user' ? 'msg user' : block.role === 'system' ? 'msg sys' : 'msg') +

@@ -1,6 +1,9 @@
+import { useEffect, useState } from 'react'
+
 import type { getLocaleText } from '../../shared/i18n'
 import type { RemoteDispatchAccess, RemoteDispatchLink } from '../../shared/schema'
 import { AppButton } from './AppButton'
+import { formatTokenCount } from './context-usage'
 
 type RemoteDispatchColumn = { id: string; title: string; workspacePath?: string }
 
@@ -23,7 +26,7 @@ const projectLabel = (column: RemoteDispatchColumn) =>
   column.workspacePath?.split(/[/\\]/).filter(Boolean).at(-1) ?? column.title
 
 // 局域网远程派发（docs/specs/lan-remote-dispatch）：住在手机监工弹窗里的第二个区块。
-// 链接本身只活在后端内存里，这里只负责展示和发起「生成 / 改权限 / 作废」。
+// 链接存在后端（remote-links.json 落盘），这里只负责展示和发起「生成 / 改权限 / 作废」。
 export const RemoteDispatchSection = ({
   text,
   columns,
@@ -38,6 +41,12 @@ export const RemoteDispatchSection = ({
   onSetAccess,
 }: RemoteDispatchSectionProps) => {
   // 选中的项目被关掉后退回第一个，免得「生成」按钮对着一个已经不存在的列。
+  // 「N 分钟前活跃」的参照时间：每 20 秒走一格（渲染期不能直接取 Date.now()，React 纯度规则）。
+  const [nowMs, setNowMs] = useState(() => Date.now())
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 20_000)
+    return () => window.clearInterval(timer)
+  }, [])
   const activeColumnId = columns.some((column) => column.id === selectedColumnId)
     ? selectedColumnId
     : columns[0]?.id ?? ''
@@ -92,6 +101,17 @@ export const RemoteDispatchSection = ({
                     : text.remoteDispatchLinkMeta(link.cardCount, link.clientCount)}
                 </span>
               </div>
+
+              {/* 对方用量（A5）：token 是主机出的，每条链接烧了多少、最近还在不在用，一眼看得到。
+                  弹窗开着时 App 每 4 秒重拉一次列表，「N 分钟前」跟着走。 */}
+              <span className="remote-dispatch-link-usage">
+                {text.remoteDispatchLinkUsage(
+                  formatTokenCount(link.usageTokens),
+                  link.lastActiveAt === null
+                    ? null
+                    : Math.max(0, Math.floor((nowMs - link.lastActiveAt) / 60_000)),
+                )}
+              </span>
 
               <button
                 type="button"

@@ -106,6 +106,11 @@ const createHarness = (options?: { dispatchResult?: boolean; persistence?: Remot
         })
       }
     },
+    emitEvent: (cardId: string, envelope: { event: string; data: unknown }) => {
+      for (const listener of listeners) {
+        listener({ streamId: `s-${cardId}`, cardId, envelope: envelope as ChatStreamTapEvent['envelope'] })
+      }
+    },
     // 模拟渲染进程执行了 add-tab：新卡出现在列里。
     materialize: (columnId: string, cardId: string) => {
       snapshot.columns.find((column) => column.id === columnId)?.cards.push(makeCard(cardId))
@@ -921,4 +926,52 @@ test('the file store round-trips the saved links and treats a missing or broken 
 
   writeFileSync(file, '{ broken')
   assert.equal(await store.load(), null)
+})
+
+// A5（2026-12-03 用户确认）：链接发给别人用，token 是主机出的——每条链接要看得到对方开了几个会话、
+// 累计烧了多少 token、最近什么时候在用，免得被悄悄用光。只算本链接开的会话；主机自己的会话
+// （放开项目权限后对方也看得到的那些）不算到对方头上。重启后累计值还在。
+test('each link tallies the tokens its own sessions burned and when they were last active, across a restart', async () => {
+  const { persistence } = createMemoryPersistence()
+  const harness = createHarness({ persistence })
+  const emitDone = (cardId: string, usage?: Record<string, number>) => {
+    harness.emitEvent(cardId, { event: 'done', data: usage ? { usage } : {} })
+  }
+  let linkId = ''
+  try {
+    const link = await createLink(harness)
+    linkId = link.id
+    assert.equal(link.usageTokens, 0)
+    assert.equal(link.lastActiveAt, null, '还没人用过就没有「最近活跃」')
+
+    const beforeAdd = Date.now()
+    const cardId = await addTab(harness, link.url)
+    const afterAdd = harness.manager.listDispatchLinks()[0]
+    assert.ok((afterAdd.lastActiveAt ?? 0) >= beforeAdd, '对方新建会话就算活跃')
+
+    // Claude 一回合：输入 + 输出 + 缓存读写，与统计卡同一口径。
+    emitDone(cardId, { used: 1500, inputTokens: 100, outputTokens: 400, cacheReadTokens: 1000, cacheCreationTokens: 0 })
+    emitDone(cardId)
+    emitDone(cardId, { used: 500 })
+    // 主机自己的会话：不算到对方头上。
+    emitDone('host-a1', { used: 9_000_000, inputTokens: 9_000_000 })
+
+    const tallied = harness.manager.listDispatchLinks()[0]
+    assert.equal(tallied.cardCount, 1)
+    assert.equal(tallied.usageTokens, 2000)
+    assert.ok((tallied.lastActiveAt ?? 0) >= (afterAdd.lastActiveAt ?? 0))
+  } finally {
+    await harness.manager.stop()
+  }
+
+  const restarted = createHarness({ persistence })
+  try {
+    await restarted.manager.restore({ host: '127.0.0.1' })
+    const [link] = restarted.manager.listDispatchLinks()
+    assert.equal(link?.id, linkId)
+    assert.equal(link.usageTokens, 2000, '累计用量重启后不能清零')
+    assert.ok(link.lastActiveAt !== null)
+  } finally {
+    await restarted.manager.stop()
+  }
 })

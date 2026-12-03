@@ -565,7 +565,7 @@ const flush = async () => {
   }
 }
 
-type FakeHistoryEntry = { id: string; role: string; content: string; itemId?: string }
+type FakeHistoryEntry = { id: string; role: string; content: string; itemId?: string; activity?: unknown }
 
 const bootMonitorPage = async (
   options: {
@@ -1439,5 +1439,144 @@ test('连接彻底断开（浏览器不再自动重连）：过几秒自己重�
   await page.fireError(true)
   await page.advance(10_000)
   assert.ok(page.eventSourceCount() > sourcesBefore, '断开后要自动重连')
+  page.assertNoPageErrors()
+})
+
+// A6（2026-12-03 用户确认）：AI 问二选一 / 多选时，手机上直接点选项回答，不用手打。
+// 行为对齐桌面提问卡（src/components/StructuredBlocks.tsx AskUserQuestionCard）：
+// 单题点一下 = 把选项作为回复发出去；多题逐题点选、全部选完后「提交回答」，
+// 发出去的格式与桌面一致（`[n] 问题 → 选项` 一行一题），主机据此认出「这题已答」。
+const askActivity = (itemId: string, questions: Array<{ question: string; options: string[] }>) => ({
+  itemId,
+  kind: 'ask-user',
+  status: 'completed',
+  question: questions[0].question,
+  header: '',
+  multiSelect: false,
+  options: questions[0].options.map((label) => ({ label, description: '' })),
+  ...(questions.length > 1
+    ? {
+        questions: questions.map((entry) => ({
+          question: entry.question,
+          header: '',
+          multiSelect: false,
+          options: entry.options.map((label) => ({ label, description: label + ' 的说明' })),
+        })),
+      }
+    : {}),
+})
+
+const askOptions = (page: MonitorPage) => page.paneEl('.pane-body').querySelectorAll('.ask-option')
+const sentPrompts = (page: MonitorPage) =>
+  (page.server.actions as Array<{ type?: string; prompt?: string }>)
+    .filter((action) => action.type === 'send-message')
+    .map((action) => action.prompt)
+
+test('提问卡单题：选项是按钮，点一下就把这个选项发出去，之后整张卡锁住', async () => {
+  const page = await bootMonitorPage()
+  page.server.history = [
+    { id: 'u-1', role: 'user', content: '帮我选个方案' },
+    { id: 'claude:s-1:item:q1', role: 'assistant', content: '', itemId: 'q1', activity: askActivity('q1', [{ question: '用哪种存储？', options: ['SQLite', 'JSON 文件'] }]) },
+  ]
+  page.server.revision = '2:q1'
+  await page.settle()
+  await page.openCard(CARD_TITLE)
+
+  const options = askOptions(page)
+  assert.equal(options.length, 2, '两个选项都应是可点的按钮')
+  assert.equal(options[0].tagName, 'BUTTON')
+  assert.equal(options[1].disabled, false)
+  options[1].click()
+  await flush()
+
+  assert.deepEqual(sentPrompts(page), ['JSON 文件'])
+  assert.equal(page.countInDetail('JSON 文件'), 2, '选项本身 + 自己发出去的回显各一次')
+  const locked = askOptions(page)
+  assert.ok(locked.every((option) => option.disabled), '答过之后选项不能再点')
+  assert.ok(locked[1].classList.contains('is-selected'), '选中的那个要标出来')
+
+  locked[0].click()
+  await flush()
+  assert.deepEqual(sentPrompts(page), ['JSON 文件'], '锁住后再点不能再发')
+  page.assertNoPageErrors()
+})
+
+test('提问卡单题：以 - 或 / 开头的选项按桌面规矩包一层「我选择：」，免得被当成命令', async () => {
+  const page = await bootMonitorPage()
+  page.server.history = [
+    { id: 'claude:s-1:item:q1', role: 'assistant', content: '', itemId: 'q1', activity: askActivity('q1', [{ question: '下一步？', options: ['/compact', '继续'] }]) },
+  ]
+  page.server.revision = '1:q1'
+  await page.settle()
+  await page.openCard(CARD_TITLE)
+  askOptions(page)[0].click()
+  await flush()
+  assert.deepEqual(sentPrompts(page), ['我选择：/compact'])
+  page.assertNoPageErrors()
+})
+
+test('提问卡多题：逐题点选，全部选完才能提交，发出去的格式与桌面一致', async () => {
+  const page = await bootMonitorPage()
+  page.server.history = [
+    {
+      id: 'claude:s-1:item:q1',
+      role: 'assistant',
+      content: '',
+      itemId: 'q1',
+      activity: askActivity('q1', [
+        { question: '用哪种存储？', options: ['SQLite', 'JSON 文件'] },
+        { question: '要不要加缓存？', options: ['要', '不要'] },
+      ]),
+    },
+  ]
+  page.server.revision = '1:q1'
+  await page.settle()
+  await page.openCard(CARD_TITLE)
+
+  const submit = () => page.paneEl('.ask-submit')
+  assert.equal(askOptions(page).length, 4)
+  assert.equal(submit().disabled, true, '没答完不能提交')
+
+  askOptions(page)[0].click()
+  await flush()
+  assert.deepEqual(sentPrompts(page), [], '多题时点一个选项只是选中，不立刻发')
+  assert.ok(askOptions(page)[0].classList.contains('is-selected'))
+  assert.equal(submit().disabled, true)
+
+  askOptions(page)[1].click() // 改主意
+  askOptions(page)[3].click()
+  await flush()
+  assert.equal(askOptions(page)[0].classList.contains('is-selected'), false)
+  assert.equal(submit().disabled, false)
+
+  submit().click()
+  await flush()
+  assert.deepEqual(sentPrompts(page), ['[1] 用哪种存储？ → JSON 文件\n[2] 要不要加缓存？ → 不要'])
+  assert.ok(askOptions(page).every((option) => option.disabled))
+  page.assertNoPageErrors()
+})
+
+test('提问卡已经答过（主机或别处答的）：选项锁住并标出答案；实时流里新来的提问照样能点', async () => {
+  const page = await bootMonitorPage()
+  page.server.history = [
+    { id: 'claude:s-1:item:q1', role: 'assistant', content: '', itemId: 'q1', activity: askActivity('q1', [{ question: '用哪种存储？', options: ['SQLite', 'JSON 文件'] }]) },
+    { id: 'u-2', role: 'user', content: 'SQLite' },
+  ]
+  page.server.revision = '2:u-2'
+  await page.settle()
+  await page.openCard(CARD_TITLE)
+
+  const answered = askOptions(page)
+  assert.ok(answered.every((option) => option.disabled), '后面已经有回答，不能再点')
+  assert.ok(answered[0].classList.contains('is-selected'))
+
+  page.emit(userTurnEvent('s-2', 'activity', askActivity('q2', [{ question: '要不要写测试？', options: ['要', '不要'] }])))
+  await flush()
+  const all = askOptions(page)
+  assert.equal(all.length, 4)
+  assert.equal(all[2].disabled, false, '最新一张没答过的提问要能点')
+  all[2].click()
+  await flush()
+  assert.deepEqual(sentPrompts(page), ['要'])
   page.assertNoPageErrors()
 })

@@ -1,4 +1,5 @@
 import { applyClaudeAgentStatusPush } from '../shared/claude-agent-push'
+import { CLI_MISSING_EVENT, dispatchCliMissing, getCliMissingCopy, shouldPromptCliMissing, type CliMissingEventDetail } from './cli-missing-prompt'
 import {
   useCallback,
   useEffect,
@@ -3120,6 +3121,11 @@ function App() {
           }
         : {},
     [topbarWindowDrag, usesCustomWindowFrame],
+  )
+
+  const cliMissingMessage = useCallback(
+    (provider: Provider) => getCliMissingCopy(appState.settings.language, provider).systemMessage,
+    [appState.settings.language],
   )
 
   const syncProviderStatuses = useCallback(async () => {
@@ -8515,6 +8521,7 @@ function App() {
       : attachments
 
     if (isProviderStatusExplicitlyUnavailable(providerStatus)) {
+      dispatchCliMissing(card.provider, 'send')
       streamRetryCountRef.current.delete(cardId)
       transientRetryStreakRef.current.delete(cardId)
       resumeSessionLoopCountRef.current.delete(cardId)
@@ -8526,7 +8533,7 @@ function App() {
           cardId,
           messages: [
             ...(isEmptyContinuation ? [] : [baseUserMessage]),
-            createMessage('system', text.localCliUnavailable),
+            createMessage('system', cliMissingMessage(card.provider)),
           ],
         },
         {
@@ -8864,12 +8871,13 @@ function App() {
     const providerStatus = providerByName[card.provider] as ProviderStatus | undefined
 
     if (isProviderStatusExplicitlyUnavailable(providerStatus)) {
+      dispatchCliMissing(card.provider, 'send')
       const actions: IdeAction[] = [
         {
           type: 'appendMessages',
           columnId,
           cardId,
-          messages: [createMessage('system', text.localCliUnavailable)],
+          messages: [createMessage('system', cliMissingMessage(card.provider))],
         },
         {
           type: 'updateCard',
@@ -9032,7 +9040,7 @@ function App() {
     persistAfterAction,
     persistAfterActions,
     providerByName,
-    text.localCliUnavailable,
+    cliMissingMessage,
     text.unexpectedError,
   ])
 
@@ -9069,6 +9077,7 @@ function App() {
     const resolvedReasoningEffort = normalizeReasoningEffort(card.provider, card.reasoningEffort)
 
     if (isProviderStatusExplicitlyUnavailable(providerStatus)) {
+      dispatchCliMissing(card.provider, 'send')
       streamRetryCountRef.current.delete(cardId)
       transientRetryStreakRef.current.delete(cardId)
       resumeSessionLoopCountRef.current.delete(cardId)
@@ -9078,7 +9087,7 @@ function App() {
           type: 'appendMessages',
           columnId,
           cardId,
-          messages: [createMessage('system', text.localCliUnavailable)],
+          messages: [createMessage('system', cliMissingMessage(card.provider))],
         },
         {
           type: 'updateCard',
@@ -9483,7 +9492,7 @@ function App() {
     persistAfterActions,
     providerByName,
     scheduleStableWakeTimerCompletion,
-    text.localCliUnavailable,
+    cliMissingMessage,
     text.unexpectedError,
   ])
   recoverLiveStreamRef.current = recoverLiveStream
@@ -10360,6 +10369,39 @@ function App() {
   const focusSettingsItem = useCallback((id: string) => {
     setSettingsFocusRequest((current) => ({ id, token: (current?.token ?? 0) + 1 }))
   }, [])
+
+  // 新手引导：输入框聚焦或发送时发现没装 CLI，弹「需要先安装」对话框（见 src/cli-missing-prompt.ts）。
+  const [cliMissingProvider, setCliMissingProvider] = useState<Provider | null>(null)
+  const [cliMissingInstallState, setCliMissingInstallState] = useState<'idle' | 'running' | 'success' | 'error'>('idle')
+  const cliMissingPromptedRef = useRef(new Set<Provider>())
+  const cliMissingProvidersRef = useRef(providerByName)
+  cliMissingProvidersRef.current = providerByName
+
+  useEffect(() => {
+    const handler = (event: Event) => {
+      const { provider, trigger } = (event as CustomEvent<CliMissingEventDetail>).detail
+      const status = cliMissingProvidersRef.current[provider] as ProviderStatus | undefined
+      const alreadyPrompted = cliMissingPromptedRef.current.has(provider)
+      if (!shouldPromptCliMissing({ status, trigger, alreadyPrompted })) return
+      cliMissingPromptedRef.current.add(provider)
+      setCliMissingInstallState('idle')
+      setCliMissingProvider(provider)
+    }
+    window.addEventListener(CLI_MISSING_EVENT, handler)
+    return () => window.removeEventListener(CLI_MISSING_EVENT, handler)
+  }, [])
+
+  useEffect(() => {
+    if (cliMissingProvider && providerByName[cliMissingProvider]?.available && cliMissingInstallState !== 'success') {
+      setCliMissingInstallState('success')
+    }
+  }, [cliMissingInstallState, cliMissingProvider, providerByName])
+
+  const handleCliMissingInstall = useCallback(async () => {
+    setCliMissingInstallState('running')
+    await handleRunSetup()
+    setCliMissingInstallState(setupRunStatusRef.current?.state === 'success' ? 'success' : 'error')
+  }, [handleRunSetup])
 
   const handleHealthFix = useCallback(
     async (fix: HealthFix) => {
@@ -14266,6 +14308,71 @@ function App() {
           )
         })}
       </main>
+
+      {cliMissingProvider ? (() => {
+        const copy = getCliMissingCopy(appState.settings.language, cliMissingProvider)
+        const closeDialog = () => setCliMissingProvider(null)
+        return (
+          <div className="structured-preview-layer">
+            <div className="structured-preview-backdrop" onClick={closeDialog} />
+            <section
+              className="structured-preview-dialog state-recovery-dialog cli-missing-dialog"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="cli-missing-title"
+            >
+              <div className="structured-preview-card state-recovery-card">
+                <div className="structured-preview-header">
+                  <div className="structured-preview-copy">
+                    <div className="eyebrow">{copy.eyebrow}</div>
+                    <h3 id="cli-missing-title">{copy.title}</h3>
+                    <p className="settings-note">{copy.description}</p>
+                  </div>
+                </div>
+                <div className="structured-preview-body state-recovery-body">
+                  <p className="settings-note">
+                    <code>{copy.manualHint}</code>
+                  </p>
+                  {cliMissingInstallState === 'success' ? (
+                    <div className="panel-alert is-success" role="status">{copy.success}</div>
+                  ) : cliMissingInstallState === 'error' ? (
+                    <div className="panel-alert" role="alert">{copy.failed}</div>
+                  ) : null}
+                  <div className="state-recovery-dialog-actions">
+                    {cliMissingInstallState === 'success' ? (
+                      <AppButton tone="primary" type="button" onClick={closeDialog}>
+                        {appState.settings.language === 'zh-CN' ? '好的' : 'OK'}
+                      </AppButton>
+                    ) : (
+                      <AppButton
+                        tone="primary"
+                        type="button"
+                        disabled={cliMissingInstallState === 'running'}
+                        onClick={() => void handleCliMissingInstall()}
+                      >
+                        {cliMissingInstallState === 'running' ? copy.installing : copy.install}
+                      </AppButton>
+                    )}
+                    <AppButton
+                      type="button"
+                      onClick={() => {
+                        closeDialog()
+                        setActiveTopTab('settings')
+                        focusSettingsItem('environment')
+                      }}
+                    >
+                      {copy.openSettings}
+                    </AppButton>
+                    <AppButton type="button" onClick={closeDialog}>
+                      {copy.later}
+                    </AppButton>
+                  </div>
+                </div>
+              </div>
+            </section>
+          </div>
+        )
+      })() : null}
 
       {recentCrashRecovery && !startupRecovery ? (
         <div className="structured-preview-layer">

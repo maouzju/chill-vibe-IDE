@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
+import { getCliMissingCopy } from '../cli-missing-prompt'
 import { getLocaleText } from '../../shared/i18n'
 import {
   buildCodexChatRequestOverrides,
@@ -465,7 +466,7 @@ export function BrainstormCard({
   const statusMessage = !workspacePath.trim()
     ? { tone: 'is-warning', text: text.placeholderSetWorkspace }
     : !providerReady
-      ? { tone: 'is-warning', text: text.placeholderCliUnavailable }
+      ? { tone: 'is-warning', text: getCliMissingCopy(language, card.provider).placeholder }
       : activeAnswerCount > 0
         ? { tone: 'is-active', text: text.brainstormGenerating }
         : !hasVisibleResults

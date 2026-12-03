@@ -1439,8 +1439,8 @@ const formatProviderCommandMissing = (language: AppLanguage, provider: Provider)
 
 const formatWorkspaceMissing = (language: AppLanguage, workspacePath: string) =>
   language === 'en'
-    ? `Workspace path does not exist: ${workspacePath}`
-    : `工作区路径不存在：${workspacePath}`
+    ? `Workspace path does not exist: ${workspacePath}. Click the column title above to pick an existing folder.`
+    : `工作区路径不存在：${workspacePath}。点上方栏目标题重新选一个存在的文件夹。`
 
 const formatWorkspaceNotDirectory = (language: AppLanguage, workspacePath: string) =>
   language === 'en'

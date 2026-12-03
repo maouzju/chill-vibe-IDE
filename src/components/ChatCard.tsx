@@ -1,4 +1,5 @@
 import { memo, useCallback, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { dispatchCliMissing, getCliMissingCopy } from '../cli-missing-prompt'
 import type {
   ClipboardEvent,
   CompositionEvent,
@@ -5306,8 +5307,9 @@ const ChatCardView = ({
                       ? text.placeholderSetWorkspace
                       : providerReady
                         ? ''
-                        : text.placeholderCliUnavailable
+                        : getCliMissingCopy(language, card.provider).placeholder
                   }
+                  onFocus={providerReady ? undefined : () => dispatchCliMissing(card.provider)}
                   defaultValue={draftValueRef.current}
                   onChange={(event) => {
                     syncLocalDraft(event.target.value, !composingRef.current)

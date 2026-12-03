@@ -123,6 +123,15 @@ export const claudeTodoToolsEnv: Readonly<Record<string, string>> = {
   CLAUDE_CODE_ENABLE_TASKS: '0',
 }
 
+// 症状：卡上满屏「正在核对…/正在确认…」一句一工具的废话汇报，用户以为是中转站在反复重连（2026-12-03）。
+// 根因：CLI 2.1.322 的「沉默提醒」对 Fable / Opus 走计时模式（沉默 60 秒就塞一句 The user hasn't heard
+//   from you，没有按轮模式的每段 3 次上限），模型被逼着每步报一句。实测隔离配置下不设变量 4 次、设 0 后 0 次。
+// 为什么不改成调大 _SECONDS：卡上本来就有实时流式输出和子 agent 面板，用户不需要模型额外汇报。
+//   Known Pitfalls #523，守卫 tests/provider-routing-runtime.test.ts。
+export const claudeSilentTurnReminderOffEnv: Readonly<Record<string, string>> = {
+  CLAUDE_CODE_SILENT_TURN_REMINDER: '0',
+}
+
 // 症状：父 agent 一次最多只能同时跑 20 个子 agent，用户要求放开并做成设置项、默认 50（2026-12-02）。
 // 根因：拆钉住的 CLI 2.1.322 —— `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS ?? 20`，解析规则 int({min:1})，
 //   没有「0=不限」，0 / 空串 / 非数字都会被当非法值回落 20。ultracode 档位 CLI 本来就跳过这道闸。

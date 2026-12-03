@@ -140,6 +140,21 @@ describe('chat request seeding', () => {
     assert.match(chinesePrompt, /请继续。/)
   })
 
+  // 2026-12-03 现场：断线后被清会话重开的卡里，有一批模型几乎不再思考（思考轮 0%–15%），
+  // 照着 transcript「一句话 + 工具行」的流水账格式，每调一次工具就汇报一句（pitfall #523）。
+  it('tells the reseeded model the transcript is a log, not a reply style to imitate', () => {
+    const messages = [
+      createMessage('user-1', 'user', 'Add a restart button.'),
+      createMessage('assistant-1', 'assistant', '正在核对按钮位置。'),
+    ]
+    for (const language of ['zh-CN', 'en'] as const) {
+      const prompt = buildSeededChatPrompt({ language, prompt: 'continue', attachments: [], messages })
+      const tail = prompt.slice(prompt.lastIndexOf(language === 'en' ? 'Latest user message:' : '当前用户消息：'))
+      assert.match(tail, language === 'en' ? /not a reply style/ : /不是回复风格/)
+      assert.match(tail, language === 'en' ? /think as usual/ : /照常思考/)
+    }
+  })
+
   it('replays historical image attachments into the first forked request', () => {
     const attachments = collectSeededChatAttachments({
       messages: [

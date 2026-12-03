@@ -506,6 +506,8 @@ const buildSeededPromptBody = (
     '',
     copy.replyInstruction,
     copy.doNotMentionFork,
+    // 2026-12-03：重开的会话里一批模型照着 transcript 的流水账格式不再思考、每步报一句（pitfall #523）。
+    copy.workStyleNote,
   ].join('\n')
 }
 

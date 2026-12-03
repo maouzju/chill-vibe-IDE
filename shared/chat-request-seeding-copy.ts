@@ -5,7 +5,7 @@ import type { AppLanguage } from './schema.js'
  * 用量统计要在服务端认出这层壳子（docs/specs/claude-usage-ledger FR-5），所以提到 shared。
  * `buildSeededPromptBody` 的行结构：
  *   intro / context / '' / transcriptLabel / transcript / '' / latestMessageLabel /
- *   latestTurn || emptyLatestMessage / '' / replyInstruction / doNotMentionFork
+ *   latestTurn || emptyLatestMessage / '' / replyInstruction / doNotMentionFork / workStyleNote
  */
 export const getSeededPromptCopy = (language: AppLanguage) =>
   language === 'en'
@@ -19,6 +19,8 @@ export const getSeededPromptCopy = (language: AppLanguage) =>
         replyInstruction: 'Reply to the latest user message using the prior transcript as context.',
         doNotMentionFork:
           'Do not mention that the conversation was forked or replayed unless the user asks.',
+        workStyleNote:
+          'The transcript is a condensed log, not a reply style to imitate: think as usual, and do not narrate each tool call; speak up only for findings, plan changes, or the final result.',
         attachedImagesLabel: 'Attached images',
         omittedTranscript: (count: number) =>
           `[Earlier transcript omitted: ${count} message${count === 1 ? '' : 's'}.]`,
@@ -33,6 +35,8 @@ export const getSeededPromptCopy = (language: AppLanguage) =>
         emptyLatestMessage: '请继续。（用户发送了空消息，含义是：继续完成上面的任务。）',
         replyInstruction: '请基于上面的 transcript 回答当前用户消息。',
         doNotMentionFork: '除非用户主动问起，否则不要提到这是分叉或重放出来的上下文。',
+        workStyleNote:
+          '上面的 transcript 是压缩过的流水记录，不是回复风格的示范：照常思考，不要每调一次工具就汇报一句，有发现、计划变化或最终结果时再说。',
         attachedImagesLabel: '附图',
         omittedTranscript: (count: number) => `[更早的 transcript 已省略：${count} 条消息。]`,
         truncatedBlock: (omittedChars: number) => `[分叉上下文已截断：省略 ${omittedChars} 个字符。]`,

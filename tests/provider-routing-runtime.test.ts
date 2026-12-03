@@ -635,6 +635,34 @@ describe('cc-switch provider profile import merge', () => {
     }
   })
 
+  // 2026-12-03：CLI 的「沉默提醒」对 Fable / Opus 走计时模式，沉默 60 秒就塞一句
+  // 「The user hasn't heard from you」，没有每段 3 次上限，卡上满屏「正在核对…」（pitfall #523）。
+  it('turns off the Claude CLI silent-turn reminder on every Claude runtime', async () => {
+    const { resolveProviderRuntime, setProviderRuntimeSettingsOverride } = await import(
+      '../server/providers.ts'
+    )
+    const key = 'CLAUDE_CODE_SILENT_TURN_REMINDER'
+    const original = process.env[key]
+    delete process.env[key]
+
+    try {
+      setProviderRuntimeSettingsOverride(stageSettings([localEntry]))
+      const routed = await resolveProviderRuntime('claude')
+      assert.equal(routed.env[key], '0')
+
+      const codex = await resolveProviderRuntime('codex')
+      assert.equal(codex.env[key], undefined)
+
+      process.env[key] = '1'
+      const overridden = await resolveProviderRuntime('claude')
+      assert.equal(overridden.env[key], '1')
+    } finally {
+      setProviderRuntimeSettingsOverride(null)
+      if (typeof original === 'string') process.env[key] = original
+      else delete process.env[key]
+    }
+  })
+
   // 2026-11-30：钉住的 CLI 2.1.322 对 Opus 5.5 等新模型默认不给任何任务清单工具，卡上的
   // 任务视图永远不出现；默认打开时给的又是新版 TaskCreate/TaskUpdate，前端只认 TodoWrite。
   // 所以要同时开 todo 工具、关新版 Tasks，让模型拿到 TodoWrite（pitfall #505）。

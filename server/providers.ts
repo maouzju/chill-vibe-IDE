@@ -104,6 +104,7 @@ import {
   claudeStreamingOnlyEnv,
   buildClaudeSubagentConcurrencyEnv,
   claudeTodoToolsEnv,
+  claudeSilentTurnReminderOffEnv,
   resolveClaudeRuntimeEnvironment,
 } from './claude-runtime-environment.js'
 import {
@@ -825,6 +826,7 @@ const resolveProviderRuntimeCore = async (
   const baseEnv =
     provider === 'claude'
       ? await resolveClaudeRuntimeEnvironment({
+  // claudeSilentTurnReminderOffEnv 关掉 CLI 逼模型每步汇报一句的沉默提醒（pitfall #523）。
           env: {
             ...buildClaudeAgentAliasModelEnv(),
             ...claudeStreamingOnlyEnv,
@@ -833,6 +835,7 @@ const resolveProviderRuntimeCore = async (
             ...buildClaudeSubagentConcurrencyEnv(await loadClaudeSubagentCap()),
           },
         })
+            ...claudeSilentTurnReminderOffEnv,
       : process.env
 
   try {

@@ -189,7 +189,10 @@ export const buildGeminiArgs = (
 //   模型拿不到任何用户输入；这里的不变量是「stdin 里一定有一句用户的话」。
 export const buildGeminiPrompt = (
   request: Pick<ChatRequest, 'prompt' | 'systemPrompt' | 'sessionId'> &
-    Partial<Pick<ChatRequest, 'language'>>,
+    Partial<Pick<ChatRequest, 'language'>> & {
+      /** 续聊时补带的约定更新（server/agent-convention-sync.ts）；新会话忽略，首回合系统提示里已经有。 */
+      resumeInstructions?: string | null
+    },
   attachmentPaths: string[] = [],
 ) => {
   const refs = attachmentPaths
@@ -203,8 +206,14 @@ export const buildGeminiPrompt = (
         ? CLAUDE_EMPTY_CONTINUE_PROMPT
         : CLAUDE_EMPTY_CONTINUE_PROMPT_ZH
   const prompt = refs.length > 0 ? `${userPrompt}\n\n${refs.join('\n')}` : userPrompt
+  if (request.sessionId?.trim()) {
+    const resumeInstructions = request.resumeInstructions?.trim()
+    return resumeInstructions
+      ? `<system_instructions>\n${resumeInstructions}\n</system_instructions>\n\n${prompt}`
+      : prompt
+  }
   const systemPrompt = request.systemPrompt.trim()
-  if (!systemPrompt || request.sessionId?.trim()) {
+  if (!systemPrompt) {
     return prompt
   }
   return `<system_instructions>\n${systemPrompt}\n</system_instructions>\n\n${prompt}`

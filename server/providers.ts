@@ -140,6 +140,7 @@ import {
 } from './gemini-runtime.js'
 import { buildAgentPendingInstruction } from '../shared/agent-pending-marker.js'
 import { buildConfidentCloseInstruction } from '../shared/confident-close-marker.js'
+import { planAgentConventionSync } from './agent-convention-sync.js'
 import {
   discoverProviderSkills,
   getReusableSkillProviders,
@@ -471,6 +472,7 @@ const getGeminiWindowsShellInstruction = () =>
 
 // Gemini 只在新会话首回合把系统提示包进 <system_instructions>；「未完成标记」约定跟着一起进。
 // 「自信关闭」约定只在设置打开时进系统提示（docs/specs/confident-close）；关着时一个字都不带。
+// 已有 Gemini 会话在开关 / 约定变化后的下一条消息补带一次（server/agent-convention-sync.ts）。
 const getConfidentCloseInstructions = (request: Pick<ChatRequest, 'language' | 'confidentCloseEnabled'>) =>
   request.confidentCloseEnabled === true ? [buildConfidentCloseInstruction(normalizeLanguage(request.language))] : []
 
@@ -4668,6 +4670,9 @@ const launchGeminiRun = async (
     env: safetyRuntime.env,
   }).catch(() => attachmentPaths)
 
+  // 续聊不再带系统提示：开关 / 约定变了就在这条消息前补一次（server/agent-convention-sync.ts）。读不到记录不拦发送。
+  const conventionSync = await planAgentConventionSync(request).catch(() => null)
+
   const managedChild = createManagedChildHandle()
   const child = await spawnProvider(
     request.provider,
@@ -4705,7 +4710,10 @@ const launchGeminiRun = async (
       getSessionId: () => geminiSessionId,
       readUsage: (sessionId) => readGeminiSessionContextUsage(sessionId, safetyRuntime.env),
       onContextUsage: sink.onContextUsage,
-      onDone: sink.onDone,
+      onDone: (payload, pendingUsage) => {
+        void conventionSync?.remember(geminiSessionId)
+        sink.onDone(payload, pendingUsage)
+      },
     }),
   }
   const parser = createGeminiStreamParser(geminiSink, {
@@ -4738,7 +4746,14 @@ const launchGeminiRun = async (
   // prompt 走 stdin：绕开 Windows .cmd 垫片的命令行长度与引号转义。
   child.stdin.on('error', () => {})
   child.stdin.end(
-    buildGeminiPrompt({ ...request, systemPrompt: buildGeminiSystemPrompt(request) }, effectiveAttachmentPaths),
+    buildGeminiPrompt(
+      {
+        ...request,
+        systemPrompt: buildGeminiSystemPrompt(request),
+        resumeInstructions: conventionSync?.supplement,
+      },
+      effectiveAttachmentPaths,
+    ),
   )
 
   return managedChild.handle

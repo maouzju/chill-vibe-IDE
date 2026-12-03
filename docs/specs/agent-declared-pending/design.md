@@ -60,7 +60,7 @@ App 层一个 effect，键为所有卡的 `agentPendingUntil` 拼接；只挂一
 ## 系统提示
 
 Claude（keepalive / 一次性）、Codex（exec + app-server）、Gemini（首回合 `<system_instructions>`）
-都追加 `buildAgentPendingInstruction`。
+都追加 `buildAgentPendingInstruction`。Gemini 已有会话在约定文本变化（如换语言）后的下一条消息补带一次，见 `docs/specs/confident-close/design.md`「已有会话」。
 
 ## 测试
 

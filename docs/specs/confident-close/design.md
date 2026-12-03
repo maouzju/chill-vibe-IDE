@@ -20,7 +20,14 @@
 - 四个系统提示拼装点（Claude / Codex exec / Codex app-server / Gemini 首回合）在 `=== true` 时追加约定。
 - Claude 常驻进程签名加 `confidentClose`：系统提示是 argv 的一部分，不换进程就一直是旧约定。
 
-已知边界：Codex 续传与 Gemini 只在新会话首回合带系统提示，开关对**已有会话**要到新会话才生效。
+## 已有会话（2026-12-03，C1）
+
+开关或约定文本（含「会话未完成」约定，随语言变）变化后，已有会话的**下一条消息**就按新约定走，之后不再重复带：
+
+- Claude：每次起进程都重带系统提示，常驻进程签名含 `confidentClose`，切换后换进程。
+- Codex：exec resume 的 `-c instructions=` 和 app-server `thread/resume` 的 `baseInstructions` 每轮都被 CLI 拿来重建开头的 developer 消息（2026-12-03 codex-cli 0.156.1 真 CLI 抓包，原会话记录里的旧指令不再出现），不用另补。
+- Gemini：`--resume` 不带系统提示，由 `server/agent-convention-sync.ts` 补：服务端按会话号把「上次生效的约定指纹」记在数据目录 `agent-convention-sessions.json`（最多 1000 个会话），续聊时指纹不同就在这条 stdin 前加一段 `<system_instructions>`：打开 → 两段约定全文；关闭 → 一句「此约定已停用」；只有「会话未完成」约定变了 → 只补它。回合正常结束（onDone）才记，失败的回合下一轮再补。没有记录的旧会话按「自信关闭关着」算：开着补一次，关着什么都不带。
+- Claude 路径没动，提示词缓存不受影响；Gemini 只在变化后那一轮多一段文字。
 
 ## 结算
 
@@ -43,6 +50,7 @@
 
 ## 测试
 
+`tests/agent-convention-sync.test.ts`：已有会话补带（只补一次、关闭说停用、失败重补、Gemini stdin 形状、Codex resume 带当前指令）。
 `tests/confident-close-marker.test.ts`：解析 / 剥离 / 判定各条硬条件 / 设置归一化 / 请求下发 / 四个系统提示开关两态 / 常驻进程签名。
 `tests/chat-interrupt.spec.ts`：真跑一遍「关闭 → 通知 → 恢复」（明暗两套通知快照），以及三种不关：只写了已解决、开关没开、用户已经开始打字。
 `tests/theme-check.spec.ts`：设置页多出的开关（默认不勾）。

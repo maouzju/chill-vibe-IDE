@@ -23,6 +23,7 @@ import {
 import {
   attachTurnWasteMeta,
   describeTurnWaste,
+  describeTurnWasteInline,
   diffServerWasteTotals,
   EMPTY_TURN_WASTE,
   formatWasteTokens,
@@ -338,6 +339,35 @@ test('describeTurnWaste lists only the nonzero lines under a title', () => {
     'Whole turn resent 1 time',
     'Cache fully rewritten 1 time, ~300k tokens',
   ])
+})
+
+// B4：耗时小行后面追加的一小段，只列不为 0 的项，用「 · 」隔开。
+test('describeTurnWasteInline is a short tail for the run-duration row, empty when nothing was wasted', () => {
+  assert.equal(describeTurnWasteInline(undefined, 'zh-CN'), undefined)
+  assert.equal(describeTurnWasteInline(EMPTY_TURN_WASTE, 'zh-CN'), undefined)
+
+  assert.equal(
+    describeTurnWasteInline({ ...EMPTY_TURN_WASTE, disconnects: 3, cacheRewriteCount: 1, cacheRewriteTokens: 300_000 }, 'zh-CN'),
+    '重试 3 次 · 缓存重写约 30 万',
+  )
+  assert.equal(
+    describeTurnWasteInline(
+      { disconnects: 0, turnResends: 2, sessionRestarts: 1, cacheRewriteCount: 2, cacheRewriteTokens: 25_000 },
+      'zh-CN',
+    ),
+    '重发 2 次 · 会话重开 1 次 · 缓存重写 2 次约 2.5 万',
+  )
+  // 只有次数没有 token 数时不写「约 0 万」。
+  assert.equal(describeTurnWasteInline({ ...EMPTY_TURN_WASTE, cacheRewriteCount: 1 }, 'zh-CN'), '缓存重写 1 次')
+
+  assert.equal(
+    describeTurnWasteInline({ ...EMPTY_TURN_WASTE, disconnects: 1, turnResends: 2, cacheRewriteCount: 1, cacheRewriteTokens: 300_000 }, 'en'),
+    '1 retry · 2 resends · cache rewrite ~300k',
+  )
+  assert.equal(
+    describeTurnWasteInline({ ...EMPTY_TURN_WASTE, sessionRestarts: 1, cacheRewriteCount: 3, cacheRewriteTokens: 1_200_000 }, 'en'),
+    '1 session restart · cache rewritten 3 times ~1.2M',
+  )
 })
 
 test('describeContextUsage appends the waste section to the hint and the spoken summary', () => {

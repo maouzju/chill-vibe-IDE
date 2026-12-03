@@ -30,6 +30,7 @@ import {
   renderMarkdown,
   summarizeReasoningPreview,
 } from './chat-card-rendering'
+import { describeTurnWaste, describeTurnWasteInline, readTurnWasteMeta } from './turn-waste'
 import { GitBranchIcon } from './Icons'
 import { GifStillImage } from './GifStillImage'
 import { ImageLightbox } from './ImageLightbox'
@@ -343,14 +344,23 @@ const MessageBubbleView = ({
 }: MessageBubbleProps) => {
   const runDurationMs = readRunDurationMs(message)
   if (runDurationMs !== null) {
+    // 这一轮有额外消耗（回合收尾记在同一条消息的 meta 上）就在耗时后面追加一小段，悬停看完整说明；
+    // 没有就和以前一模一样（docs/specs/token-waste-indicator）。
+    const waste = readTurnWasteMeta(message.meta)
+    const wasteInline = describeTurnWasteInline(waste, language)
     return (
       <div
         ref={entryRef}
         className="message-entry message-entry-system message-entry-run-duration"
         data-renderable-id={message.id}
       >
-        <div className="message-run-duration" role="note">
+        <div
+          className="message-run-duration"
+          role="note"
+          title={wasteInline ? describeTurnWaste(waste, language)?.tooltip : undefined}
+        >
           {formatRunDuration(runDurationMs, language)}
+          {wasteInline ? <span className="message-run-duration-waste">{` · ${wasteInline}`}</span> : null}
         </div>
       </div>
     )

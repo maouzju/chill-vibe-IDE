@@ -59,6 +59,11 @@ type LocaleText = {
   turnWasteSessionRestarts: (count: number) => string
   turnWasteCacheRewrites: (count: number, tokens: string) => string
   turnWasteSpoken: (lines: readonly string[]) => string
+  // 耗时小行后面追加的短段（docs/specs/token-waste-indicator「耗时行」）。
+  turnWasteInlineRetries: (count: number) => string
+  turnWasteInlineResends: (count: number) => string
+  turnWasteInlineRestarts: (count: number) => string
+  turnWasteInlineCacheRewrite: (count: number, tokens: string | undefined) => string
   autoUrgeMessageLabel: string
   autoUrgeMessagePlaceholder: string
   autoUrgeSuccessKeywordLabel: string
@@ -713,6 +718,11 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
     turnWasteSessionRestarts: (count) => `会话清空后带摘要重开 ${count} 次`,
     turnWasteCacheRewrites: (count, tokens) => `缓存整段重写 ${count} 次，约 ${tokens} tokens`,
     turnWasteSpoken: (lines) => `额外消耗：${lines.join('；')}`,
+    turnWasteInlineRetries: (count) => `重试 ${count} 次`,
+    turnWasteInlineResends: (count) => `重发 ${count} 次`,
+    turnWasteInlineRestarts: (count) => `会话重开 ${count} 次`,
+    turnWasteInlineCacheRewrite: (count, tokens) =>
+      `缓存重写${count > 1 || !tokens ? ` ${count} 次` : ''}${tokens ? `约 ${tokens}` : ''}`,
     autoUrgeMessageLabel: '鞭策消息',
     autoUrgeMessagePlaceholder: '每次 Agent 回答后自动发送的消息',
     autoUrgeSuccessKeywordLabel: '成功触发词',
@@ -1430,6 +1440,11 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
     turnWasteCacheRewrites: (count, tokens) =>
       `Cache fully rewritten ${count} ${count === 1 ? 'time' : 'times'}, ~${tokens} tokens`,
     turnWasteSpoken: (lines) => `Extra spend: ${lines.join('; ')}`,
+    turnWasteInlineRetries: (count) => `${count} ${count === 1 ? 'retry' : 'retries'}`,
+    turnWasteInlineResends: (count) => `${count} ${count === 1 ? 'resend' : 'resends'}`,
+    turnWasteInlineRestarts: (count) => `${count} session ${count === 1 ? 'restart' : 'restarts'}`,
+    turnWasteInlineCacheRewrite: (count, tokens) =>
+      `${count > 1 ? `cache rewritten ${count} times` : 'cache rewrite'}${tokens ? ` ~${tokens}` : ''}`,
     autoUrgeMessageLabel: 'Urge Message',
     autoUrgeMessagePlaceholder: 'Message sent automatically after each agent response',
     autoUrgeSuccessKeywordLabel: 'Success Keyword',

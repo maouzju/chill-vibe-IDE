@@ -52,3 +52,10 @@ CLI 自己的重试在 stdout 上是 `system/api_retry`（`error_status: 503`）
 - 指示器有消耗时在圆环右上角画 `.composer-context-usage-waste`：绝对定位、`--warn` 底、`--panel-strong` 色的「!」（画成 SVG：9px 的圆里用字体画，1 倍缩放下糊成一团），外圈一道
   `--panel-strong` 描边把它和同色的警示档圆环隔开；150ms 淡入。圆环不在（窗口未知）时贴在数字右上角。
 - 气泡加 `white-space: pre-line`，按行显示；原来缓存命中那行的 `\n` 之前被折成空格，这里顺带变成真换行。
+
+## 耗时行
+
+- 记账本来就落在 run-duration 消息的 meta 上，`MessageBubble` 渲染耗时行时用 `readTurnWasteMeta` 读同一条消息，
+  `describeTurnWasteInline` 拼短段（只列不为 0 的项，`·` 分隔），挂在 `.message-run-duration-waste` 里，颜色沿用耗时行本身，不加警示色。
+- 有短段时整行 `title` 用 `describeTurnWaste().tooltip`（和圆环悬停同一段文字）。
+- 视觉回归：`tests/theme-check.spec.ts` 的 `agent run duration waste tail`（明暗两张，断言一行放得下）。

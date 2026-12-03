@@ -12,3 +12,4 @@
 - [x] 6. `ContextUsageIndicator.tsx` + `context-usage.ts` 的提示 / 读屏文本 + `shared/i18n.ts` 文案 + `src/index.css` 角标
 - [x] 7. `tests/theme-check.spec.ts`：角标明暗两张 + 悬停气泡明暗两张；量位移、气泡不被裁
 - [x] 8. 相关单测、`pnpm test:quality`
+- [x] 9. 耗时行追加短段：`describeTurnWasteInline` + i18n 短词 + `MessageBubble`；单测 `tests/token-waste.test.ts`，快照 `agent-run-duration-waste-{dark,light}`

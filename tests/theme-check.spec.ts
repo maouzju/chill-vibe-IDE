@@ -401,6 +401,44 @@ test.describe('agent run duration summary', () => {
   }
 })
 
+// docs/specs/token-waste-indicator「耗时行」：这一轮有额外消耗时，耗时后面追加一小段；悬停看完整说明。
+const createRunDurationWasteState = (theme: 'dark' | 'light'): AppState => {
+  const state = createRunDurationSummaryState(theme)
+  const card = state.columns[0]!.cards[0]!
+  const last = card.messages[card.messages.length - 1]!
+  card.messages[card.messages.length - 1] = {
+    ...last,
+    meta: {
+      ...last.meta,
+      wasteDisconnects: '3',
+      wasteCacheRewriteCount: '1',
+      wasteCacheRewriteTokens: '300000',
+    },
+  }
+  return state
+}
+
+test.describe('agent run duration waste tail', () => {
+  for (const theme of ['dark', 'light'] as const) {
+    test(`appends the extra spend after the duration in ${theme} theme`, async ({ page }) => {
+      await mockAppApis(page, { state: createRunDurationWasteState(theme) })
+      await page.setViewportSize({ width: 900, height: 720 })
+      await page.goto(appUrl)
+
+      const duration = page.locator('.message-run-duration')
+      await expect(duration).toHaveText('已运行 3分钟24秒 · 重试 3 次 · 缓存重写约 30 万')
+      await expect(duration).toHaveAttribute('title', /额外消耗\n503\/断线自动重试 3 次/)
+      // 一行放得下，不换行。
+      const box = await duration.boundingBox()
+      expect(box?.height ?? 0).toBeLessThan(24)
+      await expect(duration).toHaveScreenshot(`agent-run-duration-waste-${theme}.png`, {
+        animations: 'disabled',
+        caret: 'hide',
+      })
+    })
+  }
+})
+
 // docs/specs/agent-declared-pending：agent 用 <chill-vibe-pending> 声明「未完成」后，
 // 输入框上方出状态条、tab 保持运行态、正文里的标记不外露。
 const createAgentPendingState = (theme: 'dark' | 'light'): AppState => {

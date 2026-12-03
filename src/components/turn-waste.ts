@@ -189,6 +189,45 @@ export const describeTurnWaste = (
   }
 }
 
+/**
+ * 耗时小行（「已运行 3分钟24秒」）后面追加的一小段，如「重试 3 次 · 缓存重写约 30 万」。
+ * 只读回合收尾时记在 run-duration 消息上的数；没有任何消耗时返回 undefined，什么都不画。
+ */
+export const describeTurnWasteInline = (
+  waste: TurnWaste | undefined,
+  language: AppLanguage,
+): string | undefined => {
+  if (!waste || !hasTurnWaste(waste)) {
+    return undefined
+  }
+
+  const text = getLocaleText(language)
+  const parts: string[] = []
+
+  if (waste.disconnects > 0) {
+    parts.push(text.turnWasteInlineRetries(waste.disconnects))
+  }
+
+  if (waste.turnResends > 0) {
+    parts.push(text.turnWasteInlineResends(waste.turnResends))
+  }
+
+  if (waste.sessionRestarts > 0) {
+    parts.push(text.turnWasteInlineRestarts(waste.sessionRestarts))
+  }
+
+  if (waste.cacheRewriteCount > 0) {
+    parts.push(
+      text.turnWasteInlineCacheRewrite(
+        waste.cacheRewriteCount,
+        waste.cacheRewriteTokens > 0 ? formatWasteTokens(waste.cacheRewriteTokens, language) : undefined,
+      ),
+    )
+  }
+
+  return parts.length > 0 ? parts.join(' · ') : undefined
+}
+
 // ---------------------------------------------------------------------------
 // 服务端累计值 → 增量
 // ---------------------------------------------------------------------------

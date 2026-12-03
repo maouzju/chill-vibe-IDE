@@ -14,6 +14,13 @@ import {
   fetchGitStatus,
   initGitWorkspace,
 } from '../api'
+import {
+  dispatchOpenSettings,
+  dispatchPickWorkspace,
+  findEnclosingColumnId,
+  getGitMissingCopy,
+  getSelectWorkspaceButtonLabel,
+} from '../onboarding-guidance'
 import { defaultGitToolCardSize, minGitToolCardSize } from '../../shared/default-state'
 import {
   defaultCodexChatSettings,
@@ -757,6 +764,46 @@ export const GitToolCard = ({
     </div>
   )
 
+  const renderGitMissingState = () => {
+    const missingCopy = getGitMissingCopy(language)
+    return (
+      <div
+        ref={cardRef}
+        className="git-tool-card git-tool-empty-state git-onboarding-empty git-missing-empty"
+        tabIndex={-1}
+        onFocus={handleCardFocus}
+      >
+        <div className="git-onboarding-header">
+          <div className="git-onboarding-orb" aria-hidden="true">
+            <GitBranchIcon />
+          </div>
+          <div className="git-onboarding-copy">
+            <span className="git-onboarding-kicker">{missingCopy.kicker}</span>
+            <strong className="git-onboarding-title">{missingCopy.title}</strong>
+            <p>{missingCopy.description}</p>
+          </div>
+        </div>
+
+        <div className="git-onboarding-actions">
+          <button
+            type="button"
+            className="git-tool-button is-primary"
+            onClick={() => dispatchOpenSettings({ tab: 'settings', itemId: 'environment' })}
+          >
+            {missingCopy.openEnvironment}
+          </button>
+          <button
+            type="button"
+            className="git-tool-button is-subtle"
+            onClick={() => void refreshStatus()}
+          >
+            {text.refresh}
+          </button>
+        </div>
+      </div>
+    )
+  }
+
   // ── Early returns ────────────────────────────────────────────────────────
 
   if (!hasWorkspace) {
@@ -764,6 +811,13 @@ export const GitToolCard = ({
       <div ref={cardRef} className="git-tool-card git-tool-empty-state">
         <strong>{text.noWorkspaceTitle}</strong>
         <p>{text.noWorkspaceCopy}</p>
+        <button
+          type="button"
+          className="git-tool-button is-primary"
+          onClick={(event) => dispatchPickWorkspace(findEnclosingColumnId(event.currentTarget))}
+        >
+          {getSelectWorkspaceButtonLabel(language)}
+        </button>
       </div>
     )
   }
@@ -791,6 +845,10 @@ export const GitToolCard = ({
         </button>
       </div>
     )
+  }
+
+  if (gitStatus.gitMissing) {
+    return renderGitMissingState()
   }
 
   if (!gitStatus.isRepository) {

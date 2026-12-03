@@ -13,6 +13,7 @@ import {
 import type { AppLanguage, ChatMessage, ImageAttachment } from '../../shared/schema'
 import type { CardRecoveryStatus } from '../stream-recovery-feedback'
 import { formatRunDuration, readRunDurationMs } from '../run-duration-summary'
+import { dispatchOpenSettings, resolveSystemErrorActions } from '../onboarding-guidance'
 import { isContextExcludedMessage } from '../stream-recovery'
 import {
   getAskUserAnswerKey,
@@ -369,6 +370,7 @@ const MessageBubbleView = ({
   const structuredKind = message.meta?.kind
   const text = getLocaleText(language)
   const showForkAction = Boolean(onForkFromHere) && message.role === 'user'
+  const systemErrorActions = resolveSystemErrorActions(message, language)
   const actualModel = message.role === 'assistant' && !structuredKind
     ? message.meta?.model?.trim()
     : ''
@@ -396,6 +398,20 @@ const MessageBubbleView = ({
         isStickyPreview={isStickyToTop && message.role === 'user'}
         isStreamingTail={isStreamingTail}
       />
+      {systemErrorActions.length > 0 ? (
+        <div className="message-system-actions">
+          {systemErrorActions.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className="btn btn-ghost message-system-action-btn"
+              onClick={() => dispatchOpenSettings(item.target)}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+      ) : null}
     </article>
   )
 

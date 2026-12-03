@@ -5520,6 +5520,21 @@ body.is-card-dragging .lane-drop-zone-top {
   align-items: center;
 }
 
+.message-system-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin-top: 0.55rem;
+}
+
+.message-system-actions .message-system-action-btn {
+  height: auto;
+  padding: 0.28rem 0.65rem;
+  font-size: 0.78rem;
+  line-height: 1.3;
+  border-radius: 7px;
+}
+
 .message-is-run-stopped {
   width: fit-content;
   max-width: 100%;
@@ -14587,7 +14602,31 @@ body,
 }
 
 .brainstorm-status-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
   min-height: 18px;
+}
+
+.brainstorm-status-action {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface-soft);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.74rem;
+  line-height: 1.35;
+  cursor: pointer;
+}
+
+.brainstorm-status-action:hover,
+.brainstorm-status-action:focus-visible {
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 .brainstorm-status {
@@ -18663,6 +18702,10 @@ body.is-col-resizing .automation-board-lane-resize-handle::after {
   display: grid;
   gap: 0.6rem;
   margin-top: 0.75rem;
+}
+
+.onboarding-account-hint {
+  margin: 0.1rem 0 0;
 }
 
 @media (max-width: 720px) {

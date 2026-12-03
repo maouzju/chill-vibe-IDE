@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-import { getCliMissingCopy } from '../cli-missing-prompt'
+import { dispatchCliMissing, getCliMissingCopy } from '../cli-missing-prompt'
+import {
+  dispatchPickWorkspace,
+  findEnclosingColumnId,
+  getInstallGuideButtonLabel,
+  getSelectWorkspaceButtonLabel,
+} from '../onboarding-guidance'
 import { getLocaleText } from '../../shared/i18n'
 import {
   buildCodexChatRequestOverrides,
@@ -528,6 +534,23 @@ export function BrainstormCard({
               <span className={`brainstorm-status ${statusMessage.tone}`}>
                 {statusMessage.text}
               </span>
+              {!workspacePath.trim() ? (
+                <button
+                  type="button"
+                  className="brainstorm-status-action"
+                  onClick={(event) => dispatchPickWorkspace(findEnclosingColumnId(event.currentTarget))}
+                >
+                  {getSelectWorkspaceButtonLabel(language)}
+                </button>
+              ) : !providerReady ? (
+                <button
+                  type="button"
+                  className="brainstorm-status-action"
+                  onClick={() => dispatchCliMissing(card.provider, 'send')}
+                >
+                  {getInstallGuideButtonLabel(language)}
+                </button>
+              ) : null}
             </div>
           ) : null}
         </div>

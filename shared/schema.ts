@@ -1991,6 +1991,7 @@ export type GitCommit = z.infer<typeof gitCommitSchema>
 export const gitStatusSchema = z.object({
   workspacePath: z.string().min(1),
   isRepository: z.boolean(),
+  gitMissing: z.boolean().optional(),
   repoRoot: z.string().default(''),
   branch: z.string().default(''),
   upstream: z.string().min(1).optional(),

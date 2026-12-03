@@ -1,6 +1,12 @@
 import { applyClaudeAgentStatusPush } from '../shared/claude-agent-push'
 import { CLI_MISSING_EVENT, dispatchCliMissing, getCliMissingCopy, shouldPromptCliMissing, type CliMissingEventDetail } from './cli-missing-prompt'
 import {
+  OPEN_SETTINGS_EVENT,
+  PICK_WORKSPACE_EVENT,
+  type OpenSettingsTarget,
+  type PickWorkspaceEventDetail,
+} from './onboarding-guidance'
+import {
   useCallback,
   useEffect,
   useMemo,
@@ -6734,7 +6740,7 @@ function App() {
             scheduleWorkspaceDoneSound(columnId)
           }
         },
-        onError: ({ message, recoverable, recoveryMode, transientOnly, sessionId }) => {
+        onError: ({ message, hint, recoverable, recoveryMode, transientOnly, sessionId }) => {
           flushBufferedAssistantDeltaForCard(card.id)
           const errorFlushedState = flushBufferedActivitiesForCard(card.id)
           streamEditsActivityCountRef.current.delete(card.id)
@@ -7146,7 +7152,7 @@ function App() {
               type: 'appendMessages',
               columnId,
               cardId: card.id,
-              messages: [createMessage('system', message)],
+              messages: [createMessage('system', message, hint ? { errorHint: hint } : undefined)],
             },
             {
               type: 'updateCard',
@@ -8533,7 +8539,7 @@ function App() {
           cardId,
           messages: [
             ...(isEmptyContinuation ? [] : [baseUserMessage]),
-            createMessage('system', cliMissingMessage(card.provider)),
+            createMessage('system', cliMissingMessage(card.provider), { errorHint: 'env-setup' }),
           ],
         },
         {
@@ -8877,7 +8883,7 @@ function App() {
           type: 'appendMessages',
           columnId,
           cardId,
-          messages: [createMessage('system', cliMissingMessage(card.provider))],
+          messages: [createMessage('system', cliMissingMessage(card.provider), { errorHint: 'env-setup' })],
         },
         {
           type: 'updateCard',
@@ -9087,7 +9093,7 @@ function App() {
           type: 'appendMessages',
           columnId,
           cardId,
-          messages: [createMessage('system', cliMissingMessage(card.provider))],
+          messages: [createMessage('system', cliMissingMessage(card.provider), { errorHint: 'env-setup' })],
         },
         {
           type: 'updateCard',
@@ -10390,6 +10396,68 @@ function App() {
     window.addEventListener(CLI_MISSING_EVENT, handler)
     return () => window.removeEventListener(CLI_MISSING_EVENT, handler)
   }, [])
+
+  useEffect(() => {
+    const onOpenSettings = (event: Event) => {
+      const target = (event as CustomEvent<OpenSettingsTarget>).detail
+      if (!target) return
+      if (target.tab === 'routing') {
+        setActiveTopTab('routing')
+        return
+      }
+      setActiveTopTab('settings')
+      if (target.itemId) {
+        focusSettingsItem(target.itemId)
+      }
+    }
+
+    const onPickWorkspace = (event: Event) => {
+      const { columnId } = (event as CustomEvent<PickWorkspaceEventDetail>).detail ?? {}
+      if (!columnId) return
+      const openFolderDialog = (
+        window as Window & typeof globalThis & {
+          electronAPI?: { openFolderDialog?: () => Promise<string | null> }
+        }
+      ).electronAPI?.openFolderDialog
+
+      const focusColumnPathInput = () => {
+        const columnEl = Array.from(document.querySelectorAll<HTMLElement>('.workspace-column')).find(
+          (node) => node.dataset.columnId === columnId,
+        )
+        const input = columnEl?.querySelector<HTMLInputElement>('.workspace-path-input')
+        if (input) {
+          input.focus()
+          return
+        }
+        columnEl?.querySelector<HTMLButtonElement>('.column-title-btn')?.click()
+      }
+
+      if (typeof openFolderDialog !== 'function') {
+        focusColumnPathInput()
+        return
+      }
+
+      void openFolderDialog()
+        .then((picked) => {
+          if (!picked) {
+            focusColumnPathInput()
+            return
+          }
+          openWorkspacePath(columnId, picked)
+          applyAction({ type: 'recordRecentWorkspace', path: picked })
+        })
+        .catch(() => {
+          focusColumnPathInput()
+        })
+    }
+
+    window.addEventListener(OPEN_SETTINGS_EVENT, onOpenSettings)
+    window.addEventListener(PICK_WORKSPACE_EVENT, onPickWorkspace)
+    return () => {
+      window.removeEventListener(OPEN_SETTINGS_EVENT, onOpenSettings)
+      window.removeEventListener(PICK_WORKSPACE_EVENT, onPickWorkspace)
+    }
+  }, [applyAction, focusSettingsItem, openWorkspacePath, setActiveTopTab])
 
   useEffect(() => {
     if (cliMissingProvider && providerByName[cliMissingProvider]?.available && cliMissingInstallState !== 'success') {
@@ -14608,6 +14676,7 @@ function App() {
                         className="control settings-input"
                         type="password"
                         autoComplete="off"
+                        placeholder={wizardText.accountApiKeyPlaceholder}
                         value={onboardingAccountDraft.apiKey}
                         onChange={(event) =>
                           setOnboardingAccountDraft((prev) => ({ ...prev, apiKey: event.target.value }))
@@ -14632,6 +14701,11 @@ function App() {
                         }
                       />
                     </label>
+                    {!onboardingAccountDraft.apiKey.trim() ? (
+                      <p className="settings-note onboarding-account-hint" data-testid="onboarding-account-hint">
+                        {wizardText.accountSaveHint}
+                      </p>
+                    ) : null}
                   </div>
                 ) : null}
 
@@ -14701,6 +14775,7 @@ function App() {
                       tone={onboardingStatus?.ccSwitch.available ? 'ghost' : 'primary'}
                       type="button"
                       disabled={routingImportPending || !onboardingAccountDraft.apiKey.trim()}
+                      title={!onboardingAccountDraft.apiKey.trim() ? wizardText.accountSaveDisabledReason : undefined}
                       onClick={saveOnboardingAccount}
                     >
                       {wizardText.accountSave}

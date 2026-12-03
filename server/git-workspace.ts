@@ -116,6 +116,12 @@ const emptyGitSummary = () => ({
 })
 
 const notRepositoryNote = 'This workspace is not a Git repository yet.'
+const gitMissingNote = 'Git is not installed on this computer.'
+
+export const isGitExecutableMissingError = (error: unknown) => {
+  const err = error as NodeJS.ErrnoException | undefined
+  return err?.code === 'ENOENT' && (err.syscall === undefined || String(err.syscall).startsWith('spawn')) && String(err.path ?? 'git').includes('git')
+}
 const gitChangePreviewMaxFileBytes = 256 * 1024
 const gitChangePreviewMaxTotalBytes = 512 * 1024
 const gitChangePreviewMaxPatchChars = 128 * 1024
@@ -1780,10 +1786,22 @@ export const inspectGitWorkspace = async (
   workspacePath: string,
   options?: InspectGitWorkspaceOptions,
 ): Promise<GitStatus> => {
-  const repoRoot = await getRepositoryRoot(workspacePath, options?.signal)
+  let repoRoot: string | null
+  let gitMissing = false
+  try {
+    repoRoot = await getRepositoryRoot(workspacePath, options?.signal)
+  } catch (error) {
+    // 症状：新手机器没装 Git，Git 卡要么报 spawn ENOENT，要么误报「不是 Git 仓库」叫人 git init（2026-12-03）。
+    // 根因：spawn('git') 找不到可执行文件时 ENOENT 被当成普通失败。单独标出来，前端改引导安装。
+    // 工作区目录不存在时 spawn 也报 ENOENT，要排除掉。
+    if (!isGitExecutableMissingError(error) || !existsSync(workspacePath)) throw error
+    repoRoot = null
+    gitMissing = true
+  }
 
   if (!repoRoot) {
     return {
+      ...(gitMissing ? { gitMissing: true } : {}),
       workspacePath,
       isRepository: false,
       repoRoot: '',
@@ -1797,7 +1815,7 @@ export const inspectGitWorkspace = async (
       changes: [],
       lastCommit: null,
       description: '',
-      note: notRepositoryNote,
+      note: gitMissing ? gitMissingNote : notRepositoryNote,
     }
   }
 

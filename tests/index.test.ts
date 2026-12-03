@@ -345,3 +345,5 @@ import './claude-batch-hold.test.ts'
 import './default-admin-access.test.ts'
 
 import './composer-html-image-paste.test.ts'
+import './cli-missing-prompt.test.ts'
+import './onboarding-guidance.test.ts'

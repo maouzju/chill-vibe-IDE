@@ -3480,8 +3480,13 @@ const ideReducerCore = (state: AppState, action: IdeAction): AppState => {
           // 只信 done 终态信封的明确标记；无终态兜底 / 硬杀回退仍按 #118 清理，见 #369。
           // 2026-09-21：Codex 也接上 app-server turn/interrupt（#382）——此前按 provider 区分，
           // 3 天 328 个 gpt-6 rollout 里 135 个是打断后的 seeded 冷启动壳子，最多省略 263 条。
-          const shouldResetInterruptedSession = stopReason === 'user-interrupt' &&
-            action.softInterrupted !== true
+          // 2026-12-03：Gemini 是单次无头进程，既无插话也无软中断，运行中追发需求必走硬杀；
+          // 实测 gemini-cli 仅在整批工具完成后才同步落盘（无悬空 toolCall），被杀会话直接 --resume
+          // 可完整保留已读文件与缓存（未落盘的极短首轮由 launchGeminiRun 自动回退新会话），见 #530。
+          const shouldResetInterruptedSession =
+            stopReason === 'user-interrupt' &&
+            action.softInterrupted !== true &&
+            card.provider !== 'gemini'
           const nextProviderSessions = shouldResetInterruptedSession
             ? { ...card.providerSessions }
             : card.providerSessions

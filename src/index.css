@@ -10087,6 +10087,64 @@ body.is-col-resizing .column-resize-handle::after {
   cursor: pointer;
 }
 
+/* 项目栏头「收起/展开对方开的会话」：展开时是一个紫色人像，收起后变成带个数的紫色小胶囊，
+   一眼看得出「有几个对方的会话收在这里」。 */
+.column-remote-tabs-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.2rem;
+  height: 1.15rem;
+  min-width: 1.15rem;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--remote-guest);
+  font: inherit;
+  font-size: 0.72rem;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.column-remote-tabs-toggle svg {
+  width: 0.95rem;
+  height: 0.95rem;
+  stroke-width: 1.75;
+}
+
+.column-remote-tabs-toggle:hover,
+.column-remote-tabs-toggle:focus-visible {
+  background: color-mix(in srgb, var(--remote-guest) 14%, transparent);
+}
+
+.column-remote-tabs-toggle:focus-visible {
+  outline: 2px solid var(--accent-line-strong);
+  outline-offset: 2px;
+}
+
+.column-remote-tabs-toggle.is-collapsed {
+  padding: 0 0.4rem 0 0.3rem;
+  background: var(--remote-guest);
+  color: var(--remote-guest-contrast);
+}
+
+.column-remote-tabs-toggle.is-collapsed:hover,
+.column-remote-tabs-toggle.is-collapsed:focus-visible {
+  background: var(--remote-guest);
+  filter: brightness(1.08);
+}
+
+.column-remote-tabs-toggle.is-collapsed svg {
+  width: 0.8rem;
+  height: 0.8rem;
+}
+
+.column-remote-tabs-count {
+  font-variant-numeric: tabular-nums;
+}
+
 .column-actions .icon-button.is-primary {
   border-color: transparent;
   background: transparent;

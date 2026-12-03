@@ -228,3 +228,13 @@ URL：`http://<host>:<port>/p/<encodeURIComponent(projectName)>?token=<token>`�
 - 桌面卡的「其他」不搬：页面底部输入框就是「其他」。
 - 验证：`tests/remote-monitor-page.test.ts` 四条「提问卡」用例；`tests/remote-dispatch.test.ts`
   「each link tallies the tokens…」；`tests/theme-check.spec.ts` 派发区两套主题截图。
+
+## 主机侧一键收起对方开的会话（2026-12-03 追加）
+
+- 偏好存储：`src/remote-tabs-visibility.ts` 维护按 `columnId` 索引的折叠集合，经 `useSyncExternalStore` 订阅并持久化到 `localStorage`（`chill-vibe:hidden-remote-tab-columns`），不改 `state.json` schema。
+- 入口：`WorkspaceColumn.tsx` 头部 `.column-actions-main` 在 `remoteCardCount > 0` 时渲染 `.column-remote-tabs-toggle`（展开态为紫色人像图标，收起态为带数量的小胶囊）。点击收起时先按 `resolveActiveTabFallbacks` 把当前选中着对方会话的分栏切到最近一张自己的卡。
+- 渲染收敛：
+  - `PaneView.tsx` 用 `resolveVisiblePaneTabIds` 过滤 tab 条、`resolvePaneTabCloseTargets` 同样基于可见列表（避免批量关误碰隐藏的远程会话）；仅剩对方会话的独栏保留显示，避免空白。
+  - `LayoutRenderer.tsx` 在分栏中把全是对方会话的子树设 `display: none`（保持挂载照常跑；全为远程分栏时至少保留可见），并隐藏相邻失效的拖拽把手。
+  - `App.tsx` 的 `Ctrl+Tab` / `Ctrl+Shift+Tab` 同步走 `resolveVisiblePaneTabIds`。
+- 验证：`tests/remote-tabs-visibility.test.ts`（纯逻辑 + 状态存储）与 `tests/theme-check.spec.ts`（双主题展开/收起交互与快照）。

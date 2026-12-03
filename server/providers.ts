@@ -136,6 +136,7 @@ import {
   buildGeminiPrompt,
   classifyGeminiErrorRecovery,
   createGeminiStreamParser,
+  isGeminiStaleResumedSession,
   stageGeminiAttachmentPaths,
 } from './gemini-runtime.js'
 import { buildAgentPendingInstruction } from '../shared/agent-pending-marker.js'
@@ -1329,6 +1330,11 @@ const formatCodexStaleSessionRecoveryNotice = (language: AppLanguage) =>
   language === 'en'
     ? 'The resumed Codex session could not be loaded from its rollout file. Chill Vibe started a new session automatically so your latest prompt and attachments are not lost.'
     : '恢复的 Codex 会话文件无法加载，Chill Vibe 已自动开启一个新会话，保留你本次发送的内容和附件。'
+
+const formatGeminiStaleSessionRecoveryNotice = (language: AppLanguage) =>
+  language === 'en'
+    ? 'The resumed Gemini session could not be loaded. Chill Vibe started a new session automatically so your latest prompt and attachments are not lost.'
+    : '恢复的 Gemini 会话文件无法加载，Chill Vibe 已自动开启一个新会话，保留你本次发送的内容和附件。'
 
 // 支持软中断的子进程句柄。Claude keepalive 路径靠 CLI 的 stream-json 控制通道，
 // Codex app-server 路径靠 JSON-RPC `turn/interrupt`（见 launchCodexAppServerRun）；
@@ -4674,89 +4680,127 @@ const launchGeminiRun = async (
   const conventionSync = await planAgentConventionSync(request).catch(() => null)
 
   const managedChild = createManagedChildHandle()
-  const child = await spawnProvider(
-    request.provider,
-    [...runtime.args, ...buildGeminiArgs(request, effectiveAttachmentPaths, externalSkillDirectories)],
-    request.workspacePath,
-    sink,
-    language,
-    safetyRuntime.env,
-    { stdin: 'pipe' },
-  )
+  let currentRequest = request
+  let staleSessionFallbackAttempted = false
 
-  if (!child) {
-    return null
-  }
+  const startGeminiAttempt = async () => {
+    if (managedChild.isStopped()) {
+      return false
+    }
 
-  if (!child.stdout || !child.stderr || !child.stdin) {
-    sink.onError(formatProviderUnexpectedCompletion(language, request.provider))
-    child.kill()
-    return null
-  }
+    const child = await spawnProvider(
+      currentRequest.provider,
+      [...runtime.args, ...buildGeminiArgs(currentRequest, effectiveAttachmentPaths, externalSkillDirectories)],
+      currentRequest.workspacePath,
+      sink,
+      language,
+      safetyRuntime.env,
+      { stdin: 'pipe', isCancelled: managedChild.isStopped },
+    )
 
-  managedChild.setActiveChild(child)
-  // 回合结束时从 CLI 会话文件补一条上下文占用（server/gemini-session-usage.ts）；
-  // 与收尾 diff 并行读、不挡 done，读不到或晚到最多这一轮不显示占用圈。
-  let geminiSessionId = request.sessionId?.trim() ?? ''
-  const geminiSink: StreamSink = {
-    ...sink,
-    onSession: (sessionId) => {
-      geminiSessionId = sessionId.trim() || geminiSessionId
-      sink.onSession(sessionId)
-    },
-    onError: (message, hint, recovery) =>
-      sink.onError(message, hint, recovery ?? classifyGeminiErrorRecovery(geminiSessionId, message)),
-    onDone: createGeminiDoneHandler({
-      getSessionId: () => geminiSessionId,
-      readUsage: (sessionId) => readGeminiSessionContextUsage(sessionId, safetyRuntime.env),
-      onContextUsage: sink.onContextUsage,
-      onDone: (payload, pendingUsage) => {
-        void conventionSync?.remember(geminiSessionId)
-        sink.onDone(payload, pendingUsage)
-      },
-    }),
-  }
-  const parser = createGeminiStreamParser(geminiSink, {
-    language,
-    onLoopAbort: () => {
+    if (!child) {
+      return false
+    }
+
+    if (!child.stdout || !child.stderr || !child.stdin) {
+      sink.onError(formatProviderUnexpectedCompletion(language, currentRequest.provider))
       child.kill()
-    },
-    formatExit: (code) => formatProviderExit(language, request.provider, code),
-    describeAuthMissing: (raw) =>
-      language === 'en'
-        ? `Gemini CLI is not signed in. Run \`gemini\` in a terminal once and sign in with Google, or fill in a Gemini API key in Settings.\n${raw}`
-        : `Gemini CLI 还没登录：在终端运行一次 \`gemini\` 用 Google 账号登录，或在设置里填 Gemini API Key。\n${raw}`,
-  })
-  const stdoutLines = readLines(child.stdout, parser.handleLine)
-  const stderrLines = readLines(child.stderr, parser.handleStderrLine)
+      return false
+    }
 
-  child.on('close', (code) => {
-    stdoutLines.close()
-    stderrLines.close()
-    managedChild.setActiveChild(null)
-    parser.handleProcessClosed(code)
-  })
-  child.on('error', (error) => {
-    stdoutLines.close()
-    stderrLines.close()
-    managedChild.setActiveChild(null)
-    parser.handleSpawnError(error)
-  })
-
-  // prompt 走 stdin：绕开 Windows .cmd 垫片的命令行长度与引号转义。
-  child.stdin.on('error', () => {})
-  child.stdin.end(
-    buildGeminiPrompt(
-      {
-        ...request,
-        systemPrompt: buildGeminiSystemPrompt(request),
-        resumeInstructions: conventionSync?.supplement,
+    managedChild.setActiveChild(child)
+    // 回合结束时从 CLI 会话文件补一条上下文占用（server/gemini-session-usage.ts）；
+    // 与收尾 diff 并行读、不挡 done，读不到或晚到最多这一轮不显示占用圈。
+    let geminiSessionId = currentRequest.sessionId?.trim() ?? ''
+    const geminiSink: StreamSink = {
+      ...sink,
+      onSession: (sessionId) => {
+        geminiSessionId = sessionId.trim() || geminiSessionId
+        sink.onSession(sessionId)
       },
-      effectiveAttachmentPaths,
-    ),
-  )
+      onError: (message, hint, recovery) =>
+        sink.onError(message, hint, recovery ?? classifyGeminiErrorRecovery(geminiSessionId, message)),
+      onDone: createGeminiDoneHandler({
+        getSessionId: () => geminiSessionId,
+        readUsage: (sessionId) => readGeminiSessionContextUsage(sessionId, safetyRuntime.env),
+        onContextUsage: sink.onContextUsage,
+        onDone: (payload, pendingUsage) => {
+          void conventionSync?.remember(geminiSessionId)
+          sink.onDone(payload, pendingUsage)
+        },
+      }),
+    }
+    const parser = createGeminiStreamParser(geminiSink, {
+      language,
+      onLoopAbort: () => {
+        child.kill()
+      },
+      formatExit: (code) => formatProviderExit(language, currentRequest.provider, code),
+      describeAuthMissing: (raw) =>
+        language === 'en'
+          ? `Gemini CLI is not signed in. Run \`gemini\` in a terminal once and sign in with Google, or fill in a Gemini API key in Settings.\n${raw}`
+          : `Gemini CLI 还没登录：在终端运行一次 \`gemini\` 用 Google 账号登录，或在设置里填 Gemini API Key。\n${raw}`,
+    })
+    const stdoutLines = readLines(child.stdout, parser.handleLine)
+    const stderrLines = readLines(child.stderr, parser.handleStderrLine)
 
-  return managedChild.handle
+    child.on('close', (code) => {
+      stdoutLines.close()
+      stderrLines.close()
+      managedChild.setActiveChild(null)
+
+      if (parser.settled()) {
+        return
+      }
+
+      if (
+        !staleSessionFallbackAttempted &&
+        !managedChild.isStopped() &&
+        code !== 0 &&
+        !parser.sawStreamOutput() &&
+        currentRequest.sessionId?.trim() &&
+        isGeminiStaleResumedSession(parser.getDiagnostics())
+      ) {
+        staleSessionFallbackAttempted = true
+        parser.cancel()
+        sink.onLog(formatGeminiStaleSessionRecoveryNotice(language))
+        currentRequest = { ...currentRequest, sessionId: undefined }
+        void startGeminiAttempt()
+        return
+      }
+
+      parser.handleProcessClosed(code)
+    })
+    child.on('error', (error) => {
+      if (parser.settled()) {
+        managedChild.setActiveChild(null)
+        return
+      }
+
+      stdoutLines.close()
+      stderrLines.close()
+      managedChild.setActiveChild(null)
+      parser.handleSpawnError(error)
+    })
+
+    // prompt 走 stdin：绕开 Windows .cmd 垫片的命令行长度与引号转义。
+    child.stdin.on('error', () => {})
+    child.stdin.end(
+      buildGeminiPrompt(
+        {
+          ...currentRequest,
+          systemPrompt: buildGeminiSystemPrompt(currentRequest),
+          resumeInstructions: currentRequest.sessionId ? conventionSync?.supplement : undefined,
+        },
+        effectiveAttachmentPaths,
+      ),
+    )
+
+    return true
+  }
+
+  const started = await startGeminiAttempt()
+  return started ? managedChild.handle : null
 }
 
 const launchClaudeSingleShotRun = async (

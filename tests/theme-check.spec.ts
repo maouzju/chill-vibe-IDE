@@ -10005,6 +10005,117 @@ for (const theme of ['dark', 'light'] as const) {
   })
 }
 
+// 项目栏头「收起/展开对方开的会话」：收起隐藏远程 tab 与全远程分栏，再点释放，双主题截图。
+for (const theme of ['dark', 'light'] as const) {
+  test(`remote tabs collapse toggle in column header in ${theme}`, async ({ page }) => {
+    const state = createMockState()
+    state.settings.theme = theme
+    state.settings.language = 'zh-CN'
+    const own = state.columns[0]!.cards[0]!
+    const ownCard = {
+      ...own,
+      id: own.id,
+      title: '我自己开的会话',
+      messages: [],
+    }
+    const remote1 = {
+      ...own,
+      id: 'card-remote-1',
+      title: '首页轮播图改成三张',
+      remoteDispatched: true,
+      messages: [],
+    }
+    const remote2 = {
+      ...own,
+      id: 'card-remote-2',
+      title: '修复支付回调',
+      remoteDispatched: true,
+      messages: [],
+    }
+    state.columns[0] = {
+      ...state.columns[0]!,
+      cards: {
+        [ownCard.id]: ownCard,
+        [remote1.id]: remote1,
+        [remote2.id]: remote2,
+      },
+      layout: createSplit(
+        'horizontal',
+        [
+          createPane([ownCard.id, remote1.id], remote1.id, 'pane-mixed'),
+          createPane([remote2.id], remote2.id, 'pane-remote-only'),
+        ],
+        [0.58, 0.42],
+        'split-remote-collapse',
+      ),
+    } as AppState['columns'][number]
+    state.columns = [state.columns[0]!]
+
+    await mockAppApis(page, { state })
+    await page.setViewportSize({ width: 960, height: 680 })
+    await page.goto(appUrl)
+
+    const column = page.locator('.workspace-column').first()
+    const toggle = column.locator('.column-remote-tabs-toggle')
+    await expect(toggle).toBeVisible()
+    await expect(toggle).toHaveAttribute('aria-pressed', 'false')
+    await expect(toggle.locator('.column-remote-tabs-count')).toHaveCount(0)
+    await expect(column.locator('.pane-tab.is-remote-dispatched')).toHaveCount(2)
+    await expect(column.locator('[data-remote-collapsed="true"]')).toHaveCount(0)
+
+    await expect(column).toHaveScreenshot(`remote-tabs-header-expanded-${theme}.png`, {
+      animations: 'disabled',
+      maxDiffPixels: 200,
+    })
+
+    // 点收起：选中的远程 tab 自动退回同分栏自己的卡，远程 tab 隐藏，全远程分栏整块收起。
+    await toggle.click()
+    await expect(toggle).toHaveAttribute('aria-pressed', 'true')
+    await expect(toggle.locator('.column-remote-tabs-count')).toHaveText('2')
+    await expect(column.locator('[data-remote-collapsed="true"]')).toHaveCount(1)
+    await expect(column.locator('[data-remote-collapsed="true"]')).toBeHidden()
+    const visibleTabs = column.locator('.split-child:not([data-remote-collapsed="true"]) .pane-tab')
+    await expect(visibleTabs).toHaveCount(1)
+    await expect(visibleTabs.first()).toContainText('我自己开的会话')
+    await expect(visibleTabs.first()).toHaveClass(/is-active/)
+
+    // 藏掉右侧全远程分栏后，左侧可见分栏必须铺满整列，不能残留空槽（flex-grow < 1 坑）。
+    const [columnBox, remainingPaneBox] = await Promise.all([
+      column.boundingBox(),
+      column.locator('.split-child:not([data-remote-collapsed="true"])').first().boundingBox(),
+    ])
+    expect(columnBox).not.toBeNull()
+    expect(remainingPaneBox).not.toBeNull()
+    expect(remainingPaneBox!.width).toBeGreaterThan(columnBox!.width - 12)
+
+    // 右键自己的唯一可见 tab：不应把已收起的对方会话算进「关闭其他/右侧」。
+    await visibleTabs.first().click({ button: 'right' })
+    const tabMenu = page.locator('.pane-tab-context-menu')
+    await expect(tabMenu).toBeVisible()
+    await expect(tabMenu.getByRole('button', { name: '关闭其他', exact: true })).toBeDisabled()
+    await expect(tabMenu.getByRole('button', { name: '关闭右侧', exact: true })).toBeDisabled()
+    await page.keyboard.press('Escape')
+
+    await expect(column).toHaveScreenshot(`remote-tabs-header-collapsed-${theme}.png`, {
+      animations: 'disabled',
+      maxDiffPixels: 200,
+    })
+
+    // 刷新后仍记住本列已收起。
+    await page.reload()
+    await expect(toggle).toHaveAttribute('aria-pressed', 'true')
+    await expect(toggle.locator('.column-remote-tabs-count')).toHaveText('2')
+    await expect(column.locator('[data-remote-collapsed="true"]')).toBeHidden()
+
+    // 再点一下：全部释放回来。
+    await toggle.click()
+    await expect(toggle).toHaveAttribute('aria-pressed', 'false')
+    await expect(toggle.locator('.column-remote-tabs-count')).toHaveCount(0)
+    await expect(column.locator('[data-remote-collapsed="true"]')).toHaveCount(0)
+    await expect(column.locator('.pane-tab.is-remote-dispatched')).toHaveCount(2)
+  })
+}
+
 // 局域网远程派发（docs/specs/lan-remote-dispatch）：监工弹窗右侧的派发区，两套主题各一张。
 for (const theme of ['dark', 'light'] as const) {
   test(`remote dispatch section in ${theme}`, async ({ page }) => {

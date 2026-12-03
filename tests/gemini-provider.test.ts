@@ -19,6 +19,7 @@ import {
   buildGeminiPrompt,
   classifyGeminiErrorRecovery,
   createGeminiStreamParser,
+  isGeminiStaleResumedSession,
   resolveGeminiProjectTempDir,
   stageGeminiAttachmentPaths,
 } from '../server/gemini-runtime.ts'
@@ -577,4 +578,43 @@ describe('gemini attachment staging', () => {
     }
   })
 })
+
+describe('gemini stale resumed session detection', () => {
+  it('matches gemini-cli resume-not-found errors and ignores ordinary API/auth errors', () => {
+    assert.equal(
+      isGeminiStaleResumedSession(
+        'Error resuming session: Invalid session identifier "00000000-0000-0000-0000-000000000000".',
+      ),
+      true,
+    )
+    assert.equal(
+      isGeminiStaleResumedSession('Error resuming session: No previous sessions found for this project.'),
+      true,
+    )
+    assert.equal(isGeminiStaleResumedSession('Session "abc-123" not found.'), true)
+    assert.equal(isGeminiStaleResumedSession('API Error: Resource not found'), false)
+    assert.equal(isGeminiStaleResumedSession('Please set an Auth method'), false)
+  })
+
+  it('tracks stream output and allows cancelling before emitting an error on fallback', () => {
+    const { calls, sink } = createSink()
+    const parser = createGeminiStreamParser(sink)
+
+    parser.handleStderrLine('Error resuming session: Invalid session identifier "abc-123".')
+    assert.equal(parser.sawStreamOutput(), false)
+    assert.match(parser.getDiagnostics(), /Invalid session identifier/)
+
+    parser.cancel()
+    parser.handleProcessClosed(42)
+    assert.deepEqual(calls, [])
+
+    const second = createSink()
+    const parserWithOutput = createGeminiStreamParser(second.sink)
+    parserWithOutput.handleLine(JSON.stringify({ type: 'init', session_id: 'abc-123' }))
+    assert.equal(parserWithOutput.sawStreamOutput(), false)
+    parserWithOutput.handleLine(JSON.stringify({ type: 'message', role: 'assistant', content: 'hi' }))
+    assert.equal(parserWithOutput.sawStreamOutput(), true)
+  })
+})
+
 

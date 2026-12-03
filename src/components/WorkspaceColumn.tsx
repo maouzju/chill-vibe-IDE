@@ -51,13 +51,19 @@ import {
   removeSessionHistoryEntryById,
 } from './workspace-column-history'
 import { clampFilePathContextMenuPosition } from './file-path-context-menu'
-import { CloseIcon, FolderIcon, HistoryIcon, IconButton } from './Icons'
+import { CloseIcon, FolderIcon, HistoryIcon, IconButton, RemoteGuestIcon } from './Icons'
 import type {
   AutomationBoardActions,
   AutomationBoardWorkspaceView,
 } from './automation-board-host'
 import type { GitAgentSessionHandle, GitAgentSessionRequest } from './git-operation-hub'
 import { LayoutRenderer } from './LayoutRenderer'
+import {
+  countRemoteCards,
+  resolveActiveTabFallbacks,
+  setRemoteTabsHidden,
+  useRemoteTabsHidden,
+} from '../remote-tabs-visibility'
 
 const openFolderNative = async (): Promise<FolderDialogResult> => {
   if (typeof window === 'undefined' || typeof window.electronAPI?.openFolderDialog !== 'function') {
@@ -353,6 +359,18 @@ const WorkspaceColumnView = ({
   queuedSendSummaries,
 }: WorkspaceColumnProps) => {
   const text = getLocaleText(language)
+  const remoteCardCount = useMemo(() => countRemoteCards(column.cards), [column.cards])
+  const remoteTabsHidden = useRemoteTabsHidden(column.id)
+  const toggleRemoteTabsHidden = () => {
+    const nextHidden = !remoteTabsHidden
+    if (nextHidden) {
+      // 收起那一刻正看着对方的会话：先切到同分栏最近的自己的卡，免得收了还停在对方那张上。
+      for (const [paneId, tabId] of resolveActiveTabFallbacks(column.layout, column.cards)) {
+        onSetActiveTab(paneId, tabId)
+      }
+    }
+    setRemoteTabsHidden(column.id, nextHidden)
+  }
   const [editingPath, setEditingPath] = useState(() => !column.workspacePath.trim())
   const [pathValue, setPathValue] = useState(column.workspacePath)
   const [pathPickerNotice, setPathPickerNotice] = useState<{
@@ -995,6 +1013,21 @@ const WorkspaceColumnView = ({
 
           <div className="column-actions" data-column-header-control="true">
             <div className="column-actions-main">
+              {/* 局域网派发：对方开的会话可以一键收进这里，再点一下放出来。没有对方的会话就不显示。 */}
+              {remoteCardCount > 0 ? (
+                <button
+                  type="button"
+                  className={`column-remote-tabs-toggle${remoteTabsHidden ? ' is-collapsed' : ''}`}
+                  aria-label={remoteTabsHidden ? text.expandRemoteTabs(remoteCardCount) : text.collapseRemoteTabs(remoteCardCount)}
+                  aria-pressed={remoteTabsHidden}
+                  title={remoteTabsHidden ? text.expandRemoteTabs(remoteCardCount) : text.collapseRemoteTabs(remoteCardCount)}
+                  draggable={false}
+                  onClick={toggleRemoteTabsHidden}
+                >
+                  <RemoteGuestIcon aria-hidden="true" />
+                  {remoteTabsHidden ? <span className="column-remote-tabs-count">{remoteCardCount}</span> : null}
+                </button>
+              ) : null}
               <IconButton
                 label={text.sessionHistory}
                 className="column-secondary-action"

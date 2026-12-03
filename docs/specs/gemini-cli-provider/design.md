@@ -78,4 +78,11 @@ provider 标签 `Gemini`；模型选择器按 provider 分组自动出现。
   - **无损分叉（`server/session-fork.ts`）**：`findGeminiSessionFile` 同时认 `.json` 和 `.jsonl`；`planGeminiSessionFork` 对 `.jsonl` 先归并还原当前消息列表，再按同一 forkPoint 截断，生成新的 `.jsonl`（首行 metadata + 保留的消息行）。
   - **粘贴图片暂存（`server/gemini-runtime.ts`）**：`resolveGeminiProjectTempDir` 优先查 `~/.gemini/projects.json` 对应的 slug 目录（0.72.0），查不到回落 sha256 目录（0.24.5）；同时 0.72.0 无头模式已消费 `--include-directories`，两边都能稳定读图。
 
+## 运行中追发打断保留会话与未落盘兜底（2026-12-03）
+- **背景**：Gemini 为单次无头进程，既不支持回合中插话也不支持软中断。用户在运行中追加需求时，`injectChatMessage` 返回 `false` 后走 `user-interrupt` 杀进程（`softInterrupted: false`），原先 `finishStoppedStream` 一律清空 `sessionId`，导致紧随其后的追问被迫以 6000 字 seeded 摘要冷启动新会话，丢掉已读文件正文并触发模型把前面读过的文件全部重读一遍。
+- **修复**：
+  - `src/state.ts` 的 `finishStoppedStream` 对 `card.provider === 'gemini'` 在 `user-interrupt` 时保留 `sessionId`、`sessionModel` 与 `providerSessions.gemini`（实测 `gemini-cli` 在 `nonInteractiveCli` 中仅于整批工具执行完毕后才同步调用 `recordCompletedToolCalls` 落盘，不会留下悬空 `toolCall`，被杀会话直接 `--resume` 可完整复原已读文件与上下文缓存）。
+  - `server/gemini-runtime.ts` 新增 `isGeminiStaleResumedSession` 与解析器的 `sawStreamOutput` / `getDiagnostics` / `cancel`；`server/providers.ts` 的 `launchGeminiRun` 在 `--resume` 首包前遇到 `Invalid session identifier` / `No previous sessions found` / `Error resuming session`（例如首轮发完 `init` 尚未写盘即被打断）时自动去掉 `--resume` 重开新会话并重新注入系统提示词，同时遵守停止空窗取消守卫（`managedChild.isStopped`）。
+
+
 

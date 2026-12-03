@@ -3173,6 +3173,65 @@ describe('ideReducer pane layout', () => {
     })
   })
 
+  it('keeps the Gemini session on user-interrupt so follow-up messages resume instead of re-reading files in a fresh session', () => {
+    const state = createState()
+    state.columns[0] = createColumn({
+      id: 'column-1',
+      layout: createPane('pane-1', ['card-1'], 'card-1'),
+      cards: {
+        'card-1': createCard({
+          id: 'card-1',
+          provider: 'gemini',
+          model: 'gemini-4-neon',
+          status: 'streaming',
+          streamId: 'stream-1',
+          sessionId: 'gemini-session-still-resumable',
+          sessionModel: 'gemini-4-neon',
+          providerSessions: {
+            gemini: 'gemini-session-still-resumable',
+            claude: 'claude-session-safe-to-keep',
+          },
+          messages: [
+            {
+              id: 'live-assistant-1',
+              role: 'assistant',
+              content: 'Finished reading files before the user added another requirement.',
+              createdAt: timestamp,
+            },
+          ],
+        }),
+      },
+    })
+
+    const next = ideReducer(state, {
+      type: 'finishStoppedStream',
+      columnId: 'column-1',
+      cardId: 'card-1',
+      stoppedMessage: {
+        id: 'stopped-1',
+        role: 'system',
+        content: 'User interrupted',
+        createdAt: timestamp,
+        meta: {
+          kind: 'run-stopped',
+          stopReason: 'user-interrupt',
+        },
+      },
+    })
+
+    const card = next.columns[0]?.cards['card-1']
+    assert.equal(card?.status, 'idle')
+    assert.equal(card?.streamId, undefined)
+    assert.equal(card?.messages[1]?.meta?.kind, 'run-stopped')
+    assert.equal(card?.sessionId, 'gemini-session-still-resumable')
+    assert.equal(card?.sessionModel, 'gemini-4-neon')
+    assert.deepEqual(card?.providerSessions, {
+      gemini: 'gemini-session-still-resumable',
+      claude: 'claude-session-safe-to-keep',
+    })
+    assert.equal(card?.autoUrgeActive, false)
+  })
+
   it('turns off auto urge when a streaming card is stopped manually', () => {
     const state = createState()
     state.columns[0] = createColumn({

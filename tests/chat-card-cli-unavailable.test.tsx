@@ -70,7 +70,7 @@ test('chat composer keeps send clickable when the provider CLI is unavailable so
       isRestored={false}
     />,
   )
-  assert.match(markup, /placeholder="CLI unavailable"/)
+  assert.match(markup, /placeholder="Codex CLI not installed — click to see how to install"/)
   assert.match(markup, /aria-label="Send message"/)
   assert.doesNotMatch(markup, /aria-label="Send message"[^>]*disabled/)
 })

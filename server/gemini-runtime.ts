@@ -227,6 +227,23 @@ export const buildGeminiPrompt = (
 export const classifyGeminiErrorRecovery = (sessionId: string | undefined, message: string) =>
   classifyProviderStreamErrorRecovery({ sessionId }, message)
 
+// 症状（2026-12-03）：Gemini 保留 user-interrupt 后的 sessionId 时，若首轮在发完 init 尚未落盘
+//   即被打断，下一次 --resume 会以 exit 42 报 Invalid session identifier / No previous sessions found。
+// 做法：识别 gemini-cli 恢复不到会话文件的报错，由 launchGeminiRun 去掉 --resume 自动重开新会话。
+export const isGeminiStaleResumedSession = (message: string) => {
+  const normalized = message.toLowerCase()
+  return (
+    normalized.includes('invalid session identifier') ||
+    normalized.includes('no previous sessions found') ||
+    normalized.includes('error resuming session') ||
+    (
+      normalized.includes('session') &&
+      normalized.includes('not found') &&
+      !normalized.includes('resource not found')
+    )
+  )
+}
+
 type GeminiSink = {
   onSession: (sessionId: string) => void
   onDelta: (content: string, itemId?: string) => void
@@ -422,6 +439,7 @@ export const createGeminiStreamParser = (
 ) => {
   const language = options.language ?? 'zh-CN'
   let settled = false
+  let sawOutput = false
   const repeatedCalls = new Map<string, number>()
   const stderrLines: string[] = []
   const tools = new Map<string, string>()
@@ -480,11 +498,13 @@ export const createGeminiStreamParser = (
       case 'message': {
         const content = readString(event, 'content')
         if (event.role === 'assistant' && content) {
+          sawOutput = true
           sink.onDelta(content)
         }
         return
       }
       case 'tool_use': {
+        sawOutput = true
         const itemId = readString(event, 'tool_id') || `gemini-tool-${tools.size + pendingEdits.size + 1}`
         const toolName = readString(event, 'tool_name')
         const params = isRecord(event.parameters) ? event.parameters : {}
@@ -646,6 +666,13 @@ export const createGeminiStreamParser = (
     }
   }
 
+  const getDiagnostics = () => {
+    const apiLine = [...stderrLines].reverse().find((line) => /ApiError:|\[API Error:/.test(line))
+    return apiLine
+      ? unwrapGeminiApiError(apiLine.slice(apiLine.search(/ApiError:|\[API Error:/)))
+      : stderrLines.filter((line) => !isStackTraceLine(line)).slice(-6).join('\n')
+  }
+
   return {
     handleLine: (line: string) => {
       const trimmed = line.trim()
@@ -673,10 +700,7 @@ export const createGeminiStreamParser = (
         settle(() => sink.onDone())
         return
       }
-      const apiLine = [...stderrLines].reverse().find((line) => /ApiError:|\[API Error:/.test(line))
-      const diagnostics = apiLine
-        ? unwrapGeminiApiError(apiLine.slice(apiLine.search(/ApiError:|\[API Error:/)))
-        : stderrLines.filter((line) => !isStackTraceLine(line)).slice(-6).join('\n')
+      const diagnostics = getDiagnostics()
       if (diagnostics && options.describeAuthMissing && isGeminiAuthMissing(diagnostics)) {
         const described = options.describeAuthMissing(diagnostics)
         settle(() => sink.onError(described), 'interrupted')
@@ -691,6 +715,11 @@ export const createGeminiStreamParser = (
     handleSpawnError: (error: Error) => {
       settle(() => sink.onError(error.message), 'interrupted')
     },
+    cancel: () => {
+      settled = true
+    },
+    getDiagnostics,
+    sawStreamOutput: () => sawOutput,
     settled: () => settled,
   }
 }

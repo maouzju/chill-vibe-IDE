@@ -1,3 +1,8 @@
+import {
+  isLayoutNodeAllRemote,
+  resolveVisibleSplitFlexes,
+  useRemoteTabsHidden,
+} from '../remote-tabs-visibility'
 import type { ModelPickerCustomization } from '../../shared/models'
 import type {
   AutoUrgeProfile,
@@ -140,11 +145,26 @@ export const LayoutRenderer = ({
   onResizePane,
   ...props
 }: LayoutRendererProps) => {
+  const remoteTabsHidden = useRemoteTabsHidden(column.id)
   if (node.type === 'split') {
+    // 收起对方开的会话时，全是对方会话的分栏整块藏起来（display:none 保持挂载，会话照跑）；
+    // 至少留一块可见，免得整列空掉。拖拽把手只留在两块相邻的可见分栏之间，比例下标才对得上。
+    const hiddenChildren = node.children.map(
+      (child) => remoteTabsHidden && isLayoutNodeAllRemote(child, column.cards),
+    )
+    if (hiddenChildren.every(Boolean)) {
+      hiddenChildren.fill(false)
+    }
+    const visibleFlexes = resolveVisibleSplitFlexes(node.ratios, hiddenChildren)
     return (
       <div className="split-container" data-direction={node.direction}>
         {node.children.map((child, index) => [
-          <div key={child.id} className="split-child" style={{ flex: node.ratios[index] ?? 1 }}>
+          <div
+            key={child.id}
+            className="split-child"
+            style={hiddenChildren[index] ? { display: 'none' } : { flex: visibleFlexes[index] ?? 1 }}
+            data-remote-collapsed={hiddenChildren[index] ? 'true' : undefined}
+          >
             <LayoutRenderer
               {...props}
               column={column}
@@ -153,7 +173,7 @@ export const LayoutRenderer = ({
               onResizePane={onResizePane}
             />
           </div>,
-          index < node.children.length - 1 ? (
+          index < node.children.length - 1 && !hiddenChildren[index] && !hiddenChildren[index + 1] ? (
             <SplitResizeHandle
               key={`${node.id}-handle-${child.id}`}
               direction={node.direction}

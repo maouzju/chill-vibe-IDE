@@ -15,7 +15,7 @@ const createState = (theme: 'dark' | 'light'): AppState =>
         id: 'col-1',
         title: 'Workspace 1',
         provider: 'claude',
-        workspacePath: 'd:\Git\demo',
+        workspacePath: 'd:/Git/demo',
         model: 'claude-opus-4-7',
         cards: [
           {

@@ -275,6 +275,8 @@ type LocaleText = {
   closeWorkspaceConfirm: string
   closeWorkspacePending: string
   remoteDispatchedTabHint: string
+  collapseRemoteTabs: (count: number) => string
+  expandRemoteTabs: (count: number) => string
   closeRemoteSessionDialogTitle: (count: number) => string
   closeRemoteSessionDialogBody: (count: number) => string
   closeRemoteSessionConfirm: string
@@ -970,6 +972,8 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
     closeWorkspaceConfirm: '关闭工作区',
     closeWorkspacePending: '正在关闭...',
     remoteDispatchedTabHint: '对方通过派发链接开的会话',
+    collapseRemoteTabs: (count: number) => `收起对方开的 ${count} 个会话（照常运行）`,
+    expandRemoteTabs: (count: number) => `展开对方开的 ${count} 个会话`,
     closeRemoteSessionDialogTitle: (count: number) =>
       count > 1 ? `关闭对方开的 ${count} 个会话？` : '关闭对方开的会话？',
     closeRemoteSessionDialogBody: (count: number) =>
@@ -1716,6 +1720,8 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
     closeWorkspaceConfirm: 'Close workspace',
     closeWorkspacePending: 'Closing...',
     remoteDispatchedTabHint: 'Opened by someone else through a dispatch link',
+    collapseRemoteTabs: (count: number) => `Hide ${count} session${count === 1 ? '' : 's'} someone else opened (they keep running)`,
+    expandRemoteTabs: (count: number) => `Show ${count} session${count === 1 ? '' : 's'} someone else opened`,
     closeRemoteSessionDialogTitle: (count: number) =>
       count > 1 ? `Close ${count} sessions someone else opened?` : 'Close a session someone else opened?',
     closeRemoteSessionDialogBody: (count: number) =>

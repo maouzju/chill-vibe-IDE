@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent, type PointerEvent } from 'react'
 
 import { getLocaleText } from '../../shared/i18n'
+import { resolveVisiblePaneTabIds, useRemoteTabsHidden } from '../remote-tabs-visibility'
 import type { CodexChatSettings } from '../../shared/codex-chat-settings'
 import {
   AUTOMATIONBOARD_TOOL_MODEL,
@@ -508,6 +509,12 @@ const PaneViewView = ({
   const contextMenuRef = useRef<HTMLDivElement | null>(null)
   const activeCard = pane.activeTabId ? column.cards[pane.activeTabId] : undefined
   const activeTabMounted = pane.activeTabId ? pane.tabs.includes(pane.activeTabId) : false
+  // 项目栏头「收起对方开的会话」：只影响 tab 条显示，卡片仍全部挂载照常跑。
+  const remoteTabsHidden = useRemoteTabsHidden(column.id)
+  const visibleStripTabIds = useMemo(
+    () => resolveVisiblePaneTabIds(pane.tabs, pane.activeTabId, column.cards, remoteTabsHidden),
+    [pane.tabs, pane.activeTabId, column.cards, remoteTabsHidden],
+  )
 
   // Stable key that only changes when tab titles change, not on every card mutation.
   // Prevents tabSizing from flickering during streaming.
@@ -589,7 +596,7 @@ const PaneViewView = ({
     resizeObserver.observe(strip)
 
     return () => resizeObserver.disconnect()
-  }, [pane.tabs, pane.activeTabId, tabTitleKey])
+  }, [pane.tabs, pane.activeTabId, tabTitleKey, visibleStripTabIds])
 
   useLayoutEffect(() => {
     if (!pane.activeTabId || !activeTabMounted) {
@@ -1184,7 +1191,7 @@ const PaneViewView = ({
           others: otherTabs,
           toTheLeft: tabsBefore,
           toTheRight: tabsAfter,
-        } = resolvePaneTabCloseTargets(pane.tabs, contextMenu.tabId)
+        } = resolvePaneTabCloseTargets(visibleStripTabIds, contextMenu.tabId)
         // 「收进看板」：拖回去的那条路要求泳道落点当场可见，这条不要求。判据与
         // 泳道选择见 resolveTabAbsorbTarget。
         const absorbTarget = automationBoardActions
@@ -1317,7 +1324,7 @@ const PaneViewView = ({
             clearHints()
           }}
         >
-          {pane.tabs.map((tabId, index) => {
+          {visibleStripTabIds.map((tabId, index) => {
             const card = column.cards[tabId]
             if (!card) {
               return null
@@ -1340,7 +1347,7 @@ const PaneViewView = ({
               (card.status === 'idle' && hasRunningSubagentsCached(card.messages)) ||
               (card.status === 'idle' && isAgentDeclaredPending(card)) ||
               automationBoardHasActiveRun(getAutomationBoard(card), column.cards)
-            const isBeforeActive = pane.tabs[index + 1] === pane.activeTabId
+            const isBeforeActive = visibleStripTabIds[index + 1] === pane.activeTabId
             const tabClassName = [
               'pane-tab',
               isActive ? 'is-active' : '',

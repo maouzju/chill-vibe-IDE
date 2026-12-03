@@ -1589,7 +1589,7 @@ const writeTestState = async (dataDir: string, workspacePath: string) => {
 }
 
 const withFakeProviderCommand = async <T>(
-  provider: 'codex' | 'claude',
+  provider: 'codex' | 'claude' | 'gemini',
   scriptSource: string,
   run: (workspacePath: string) => Promise<T>,
 ) => {
@@ -6633,3 +6633,98 @@ test('codex instructions do not advertise batch return: wait_agent can only wait
     assert.doesNotMatch(instructions, /run_in_background/)
   }
 })
+
+test('launchProviderRun for Gemini falls back to a fresh session when --resume fails with a missing session identifier', async () => {
+  const capturePath = path.join(os.tmpdir(), `chill-vibe-gemini-stale-resume-${Date.now()}-${Math.random().toString(16).slice(2)}.jsonl`)
+  const fakeScript = [
+    "const fs = require('node:fs')",
+    `const capturePath = ${JSON.stringify(capturePath)}`,
+    'const args = process.argv.slice(2)',
+    "if (args.includes('--version')) { process.stdout.write('0.24.5\\n'); process.exit(0) }",
+    "let stdinText = ''",
+    "process.stdin.setEncoding('utf8')",
+    "process.stdin.on('data', (chunk) => { stdinText += chunk })",
+    "process.stdin.on('end', () => {",
+    "  fs.appendFileSync(capturePath, JSON.stringify({ args, stdin: stdinText }) + '\\n')",
+    "  const resumeIdx = args.indexOf('--resume')",
+    '  if (resumeIdx !== -1) {',
+    "    process.stderr.write('Error resuming session: Invalid session identifier \"' + args[resumeIdx + 1] + '\".\\n')",
+    '    process.exit(42)',
+    '    return',
+    '  }',
+    "  process.stdout.write(JSON.stringify({ type: 'init', session_id: 'fresh-gemini-session' }) + '\\n')",
+    "  process.stdout.write(JSON.stringify({ type: 'message', role: 'assistant', content: 'Recovered ok' }) + '\\n')",
+    "  process.stdout.write(JSON.stringify({ type: 'result', status: 'success' }) + '\\n')",
+    '  process.exit(0)',
+    '})',
+    'process.stdin.resume()',
+  ].join('\n')
+
+  try {
+    const sessions: string[] = []
+    const deltas: string[] = []
+    const events = await withFakeProviderCommand('gemini', fakeScript, async (workspacePath) =>
+      new Promise<Array<{ kind: 'log'; message: string } | { kind: 'done' } | { kind: 'error'; message: string }>>(
+        (resolve, reject) => {
+          const collected: Array<{ kind: 'log'; message: string } | { kind: 'done' } | { kind: 'error'; message: string }> = []
+          void launchProviderRun(
+            createRequest({
+              provider: 'gemini',
+              model: 'gemini-4-neon',
+              language: 'zh-CN',
+              workspacePath,
+              sessionId: 'unflushed-gemini-session',
+              prompt: '补加一条新需求',
+              systemPrompt: 'Base system instructions.',
+            }),
+            {
+              onSession: (sessionId) => sessions.push(sessionId),
+              onDelta: (content) => deltas.push(content),
+              onLog: (message) => collected.push({ kind: 'log', message }),
+              onAssistantMessage: () => undefined,
+              onActivity: () => undefined,
+              onDone: () => {
+                collected.push({ kind: 'done' })
+                resolve(collected)
+              },
+              onError: (message) => {
+                collected.push({ kind: 'error', message })
+                resolve(collected)
+              },
+            },
+          ).then((child) => {
+            if (!child) {
+              reject(new Error('Expected fake gemini command to launch.'))
+            }
+          }).catch(reject)
+        },
+      ),
+    )
+
+    assert.ok(
+      events.some((event) => event.kind === 'done'),
+      `expected a terminal done event after fallback, got ${JSON.stringify(events)}`,
+    )
+    assert.deepEqual(sessions, ['fresh-gemini-session'])
+    assert.equal(deltas.join(''), 'Recovered ok')
+    assert.ok(
+      events.some((event) => event.kind === 'log' && /新会话|new session/i.test(event.message)),
+      `expected stale-session fallback notice, got ${JSON.stringify(events)}`,
+    )
+
+    const launches = (await readFile(capturePath, 'utf8'))
+      .trim()
+      .split(/\r?\n/)
+      .map((line) => JSON.parse(line) as { args: string[]; stdin: string })
+
+    assert.equal(launches.length, 2, `expected 2 launches, got ${launches.length}`)
+    assert.ok(launches[0]!.args.includes('--resume'))
+    assert.ok(launches[0]!.args.includes('unflushed-gemini-session'))
+    assert.ok(!launches[1]!.args.includes('--resume'))
+    assert.match(launches[1]!.stdin, /Base system instructions\./)
+    assert.match(launches[1]!.stdin, /补加一条新需求/)
+  } finally {
+    await rm(capturePath, { force: true }).catch(() => {})
+  }
+})
+

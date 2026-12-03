@@ -6,6 +6,7 @@ import {
   type OpenSettingsTarget,
   type PickWorkspaceEventDetail,
 } from './onboarding-guidance'
+import { isRemoteTabsHidden, resolveVisiblePaneTabIds } from './remote-tabs-visibility'
 import {
   useCallback,
   useEffect,
@@ -9798,7 +9799,12 @@ function App() {
 
       if (event.key === 'Tab') {
         event.preventDefault()
-        const tabs = paneNode.tabs
+        const tabs = resolveVisiblePaneTabIds(
+          paneNode.tabs,
+          paneNode.activeTabId,
+          column.cards,
+          isRemoteTabsHidden(column.id),
+        )
         if (tabs.length < 2) return
         const currentIndex = tabs.indexOf(paneNode.activeTabId)
         const nextIndex = event.shiftKey

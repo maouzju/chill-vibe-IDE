@@ -10126,14 +10126,15 @@ body.is-col-resizing .column-resize-handle::after {
 
 .column-remote-tabs-toggle.is-collapsed {
   padding: 0 0.4rem 0 0.3rem;
-  background: var(--remote-guest);
-  color: var(--remote-guest-contrast);
+  /* 收起态不用实心紫块（视觉太重）：淡紫底 + 细描边 + 紫字，和旁边的幽灵图标按钮一个量级。 */
+  background: color-mix(in srgb, var(--remote-guest) 12%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--remote-guest) 35%, transparent);
+  color: var(--remote-guest);
 }
 
 .column-remote-tabs-toggle.is-collapsed:hover,
 .column-remote-tabs-toggle.is-collapsed:focus-visible {
-  background: var(--remote-guest);
-  filter: brightness(1.08);
+  background: color-mix(in srgb, var(--remote-guest) 22%, transparent);
 }
 
 .column-remote-tabs-toggle.is-collapsed svg {

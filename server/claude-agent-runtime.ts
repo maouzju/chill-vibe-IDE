@@ -52,6 +52,10 @@ export const createClaudeAgentRuntime = (options: {
         publish(event.is_error ? tracker.finishTurn(true, 'interrupted') : tracker.finishTurn(keep))
       }
     },
+    // 会话池换进程前要问：杀进程 = 杀掉这些还在跑的子 agent（pitfall #524）。
+    hasLiveAgents() {
+      return !disposed && tracker.hasRunningAgents()
+    },
     dispose() {
       if (disposed) return
       disposed = true

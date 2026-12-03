@@ -955,3 +955,83 @@ test('pending native background work (e.g. a session cron) keeps the idle proces
   await waitFor(() => child.killed === true, 2_000)
   pool.dispose()
 })
+
+// pitfall #524（2026-12-03 现场卡 a4a93faa）：父 agent 派了 4 个后台子 agent 后回合结束，用户在空闲卡上
+//   发下一条，签名不一致（期间改过设置 / 切过中转站等）→ 池子杀进程 --resume，4 个子 agent 全被杀、面板清空。
+test('acquireForTurn keeps the old process on signature change while background agents are still running', async () => {
+  const pool = createPool()
+  const first = createFakeChild()
+
+  await pool.acquireForTurn({ key: 'card-1', signature: 'sig-a', sessionId: undefined, spawn: async () => first })
+  const { attachment } = createAttachment()
+  pool.beginTurn('card-1', attachment)
+  pool.updateSessionId('card-1', 'session-1')
+  pool.endTurn('card-1')
+  pool.observeProcess('card-1', first, { onLine: () => {}, dispose: () => {}, hasLiveAgents: () => true })
+
+  let spawnedAgain = false
+  const second = await pool.acquireForTurn({
+    key: 'card-1',
+    signature: 'sig-b',
+    sessionId: 'session-1',
+    spawn: async () => {
+      spawnedAgain = true
+      return createFakeChild()
+    },
+  })
+
+  assert.ok(second)
+  assert.equal(second.reused, true)
+  assert.equal(second.keptForLiveAgents, true)
+  assert.equal(spawnedAgain, false)
+  assert.equal(first.killed, false)
+  pool.dispose()
+})
+
+test('acquireForTurn still respawns on signature change once no background agent is running', async () => {
+  const pool = createPool()
+  const first = createFakeChild()
+
+  await pool.acquireForTurn({ key: 'card-1', signature: 'sig-a', sessionId: undefined, spawn: async () => first })
+  const { attachment } = createAttachment()
+  pool.beginTurn('card-1', attachment)
+  pool.updateSessionId('card-1', 'session-1')
+  pool.endTurn('card-1')
+  pool.observeProcess('card-1', first, { onLine: () => {}, dispose: () => {}, hasLiveAgents: () => false })
+
+  const second = await pool.acquireForTurn({
+    key: 'card-1',
+    signature: 'sig-b',
+    sessionId: 'session-1',
+    spawn: async () => createFakeChild(),
+  })
+
+  assert.ok(second)
+  assert.equal(second.reused, false)
+  assert.equal(first.killed, true)
+  pool.dispose()
+})
+
+test('acquireForTurn never keeps a live-agent process for a different session', async () => {
+  const pool = createPool()
+  const first = createFakeChild()
+
+  await pool.acquireForTurn({ key: 'card-1', signature: 'sig-a', sessionId: undefined, spawn: async () => first })
+  const { attachment } = createAttachment()
+  pool.beginTurn('card-1', attachment)
+  pool.updateSessionId('card-1', 'session-1')
+  pool.endTurn('card-1')
+  pool.observeProcess('card-1', first, { onLine: () => {}, dispose: () => {}, hasLiveAgents: () => true })
+
+  const second = await pool.acquireForTurn({
+    key: 'card-1',
+    signature: 'sig-a',
+    sessionId: 'session-2',
+    spawn: async () => createFakeChild(),
+  })
+
+  assert.ok(second)
+  assert.equal(second.reused, false)
+  assert.equal(first.killed, true)
+  pool.dispose()
+})

@@ -68,11 +68,30 @@ type PoolEntry = {
   idleTimer: ReturnType<typeof setTimeout> | undefined
   stdoutReader: Interface | null
   stderrReader: Interface | null
-  observer?: { onLine: (line: string) => void; dispose: () => void }
+  observer?: {
+    onLine: (line: string) => void
+    dispose: () => void
+    // 这个进程里是否还有在跑的子 agent / Workflow（主回合已结束，它们挂在后台）。
+    hasLiveAgents?: () => boolean
+  }
   // 统一回收等待中插话：转后台 + Stop 钩子拖住收尾（pitfall #517，见 claude-batch-hold.ts）。
   batchHold: ClaudeBatchHold
   batchHoldHeartbeat: ReturnType<typeof setInterval> | undefined
   lastStdoutAt: number
+}
+
+// 签名是 JSON：只报变了哪几个键（不报值——里面有系统提示词和环境变量）。
+const describeSignatureChange = (previous: string, next: string): string[] => {
+  if (previous === next) return []
+  try {
+    const a = JSON.parse(previous) as Record<string, unknown>
+    const b = JSON.parse(next) as Record<string, unknown>
+    if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return ['*']
+    return [...new Set([...Object.keys(a), ...Object.keys(b)])]
+      .filter((key) => JSON.stringify(a[key]) !== JSON.stringify(b[key]))
+  } catch {
+    return ['*']
+  }
 }
 
 const DEFAULT_IDLE_TIMEOUT_MS = 30 * 60_000
@@ -209,7 +228,7 @@ export class ClaudeSessionPool {
     sessionId: string | undefined
     spawn: () => Promise<ClaudeSessionPoolChild | null>
     meta?: Record<string, unknown>
-  }): Promise<{ child: ClaudeSessionPoolChild; reused: boolean } | null> {
+  }): Promise<{ child: ClaudeSessionPoolChild; reused: boolean; keptForLiveAgents?: boolean } | null> {
     const generation = (this.acquireGenerations.get(options.key) ?? 0) + 1
     this.acquireGenerations.set(options.key, generation)
     let existing = this.entries.get(options.key)
@@ -261,6 +280,39 @@ export class ClaudeSessionPool {
       if (reusable) {
         return { child: existing.child, reused: true }
       }
+
+      // 症状：父 agent 派了 4 个后台子 agent、回合结束后用户在空闲卡上发下一条，子 agent 全被杀、面板清空
+      //   （2026-12-03 卡 a4a93faa：07:25:00 修档 → 新进程续传，转录写「4 background agents didn't finish
+      //   before the previous session ended」）。
+      // 根因：签名不一致（这期间改过设置 / 切过中转站 / 换过档位都会变）就杀进程 --resume；CLI 杀进程即杀
+      //   全部后台子 agent，而发消息本身并不需要换进程。pitfall #524。
+      // 为什么只放过签名：会话不同是另一段对话、进程已坏 / 正忙不能写，那几种仍得换；签名差异只是「新设置
+      //   晚点生效」，等这批子 agent 跑完、下一次发送再换进程。
+      const keepForLiveAgents =
+        !existing.closed &&
+        existing.state === 'idle' &&
+        !existing.pendingUnsolicited &&
+        existing.signature !== options.signature &&
+        requestedSessionId !== null &&
+        existing.sessionId === requestedSessionId &&
+        existing.observer?.hasLiveAgents?.() === true
+      if (keepForLiveAgents) {
+        void writeServerLog('INFO', '[claude-pool] kept process with live background agents despite signature change', {
+          key: options.key,
+          changed: describeSignatureChange(existing.signature, options.signature),
+        })
+        return { child: existing.child, reused: true, keptForLiveAgents: true }
+      }
+
+      void writeServerLog('INFO', '[claude-pool] replacing pooled process', {
+        key: options.key,
+        closed: existing.closed,
+        state: existing.state,
+        pendingUnsolicited: existing.pendingUnsolicited,
+        sessionMatches: requestedSessionId !== null && existing.sessionId === requestedSessionId,
+        changed: describeSignatureChange(existing.signature, options.signature),
+        liveAgents: existing.observer?.hasLiveAgents?.() === true,
+      })
 
       const resumesSameSession =
         requestedSessionId !== null && existing.sessionId === requestedSessionId && !existing.closed

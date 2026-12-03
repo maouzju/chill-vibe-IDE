@@ -5044,6 +5044,11 @@ const launchClaudeKeepaliveRun = async (
 
     const child = acquired.child as ChildProcess
     managedChild.setActiveChild(child)
+    if (acquired.keptForLiveAgents) {
+      sink.onLog(language === 'en'
+        ? 'Background agents are still running, so this message reuses the current Claude process. Changed settings apply after they finish.'
+        : '后台还有子 agent 在跑，这条消息沿用当前进程，没有重启；刚改的设置等它们跑完后生效。')
+    }
     // 软中断只在这条 keepalive 路径成立：stdin 常驻可写才有控制通道。
     // 症状：点「继续」后 0.5~4.6 秒被停下，得再点一次（16 天 48 例，2026-09-30 统计）。
     // 根因：进程按卡复用，旧 handler 只认 cardId + child；上一轮的迟到 stop 晚到时

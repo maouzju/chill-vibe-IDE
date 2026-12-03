@@ -80,6 +80,19 @@ export const getContextUsageSnapshot = (cardId: string): ContextUsageSnapshot | 
   snapshots.get(cardId)
 
 /** 这张卡还没落盘的额外消耗；没有就是 undefined。引用只在内容变化时换。 */
+/**
+ * 回合收尾把消耗写进 run-duration 消息的同时，交给「额外消耗」账本记一份（docs/specs/relay-health-and-waste B1）。
+ * App 注册一次：它读得到当时的设置和卡片，才能认出这一回合跑在哪个中转站上；这里不改收尾的签名和三个调用点。
+ * 症状（只写 meta 会怎样）：卡一关、会话一归档（归档消息送进渲染进程时 meta 已剥掉），统计卡就看不到这份消耗了。
+ */
+export type TurnWasteRecorder = (cardId: string, provider: Provider, waste: TurnWaste) => void
+
+let turnWasteRecorder: TurnWasteRecorder | undefined
+
+export const setTurnWasteRecorder = (recorder: TurnWasteRecorder | undefined) => {
+  turnWasteRecorder = recorder
+}
+
 export const getPendingTurnWaste = (cardId: string): TurnWaste | undefined =>
   pendingTurnWaste.get(cardId)
 
@@ -273,6 +286,11 @@ export const settleRunEndForCard = ({
   if (waste) {
     pendingTurnWaste.delete(cardId)
     notify(cardId)
+    try {
+      turnWasteRecorder?.(cardId, provider, waste)
+    } catch {
+      // 记账失败不能拦住回合收尾：meta 上已经有一份了。
+    }
   }
 
   return {

@@ -1198,6 +1198,9 @@ export type ProxyStatsSummary = {
     endpoint: string
     attempt?: number
     errorType?: string
+    /** 上游地址（中转站标识）；渲染端补记的事件没有。 */
+    upstream?: string
+    firstTokenMs?: number
   }>
 }
 
@@ -1224,6 +1227,60 @@ export const resetProxyStats = async (): Promise<void> => {
 export const recordProxyStatsEvent = async (request: ProxyStatsRecordRequest): Promise<void> => {
   const fn = requireDesktopAction(getDesktopApi()?.recordProxyStatsEvent)
   return fn(request) as Promise<void>
+}
+
+// ── 额外消耗账本（docs/specs/relay-health-and-waste B1）────────────────────────
+
+export type TurnWasteBucket = {
+  day: string
+  provider: 'codex' | 'claude' | 'gemini'
+  relayKey: string
+  relayLabel: string
+  turns: number
+  disconnects: number
+  turnResends: number
+  sessionRestarts: number
+  cacheRewriteCount: number
+  cacheRewriteTokens: number
+}
+
+export type TurnWasteRecordRequest = {
+  at: number
+  provider: 'codex' | 'claude' | 'gemini'
+  relayKey: string
+  relayLabel: string
+  waste: {
+    disconnects: number
+    turnResends: number
+    sessionRestarts: number
+    cacheRewriteCount: number
+    cacheRewriteTokens: number
+  }
+}
+
+export const fetchTurnWasteLedger = async (sinceDay?: string): Promise<TurnWasteBucket[]> => {
+  const desktop = getDesktopApi()
+  const result = desktop?.fetchTurnWasteLedger
+    ? await desktop.fetchTurnWasteLedger(sinceDay)
+    : await fetch(`/api/turn-waste${sinceDay ? `?since=${encodeURIComponent(sinceDay)}` : ''}`).then((response) => {
+        if (!response.ok) throw new Error('Failed to fetch turn waste ledger')
+        return response.json() as Promise<unknown>
+      })
+  return Array.isArray(result) ? (result as TurnWasteBucket[]) : []
+}
+
+export const recordTurnWaste = async (request: TurnWasteRecordRequest): Promise<void> => {
+  const desktop = getDesktopApi()
+  if (desktop?.recordTurnWaste) {
+    await desktop.recordTurnWaste(request)
+    return
+  }
+  const response = await fetch('/api/turn-waste', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(request),
+  })
+  if (!response.ok) throw new Error('Failed to record turn waste')
 }
 
 // ── Weather ───────────────────────────────────────────────────────────────────

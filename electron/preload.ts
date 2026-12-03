@@ -279,6 +279,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   resetProxyStats: () => ipcRenderer.invoke('desktop:reset-proxy-stats'),
   recordProxyStatsEvent: (request: unknown) =>
     ipcRenderer.invoke('desktop:record-proxy-stats-event', request),
+  fetchTurnWasteLedger: (sinceDay?: string) => ipcRenderer.invoke('desktop:turn-waste-ledger', sinceDay),
+  recordTurnWaste: (request: unknown) => ipcRenderer.invoke('desktop:record-turn-waste', request),
 
   // ── Weather ──────────────────────────────────────────────────────────────
   fetchWeather: (city?: string) =>

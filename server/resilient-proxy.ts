@@ -4,7 +4,8 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { URL } from 'node:url'
 
 import type { Provider } from '../shared/schema.js'
-import { proxyStats, type ProxyStatsSummary } from './proxy-stats-store.js'
+import { isFirstTokenSseBlock } from '../shared/relay-health.js'
+import { proxyStats, type ProxyStatsEntryHandle, type ProxyStatsSummary } from './proxy-stats-store.js'
 
 const localHost = '127.0.0.1'
 const retryDelayBaseMs = 1_000
@@ -677,6 +678,8 @@ const readWithTimeout = async <T>(operation: Promise<T>, timeoutMs: number, reas
 type RelayOptions = {
   firstByteTimeoutMs: number
   stallTimeoutMs: number
+  /** 第一个真正的输出块到达时调一次（中转站健康度的首字等待，docs/specs/relay-health-and-waste）。 */
+  onFirstToken?: () => void
 }
 
 class SseClientWriter {
@@ -966,7 +969,9 @@ class ResilientProxyServer {
     clientGone: AbortSignal,
   ) {
     const endpoint = target.logicalPathname
-    proxyStats.record(this.provider, 'request', endpoint)
+    const onFirstToken = this.startFirstTokenClock(
+      proxyStats.record(this.provider, 'request', endpoint, { upstream: this.upstreamBaseUrl }),
+    )
 
     const originalBody = cloneJson(body)
     const originalMessages = Array.isArray(body.messages) ? cloneJson(body.messages) : []
@@ -1000,6 +1005,7 @@ class ResilientProxyServer {
           {
             firstByteTimeoutMs: this.firstByteTimeoutMs,
             stallTimeoutMs: this.stallTimeoutMs,
+            onFirstToken,
           },
         )
 
@@ -1008,7 +1014,7 @@ class ResilientProxyServer {
         }
 
         if (attempt > 0) {
-          proxyStats.record(this.provider, 'recovery_success', endpoint, { attempt })
+          proxyStats.record(this.provider, 'recovery_success', endpoint, { attempt, upstream: this.upstreamBaseUrl })
         }
         await writer.close()
         return
@@ -1029,11 +1035,12 @@ class ResilientProxyServer {
 
         proxyStats.record(this.provider, 'disconnect', endpoint, {
           attempt,
+          upstream: this.upstreamBaseUrl,
           errorType: classifyProxyError(error),
         })
 
         if (this.mustGiveUp(state, endpoint, attempt)) {
-          proxyStats.record(this.provider, 'recovery_fail', endpoint, { attempt })
+          proxyStats.record(this.provider, 'recovery_fail', endpoint, { attempt, upstream: this.upstreamBaseUrl })
           await this.finishStreamFailure(response, writer, error)
           return
         }
@@ -1055,7 +1062,9 @@ class ResilientProxyServer {
     clientGone: AbortSignal,
   ) {
     const endpoint = target.logicalPathname
-    proxyStats.record(this.provider, 'request', endpoint)
+    const onFirstToken = this.startFirstTokenClock(
+      proxyStats.record(this.provider, 'request', endpoint, { upstream: this.upstreamBaseUrl }),
+    )
 
     const originalBody = cloneJson(body)
     const headers = createForwardHeaders(request.headers)
@@ -1085,6 +1094,7 @@ class ResilientProxyServer {
           {
             firstByteTimeoutMs: this.firstByteTimeoutMs,
             stallTimeoutMs: this.stallTimeoutMs,
+            onFirstToken,
           },
         )
 
@@ -1093,7 +1103,7 @@ class ResilientProxyServer {
         }
 
         if (attempt > 0) {
-          proxyStats.record(this.provider, 'recovery_success', endpoint, { attempt })
+          proxyStats.record(this.provider, 'recovery_success', endpoint, { attempt, upstream: this.upstreamBaseUrl })
         }
         await writer.close()
         return
@@ -1109,17 +1119,18 @@ class ResilientProxyServer {
 
         proxyStats.record(this.provider, 'disconnect', endpoint, {
           attempt,
+          upstream: this.upstreamBaseUrl,
           errorType: classifyProxyError(error),
         })
 
         if (await this.recoverResponsesTail(target, headers, state, writer, clientGone)) {
-          proxyStats.record(this.provider, 'recovery_success', endpoint, { attempt })
+          proxyStats.record(this.provider, 'recovery_success', endpoint, { attempt, upstream: this.upstreamBaseUrl })
           await writer.close()
           return
         }
 
         if (this.mustGiveUp(state, endpoint, attempt)) {
-          proxyStats.record(this.provider, 'recovery_fail', endpoint, { attempt })
+          proxyStats.record(this.provider, 'recovery_fail', endpoint, { attempt, upstream: this.upstreamBaseUrl })
           await this.finishStreamFailure(response, writer, error)
           return
         }
@@ -1137,7 +1148,9 @@ class ResilientProxyServer {
     clientGone: AbortSignal,
   ) {
     const endpoint = target.logicalPathname
-    proxyStats.record(this.provider, 'request', endpoint)
+    const onFirstToken = this.startFirstTokenClock(
+      proxyStats.record(this.provider, 'request', endpoint, { upstream: this.upstreamBaseUrl }),
+    )
 
     const originalBody = cloneJson(body)
     const originalMessages = Array.isArray(body.messages) ? cloneJson(body.messages) : []
@@ -1171,6 +1184,7 @@ class ResilientProxyServer {
           {
             firstByteTimeoutMs: this.firstByteTimeoutMs,
             stallTimeoutMs: this.stallTimeoutMs,
+            onFirstToken,
           },
         )
 
@@ -1179,7 +1193,7 @@ class ResilientProxyServer {
         }
 
         if (attempt > 0) {
-          proxyStats.record(this.provider, 'recovery_success', endpoint, { attempt })
+          proxyStats.record(this.provider, 'recovery_success', endpoint, { attempt, upstream: this.upstreamBaseUrl })
         }
         await writer.close()
         return
@@ -1200,11 +1214,12 @@ class ResilientProxyServer {
 
         proxyStats.record(this.provider, 'disconnect', endpoint, {
           attempt,
+          upstream: this.upstreamBaseUrl,
           errorType: classifyProxyError(error),
         })
 
         if (this.mustGiveUp(state, endpoint, attempt)) {
-          proxyStats.record(this.provider, 'recovery_fail', endpoint, { attempt })
+          proxyStats.record(this.provider, 'recovery_fail', endpoint, { attempt, upstream: this.upstreamBaseUrl })
           await this.finishStreamFailure(response, writer, error)
           return
         }
@@ -1326,6 +1341,19 @@ class ResilientProxyServer {
     return upstreamResponse
   }
 
+  /** 从收到请求起计时；返回的回调只在第一次调用时把等待写进这条 request 记录。 */
+  private startFirstTokenClock(entry: ProxyStatsEntryHandle) {
+    const startedAt = Date.now()
+    let done = false
+    return () => {
+      if (done) {
+        return
+      }
+      done = true
+      entry.setFirstTokenMs(Date.now() - startedAt)
+    }
+  }
+
   private async relaySseStream(
     upstreamResponse: Response,
     writer: SseClientWriter,
@@ -1341,6 +1369,7 @@ class ResilientProxyServer {
     let buffer = ''
     let receivedAny = false
     let drained = false
+    let firstTokenSeen = false
 
     try {
       while (true) {
@@ -1362,6 +1391,10 @@ class ResilientProxyServer {
           const block = buffer.slice(0, match.index)
           buffer = buffer.slice(match.index + match[0].length)
           if (block.trim()) {
+            if (!firstTokenSeen && options.onFirstToken && isFirstTokenSseBlock(block)) {
+              firstTokenSeen = true
+              options.onFirstToken()
+            }
             await onBlock(block)
           }
         }

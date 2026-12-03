@@ -181,12 +181,46 @@ const installMockApis = async (page: Page, theme: 'dark' | 'light') => {
     await route.fulfill({ json: [] })
   })
 
+  // 「额外消耗」账本（docs/specs/relay-health-and-waste B1）：mock 桥上没有 fetchTurnWasteLedger，api 回落到 fetch。
+  // 只用今天、昨天两天：日期列显示「Today / Yesterday」，截图不随日历日期漂移。
+  await page.route('**/api/turn-waste**', async (route) => {
+    await route.fulfill({ json: createWasteFixture() })
+  })
+
   // 「全部 Claude 用量」视图：mock 桥上没有 getClaudeUsage，api 回落到 fetch，这里喂固定数据。
   // 区间固定，不跟请求里由「今天」算出的 from/to 走，否则每过一天截图的横轴就漂一格。
   await page.route('**/api/claude-usage**', async (route) => {
     const providers = new URL(route.request().url()).searchParams.getAll('provider')
     await route.fulfill({ json: createUsageFixture('2026-09-29', '2026-10-28', providers) })
   })
+}
+
+const localDayKey = (offset: number) => {
+  const now = new Date()
+  const date = new Date(now.getFullYear(), now.getMonth(), now.getDate() - offset)
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
+}
+
+const createWasteFixture = () => {
+  const bucket = (offset: number, relayKey: string, relayLabel: string, provider: 'claude' | 'codex', patch: Record<string, number>) => ({
+    day: localDayKey(offset),
+    provider,
+    relayKey,
+    relayLabel,
+    turns: 1,
+    disconnects: 0,
+    turnResends: 0,
+    sessionRestarts: 0,
+    cacheRewriteCount: 0,
+    cacheRewriteTokens: 0,
+    ...patch,
+  })
+  return [
+    bucket(1, 'claude|https://duck.example', 'duck', 'claude', { disconnects: 4, cacheRewriteCount: 1, cacheRewriteTokens: 42_000 }),
+    bucket(0, 'claude|https://duck.example', 'duck', 'claude', { disconnects: 2 }),
+    bucket(0, 'claude|https://yundu.example', 'YUNDU', 'claude', { disconnects: 17, turnResends: 2, sessionRestarts: 1, cacheRewriteCount: 3, cacheRewriteTokens: 156_000 }),
+    bucket(1, 'codex|cli-default', '', 'codex', { turnResends: 1 }),
+  ]
 }
 
 /**
@@ -330,6 +364,36 @@ for (const theme of ['light', 'dark'] as const) {
     )
 
     await expect(card).toHaveScreenshot(`stats-card-${theme}.png`, { maxDiffPixelRatio: 0.01 })
+  })
+}
+
+// docs/specs/relay-health-and-waste B1：按中转站合计（坑的排前面）+ 按天拆开。
+for (const theme of ['light', 'dark'] as const) {
+  test(`stats card lists extra spend by relay and by day in the ${theme} theme`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 })
+    await installMockApis(page, theme)
+    await page.goto(appUrl)
+
+    const card = await openStatsCard(page)
+    const waste = card.locator('[data-stats-waste]')
+    await waste.scrollIntoViewIfNeeded()
+
+    await expect(waste.locator('.stats-waste-summary')).toHaveText(
+      '23 503/disconnect retries · 3 full-turn resends · 1 session restart · cache rewritten 4× (~198k tokens)',
+    )
+    // 合计 3 行（YUNDU 最坑排第一）+ 今天 2 行 + 昨天 2 行。
+    await expect(waste.locator('tbody tr')).toHaveCount(7)
+    await expect(waste.locator('tbody tr').first().locator('.stats-waste-relay-name')).toHaveText('YUNDU')
+    await expect(waste.locator('tbody tr.is-total').nth(2).locator('.stats-waste-relay-name')).toHaveText(
+      'CLI built-in config',
+    )
+    await expect(waste.locator('tbody tr').nth(3).locator('.stats-waste-day')).toHaveText('Today')
+
+    await expect(waste).toHaveScreenshot(`stats-waste-${theme}.png`, { maxDiffPixelRatio: 0.01 })
+
+    await waste.locator('[data-picker="waste-range"] .stats-range-button', { hasText: '30d' }).click()
+    await expect(waste.locator('[data-picker="waste-range"] .stats-range-button.is-active')).toHaveText('30d')
+    await expect(waste.locator('tbody tr')).toHaveCount(7)
   })
 }
 

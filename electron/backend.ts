@@ -60,6 +60,7 @@ import {
   validateWorkspacePath,
 } from '../server/providers.ts'
 import { proxyStats } from '../server/proxy-stats-store.ts'
+import { turnWasteLedger } from '../server/turn-waste-ledger.ts'
 import {
   buildRemoteMonitorCardHistory,
   buildRemoteMonitorSnapshot,
@@ -739,6 +740,7 @@ export const createDesktopBackend = (deps: DesktopBackendDependencies = {}) => {
       // quit has to drain them explicitly. The process-exit hook inside the store
       // is the backstop for paths that never reach dispose().
       await proxyStats.flush()
+      await turnWasteLedger.flush()
     },
 
     // ── Music ────────────────────────────────────────────────────────────────
@@ -901,6 +903,14 @@ export const createDesktopBackend = (deps: DesktopBackendDependencies = {}) => {
     },
     recordProxyStatsEvent(request: unknown) {
       recordProviderProxyStatsEvent(request)
+    },
+
+    // ── 额外消耗账本（docs/specs/relay-health-and-waste B1）──────────────────
+    fetchTurnWasteLedger(sinceDay?: unknown) {
+      return turnWasteLedger.getBuckets(sinceDay)
+    },
+    recordTurnWaste(request: unknown) {
+      turnWasteLedger.record(request)
     },
 
     // ── Weather ─────────────────────────────────────────────────────────────

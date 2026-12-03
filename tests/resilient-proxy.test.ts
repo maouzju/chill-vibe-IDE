@@ -161,6 +161,19 @@ const closeServer = async (server: http.Server) => {
   await once(server, 'close').catch(() => undefined)
 }
 
+
+const makeTempDataDir = async () => {
+  const os = await import('node:os')
+  const nodePath = await import('node:path')
+  const fsp = await import('node:fs/promises')
+  return fsp.mkdtemp(nodePath.join(os.tmpdir(), 'chill-vibe-relay-stats-'))
+}
+
+const removeTempDir = async (dir: string) => {
+  const fsp = await import('node:fs/promises')
+  await fsp.rm(dir, { recursive: true, force: true }).catch(() => undefined)
+}
+
 describe('internal resilient proxy', () => {
 
   it('strips content-encoding from gzip upstream streams so clients never hit ZlibError', async () => {
@@ -1415,6 +1428,62 @@ describe('internal resilient proxy', () => {
     } finally {
       await proxy.stop()
       await closeServer(upstream)
+    }
+  })
+
+  // docs/specs/relay-health-and-waste FR-8：每条统计带上游地址，request 记录带首字等待（含中间重试的时间）。
+  it('tags proxy stats with the upstream relay and records the first-token wait across a retry', async () => {
+    const previousDataDir = process.env.CHILL_VIBE_DATA_DIR
+    const dataDir = await makeTempDataDir()
+    process.env.CHILL_VIBE_DATA_DIR = dataDir
+    const { proxyStats } = await import('../server/proxy-stats-store.ts')
+    proxyStats.reset()
+
+    let requestCount = 0
+    const upstream = http.createServer(async (request, response) => {
+      requestCount += 1
+      await drainRequest(request)
+      if (requestCount === 1) {
+        response.statusCode = 503
+        response.end('{"error":{"message":"busy"}}')
+        return
+      }
+
+      response.statusCode = 200
+      response.setHeader('Content-Type', 'text/event-stream')
+      response.write(': ping\n\n')
+      writeSseEvents(response, fullThinkingReply.slice(0, 1))
+      await delay(40)
+      writeSseEvents(response, fullThinkingReply.slice(1))
+      response.end()
+    })
+
+    const upstreamBaseUrl = await listenOnLoopback(upstream)
+    const proxy = await startResilientProxyServer({
+      provider: 'claude',
+      upstreamBaseUrl,
+      maxRecoveryRetries: 2,
+      retryDelayBaseMs: 2,
+    })
+
+    try {
+      await postStream(proxy.origin, '/v1/messages', messagesBody)
+      const entries = proxyStats.getStats().entries.filter((entry) => entry.upstream === upstreamBaseUrl)
+      assert.deepEqual(entries.map((entry) => entry.event), ['request', 'disconnect', 'recovery_success'])
+      const firstTokenMs = entries[0]?.firstTokenMs
+      assert.equal(typeof firstTokenMs, 'number')
+      // message_start 立刻到、正文 40ms 后才到：首字要等到正文，不能被开场块算早了。
+      assert.ok((firstTokenMs ?? 0) >= 30, `first token waited ${firstTokenMs}ms`)
+    } finally {
+      await proxy.stop()
+      await closeServer(upstream)
+      await proxyStats.flush()
+      if (previousDataDir === undefined) {
+        delete process.env.CHILL_VIBE_DATA_DIR
+      } else {
+        process.env.CHILL_VIBE_DATA_DIR = previousDataDir
+      }
+      await removeTempDir(dataDir)
     }
   })
 })

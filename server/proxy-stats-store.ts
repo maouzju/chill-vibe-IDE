@@ -32,6 +32,21 @@ export type ProxyStatsEntry = {
   endpoint: string
   attempt?: number
   errorType?: string
+  /** 这条请求打到的上游地址（中转站标识，docs/specs/relay-health-and-waste）；渲染端补记的事件没有。 */
+  upstream?: string
+  /** 仅 request：从代理收到请求到第一个真正的输出块转给 CLI 的毫秒数，含中间重试的等待。 */
+  firstTokenMs?: number
+}
+
+export type ProxyStatsRecordExtra = {
+  attempt?: number
+  errorType?: string
+  upstream?: string
+}
+
+/** record() 的回执：首字到达时改同一条 request 记录。 */
+export type ProxyStatsEntryHandle = {
+  setFirstTokenMs: (ms: number) => void
 }
 
 export type ProxyStatsCounts = {
@@ -102,6 +117,12 @@ const normalizeEntry = (input: unknown): ProxyStatsEntry | null => {
   const errorType = typeof record.errorType === 'string' && record.errorType.trim()
     ? clampField(record.errorType)
     : undefined
+  const upstream = typeof record.upstream === 'string' && record.upstream.trim()
+    ? clampField(record.upstream)
+    : undefined
+  const firstTokenMs = typeof record.firstTokenMs === 'number' && Number.isFinite(record.firstTokenMs) && record.firstTokenMs >= 0
+    ? record.firstTokenMs
+    : undefined
 
   return {
     timestamp,
@@ -110,6 +131,8 @@ const normalizeEntry = (input: unknown): ProxyStatsEntry | null => {
     endpoint,
     attempt,
     errorType,
+    ...(upstream === undefined ? {} : { upstream }),
+    ...(firstTokenMs === undefined ? {} : { firstTokenMs }),
   }
 }
 
@@ -215,21 +238,38 @@ export class ProxyStatsTracker {
     this.entries = readStore(this.storePath).entries
   }
 
-  record(provider: Provider, event: ProxyStatsEvent, endpoint: string, extra?: { attempt?: number; errorType?: string }) {
+  record(provider: Provider, event: ProxyStatsEvent, endpoint: string, extra?: ProxyStatsRecordExtra): ProxyStatsEntryHandle {
     if (this.entries.length >= maxStatsEntries) {
       this.entries.splice(0, this.entries.length - maxStatsEntries + 1)
     }
 
-    this.entries.push({
+    const entry: ProxyStatsEntry = {
       timestamp: this.now(),
       provider,
       event,
       endpoint: clampField(endpoint),
       ...extra,
       ...(extra?.errorType === undefined ? {} : { errorType: clampField(extra.errorType) }),
-    })
+      ...(extra?.upstream ? { upstream: clampField(extra.upstream) } : {}),
+    }
+    if (!entry.upstream) {
+      delete entry.upstream
+    }
+    this.entries.push(entry)
 
     this.markDirty()
+
+    // 首字改的是同一条记录，不另起一条：条数上限 1000 就是能回看的时间窗口，多一条就砍半。
+    // 只认第一次（重试后再到的字不能把等待改短）；记录已被挤出上限时改了也没人看，无害。
+    return {
+      setFirstTokenMs: (ms: number) => {
+        if (entry.firstTokenMs !== undefined || !Number.isFinite(ms) || ms < 0) {
+          return
+        }
+        entry.firstTokenMs = Math.round(ms)
+        this.markDirty()
+      },
+    }
   }
 
   private markDirty() {
@@ -355,7 +395,7 @@ const getSharedTracker = () => {
 
 export const proxyStats: ProxyStatsFacade = {
   record(provider, event, endpoint, extra) {
-    getSharedTracker().record(provider, event, endpoint, extra)
+    return getSharedTracker().record(provider, event, endpoint, extra)
   },
   getStats(since) {
     return getSharedTracker().getStats(since)

@@ -42,6 +42,19 @@ const strip = (chunks: string[]) => {
   return out.filter(Boolean)
 }
 
+
+const makeTempDataDir = async () => {
+  const os = await import('node:os')
+  const nodePath = await import('node:path')
+  const fsp = await import('node:fs/promises')
+  return fsp.mkdtemp(nodePath.join(os.tmpdir(), 'chill-vibe-relay-stats-'))
+}
+
+const removeTempDir = async (dir: string) => {
+  const fsp = await import('node:fs/promises')
+  await fsp.rm(dir, { recursive: true, force: true }).catch(() => undefined)
+}
+
 describe('gemini sse comment stripper', () => {
   it('reproduces the CLI failure on a relay heartbeat, and the stripped stream parses', () => {
     assert.throws(() => parseLikeGenai([pingedStream]), /Incomplete JSON segment/)
@@ -175,6 +188,51 @@ describe('gemini sse proxy server', () => {
       assert.match(await response.text(), /"error"/)
     } finally {
       await proxy.stop()
+    }
+  })
+  // docs/specs/relay-health-and-waste FR-8：Gemini 的中转站也要有同样的健康度数据。
+  it('records streamed requests, first-token wait and upstream failures for the relay health line', async () => {
+    const previousDataDir = process.env.CHILL_VIBE_DATA_DIR
+    const dataDir = await makeTempDataDir()
+    process.env.CHILL_VIBE_DATA_DIR = dataDir
+    const { proxyStats } = await import('../server/proxy-stats-store.ts')
+    proxyStats.reset()
+
+    let fail = false
+    const upstream = await startUpstream((_request, _body, response) => {
+      if (fail) {
+        response.writeHead(503, { 'content-type': 'application/json' })
+        response.end('{"error":{"code":503}}')
+        return
+      }
+      response.writeHead(200, { 'content-type': 'text/event-stream' })
+      response.write(': ping\n\n')
+      setTimeout(() => response.end(cleanStream), 40)
+    })
+    const proxy = await startGeminiSseProxyServer({ upstreamBaseUrl: `${upstream.origin}/relay/` })
+    const streamUrl = `${proxy.clientBaseUrl}/v1beta/models/gemini-4-neon:streamGenerateContent?alt=sse`
+    try {
+      await (await fetch(streamUrl, { method: 'POST', body: '{}' })).text()
+      // 非流式请求（列模型等）不算进中转站请求数。
+      await (await fetch(`${proxy.clientBaseUrl}/v1beta/models`)).text()
+      fail = true
+      await (await fetch(streamUrl, { method: 'POST', body: '{}' })).text()
+
+      const entries = proxyStats.getStats().entries.filter((entry) => entry.provider === 'gemini')
+      assert.deepEqual(entries.map((entry) => entry.event), ['request', 'request', 'disconnect', 'recovery_fail'])
+      assert.ok(entries.every((entry) => entry.upstream === `${upstream.origin}/relay`))
+      assert.ok((entries[0]?.firstTokenMs ?? 0) >= 30, 'heartbeats are not the first token')
+      assert.equal(entries[1]?.firstTokenMs, undefined)
+    } finally {
+      await proxy.stop()
+      await upstream.close()
+      await proxyStats.flush()
+      if (previousDataDir === undefined) {
+        delete process.env.CHILL_VIBE_DATA_DIR
+      } else {
+        process.env.CHILL_VIBE_DATA_DIR = previousDataDir
+      }
+      await removeTempDir(dataDir)
     }
   })
 })

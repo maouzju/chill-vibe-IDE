@@ -2639,6 +2639,15 @@ body.is-card-dragging .lane-drop-zone-top {
   margin-top: 0.5rem;
 }
 
+/* 中转站条目的近 1 小时健康度（docs/specs/relay-health-and-waste B2）：与地址说明同一缩进、同一灰度，每家一样。 */
+.provider-profile-health {
+  margin: 0.45rem 0 0 calc(var(--provider-profile-label-width) + var(--provider-profile-inline-gap));
+  color: var(--ink-3);
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+  line-height: calc(1.45 * var(--ui-line-height-scale));
+}
+
 .api-key-field {
   display: flex;
   align-items: center;
@@ -17820,6 +17829,95 @@ body.is-col-resizing .automation-board-lane-resize-handle::after {
   border-radius: 999px;
   background: var(--accent);
   transition: width 0.2s ease;
+}
+
+/* -- Stats Card: 额外消耗（docs/specs/relay-health-and-waste B1） ---- */
+.stats-waste-summary {
+  font-size: 10px;
+  color: var(--ink-2);
+  line-height: 1.5;
+}
+
+.stats-waste-table-scroll {
+  overflow-x: auto;
+}
+
+.stats-waste-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.stats-waste-table th {
+  padding: 0 6px 4px;
+  border-bottom: 1px solid var(--line);
+  color: var(--ink-4);
+  font-weight: 500;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.stats-waste-table td {
+  padding: 3px 6px;
+  color: var(--ink-3);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.stats-waste-table th:nth-child(-n + 2),
+.stats-waste-table td:nth-child(-n + 2) {
+  text-align: left;
+}
+
+.stats-waste-table th:first-child,
+.stats-waste-table td:first-child {
+  padding-left: 0;
+}
+
+.stats-waste-table th:last-child,
+.stats-waste-table td:last-child {
+  padding-right: 0;
+}
+
+.stats-waste-table tr.is-group-end td {
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 60%, transparent);
+}
+
+.stats-waste-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.stats-waste-table td b {
+  color: var(--ink-1);
+  font-weight: 600;
+}
+
+.stats-waste-day {
+  color: var(--ink-3);
+}
+
+.stats-waste-table tr.is-total .stats-waste-day {
+  color: var(--ink-2);
+  font-weight: 600;
+}
+
+.stats-waste-relay-name {
+  color: var(--ink-1);
+}
+
+.stats-waste-provider {
+  margin-left: 4px;
+  color: var(--ink-4);
+}
+
+.stats-waste-times {
+  margin-left: 3px;
+  color: var(--ink-4);
+}
+
+.stats-waste-zero {
+  color: var(--ink-4);
 }
 
 /* -- Stats Card: 视图切换 + 「全部 Claude 用量」视图（docs/specs/claude-usage-ledger） ---- */

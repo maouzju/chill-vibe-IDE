@@ -2914,6 +2914,27 @@ test('proxy stats panel keeps the filter row readable in both themes', async ({ 
 
 test('routing providers panel keeps the same card rhythm in both themes', async ({ page }) => {
   await mockAppApis(page)
+  // 中转站条目下的近 1 小时健康度（docs/specs/relay-health-and-waste B2）：Claude 那家喂 3 个请求（一次 503 重试），
+  // Codex 那家没有记录——两种状态都入镜，每家同样一行、同样灰度。
+  await page.addInitScript(() => {
+    const now = Date.now()
+    const upstream = 'https://api.anthropic.example'
+    if (!window.electronAPI) {
+      return
+    }
+    window.electronAPI.fetchProxyStats = async () => ({
+        history: { requests: 3, disconnects: 1, recoverySuccesses: 1, recoveryFailures: 0 },
+        currentSession: { requests: 3, disconnects: 1, recoverySuccesses: 1, recoveryFailures: 0 },
+        startedAt: now - 600_000,
+        entries: [
+          { timestamp: now - 300_000, provider: 'claude', event: 'request', endpoint: '/v1/messages', upstream, firstTokenMs: 2_400 },
+          { timestamp: now - 200_000, provider: 'claude', event: 'request', endpoint: '/v1/messages', upstream, firstTokenMs: 3_100 },
+          { timestamp: now - 100_000, provider: 'claude', event: 'request', endpoint: '/v1/messages', upstream, firstTokenMs: 9_800 },
+          { timestamp: now - 99_000, provider: 'claude', event: 'disconnect', endpoint: '/v1/messages', upstream },
+          { timestamp: now - 98_000, provider: 'claude', event: 'recovery_success', endpoint: '/v1/messages', upstream },
+        ],
+    })
+  })
   // \u52a0\u4e86 Gemini \u5361\u540e\u9762\u677f\u7ea6 1.36k \u9ad8\uff0c1400 \u7684\u89c6\u53e3\u4f1a\u88ab\u5916\u5c42\u6eda\u52a8\u533a\u88c1\u6389 Gemini \u5361\u5e95\u90e8\uff1b\u653e\u9ad8\u5230\u6574\u5757\u5165\u955c\u3002
   await page.setViewportSize({ width: 1280, height: 1800 })
   await page.goto(appUrl)
@@ -2924,6 +2945,9 @@ test('routing providers panel keeps the same card rhythm in both themes', async 
   const routingPanel = page.locator('#app-panel-routing .switch-panel')
 
   await routingTab.click()
+  await expect(routingPanel.locator('.provider-profile-health').first()).toHaveText(
+    '近 1 小时 3 次请求 · 失败 25% · 首字平均 5.1 秒',
+  )
   await expect(routingPanel).toHaveScreenshot('routing-panel-providers-dark.png', {
     animations: 'disabled',
   })

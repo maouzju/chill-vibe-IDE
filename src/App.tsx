@@ -162,6 +162,8 @@ import type {
   WakeTimerMode,
 } from '../shared/schema'
 import { isCliLoginProfile, isCliRoutingEnabledFor, setProviderRouting } from '../shared/schema'
+import { describeProfileRelayHealth, resolveTurnRelay } from '../shared/relay-health'
+import { useRelayHealthEntries } from './components/use-relay-health'
 import {
   closeWindow,
   type ChatStreamSource,
@@ -174,6 +176,7 @@ import {
   fetchCodexManagementPolicy,
   fetchProxyStats,
   recordProxyStatsEvent,
+  recordTurnWaste,
   fetchSetupStatus,
   deleteInternalSessionHistory,
   hideInternalSessionHistory,
@@ -334,6 +337,7 @@ import {
   forgetContextUsage,
   noteTurnWaste,
   seedContextUsage,
+  setTurnWasteRecorder,
   settleRunEndForCard,
 } from './components/context-usage-store'
 import { collectChangesSummaryFilesForStream } from './components/chat-card-parsing'
@@ -1033,6 +1037,8 @@ function App() {
   const activeTab = appState.settings.activeTopTab
   const settingsOpen = activeTab === 'settings'
   const routingOpen = activeTab === 'routing'
+  // 中转站条目下那行近 1 小时健康度（docs/specs/relay-health-and-waste B2）；只在中转站列表打开时拉。
+  const relayHealth = useRelayHealthEntries(routingOpen && routingSubTab === 'providers')
   const historyProxyStats = proxyStats?.history ?? emptyProxyStatsCounts
   const currentProxyStats = proxyStats?.currentSession ?? emptyProxyStatsCounts
   const displayedProxyStats = proxyStatsRange === 'session' ? currentProxyStats : historyProxyStats
@@ -1260,6 +1266,21 @@ function App() {
   // 卡 id → 被中转站屏蔽的会话号（shared/relay-session-blocked.ts）。recoverLiveStream 靠它把
   // 这张卡之后的每一种恢复都改成「用可见历史重开」；卡换到新会话后这条记录自然不再命中。
   const relayBlockedSessionRef = useRef(new Map<string, string>())
+  // 「额外消耗」账本记账器（docs/specs/relay-health-and-waste B1）：回合收尾时由 settleRunEndForCard 调用，
+  // 按当时的设置和卡片认出这一回合跑在哪个中转站上，再交给服务端按天累加。
+  useEffect(() => {
+    setTurnWasteRecorder((cardId, provider, waste) => {
+      const state = appStateRef.current
+      const card = state.columns
+        .flatMap((column) => Object.values(column.cards ?? {}))
+        .find((candidate) => candidate.id === cardId)
+      const relay = resolveTurnRelay(state.settings, provider, card?.model)
+      void recordTurnWaste({ at: Date.now(), provider, relayKey: relay.key, relayLabel: relay.label, waste }).catch(
+        () => undefined,
+      )
+    })
+    return () => setTurnWasteRecorder(undefined)
+  }, [])
   // 卡 id → 上一次手动「重连」/兜底续传原地续的那个会话号（resolveManualRecoveryPlan 的逃生舱判据）。
   // 一轮正常收尾或用户发新消息时随兜底续传的计数一起清掉。
   const inPlaceResumeRecoveryRef = useRef(new Map<string, string>())
@@ -11637,6 +11658,17 @@ function App() {
                   <p className="settings-note">{panelText.baseUrlNote}</p>
                   </>
                   )}
+
+                  <p className="provider-profile-health" data-provider-profile-health={profile.id}>
+                    {describeProfileRelayHealth({
+                      settings: appState.settings,
+                      provider,
+                      profile,
+                      entries: relayHealth.entries,
+                      now: relayHealth.fetchedAt || Date.now(),
+                      language: appState.settings.language,
+                    })}
+                  </p>
 
                   <div className="settings-actions provider-profile-actions">
                     <AppButton

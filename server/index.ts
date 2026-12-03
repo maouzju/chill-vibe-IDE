@@ -88,6 +88,7 @@ import { inspectOnboardingStatus } from './onboarding-status.js'
 import { getProviderSlashCommands, getProviderStatuses, resolveSystemCommand, validateWorkspacePath } from './providers.js'
 import { geminiSseProxyPool } from './gemini-sse-proxy.js'
 import { resilientProxyPool } from './resilient-proxy.js'
+import { turnWasteLedger } from './turn-waste-ledger.js'
 import { SetupManager } from './setup-manager.js'
 import { OllamaManager } from './ollama-manager.js'
 import { CliCompatManager } from './cli-compat-manager.js'
@@ -871,6 +872,20 @@ app.get('/api/external-history', async (request, response) => {
     response.status(500).json({
       message: error instanceof Error ? error.message : 'Unable to list external history.',
     })
+  }
+})
+
+// 额外消耗账本（docs/specs/relay-health-and-waste B1）：桌面版走 IPC，纯 web 走这两条。
+app.get('/api/turn-waste', (request, response) => {
+  response.json(turnWasteLedger.getBuckets(request.query.since))
+})
+
+app.post('/api/turn-waste', (request, response) => {
+  try {
+    turnWasteLedger.record(request.body)
+    response.status(204).end()
+  } catch (error) {
+    response.status(400).json({ message: error instanceof Error ? error.message : 'Invalid turn waste record.' })
   }
 })
 

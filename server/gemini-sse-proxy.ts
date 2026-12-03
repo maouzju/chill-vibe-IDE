@@ -1,6 +1,9 @@
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 
+import { isFirstTokenSseBlock } from '../shared/relay-health.js'
+import { proxyStats, type ProxyStatsEntryHandle } from './proxy-stats-store.js'
+
 // Gemini 专用的本地「流清洗」代理（docs/specs/gemini-cli-provider/design.md「中转站心跳」）。
 //
 // 症状：Gemini 卡读文件很顺，一到写文件 / 长回答就报 `[API Error: Incomplete JSON segment at the end]`，
@@ -150,9 +153,22 @@ export const startGeminiSseProxyServer = async (options: {
 }): Promise<RunningGeminiSseProxyServer> => {
   const upstreamBaseUrl = normalizeBaseUrl(options.upstreamBaseUrl)
   const logger = options.logger ?? console
+  const streamEndpoint = ':streamGenerateContent'
 
   const handle = async (request: http.IncomingMessage, response: http.ServerResponse) => {
     const abort = new AbortController()
+    const startedAt = Date.now()
+    let statsEntry: ProxyStatsEntryHandle | undefined
+    let firstTokenSeen = false
+    let failureRecorded = false
+    const recordFailure = (errorType: string) => {
+      if (failureRecorded) {
+        return
+      }
+      failureRecorded = true
+      proxyStats.record('gemini', 'disconnect', streamEndpoint, { attempt: 0, errorType, upstream: upstreamBaseUrl })
+      proxyStats.record('gemini', 'recovery_fail', streamEndpoint, { attempt: 0, upstream: upstreamBaseUrl })
+    }
     // 用户点停止 / CLI 退出时把上游也掐掉，别让中转站白算。
     response.on('close', () => {
       if (!response.writableEnded) {
@@ -172,6 +188,11 @@ export const startGeminiSseProxyServer = async (options: {
       headers.set('accept-encoding', 'identity')
 
       const method = request.method ?? 'GET'
+      // 中转站健康度（docs/specs/relay-health-and-waste FR-8）：只记流式生成请求，列模型、计 token 这类不算。
+      // 这里不重试，失败时 disconnect + recovery_fail 一起记，与断线续传代理「放弃」同一形状，失败率口径一致。
+      if (method === 'POST' && request.url?.includes(':streamGenerateContent')) {
+        statsEntry = proxyStats.record('gemini', 'request', streamEndpoint, { upstream: upstreamBaseUrl })
+      }
       const upstream = await fetch(`${upstreamBaseUrl}${request.url ?? '/'}`, {
         method,
         headers,
@@ -187,6 +208,9 @@ export const startGeminiSseProxyServer = async (options: {
         }
       })
       response.writeHead(upstream.status, responseHeaders)
+      if (statsEntry && upstream.status >= 500) {
+        recordFailure(`http-${upstream.status}`)
+      }
 
       if (!upstream.body) {
         response.end()
@@ -216,6 +240,10 @@ export const startGeminiSseProxyServer = async (options: {
         }
         const cleaned = stripper.push(decoder.decode(value, { stream: true }))
         if (cleaned) {
+          if (statsEntry && !firstTokenSeen && isFirstTokenSseBlock(cleaned)) {
+            firstTokenSeen = true
+            statsEntry.setFirstTokenMs(Date.now() - startedAt)
+          }
           await writeChunk(response, cleaned)
         }
       }
@@ -234,6 +262,9 @@ export const startGeminiSseProxyServer = async (options: {
       }
       const cause = error instanceof Error && error.cause instanceof Error ? `: ${error.cause.message}` : ''
       const message = `${error instanceof Error ? error.message : String(error)}${cause}`
+      if (statsEntry) {
+        recordFailure('upstream-unreachable')
+      }
       logger.warn(`[gemini-sse-proxy] upstream request failed: ${message}`)
       if (response.headersSent) {
         // 回复已经开始：直接断开，让 CLI 看到真实的断流。

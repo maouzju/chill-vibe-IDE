@@ -5,6 +5,7 @@ import { getLocaleText } from '../../shared/i18n'
 import type { AppLanguage } from '../../shared/schema'
 import { readStatsSource } from '../stats-card-source'
 import { ClaudeUsagePanel } from './ClaudeUsageView'
+import { StatsWastePanel } from './StatsWastePanel'
 import {
   buildStatsHeatColumns,
   buildStatsMonthLabels,
@@ -176,6 +177,7 @@ function BoardStatsCard({ language }: StatsCardProps) {
       onRangeChange={setRangeDays}
       heatMetric={heatMetric}
       onHeatMetricChange={setHeatMetric}
+      wasteSlot={<StatsWastePanel language={language} />}
     />
   )
 }
@@ -187,6 +189,8 @@ type StatsCardViewProps = {
   onRangeChange: (rangeDays: StatsRangeDays) => void
   heatMetric: StatsHeatMetric
   onHeatMetricChange: (metric: StatsHeatMetric) => void
+  /** 「额外消耗」块（docs/specs/relay-health-and-waste B1）：自带取数，放在用量下面。 */
+  wasteSlot?: React.ReactNode
 }
 
 /**
@@ -200,6 +204,7 @@ export function StatsCardView({
   onRangeChange,
   heatMetric,
   onHeatMetricChange,
+  wasteSlot,
 }: StatsCardViewProps) {
   const text = getLocaleText(language)
 
@@ -455,6 +460,8 @@ export function StatsCardView({
             <span className="stats-tokens-empty">{text.statsTokensEmpty}</span>
           )}
         </div>
+
+        {wasteSlot}
       </div>
     </div>
   )

@@ -321,4 +321,46 @@ describe('proxy stats store', () => {
     assert.ok((persisted.entries[0]?.endpoint.length ?? 0) <= 256)
     assert.ok((persisted.entries[0]?.errorType?.length ?? 0) <= 256)
   })
+  // docs/specs/relay-health-and-waste FR-8：按中转站算近 1 小时健康度，要知道每条记录打的是哪家、首字等了多久。
+  it('records the upstream relay and the first-token wait on the same request entry', async () => {
+    const { ProxyStatsTracker } = await import('../server/proxy-stats-store.ts')
+    const storePath = path.join(tmpDir, 'proxy-stats.json')
+
+    let now = 5_000
+    const tracker = new ProxyStatsTracker({ storePath, now: () => now, sessionStartedAt: 5_000, flushIntervalMs: 60_000 })
+
+    const handle = tracker.record('claude', 'request', '/v1/messages', { upstream: 'https://relay.example' })
+    now = 5_100
+    tracker.record('claude', 'disconnect', '/v1/messages', { upstream: 'https://relay.example', attempt: 0 })
+    handle.setFirstTokenMs(4_200)
+    // 只认第一次：重试后再到的字不能把等待改短。
+    handle.setFirstTokenMs(100)
+
+    const entries = tracker.getStats().entries
+    assert.equal(entries.length, 2, 'first-token must not add an extra entry (the 1000-entry cap is the time window)')
+    assert.equal(entries[0]?.upstream, 'https://relay.example')
+    assert.equal(entries[0]?.firstTokenMs, 4_200)
+    assert.equal(entries[1]?.upstream, 'https://relay.example')
+
+    await tracker.flush()
+    const reloaded = new ProxyStatsTracker({ storePath, now: () => now, sessionStartedAt: now })
+    assert.equal(reloaded.getStats().entries[0]?.firstTokenMs, 4_200)
+    assert.equal(reloaded.getStats().entries[0]?.upstream, 'https://relay.example')
+  })
+
+  it('still loads entries written before the relay fields existed', async () => {
+    const { ProxyStatsTracker } = await import('../server/proxy-stats-store.ts')
+    const storePath = path.join(tmpDir, 'proxy-stats.json')
+    const { writeFile } = await import('node:fs/promises')
+    await writeFile(
+      storePath,
+      JSON.stringify({ entries: [{ timestamp: 1_000, provider: 'codex', event: 'request', endpoint: '/v1/responses' }] }),
+    )
+
+    const tracker = new ProxyStatsTracker({ storePath, now: () => 2_000, sessionStartedAt: 2_000 })
+    const [entry] = tracker.getStats().entries
+    assert.equal(entry?.event, 'request')
+    assert.equal(entry?.upstream, undefined)
+    assert.equal(entry?.firstTokenMs, undefined)
+  })
 })

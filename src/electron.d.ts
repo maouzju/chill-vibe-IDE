@@ -212,6 +212,8 @@ declare global {
         attempt?: number
         errorType?: string
       }) => Promise<void>
+      fetchTurnWasteLedger?: (sinceDay?: string) => Promise<unknown>
+      recordTurnWaste?: (request: unknown) => Promise<void>
 
       // White Noise
       fetchWhiteNoiseScenes?: () => Promise<unknown>

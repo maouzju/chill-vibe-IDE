@@ -1702,6 +1702,12 @@ function registerDesktopHandlers() {
   ipcMain.handle('desktop:record-proxy-stats-event', (_event, request: unknown) =>
     desktopBackend.recordProxyStatsEvent(request),
   )
+  ipcMain.handle('desktop:turn-waste-ledger', (_event, sinceDay?: unknown) =>
+    desktopBackend.fetchTurnWasteLedger(sinceDay),
+  )
+  ipcMain.handle('desktop:record-turn-waste', (_event, request: unknown) =>
+    desktopBackend.recordTurnWaste(request),
+  )
 
   // ── Weather ──────────────────────────────────────────────────────────────
   ipcMain.handle('desktop:fetch-weather', (_event, city?: string) =>

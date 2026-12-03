@@ -220,4 +220,31 @@ describe('gemini usage ledger', () => {
     assert.equal(second.getScanState().total, 0)
     assert.equal(second.rows(() => null).reduce((sum, row) => sum + row.tokens, 0), 1100)
   })
+
+  it('scans gemini-cli 0.72+ .jsonl sessions, deduplicates overwritten message ids, and honours $rewindTo', async () => {
+    const lines = [
+      JSON.stringify({ sessionId: 'jsonl-sess-1', projectHash: 'h-slug', startTime: ts('2026-12-03', 9) }),
+      JSON.stringify(userMessage(ts('2026-12-03', 9))),
+      // First write of g1 without tokens, then updated write of same id g1 with tokens
+      JSON.stringify({ ...geminiMessage(ts('2026-12-03', 10), null), id: 'g1' }),
+      JSON.stringify({ ...geminiMessage(ts('2026-12-03', 10), { input: 1000, output: 100, thoughts: 20 }), id: 'g1' }),
+      // g2 gets rewound away
+      JSON.stringify({ ...geminiMessage(ts('2026-12-03', 11), { input: 9000, output: 900 }), id: 'g2' }),
+      JSON.stringify({ $rewindTo: 'g2' }),
+      JSON.stringify({ ...geminiMessage(ts('2026-12-03', 12), { input: 500, output: 50 }), id: 'g3' }),
+    ]
+    writeSession('my-project-slug', 'session-2026-12-03T09-00-jsonlses.jsonl', `${lines.join('\n')}\n`)
+    fs.writeFileSync(path.join(tmpDir, 'my-project-slug', '.project_root'), 'D:\\Git\\demo-slug\n', 'utf8')
+
+    const ledger = makeLedger()
+    await ledger.scan()
+
+    const rows = ledger.rows(() => null)
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0]!.sessionId, 'jsonl-sess-1')
+    assert.equal(rows[0]!.tokens, 1120 + 550)
+    assert.equal(rows[0]!.outputTokens, 120 + 50)
+    assert.equal(rows[0]!.replies, 2)
+    assert.equal(rows[0]!.cwd, 'D:\\Git\\demo-slug')
+  })
 })

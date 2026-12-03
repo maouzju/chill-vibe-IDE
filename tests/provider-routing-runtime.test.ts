@@ -1213,6 +1213,8 @@ describe('gemini relay endpoint goes through the sse cleaning proxy', () => {
       const runtime = await resolveProviderRuntime('gemini')
       assert.equal(runtime.env.GEMINI_API_KEY, 'relay-key')
       assert.match(runtime.env.GOOGLE_GEMINI_BASE_URL ?? '', /^http:\/\/127\.0\.0\.1:\d+$/)
+      assert.equal(runtime.env.GEMINI_CLI_AUTH_OVERRIDE, 'gemini-api-key')
+      assert.equal(runtime.env.GEMINI_CLI_TRUST_WORKSPACE, 'true')
 
       const again = await resolveProviderRuntime('gemini')
       assert.equal(again.env.GOOGLE_GEMINI_BASE_URL, runtime.env.GOOGLE_GEMINI_BASE_URL)
@@ -1232,6 +1234,8 @@ describe('gemini relay endpoint goes through the sse cleaning proxy', () => {
       const runtime = await resolveProviderRuntime('gemini')
       assert.equal(runtime.env.GEMINI_API_KEY, 'relay-key')
       assert.equal(runtime.env.GOOGLE_GEMINI_BASE_URL, undefined)
+      assert.equal(runtime.env.GEMINI_CLI_AUTH_OVERRIDE, 'gemini-api-key')
+      assert.equal(runtime.env.GEMINI_CLI_TRUST_WORKSPACE, 'true')
     } finally {
       setProviderRuntimeSettingsOverride(null)
       if (typeof original === 'string') process.env.GOOGLE_GEMINI_BASE_URL = original
@@ -1247,6 +1251,8 @@ describe('claude and codex sessions inherit the app-configured gemini credential
   const hostKeys = [
     'GEMINI_API_KEY',
     'GOOGLE_GEMINI_BASE_URL',
+    'GEMINI_CLI_AUTH_OVERRIDE',
+    'GEMINI_CLI_TRUST_WORKSPACE',
     'GEMINI_CLI_SYSTEM_SETTINGS_PATH',
     'GEMINI_CLI_SYSTEM_DEFAULTS_PATH',
   ] as const
@@ -1299,6 +1305,8 @@ describe('claude and codex sessions inherit the app-configured gemini credential
       assert.equal(runtime.env.GEMINI_API_KEY, 'relay-key')
       assert.match(runtime.env.GOOGLE_GEMINI_BASE_URL ?? '', /^http:\/\/127\.0\.0\.1:\d+$/)
       assert.equal(runtime.env.GOOGLE_GEMINI_BASE_URL, geminiCard.env.GOOGLE_GEMINI_BASE_URL)
+      assert.equal(runtime.env.GEMINI_CLI_AUTH_OVERRIDE, 'gemini-api-key')
+      assert.equal(runtime.env.GEMINI_CLI_TRUST_WORKSPACE, 'true')
     })
   }
 

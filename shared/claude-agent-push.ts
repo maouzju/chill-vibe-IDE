@@ -1,4 +1,4 @@
-import type { ChatCard, ChatMessage, ClaudeAgentStatusPush } from './schema.js'
+import { isLiveStreamAgentStatus, type ChatCard, type ChatMessage, type ClaudeAgentStatusPush } from './schema.js'
 
 // Workflow 条目的汇总行前缀（由 server/claude-agent-status.ts 生成，决策记录在那里）。
 // 放在 shared 是因为落盘快照的收尾（下方 retireUntrackedClaudeAgents）也要认得它。
@@ -19,7 +19,7 @@ export const retireUntrackedClaudeAgents = (messages: ChatMessage[]): ChatMessag
       if (data.view !== 'status' || !Array.isArray(data.agents)) return message
       let updated = false
       const agents = data.agents.map((agent: Record<string, unknown>) => {
-        if (agent && ['running', 'pendingInit'].includes(String(agent.status))) {
+        if (agent && isLiveStreamAgentStatus(agent.status)) {
           updated = true
           return {
             ...agent,

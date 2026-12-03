@@ -54,3 +54,11 @@ test('the wake prompt tells the parent what failed and what to do, in both langu
   assert.match(en, /3\/6 failed/)
   assert.match(en, /2 sub-agents died/)
 })
+
+test('still fires on the catastrophic edge when the Workflow is reconnecting', () => {
+  const before = card({ done: 1, running: 4, failed: 1, queued: 0, total: 6, catastrophic: 1 }, 'running')
+  const after = card({ done: 1, running: 3, failed: 2, queued: 0, total: 6, catastrophic: 2, catastrophicSample: 'API Error: 429' }, 'reconnecting')
+  const hits = detectWorkflowCatastrophicFailure(before, after)
+  assert.equal(hits.length, 1)
+  assert.equal(hits[0]?.threadId, 'wf_1')
+})

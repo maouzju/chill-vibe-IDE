@@ -70,6 +70,7 @@ type PoolEntry = {
   stderrReader: Interface | null
   observer?: {
     onLine: (line: string) => void
+    onSidechainLine?: (line: string) => void
     dispose: () => void
     // 这个进程里是否还有在跑的子 agent / Workflow（主回合已结束，它们挂在后台）。
     hasLiveAgents?: () => boolean
@@ -719,6 +720,7 @@ export class ClaudeSessionPool {
       // 被否决：把子链行放给回合解析——会把子 agent 的文本和工具调用当成主卡内容。pitfall #516。
       if (entry.state === 'turn-active') entry.attachment?.onSidechainActivity?.()
       else this.armIdleTimer(entry)
+      entry.observer?.onSidechainLine?.(line)
       return
     }
     entry.observer?.onLine(line)

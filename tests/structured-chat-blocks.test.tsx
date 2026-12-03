@@ -1235,3 +1235,28 @@ test('spawnAgent inline row does not freeze the call-time pendingInit chip', () 
   assert.match(markup, /Sagan/)
   assert.doesNotMatch(markup, /待启动/)
 })
+
+test('status panel renders reconnecting sub-agents with localized label and retry detail', () => {
+  const data = {
+    itemId: 'agent-status:claude',
+    status: 'completed' as const,
+    view: 'status' as const,
+    agents: [
+      {
+        threadId: 'a-1',
+        nickname: 'Audit API routes',
+        role: 'Explore',
+        status: 'reconnecting' as const,
+        activity: ['Reading routes.ts · Read', '断线续传 2/10 · 429 限流 · 4.0s 后重试', '⏳ 已运行 1分12秒'],
+      },
+    ],
+  }
+  const zhMarkup = renderToStaticMarkup(<StructuredAgentsCard language="zh-CN" data={data} />)
+  assert.match(zhMarkup, /structured-agent-status is-reconnecting/)
+  assert.match(zhMarkup, /断线续传/)
+  assert.match(zhMarkup, /429 限流/)
+
+  const enMarkup = renderToStaticMarkup(<StructuredAgentsCard language="en" data={data} />)
+  assert.match(enMarkup, /structured-agent-status is-reconnecting/)
+  assert.match(enMarkup, /Reconnecting/)
+})

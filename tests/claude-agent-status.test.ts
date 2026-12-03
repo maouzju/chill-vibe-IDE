@@ -1185,3 +1185,128 @@ test('the model badge only reads the -m of the agent command itself', () => {
   before.handleEvent(codexShellDispatch('codex exec - < B.md && git commit -m "wip"'))
   assert.equal(before.snapshot().agents[0]?.model, undefined)
 })
+
+test('tool_progress with subagent_retry transitions the sub-agent to reconnecting and clears when resolved', () => {
+  const now = 10_000
+  const tracker = createClaudeAgentStatusTracker({ now: () => now, language: 'zh-CN' })
+  tracker.handleEvent({
+    type: 'system',
+    subtype: 'task_started',
+    task_id: 'a123456',
+    tool_use_id: 'toolu_sub_1',
+    description: 'Audit API routes',
+    subagent_type: 'Explore',
+    task_type: 'local_agent',
+  })
+  assert.equal(tracker.snapshot().agents[0]?.status, 'running')
+
+  const retryUpdate = tracker.handleEvent({
+    type: 'tool_progress',
+    tool_use_id: 'agent_msg_1',
+    tool_name: 'Agent',
+    parent_tool_use_id: 'toolu_sub_1',
+    elapsed_time_seconds: 0,
+    subagent_type: 'Explore',
+    subagent_retry: {
+      agent_id: 'a123456',
+      attempt: 2,
+      max_retries: 10,
+      retry_delay_ms: 4000,
+      error_status: 429,
+      error_category: 'rate_limit',
+    },
+  })
+  assert.equal(retryUpdate.handled, true)
+  assert.equal(retryUpdate.activity?.agents.length, 1)
+  assert.equal(retryUpdate.activity?.agents[0]?.status, 'reconnecting')
+  assert.equal(tracker.hasRunningAgents(), true)
+  assert.ok(
+    retryUpdate.activity?.agents[0]?.activity?.some((line) => line.includes('2/10') && line.includes('429')),
+    `expected retry detail in activity: ${JSON.stringify(retryUpdate.activity?.agents[0]?.activity)}`,
+  )
+
+  const resolvedUpdate = tracker.handleEvent({
+    type: 'tool_progress',
+    tool_use_id: 'agent_msg_1',
+    tool_name: 'Agent',
+    parent_tool_use_id: 'toolu_sub_1',
+    elapsed_time_seconds: 0,
+    subagent_type: 'Explore',
+  })
+  assert.equal(resolvedUpdate.handled, true)
+  assert.equal(resolvedUpdate.activity?.agents[0]?.status, 'running')
+  assert.ok(
+    !resolvedUpdate.activity?.agents[0]?.activity?.some((line) => line.includes('2/10')),
+    'retry note should clear once resolved',
+  )
+})
+
+test('task_progress with usage_limit_wait marks the sub-agent reconnecting and normal progress restores running', () => {
+  const tracker = createClaudeAgentStatusTracker({ language: 'en' })
+  tracker.handleEvent({
+    type: 'system',
+    subtype: 'task_started',
+    task_id: 'a999',
+    tool_use_id: 'toolu_sub_2',
+    description: 'Check tests',
+    subagent_type: 'Explore',
+    task_type: 'local_agent',
+  })
+
+  const waitUpdate = tracker.handleEvent({
+    type: 'system',
+    subtype: 'task_progress',
+    task_id: 'a999',
+    tool_use_id: 'toolu_sub_2',
+    description: 'Running tests',
+    subagent_type: 'Explore',
+    summary: 'Paused · continues after the limit resets',
+    usage_limit_wait: { resets_at: '2026-12-03T12:00:00Z' },
+  })
+  assert.equal(waitUpdate.activity?.agents[0]?.status, 'reconnecting')
+  assert.ok(
+    waitUpdate.activity?.agents[0]?.activity?.some((line) => line.includes('Paused')),
+    `expected wait summary in activity: ${JSON.stringify(waitUpdate.activity?.agents[0]?.activity)}`,
+  )
+
+  const resumeUpdate = tracker.handleEvent({
+    type: 'system',
+    subtype: 'task_progress',
+    task_id: 'a999',
+    tool_use_id: 'toolu_sub_2',
+    description: 'Reading files',
+    subagent_type: 'Explore',
+    last_tool_name: 'Read',
+  })
+  assert.equal(resumeUpdate.activity?.agents[0]?.status, 'running')
+  assert.ok(!resumeUpdate.activity?.agents[0]?.activity?.some((line) => line.includes('Paused')))
+})
+
+test('task_progress with usage_limit_wait still marks reconnecting when description and last_tool_name are absent', () => {
+  const tracker = createClaudeAgentStatusTracker({ language: 'en' })
+  tracker.handleEvent({
+    type: 'system',
+    subtype: 'task_started',
+    task_id: 'a998',
+    tool_use_id: 'toolu_sub_3',
+    description: 'Check tests',
+    subagent_type: 'Explore',
+    task_type: 'local_agent',
+  })
+
+  const waitUpdate = tracker.handleEvent({
+    type: 'system',
+    subtype: 'task_progress',
+    task_id: 'a998',
+    tool_use_id: 'toolu_sub_3',
+    subagent_type: 'Explore',
+    summary: 'Paused · continues after the limit resets',
+    usage_limit_wait: { resets_at: '2026-12-03T12:00:00Z' },
+  })
+  assert.equal(waitUpdate.activity?.agents[0]?.status, 'reconnecting')
+  assert.ok(
+    waitUpdate.activity?.agents[0]?.activity?.some((line) => line.includes('Paused')),
+    `expected wait summary in activity: ${JSON.stringify(waitUpdate.activity?.agents[0]?.activity)}`,
+  )
+})
+

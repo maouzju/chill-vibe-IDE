@@ -1390,6 +1390,7 @@ export const getStructuredLabels = (language: AppLanguage) => {
       agentStatus: {
         pendingInit: 'Pending',
         running: 'Running',
+        reconnecting: 'Reconnecting',
         interrupted: 'Interrupted',
         completed: 'Completed',
         errored: 'Error',
@@ -1470,6 +1471,7 @@ export const getStructuredLabels = (language: AppLanguage) => {
     agentStatus: {
       pendingInit: '\u5F85\u542F\u52A8',
       running: '\u8FD0\u884C\u4E2D',
+      reconnecting: '\u65AD\u7EBF\u7EED\u4F20',
       interrupted: '\u5DF2\u4E2D\u65AD',
       completed: '\u5DF2\u5B8C\u6210',
       errored: '\u9519\u8BEF',
@@ -1558,7 +1560,7 @@ export const getStreamingLabel = (messages: ChatMessage[], language: AppLanguage
         if (hasNewerAgentSnapshot) continue
         hasNewerAgentSnapshot = true
         if (agents.callStatus === 'inProgress'
-          || agents.agents.some((agent) => agent.status === 'running' || agent.status === 'pendingInit')) {
+          || agents.agents.some((agent) => agent.status === 'running' || agent.status === 'pendingInit' || agent.status === 'reconnecting')) {
           return label
         }
         continue

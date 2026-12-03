@@ -815,4 +815,67 @@ describe('forkProviderSession', () => {
     )
     assert.equal(fs.readFileSync(sourcePath, 'utf8'), sourceContent)
   })
+
+  it('forks a Gemini 0.72+ JSONL session file and preserves .jsonl extension', async () => {
+    const chatsDir = path.join(tmpDir, 'gemini-tmp', 'my-slug', 'chats')
+    fs.mkdirSync(chatsDir, { recursive: true })
+    const srcGeminiId = '367e9469-0793-4cef-8a74-165f6ab1d560'
+    const sourcePath = path.join(chatsDir, 'session-2026-12-03T03-16-367e9469.jsonl')
+    const sourceLines = [
+      JSON.stringify({
+        sessionId: srcGeminiId,
+        projectHash: 'projhash',
+        startTime: '2026-12-03T03:16:00.000Z',
+        lastUpdated: '2026-12-03T03:20:00.000Z',
+      }),
+      JSON.stringify({
+        id: 'g-u1',
+        type: 'user',
+        timestamp: '2026-12-03T03:16:01.000Z',
+        content: '第一个问题',
+      }),
+      JSON.stringify({
+        id: 'g-a1',
+        type: 'gemini',
+        timestamp: '2026-12-03T03:16:30.000Z',
+        content: '第一个回答',
+      }),
+      JSON.stringify({
+        id: 'g-u2',
+        type: 'user',
+        timestamp: '2026-12-03T03:18:00.000Z',
+        content: '第二个问题',
+      }),
+      JSON.stringify({
+        id: 'g-a2',
+        type: 'gemini',
+        timestamp: '2026-12-03T03:18:30.000Z',
+        content: '第二个回答',
+      }),
+    ]
+    const sourceContent = `${sourceLines.join('\n')}\n`
+    fs.writeFileSync(sourcePath, sourceContent, 'utf8')
+
+    const forkedId = await forkProviderSession(
+      {
+        provider: 'gemini',
+        workspacePath: 'D:\\Git\\project',
+        sessionId: srcGeminiId,
+        forkPoint: { content: '第二个问题', createdAt: '2026-12-03T03:17:58.000Z' },
+      },
+      { findGeminiSessionFile: () => sourcePath },
+    )
+    assert.ok(forkedId)
+    const expectedPath = path.join(
+      chatsDir,
+      `session-2026-12-03T03-16-${forkedId.slice(0, 8)}.jsonl`,
+    )
+    assert.ok(fs.existsSync(expectedPath), `expected ${expectedPath} to exist`)
+    const outLines = fs.readFileSync(expectedPath, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>)
+    assert.equal(outLines[0]?.sessionId, forkedId)
+    assert.deepEqual(
+      outLines.slice(1).map((m) => m.id),
+      ['g-u1', 'g-a1'],
+    )
+  })
 })

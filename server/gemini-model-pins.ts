@@ -21,6 +21,14 @@ const CLI_BUILT_IN_INTERNAL_MODELS = [
   'gemini-2.5-flash-lite',
   'gemini-3-pro-preview',
   'gemini-3-flash-preview',
+  'gemini-3.1-pro-preview',
+  'gemini-3.1-pro-preview-customtools',
+  'gemini-3.1-flash-lite-preview',
+  'gemini-3.1-flash-lite',
+  'gemini-3.5-flash-lite',
+  'gemini-3.5-flash',
+  'gemini-3.8-flash',
+  'flash-lite',
 ] as const
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>

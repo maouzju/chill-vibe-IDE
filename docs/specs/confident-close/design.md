@@ -32,8 +32,9 @@
 
 定时器触发时按**当时的**卡片状态重新过一遍 `resolveConfidentClose`（这段时间里用户可能已经开始打字或发了新消息），
 草稿以输入框里实际的字为准（`textarea[data-composer-card-id]`）：`card.draft` 空闲 3 秒才同步，比判定晚（pitfall #516）。
-通过才调 `closeTab`，并从关闭前后 `sessionHistory` 的差集里拿到归档条目 id，供通知上的「恢复」使用
-（走既有的 `handleRestoreSession`）。
+通过才调 `closeTab`（在 `closeTab` 内先生成确定性的 `archiveEntryId` 再 dispatch，避免 `applyActions` 与 React `useReducer` 两次调用 `ideReducer` 产出不同归档 id），
+再从关闭前后 `sessionHistory` 的差集里拿到归档条目 id 与 `sessionId`，供通知和顶栏记录上的「恢复」使用（走既有的 `handleRestoreSession`）。
+渲染与恢复读取历史条目时统一走 `resolveConfidentCloseHistoryEntryId`：优先按 `entryId` 精确匹配，命不中再按工作区 + `sessionId`（或无 `sessionId` 时的标题 + 时间窗）兜底认回旧记录。
 
 ## 通知
 

@@ -44,10 +44,69 @@ export const extractGeminiSessionContextUsage = (
   return undefined
 }
 
+export const extractGeminiJsonlSessionContextUsage = (
+  raw: string,
+  sessionId: string,
+): StreamContextUsageEvent | undefined => {
+  let detectedSessionId = ''
+  const messages = new Map<string, Record<string, unknown>>()
+  let fallbackIndex = 0
+
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim()
+    if (!trimmed) continue
+    let record: unknown
+    try {
+      record = JSON.parse(trimmed)
+    } catch {
+      continue
+    }
+    if (!isRecord(record)) continue
+    if (typeof record.sessionId === 'string') {
+      detectedSessionId = record.sessionId
+    }
+    if (typeof record.$rewindTo === 'string') {
+      let found = false
+      const toDelete: string[] = []
+      for (const id of messages.keys()) {
+        if (id === record.$rewindTo) found = true
+        if (found) toDelete.push(id)
+      }
+      if (found) {
+        for (const id of toDelete) messages.delete(id)
+      } else {
+        messages.clear()
+      }
+      continue
+    }
+    if (isRecord(record.$set) && Array.isArray(record.$set.messages)) {
+      messages.clear()
+      for (const entry of record.$set.messages) {
+        if (!isRecord(entry)) continue
+        const key = typeof entry.id === 'string' ? entry.id : `__m_${fallbackIndex++}`
+        messages.set(key, entry)
+      }
+      continue
+    }
+    if (typeof record.id === 'string' && !('$patch' in record)) {
+      messages.set(record.id, record)
+    }
+  }
+
+  if (detectedSessionId !== sessionId) {
+    return undefined
+  }
+  return extractGeminiSessionContextUsage(
+    { sessionId: detectedSessionId, messages: Array.from(messages.values()) },
+    sessionId,
+  )
+}
+
 const resolveGeminiTmpDir = (env: NodeJS.ProcessEnv) =>
   path.join(env.GEMINI_CLI_HOME?.trim() || os.homedir(), '.gemini', 'tmp')
 
 // 不复刻 CLI 的项目哈希算法：按会话号前 8 位在所有项目目录里找，取最新修改的那个。
+// 0.24.5 写 .json，0.72.0+ 写 .jsonl，两种都认。
 export const readGeminiSessionContextUsage = async (
   sessionId: string,
   env: NodeJS.ProcessEnv = process.env,
@@ -56,20 +115,23 @@ export const readGeminiSessionContextUsage = async (
   if (id.length < 8) {
     return undefined
   }
-  const suffix = `-${id.slice(0, 8)}.json`
+  const shortId = id.slice(0, 8)
+  const jsonSuffix = `-${shortId}.json`
+  const jsonlSuffix = `-${shortId}.jsonl`
   const tmpDir = resolveGeminiTmpDir(env)
   const projects = await readdir(tmpDir).catch(() => [] as string[])
-  const candidates: { file: string; mtimeMs: number }[] = []
+  const candidates: { file: string; mtimeMs: number; isJsonl: boolean }[] = []
   await Promise.all(
     projects.map(async (project) => {
       const chatsDir = path.join(tmpDir, project, 'chats')
       const files = await readdir(chatsDir).catch(() => [] as string[])
       for (const name of files) {
-        if (name.startsWith('session-') && name.endsWith(suffix)) {
-          const file = path.join(chatsDir, name)
-          const info = await stat(file).catch(() => null)
-          if (info) candidates.push({ file, mtimeMs: info.mtimeMs })
-        }
+        if (!name.startsWith('session-')) continue
+        const isJsonl = name.endsWith(jsonlSuffix)
+        if (!isJsonl && !name.endsWith(jsonSuffix)) continue
+        const file = path.join(chatsDir, name)
+        const info = await stat(file).catch(() => null)
+        if (info) candidates.push({ file, mtimeMs: info.mtimeMs, isJsonl })
       }
     }),
   )
@@ -78,7 +140,9 @@ export const readGeminiSessionContextUsage = async (
     const raw = await readFile(candidate.file, 'utf8').catch(() => null)
     if (raw === null) continue
     try {
-      const usage = extractGeminiSessionContextUsage(JSON.parse(raw) as unknown, id)
+      const usage = candidate.isJsonl
+        ? extractGeminiJsonlSessionContextUsage(raw, id)
+        : extractGeminiSessionContextUsage(JSON.parse(raw) as unknown, id)
       if (usage) return usage
     } catch {
       // 写到一半或坏文件：看下一个候选。

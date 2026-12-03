@@ -1,7 +1,8 @@
-import type {
-  StreamAgentEntry,
-  StreamAgentsActivity,
-  StreamAgentStatus,
+import {
+  isLiveStreamAgentStatus,
+  type StreamAgentEntry,
+  type StreamAgentsActivity,
+  type StreamAgentStatus,
 } from '../shared/schema.js'
 
 const maxPreviewItems = 6
@@ -160,8 +161,7 @@ export const summarizeCodexAgentActivityItem = (value: unknown): string | null =
   }
 }
 
-const isRunningStatus = (status: StreamAgentStatus) =>
-  status === 'pendingInit' || status === 'running'
+const isRunningStatus = (status: StreamAgentStatus) => isLiveStreamAgentStatus(status)
 
 const mapTurnStatus = (turn: JsonRecord | undefined): StreamAgentStatus => {
   switch (readString(turn, 'status')) {
@@ -280,11 +280,19 @@ export const createCodexAgentStatusTracker = ({
     return Boolean(senderPath && parentPath && senderPath.startsWith(`${parentPath}/`))
   }
 
+  const clearRetryPreviewForAgent = (agent: TrackedAgent) => {
+    if (!agent.previewByItemId.delete('__retry__')) return
+    agent.previewOrder = agent.previewOrder.filter((candidate) => candidate !== '__retry__')
+  }
+
   // 运行结束（done / error / 硬上限）时把仍在跑的条目收成给定终态，让快照清空面板。
   // 这里不发明"已完成"：默认 interrupted，只有调用方确知回合正常结束才传 completed。
   const settleRunningAgents = (status: StreamAgentStatus = 'interrupted'): StreamAgentsActivity => {
     for (const agent of agents.values()) {
-      if (isRunningStatus(agent.status)) agent.status = status
+      if (isRunningStatus(agent.status)) {
+        agent.status = status
+        clearRetryPreviewForAgent(agent)
+      }
     }
     rootCompletionDeferred = false
     return snapshot()
@@ -486,32 +494,71 @@ export const createCodexAgentStatusTracker = ({
           earlyChildStatus.set(sourceThreadId, 'shutdown')
         } else if (method === 'turn/started') {
           earlyChildStatus.set(sourceThreadId, 'running')
+        } else if (method === 'error') {
+          earlyChildStatus.set(sourceThreadId, params.willRetry === true ? 'reconnecting' : 'errored')
         }
       }
       return { handled: isNonRootThread }
     }
     const agent = trackedAgent
 
+    const clearRetryPreview = () => clearRetryPreviewForAgent(agent)
+
     switch (method) {
       case 'turn/started':
+        clearRetryPreview()
         agent.status = 'running'
         return settleUpdate(true, true)
       case 'turn/completed': {
+        clearRetryPreview()
         const turn = readRecord(params, 'turn')
         agent.status = mapTurnStatus(turn)
         agent.message = readString(readRecord(turn, 'error'), 'message') ?? null
         return settleUpdate(true, true)
       }
       case 'thread/status/changed':
+        clearRetryPreview()
         agent.status = mapThreadStatus(readRecord(params, 'status'))
         return settleUpdate(true, true)
       case 'thread/closed':
+        clearRetryPreview()
         agent.status = 'shutdown'
         return settleUpdate(true, true)
+      case 'error': {
+        const errorObj = readRecord(params, 'error')
+        const headline = readString(errorObj, 'message') ?? readString(params, 'message')
+        const details = readString(errorObj, 'additionalDetails') ?? readString(params, 'additionalDetails')
+        if (params.willRetry === true) {
+          agent.status = 'reconnecting'
+          const retryLine = boundedSummary(
+            headline && details && details !== headline
+              ? `${headline} · ${details}`
+              : (headline ?? details ?? 'Reconnecting...'),
+          )
+          if (retryLine) {
+            agent.previewOrder = agent.previewOrder.filter((candidate) => candidate !== '__retry__')
+            agent.previewOrder.push('__retry__')
+            agent.previewByItemId.set('__retry__', retryLine)
+            while (agent.previewOrder.length > maxPreviewItems) {
+              const removed = agent.previewOrder.shift()
+              if (removed) agent.previewByItemId.delete(removed)
+            }
+          }
+          return settleUpdate(true, true)
+        }
+        clearRetryPreview()
+        agent.status = 'errored'
+        agent.message = details ?? headline ?? null
+        return settleUpdate(true, true)
+      }
       case 'item/started':
-      case 'item/completed':
+      case 'item/completed': {
+        const wasReconnecting = agent.status === 'reconnecting'
+        if (wasReconnecting) clearRetryPreview()
         agent.status = 'running'
-        return settleUpdate(true, item ? updatePreview(agent, item) : false)
+        const previewChanged = item ? updatePreview(agent, item) : false
+        return settleUpdate(true, wasReconnecting || previewChanged)
+      }
       default:
         return { handled: true }
     }

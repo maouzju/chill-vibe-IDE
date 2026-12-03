@@ -1,8 +1,9 @@
-import type {
-  AppLanguage,
-  StreamAgentEntry,
-  StreamAgentsActivity,
-  StreamAgentStatus,
+import {
+  isLiveStreamAgentStatus,
+  type AppLanguage,
+  type StreamAgentEntry,
+  type StreamAgentsActivity,
+  type StreamAgentStatus,
 } from '../shared/schema.js'
 import { claudeWorkflowSummaryPrefix } from '../shared/claude-agent-push.js'
 import { resolveReportedModelLabel } from '../shared/models.js'
@@ -26,6 +27,8 @@ type ProgressPreview = { key: string; line: string }
 type TrackedAgent = StreamAgentEntry & {
   preview: ProgressPreview[]
   startedAt: number
+  // 子代理处于断线续传 / 配额等待等异常重试态时的简短说明，恢复 running 或进终态时清空。
+  retryNote?: string
   // Workflow 条目专用：CLI workflow_progress 按 `type:index` 合并后的整张表。
   workflow?: Map<string, JsonRecord>
 }
@@ -122,8 +125,7 @@ const mapTerminalStatus = (status: string | undefined): StreamAgentStatus => {
   }
 }
 
-const isRunningStatus = (status: StreamAgentStatus) =>
-  status === 'pendingInit' || status === 'running'
+const isRunningStatus = (status: StreamAgentStatus) => isLiveStreamAgentStatus(status)
 
 // 症状：一条普通的后台命令会在「正在运行的子智能体」面板里冒充成一个子代理。
 // 根因：2026-08-09 实测 CLI 用同一套 system:task_* 上报后台 shell —— 后台命令是
@@ -333,6 +335,7 @@ export const createClaudeAgentStatusTracker = ({
   // 20 个工作流 × 50 个 agent 留下 1.48MB 的 CLI 原始记录（每条带 promptPreview/resultPreview）。
   const setStatus = (agent: TrackedAgent, status: StreamAgentStatus) => {
     agent.status = status
+    if (status !== 'reconnecting') agent.retryNote = undefined
     if (!isRunningStatus(status)) agent.workflow = undefined
   }
 
@@ -340,8 +343,37 @@ export const createClaudeAgentStatusTracker = ({
     const agent = ensureAgent(taskId, { status: 'running' })
     agent.startedAt = now()
     agent.preview = []
+    agent.retryNote = undefined
     agent.workflow = undefined
     return agent
+  }
+
+  const formatSubagentRetryNote = (retry: JsonRecord) => {
+    const en = language === 'en'
+    const attempt = readFiniteNumber(retry, 'attempt')
+    const maxRetries = readFiniteNumber(retry, 'max_retries')
+    const errorStatus = readFiniteNumber(retry, 'error_status')
+    const category = readString(retry, 'error_category')
+    const delayMs = readFiniteNumber(retry, 'retry_delay_ms')
+
+    const head = attempt !== undefined && maxRetries !== undefined
+      ? (en ? `Reconnecting ${attempt}/${maxRetries}` : `断线续传 ${attempt}/${maxRetries}`)
+      : (en ? 'Reconnecting' : '断线续传')
+    const categoryLabels: Record<string, { zh: string; en: string }> = {
+      rate_limit: { zh: '限流', en: 'rate limit' },
+      overloaded: { zh: '过载', en: 'overloaded' },
+      server_error: { zh: '服务端错误', en: 'server error' },
+      authentication_failed: { zh: '鉴权失败', en: 'auth failed' },
+    }
+    const categoryLabel = category ? (en ? categoryLabels[category]?.en : categoryLabels[category]?.zh) : undefined
+    const reason = [
+      errorStatus !== undefined ? String(errorStatus) : undefined,
+      categoryLabel,
+    ].filter(Boolean).join(' ')
+    const delay = delayMs !== undefined && delayMs >= 1000
+      ? (en ? `in ${formatDuration(delayMs)}` : `${formatDuration(delayMs)} 后重试`)
+      : undefined
+    return [head, reason || undefined, delay].filter(Boolean).join(' · ')
   }
 
   const formatElapsed = (startedAt: number) => {
@@ -430,6 +462,7 @@ export const createClaudeAgentStatusTracker = ({
       activity: [
         ...agent.preview.map((entry) => entry.line),
         ...(summary ? [summary] : []),
+        ...(agent.retryNote ? [agent.retryNote] : []),
         ...(running ? [formatElapsed(agent.startedAt)] : []),
       ],
     }
@@ -591,9 +624,55 @@ export const createClaudeAgentStatusTracker = ({
     return changed
   }
 
+  const resolveToolProgressAgent = (value: JsonRecord) => {
+    const retry = readRecord(value, 'subagent_retry')
+    const candidates = [
+      readString(retry, 'agent_id'),
+      readString(value, 'task_id'),
+      readString(value, 'parent_tool_use_id'),
+      readString(value, 'tool_use_id'),
+    ].filter((id): id is string => Boolean(id))
+
+    for (const candidate of candidates) {
+      const mapped = toolUseIds.get(candidate)
+      if (mapped) {
+        const agent = agents.get(resolveTask(mapped))
+        if (agent) return agent
+      }
+      const direct = agents.get(resolveTask(candidate))
+      if (direct) return direct
+      const synthetic = agents.get(resolveTask(syntheticClaudeAgentId(candidate)))
+      if (synthetic) return synthetic
+    }
+    return undefined
+  }
+
+  const handleToolProgress = (value: JsonRecord): ClaudeAgentTrackerUpdate => {
+    const agent = resolveToolProgressAgent(value)
+    if (!agent || !isRunningStatus(agent.status)) {
+      return { handled: false }
+    }
+    const retry = readRecord(value, 'subagent_retry')
+    if (retry) {
+      const nextNote = formatSubagentRetryNote(retry)
+      const changed = agent.status !== 'reconnecting' || agent.retryNote !== nextNote
+      agent.status = 'reconnecting'
+      agent.retryNote = nextNote
+      return { handled: true, ...(changed ? { activity: snapshot() } : {}) }
+    }
+    if (agent.status === 'reconnecting' && value.heartbeat !== true) {
+      setStatus(agent, 'running')
+      return { handled: true, activity: snapshot() }
+    }
+    return { handled: false }
+  }
+
   const handleEvent = (value: unknown): ClaudeAgentTrackerUpdate => {
     if (!isRecord(value)) {
       return { handled: false }
+    }
+    if (value.type === 'tool_progress') {
+      return handleToolProgress(value)
     }
     const parentToolUseId = readString(value, 'parent_tool_use_id')
     if (parentToolUseId) {
@@ -720,8 +799,9 @@ export const createClaudeAgentStatusTracker = ({
         return { handled: true }
       }
 
+      const usageLimitWait = readRecord(value, 'usage_limit_wait')
       const action = readProgressAction(value)
-      if (!action) {
+      if (!action && !usageLimitWait) {
         return { handled: true }
       }
 
@@ -729,10 +809,19 @@ export const createClaudeAgentStatusTracker = ({
       retireSyntheticFor(value)
       const agent = ensureAgent(taskId, {
         role: readString(value, 'subagent_type'),
-        status: 'running',
       })
+      if (usageLimitWait) {
+        agent.status = 'reconnecting'
+        agent.retryNote = readString(value, 'summary')
+          ?? (language === 'en' ? 'Paused · waiting for usage limit reset' : '配额等待中 · 重置后继续')
+      } else {
+        setStatus(agent, 'running')
+      }
       const dispatched = toolUseId ? dispatchModels.get(toolUseId) : undefined
       if (dispatched && !agent.model) agent.model = dispatched
+      if (!action) {
+        return { handled: true, activity: snapshot() }
+      }
       const key = previewKey(action)
       const progress = Array.isArray(value.workflow_progress) ? value.workflow_progress : undefined
       if (progress) {

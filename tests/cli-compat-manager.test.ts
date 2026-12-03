@@ -8,6 +8,7 @@ import {
   CliCompatManager,
   getCompatBinPath,
   readActiveCompatVersions,
+  readCachedCliVersion,
   resolveCompatCommand,
   writeActiveCompatVersion,
 } from '../server/cli-compat-manager.ts'
@@ -141,5 +142,25 @@ describe('cli compat manager', () => {
       first.entries.find((entry) => entry.provider === 'claude')?.systemVersion,
       second.entries.find((entry) => entry.provider === 'claude')?.systemVersion,
     )
+  })
+
+  // 症状（2026-12-03 审计）：冷启动 8 张 Gemini 卡并发探版本超时一次，null 被缓存到进程结束，
+  //   之后这个 CLI 永远不走 overlay，安全钩子静默失效。
+  // 根因：readCachedCliVersion 把「探测失败」和「探测成功」一视同仁地写进缓存。
+  // 做法：只缓存读到的版本号，null 下次重探。
+  it('does not cache a failed version probe, so the next launch retries it', async () => {
+    const root = makeRoot()
+    const fakeCli = path.join(root, 'fake-gemini.exe')
+    writeFileSync(fakeCli, '')
+    let probeCount = 0
+    const probe = async () => {
+      probeCount += 1
+      return probeCount === 1 ? null : '0.72.0'
+    }
+
+    assert.equal(await readCachedCliVersion(fakeCli, probe), null)
+    assert.equal(await readCachedCliVersion(fakeCli, probe), '0.72.0')
+    assert.equal(await readCachedCliVersion(fakeCli, probe), '0.72.0')
+    assert.equal(probeCount, 2, 'a successful probe is cached; the failed one is not')
   })
 })

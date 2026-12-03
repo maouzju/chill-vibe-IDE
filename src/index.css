@@ -4650,6 +4650,8 @@ body.is-card-dragging .lane-drop-zone-top {
 
 /* 上下文占用：小圆环 + 百分比。档位用 data-level，不借用裸的全局修饰类。 */
 .composer-context-usage {
+  /* 额外消耗角标的定位参照。 */
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 0.24rem;
@@ -7090,6 +7092,11 @@ a.message-file-reference-link:focus-visible {
   line-height: 1.35;
 }
 
+.structured-agent-status.is-reconnecting,
+.structured-agent-row.is-reconnecting .structured-agent-status {
+  color: var(--warn);
+}
+
 .structured-agent-row.is-running .structured-agent-status,
 .structured-agent-row.is-pendingInit .structured-agent-status {
   color: var(--accent-2);
@@ -7099,10 +7106,13 @@ a.message-file-reference-link:focus-visible {
   color: var(--accent-2);
 }
 
+.structured-agent-status.is-interrupted,
 .structured-agent-row.is-interrupted .structured-agent-status {
   color: var(--warn);
 }
 
+.structured-agent-status.is-errored,
+.structured-agent-status.is-notFound,
 .structured-agent-row.is-errored .structured-agent-status,
 .structured-agent-row.is-notFound .structured-agent-status {
   color: var(--danger);

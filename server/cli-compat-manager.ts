@@ -131,7 +131,31 @@ export const resolveCompatCommand = async (
   return bin
 }
 
-const readCliVersion = async (command: string) => {
+const cliVersionCache = new Map<string, string | null>()
+
+export const readCachedCliVersion = async (
+  command: string,
+  readVersion: (command: string) => Promise<string | null> = readCliVersion,
+): Promise<string | null> => {
+  try {
+    const info = statSync(command)
+    const cacheKey = `${command}|${info.mtimeMs}|${info.size}`
+    const cached = cliVersionCache.get(cacheKey)
+    if (cached) {
+      return cached
+    }
+    const version = await readVersion(command)
+    // 探测失败（超时/崩溃）不缓存：缓存 null 会让这个 CLI 在整个进程生命周期里都当「版本未知」。
+    if (version) {
+      cliVersionCache.set(cacheKey, version)
+    }
+    return version
+  } catch {
+    return readVersion(command)
+  }
+}
+
+export const readCliVersion = async (command: string) => {
   const launch = await resolveProviderCommandLaunch({ command, args: ['--version'] })
 
   return new Promise<string | null>((resolve) => {

@@ -31,7 +31,7 @@ import {
 
 export const geminiLedgerCacheFileName = 'gemini-usage-ledger.json'
 /** 口径变了就改这个数：旧缓存整份作废重扫。 */
-export const geminiLedgerCacheVersion = 1
+export const geminiLedgerCacheVersion = 2
 
 /** [tokens, outputTokens(含 thoughts), replies, lastTsMs] */
 type GeminiBucket = [number, number, number, number]
@@ -47,6 +47,8 @@ type GeminiFileEntry = {
   mtimeMs: number
   sessionId: string
   projectHash: string
+  /** 0.72+ slug 目录里的 `.project_root` 标记直接给出真实项目路径；旧版为空串由调用方反算哈希。 */
+  projectRoot?: string
   buckets: Record<string, GeminiBucket>
 }
 
@@ -162,6 +164,104 @@ export const scanGeminiSessionText = (text: string): GeminiSessionScan => {
   return scanner.result()
 }
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+
+/**
+ * 0.72+ `.jsonl` 会话扫描器：同一条消息可能先写无 tokens 再覆写带 tokens，因此按 id 保留最新一条，
+ * 支持 `$rewindTo` 回退，扫描结束后再汇总到 buckets。
+ */
+export const createGeminiJsonlLineScanner = () => {
+  let sessionId = ''
+  const messages = new Map<string, PendingMessage>()
+  let fallbackIndex = 0
+
+  const extractPending = (record: Record<string, unknown>): PendingMessage => {
+    const tokensRecord = isRecord(record.tokens) ? record.tokens : null
+    let tokens: Record<string, number> | null = null
+    if (tokensRecord) {
+      tokens = {}
+      for (const [k, v] of Object.entries(tokensRecord)) {
+        if (typeof v === 'number' && Number.isFinite(v)) {
+          tokens[k] = v
+        }
+      }
+    }
+    return {
+      timestamp: typeof record.timestamp === 'string' ? record.timestamp : '',
+      type: typeof record.type === 'string' ? record.type : '',
+      model: typeof record.model === 'string' ? record.model : '',
+      tokens,
+    }
+  }
+
+  return {
+    push(line: string) {
+      const trimmed = line.trim()
+      if (!trimmed) return
+      let record: unknown
+      try {
+        record = JSON.parse(trimmed)
+      } catch {
+        return
+      }
+      if (!isRecord(record)) return
+      if (typeof record.sessionId === 'string' && record.sessionId.trim()) {
+        sessionId = record.sessionId.trim()
+      }
+      if (typeof record.$rewindTo === 'string') {
+        let found = false
+        const toDelete: string[] = []
+        for (const id of messages.keys()) {
+          if (id === record.$rewindTo) found = true
+          if (found) toDelete.push(id)
+        }
+        if (found) {
+          for (const id of toDelete) messages.delete(id)
+        } else {
+          messages.clear()
+        }
+        return
+      }
+      if (isRecord(record.$set) && Array.isArray(record.$set.messages)) {
+        messages.clear()
+        for (const entry of record.$set.messages) {
+          if (!isRecord(entry)) continue
+          const id = typeof entry.id === 'string' ? entry.id : `__m_${fallbackIndex++}`
+          messages.set(id, extractPending(entry))
+        }
+        return
+      }
+      if (typeof record.id === 'string' && !('$patch' in record)) {
+        messages.set(record.id, extractPending(record))
+      }
+    },
+    result(): GeminiSessionScan {
+      const buckets: Record<string, GeminiBucket> = {}
+      for (const pending of messages.values()) {
+        if (pending.type !== 'gemini' || !pending.model || !pending.tokens) continue
+        const timestamp = parseTimestamp(pending.timestamp)
+        if (!timestamp) continue
+        const tokens = pending.tokens
+        const input = tokens.input ?? 0
+        const output = tokens.output ?? 0
+        const thoughts = tokens.thoughts ?? 0
+        const tool = tokens.tool ?? 0
+        const total = tokens.total && tokens.total > 0 ? tokens.total : input + output + thoughts + tool
+        if (total <= 0) continue
+        const key = `${toLocalDayKey(timestamp)}|${pending.model}`
+        const bucket = buckets[key] ?? [0, 0, 0, 0]
+        bucket[0] += total
+        bucket[1] += output + thoughts
+        bucket[2] += 1
+        if (timestamp.getTime() > bucket[3]) bucket[3] = timestamp.getTime()
+        buckets[key] = bucket
+      }
+      return { sessionId, buckets }
+    },
+  }
+}
+
 const createEmptyCache = (): GeminiCache => ({ version: geminiLedgerCacheVersion, lastScanAt: null, files: {} })
 
 type GeminiLedgerOptions = {
@@ -219,16 +319,22 @@ export const createGeminiUsageLedger = (options: GeminiLedgerOptions = {}) => {
   }
 
   const ingestFile = async (store: GeminiCache, filePath: string, size: number, mtimeMs: number) => {
-    const scanner = createGeminiLineScanner()
-    // 我们要认的字段行都在 200 字节以内；64 KiB 以上的一定是内容载荷，截掉（理由见 readCompleteLines）
-    await readCompleteLines(filePath, 0, size, (line) => scanner.push(line), 64 * 1024)
+    const isJsonl = filePath.endsWith('.jsonl')
+    const scanner = isJsonl ? createGeminiJsonlLineScanner() : createGeminiLineScanner()
+    // .json 要认的字段行都在 200 字节以内，64 KiB 以上一定是内容载荷；.jsonl 每行是一整条消息 JSON，
+    // 给到 512 KiB 防止常规消息被截断解析失败，同时避免单行几十 MB 导致 OOM。
+    await readCompleteLines(filePath, 0, size, (line) => scanner.push(line), isJsonl ? 512 * 1024 : 64 * 1024)
     const result = scanner.result()
+    const projectDir = path.dirname(path.dirname(filePath))
+    const projectRootRaw = await readFile(path.join(projectDir, '.project_root'), 'utf8').catch(() => '')
+    const projectRoot = projectRootRaw.trim()
     store.files[filePath] = {
       size,
       mtimeMs,
-      sessionId: result.sessionId || path.basename(filePath, '.json'),
-      // 目录名才是 CLI 认的项目哈希；文件里的 projectHash 字段与它一致，但目录名不依赖解析
-      projectHash: path.basename(path.dirname(path.dirname(filePath))),
+      sessionId: result.sessionId || path.basename(filePath, isJsonl ? '.jsonl' : '.json'),
+      // 目录名才是 CLI 认的项目哈希或 0.72+ slug；文件里的 projectHash 字段与旧版一致，但目录名不依赖解析
+      projectHash: path.basename(projectDir),
+      ...(projectRoot ? { projectRoot } : {}),
       buckets: result.buckets,
     }
     dirty = true
@@ -245,8 +351,11 @@ export const createGeminiUsageLedger = (options: GeminiLedgerOptions = {}) => {
       const todo: Array<{ filePath: string; size: number; mtimeMs: number }> = []
       const present = new Set<string>()
       for (const root of tmpDirs()) {
-        for (const filePath of await listFiles(root, (name) => name.startsWith('session-') && name.endsWith('.json'))) {
-          // 只认 <项目哈希>/chats/ 下的会话文件，其它目录里恰好叫 session-*.json 的不算
+        for (const filePath of await listFiles(
+          root,
+          (name) => name.startsWith('session-') && (name.endsWith('.json') || name.endsWith('.jsonl')),
+        )) {
+          // 只认 <项目哈希或slug>/chats/ 下的会话文件，其它目录里恰好叫 session-*.json(l) 的不算
           if (path.basename(path.dirname(filePath)) !== 'chats') continue
           present.add(filePath)
           let fileStat
@@ -326,10 +435,15 @@ export const createGeminiUsageLedger = (options: GeminiLedgerOptions = {}) => {
       const rows: UsageRow[] = []
       const resolved = new Map<string, string>()
       for (const entry of Object.values(cache.files)) {
-        let cwd = resolved.get(entry.projectHash)
-        if (cwd === undefined) {
-          cwd = resolveCwd(entry.projectHash) ?? ''
-          resolved.set(entry.projectHash, cwd)
+        let cwd = entry.projectRoot?.trim() || ''
+        if (!cwd) {
+          const cached = resolved.get(entry.projectHash)
+          if (cached === undefined) {
+            cwd = resolveCwd(entry.projectHash) ?? ''
+            resolved.set(entry.projectHash, cwd)
+          } else {
+            cwd = cached
+          }
         }
         for (const [key, bucket] of Object.entries(entry.buckets)) {
           const sep = key.indexOf('|')

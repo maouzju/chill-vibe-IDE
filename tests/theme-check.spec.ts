@@ -6495,6 +6495,77 @@ for (const theme of ['dark', 'light'] as const) {
       caret: 'hide',
     })
   })
+
+  test(`sub-agent dock shows reconnecting status with warning emphasis in ${theme} theme`, async ({ page }) => {
+    const state = createCodexSubAgentStatusState(theme)
+    state.settings.language = 'zh-CN'
+    const card = state.columns[0]!.cards[0]!
+    card.messages = [
+      {
+        id: 'agents-reconnecting-1',
+        role: 'assistant',
+        content: '',
+        createdAt: '2026-12-03T08:00:00.000Z',
+        meta: {
+          provider: 'claude',
+          kind: 'agents',
+          itemId: 'agent-status:claude',
+          structuredData: JSON.stringify({
+            itemId: 'agent-status:claude',
+            kind: 'agents',
+            status: 'completed',
+            view: 'status',
+            agents: [
+              {
+                threadId: 'a-running',
+                nickname: '检查构建脚本',
+                role: 'Explore',
+                model: 'claude-haiku-4-5',
+                status: 'running',
+                activity: ['Reading package.json · Read', '⏳ 已运行 42秒'],
+              },
+              {
+                threadId: 'a-reconnecting',
+                nickname: '排查接口超时',
+                role: 'Explore',
+                model: 'claude-sonnet-5-5',
+                status: 'reconnecting',
+                activity: ['Searching server/ · Grep', '断线续传 2/10 · 429 限流 · 4.0s 后重试', '⏳ 已运行 1分15秒'],
+              },
+            ],
+          }),
+        },
+      },
+    ]
+    await mockAppApis(page, { state })
+    await page.setViewportSize({ width: 760, height: 720 })
+    await page.goto(appUrl)
+
+    const panel = page.locator('.subagent-dock .structured-agents-card.is-status').first()
+    await expect(panel).toBeVisible()
+    const runningBadge = panel.locator('.structured-agent-status.is-running')
+    const reconnectingBadge = panel.locator('.structured-agent-status.is-reconnecting')
+    await expect(runningBadge).toHaveText('运行中')
+    await expect(reconnectingBadge).toHaveText('断线续传')
+    await expect(panel).toContainText('断线续传 2/10 · 429 限流 · 4.0s 后重试')
+
+    const colors = await page.evaluate(() => {
+      const running = document.querySelector('.subagent-dock .structured-agent-status.is-running')
+      const reconnecting = document.querySelector('.subagent-dock .structured-agent-status.is-reconnecting')
+      return {
+        runningColor: running ? getComputedStyle(running).color : null,
+        reconnectingColor: reconnecting ? getComputedStyle(reconnecting).color : null,
+      }
+    })
+    expect(colors.reconnectingColor).toBeTruthy()
+    expect(colors.reconnectingColor).not.toBe(colors.runningColor)
+
+    await expect(panel).toHaveScreenshot(`subagent-dock-reconnecting-${theme}.png`, {
+      animations: 'disabled',
+      caret: 'hide',
+      maxDiffPixels: 200,
+    })
+  })
 }
 
 test('Codex sub-agent status preserves its hierarchy without horizontal overflow on a narrow viewport', async ({ page }) => {

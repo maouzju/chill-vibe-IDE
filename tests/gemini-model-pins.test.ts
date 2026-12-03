@@ -30,6 +30,14 @@ const CLI_BUILT_IN_MODELS = [
   'gemini-2.5-flash-lite',
   'gemini-3-pro-preview',
   'gemini-3-flash-preview',
+  'gemini-3.1-pro-preview',
+  'gemini-3.1-pro-preview-customtools',
+  'gemini-3.1-flash-lite-preview',
+  'gemini-3.1-flash-lite',
+  'gemini-3.5-flash-lite',
+  'gemini-3.5-flash',
+  'gemini-3.8-flash',
+  'flash-lite',
 ]
 
 test('merge redirects every CLI built-in internal model to the card model and keeps existing settings', () => {

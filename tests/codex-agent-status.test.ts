@@ -661,3 +661,78 @@ test('replays an early idle child status as settled when spawn arrives later', (
   assert.equal(tracker.hasRunningAgents(), false)
   assert.equal(update.activity?.agents.length ?? 0, 0)
 })
+
+test('child error notification with willRetry marks the sub-agent reconnecting and recovers on next item', () => {
+  const tracker = createCodexAgentStatusTracker({ rootThreadId })
+  tracker.handleNotification(childStarted())
+
+  const retryUpdate = tracker.handleNotification({
+    method: 'error',
+    params: {
+      threadId: childThreadId,
+      turnId: 'turn-1',
+      willRetry: true,
+      error: {
+        message: 'Reconnecting... 2/5',
+        additionalDetails: 'HTTP 503 Service Unavailable',
+      },
+    },
+  })
+  assert.equal(retryUpdate.handled, true)
+  assert.equal(retryUpdate.activity?.agents.length, 1)
+  assert.equal(retryUpdate.activity?.agents[0]?.status, 'reconnecting')
+  assert.equal(tracker.hasRunningAgents(), true)
+  assert.ok(
+    retryUpdate.activity?.agents[0]?.activity?.some((line) => line.includes('Reconnecting... 2/5') || line.includes('503')),
+    `expected reconnect detail in activity: ${JSON.stringify(retryUpdate.activity?.agents[0]?.activity)}`,
+  )
+
+  const recovered = tracker.handleNotification({
+    method: 'item/started',
+    params: {
+      threadId: childThreadId,
+      item: { id: 'cmd-1', type: 'commandExecution', command: 'pnpm test' },
+    },
+  })
+  assert.equal(recovered.activity?.agents[0]?.status, 'running')
+  assert.ok(!recovered.activity?.agents[0]?.activity?.some((line) => line.includes('Reconnecting')))
+})
+
+test('child terminal error notification (willRetry: false) settles the sub-agent as errored', () => {
+  const tracker = createCodexAgentStatusTracker({ rootThreadId })
+  tracker.handleNotification(childStarted())
+
+  const failed = tracker.handleNotification({
+    method: 'error',
+    params: {
+      threadId: childThreadId,
+      turnId: 'turn-1',
+      willRetry: false,
+      error: { message: 'Upstream rejected request' },
+    },
+  })
+  assert.equal(failed.handled, true)
+  assert.equal(failed.activity?.agents.length, 0)
+  assert.equal(tracker.hasRunningAgents(), false)
+  assert.equal(tracker.getAgent(childThreadId)?.status, 'errored')
+  assert.equal(tracker.getAgent(childThreadId)?.message, 'Upstream rejected request')
+})
+
+test('settleRunningAgents clears stale retry preview when settling a reconnecting sub-agent', () => {
+  const tracker = createCodexAgentStatusTracker({ rootThreadId })
+  tracker.handleNotification(childStarted())
+  tracker.handleNotification({
+    method: 'error',
+    params: {
+      threadId: childThreadId,
+      turnId: 'turn-1',
+      willRetry: true,
+      error: { message: 'Reconnecting... 1/5' },
+    },
+  })
+  assert.equal(tracker.getAgent(childThreadId)?.status, 'reconnecting')
+  tracker.settleRunningAgents('interrupted')
+  assert.equal(tracker.getAgent(childThreadId)?.status, 'interrupted')
+  assert.ok(!tracker.getAgent(childThreadId)?.activity?.some((line) => line.includes('Reconnecting')))
+})
+

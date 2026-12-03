@@ -1,4 +1,4 @@
-import type { AppLanguage, ChatCard, StreamAgentEntry } from '../../shared/schema'
+import { isLiveStreamAgentStatus, type AppLanguage, type ChatCard, type StreamAgentEntry } from '../../shared/schema'
 
 // 症状（2026-10-16 用户截图）：Workflow「已完成 1/6 · 在跑 2 · 失败 3」，在跑的两个几十分钟零输出，
 //   父 agent 回合早已结束，要等整个 Workflow 收尾才收到通知，一直干等、最后拿残缺结果去合成。
@@ -29,7 +29,7 @@ const readRunningWorkflows = (card: ChatCard) => {
     try {
       const data = JSON.parse(message.meta.structuredData) as { agents?: StreamAgentEntry[] }
       for (const agent of data.agents ?? []) {
-        if (agent?.status === 'running' && agent.workflowCounts) runs.set(agent.threadId, agent)
+        if (isLiveStreamAgentStatus(agent?.status) && agent.workflowCounts) runs.set(agent.threadId, agent)
       }
     } catch {
       // 坏快照不影响聊天，跳过即可。

@@ -1950,8 +1950,9 @@ export const archiveCardToHistory = (
   workspacePath: string,
   workspaceCloseId?: string,
   language: AppLanguage = defaultAppLanguage,
+  entryId?: string,
 ): SessionHistoryEntry[] => {
-  const entry = createSessionHistoryEntry(card, workspacePath, now(), workspaceCloseId, language)
+  const entry = createSessionHistoryEntry(card, workspacePath, now(), workspaceCloseId, language, entryId)
   if (!entry) {
     return history ?? []
   }
@@ -1991,6 +1992,7 @@ const createSessionHistoryEntry = (
   archivedAt = now(),
   workspaceCloseId?: string,
   language: AppLanguage = defaultAppLanguage,
+  entryId?: string,
 ): SessionHistoryEntry | null => {
   const pendingWake = getPendingWakeForHistory(card)
   if (card.messages.length === 0 && !pendingWake) {
@@ -1998,7 +2000,7 @@ const createSessionHistoryEntry = (
   }
 
   return {
-    id: createId(),
+    id: entryId || createId(),
     // 顺序：显式标题 → 首条用户消息 → 待唤醒提示词 → 待唤醒占位 → 语言自己的"新会话"。
     // 不能直接用 getSessionHistoryTitle：它在无标题时已经兜底成固定中文的"新会话"，
     // 会把"待唤醒消息"这一支和英文 UI 一起吃掉。

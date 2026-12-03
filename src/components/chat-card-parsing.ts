@@ -1,4 +1,13 @@
-import type { ChatMessage, Provider, StreamAgentEntry, StreamAgentTool, StreamAgentToolCallStatus, StreamEditedFile, StreamTodoItem } from '../../shared/schema'
+import {
+  streamAgentStatusSchema,
+  type ChatMessage,
+  type Provider,
+  type StreamAgentEntry,
+  type StreamAgentTool,
+  type StreamAgentToolCallStatus,
+  type StreamEditedFile,
+  type StreamTodoItem,
+} from '../../shared/schema'
 import { isHiddenCompactBoundaryMessage } from './chat-card-compaction'
 
 export type StructuredCommandMessage = {
@@ -541,15 +550,9 @@ const structuredAgentCallStatuses = new Set<StreamAgentToolCallStatus>([
   'failed',
 ])
 
-const structuredAgentStatuses = new Set<StructuredAgentEntry['status']>([
-  'pendingInit',
-  'running',
-  'interrupted',
-  'completed',
-  'errored',
-  'shutdown',
-  'notFound',
-])
+const structuredAgentStatuses = new Set<StructuredAgentEntry['status']>(
+  streamAgentStatusSchema.options,
+)
 
 export const parseStructuredAgentsMessage = (message: ChatMessage): StructuredAgentsMessage | null => {
   if (message.meta?.kind !== 'agents') {
@@ -654,7 +657,7 @@ export const parseStructuredAgentsMessage = (message: ChatMessage): StructuredAg
 }
 
 const isRunningAgentEntry = (agent: StructuredAgentEntry) =>
-  agent.status === 'running' || agent.status === 'pendingInit'
+  agent.status === 'running' || agent.status === 'pendingInit' || agent.status === 'reconnecting'
 
 // 症状：子代理状态卡落在派发那一刻的转录位置，随后被正文顶走，跑完还留一张空卡，用户读成
 //   「IDE 识别不了子 agent」（2026-09-10，Fable 5.1；探针证实 CLI 事件与存档快照都齐全）。

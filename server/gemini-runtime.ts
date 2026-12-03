@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { copyFile, mkdir, stat } from 'node:fs/promises'
+import { copyFile, mkdir, readFile, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -71,11 +71,34 @@ export const resolveGeminiProjectTempDir = (
 }
 
 const resolveGeminiHomeDir = (env?: NodeJS.ProcessEnv) => {
+  const fromGeminiHome = env?.GEMINI_CLI_HOME?.trim()
+  if (fromGeminiHome) return fromGeminiHome
   const configured =
     process.platform === 'win32'
       ? env?.USERPROFILE?.trim() || env?.HOME?.trim()
       : env?.HOME?.trim()
   return configured || os.homedir()
+}
+
+const resolveGeminiProjectSlugFromRegistry = async (
+  workspacePath: string,
+  homeDir: string,
+): Promise<string | null> => {
+  const registryPath = path.join(homeDir || os.tmpdir(), '.gemini', 'projects.json')
+  const raw = await readFile(registryPath, 'utf8').catch(() => null)
+  if (!raw) return null
+  try {
+    const parsed = JSON.parse(raw) as { projects?: Record<string, unknown> }
+    if (!parsed || typeof parsed !== 'object' || !parsed.projects || typeof parsed.projects !== 'object') {
+      return null
+    }
+    const resolved = path.resolve(workspacePath)
+    const key = process.platform === 'win32' ? resolved.toLowerCase() : resolved
+    const slug = parsed.projects[key] ?? parsed.projects[resolved]
+    return typeof slug === 'string' && /^[a-z0-9-]+$/.test(slug) ? slug : null
+  } catch {
+    return null
+  }
 }
 
 export const stageGeminiAttachmentPaths = async (
@@ -87,7 +110,11 @@ export const stageGeminiAttachmentPaths = async (
     return attachmentPaths
   }
   const homeDir = options.homeDir ?? resolveGeminiHomeDir(options.env)
-  const stagingDir = path.join(resolveGeminiProjectTempDir(workspacePath, homeDir), 'attachments')
+  const slug = await resolveGeminiProjectSlugFromRegistry(workspacePath, homeDir)
+  const projectTempDir = slug
+    ? path.join(homeDir ? path.join(homeDir, '.gemini') : path.join(os.tmpdir(), '.gemini'), 'tmp', slug)
+    : resolveGeminiProjectTempDir(workspacePath, homeDir)
+  const stagingDir = path.join(projectTempDir, 'attachments')
   let ensuredStagingDir = false
 
   return Promise.all(

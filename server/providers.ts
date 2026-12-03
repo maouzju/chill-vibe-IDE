@@ -98,7 +98,7 @@ import {
 import { createCodexCompactionActivityDeduper } from './codex-compaction-dedupe.js'
 import { createCodexAgentStatusTracker } from './codex-agent-status.js'
 import { createClaudeAgentStatusTracker, syntheticClaudeAgentId } from './claude-agent-status.js'
-import { resolveCompatCommand } from './cli-compat-manager.js'
+import { readCachedCliVersion, resolveCompatCommand } from './cli-compat-manager.js'
 import { writeServerLog } from './crash-logger.js'
 import {
   claudeStreamingOnlyEnv,
@@ -147,6 +147,10 @@ import { loadStateForRenderer } from './state-store.js'
 import { proxyStats, type ProxyStatsEvent } from './proxy-stats-store.js'
 import type { ResilientProxyRuntimeConfig } from './resilient-proxy.js'
 import { applyGeminiContextFiles } from './gemini-context-files.js'
+import {
+  applyGeminiModernUserSettingsOverlay,
+  shouldUseGeminiHomeOverlayForVersion,
+} from './gemini-home-overlay.js'
 import { applyGeminiMcpServers } from './gemini-mcp-servers.js'
 import { applyGeminiModelSettings, pinGeminiInternalModels } from './gemini-model-pins.js'
 import { geminiSseProxyPool } from './gemini-sse-proxy.js'
@@ -748,7 +752,7 @@ export const describeCodexUpstreamFailure = (
 // 被否决：把 key 写进 ~/.gemini/settings.json —— 清洗代理端口每次启动都变（pitfall #492），写盘
 //   的地址在应用关掉后是死的，还会改动用户自己的全局配置。只加不删：应用没配 Gemini 时保持宿主环境。
 const siblingEnvKeysByProvider: Record<Provider, readonly string[]> = {
-  gemini: ['GEMINI_API_KEY', 'GOOGLE_GEMINI_BASE_URL'],
+  gemini: ['GEMINI_API_KEY', 'GOOGLE_GEMINI_BASE_URL', 'GEMINI_CLI_AUTH_OVERRIDE', 'GEMINI_CLI_TRUST_WORKSPACE'],
   claude: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL'],
   codex: ['OPENAI_API_KEY', 'OPENAI_BASE_URL'],
 }
@@ -822,20 +826,20 @@ const resolveProviderRuntimeCore = async (
   // 用户自己在环境里配过的别名优先，不覆盖。
   // claudeStreamingOnlyEnv 关掉 CLI 的非流式降级（pitfall #498），同样让用户环境优先。
   // claudeTodoToolsEnv 让新模型也拿到 TodoWrite 任务清单工具（pitfall #505）。
+  // claudeSilentTurnReminderOffEnv 关掉 CLI 逼模型每步汇报一句的沉默提醒（pitfall #523）。
   // 子 agent 并发上限来自设置（默认 50，CLI 自带 20），放在 process.env 之后：设置界面是用户明确的选择（pitfall #518）。
   const baseEnv =
     provider === 'claude'
       ? await resolveClaudeRuntimeEnvironment({
-  // claudeSilentTurnReminderOffEnv 关掉 CLI 逼模型每步汇报一句的沉默提醒（pitfall #523）。
           env: {
             ...buildClaudeAgentAliasModelEnv(),
             ...claudeStreamingOnlyEnv,
             ...claudeTodoToolsEnv,
+            ...claudeSilentTurnReminderOffEnv,
             ...process.env,
             ...buildClaudeSubagentConcurrencyEnv(await loadClaudeSubagentCap()),
           },
         })
-            ...claudeSilentTurnReminderOffEnv,
       : process.env
 
   try {
@@ -946,6 +950,13 @@ const resolveProviderRuntimeCore = async (
       // 自定义地址一律经本地清洗代理（server/gemini-sse-proxy.ts，pitfall #492）：中转站首字慢时发的
       // `: ping` 心跳会让 CLI 把整段回复判成 `Incomplete JSON segment at the end`。这是协议兼容，
       // 与「断线续传代理」开关无关；代理起不来就退回直连，不能因此发不出消息。
+      //
+      // 症状（2026-12-03，gemini-cli 0.72.0 实测）：带 GOOGLE_GEMINI_BASE_URL 启动时无头模式直接退出
+      // `Invalid auth method selected.`（exit 41）并降级 `Approval mode overridden to "default"`。
+      // 根因：新 CLI 的 getAuthTypeFromEnv() 见到 GOOGLE_GEMINI_BASE_URL 优先返回 `gateway`，但
+      // validateAuthMethod() 未处理 `gateway` 直接报错；且未信任目录会把 `--approval-mode yolo` 降回 default。
+      // 解法：API key 配置显式传 GEMINI_CLI_AUTH_OVERRIDE=gemini-api-key + GEMINI_CLI_TRUST_WORKSPACE=true，
+      // 0.24.5 实测会静默忽略这两个变量，0.72.0 实测恢复正常；被否决：写用户 ~/.gemini/settings.json。
       const customBaseUrl = activeProfile?.baseUrl.trim()
       const geminiBaseUrl = customBaseUrl
         ? await geminiSseProxyPool.resolveBaseUrl(customBaseUrl).catch((error: unknown) => {
@@ -959,6 +970,8 @@ const resolveProviderRuntimeCore = async (
         env: {
           ...baseEnv,
           GEMINI_API_KEY: apiKey,
+          GEMINI_CLI_AUTH_OVERRIDE: 'gemini-api-key',
+          GEMINI_CLI_TRUST_WORKSPACE: 'true',
           ...(geminiBaseUrl ? { GOOGLE_GEMINI_BASE_URL: geminiBaseUrl } : {}),
         },
       }
@@ -1037,7 +1050,7 @@ const resolveProviderRuntimeCore = async (
 const cliLoginStrippedEnvKeys: Record<Provider, readonly string[]> = {
   claude: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL'],
   codex: ['OPENAI_API_KEY', 'OPENAI_BASE_URL'],
-  gemini: ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_GEMINI_BASE_URL'],
+  gemini: ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_GEMINI_BASE_URL', 'GEMINI_CLI_AUTH_OVERRIDE'],
 }
 
 const resolveCliLoginRuntime = (provider: Provider, baseEnv: NodeJS.ProcessEnv): ProviderRuntime => {
@@ -4545,7 +4558,10 @@ const launchGeminiRun = async (
   // 危险命令防护：以 BeforeTool 钩子注入（2026-11-20 前 Gemini 卡完全绕过防护）。
   let safetyRuntime
   try {
-    safetyRuntime = await prepareGeminiSafetyRuntime(request, runtime.env)
+    safetyRuntime = await prepareGeminiSafetyRuntime(request, {
+      ...runtime.env,
+      GEMINI_CLI_TRUST_WORKSPACE: runtime.env.GEMINI_CLI_TRUST_WORKSPACE ?? 'true',
+    })
   } catch (error) {
     sink.onError(
       error instanceof Error ? error.message : 'Unable to prepare Gemini Agent safety protection.',
@@ -4574,6 +4590,17 @@ const launchGeminiRun = async (
   await applyGeminiMcpServers(safetyRuntime.env, mcpConfigs).catch((error: unknown) => {
     console.warn(`[gemini-mcp-servers] skipped: ${error instanceof Error ? error.message : String(error)}`)
   })
+
+  // 新版 gemini-cli（0.25+ / 0.72+）对 GEMINI_CLI_SYSTEM_SETTINGS_PATH 做 Windows 管理员 ACL 校验，
+  // 会跳过 AppData 下的派生系统配置；同时把 hooks.enabled 迁到了 hooksConfig.enabled。
+  // 探测到新版 CLI 时，把合并好的配置迁到隔离 GEMINI_CLI_HOME/.gemini/settings.json，零警告且全功能生效。
+  const geminiCommandPath = await resolveCommand('gemini').catch(() => null)
+  const geminiCliVersion = geminiCommandPath ? await readCachedCliVersion(geminiCommandPath).catch(() => null) : null
+  if (shouldUseGeminiHomeOverlayForVersion(geminiCliVersion)) {
+    await applyGeminiModernUserSettingsOverlay(safetyRuntime.env).catch((error: unknown) => {
+      console.warn(`[gemini-home-overlay] skipped: ${error instanceof Error ? error.message : String(error)}`)
+    })
+  }
 
   // 把工作区外的粘贴附件暂存到 Gemini CLI 的项目临时目录，绕开无头模式不消费 --include-directories 导致无法读图的问题。
   const effectiveAttachmentPaths = await stageGeminiAttachmentPaths(request.workspacePath, attachmentPaths, {

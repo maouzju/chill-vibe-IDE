@@ -956,6 +956,36 @@ test('pending native background work (e.g. a session cron) keeps the idle proces
   pool.dispose()
 })
 
+test('forwards ignored sidechain lines to observer.onSidechainLine without leaking them to turn or idle wake-up', async (t) => {
+  let unsolicitedCount = 0
+  const pool = new ClaudeSessionPool({
+    onUnsolicited: () => { unsolicitedCount += 1 },
+    shouldIgnoreIdleLine: (line) => line.includes('"parent_tool_use_id":"toolu_parent"'),
+  })
+  t.after(() => pool.dispose())
+  const child = createFakeChild()
+  await pool.acquireForTurn({ key: 'card-side', signature: 'sig-a', sessionId: undefined, spawn: async () => child })
+  const topLines: string[] = []
+  const sidechainLines: string[] = []
+  pool.observeProcess('card-side', child, {
+    onLine: (line) => topLines.push(line),
+    onSidechainLine: (line) => sidechainLines.push(line),
+    dispose: () => {},
+  })
+
+  const retryLine = JSON.stringify({
+    type: 'tool_progress',
+    tool_use_id: 'agent_msg_1',
+    parent_tool_use_id: 'toolu_parent',
+    subagent_retry: { agent_id: 'a-1', attempt: 1, max_retries: 5, retry_delay_ms: 2000, error_status: 429, error_category: 'rate_limit' },
+  })
+  child.stdoutStream.write(`${retryLine}\n`)
+  await waitFor(() => sidechainLines.length === 1, 1_000)
+  assert.deepEqual(sidechainLines, [retryLine])
+  assert.deepEqual(topLines, [])
+  assert.equal(unsolicitedCount, 0)
+})
+
 // pitfall #524（2026-12-03 现场卡 a4a93faa）：父 agent 派了 4 个后台子 agent 后回合结束，用户在空闲卡上
 //   发下一条，签名不一致（期间改过设置 / 切过中转站等）→ 池子杀进程 --resume，4 个子 agent 全被杀、面板清空。
 test('acquireForTurn keeps the old process on signature change while background agents are still running', async () => {

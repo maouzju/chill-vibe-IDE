@@ -446,6 +446,7 @@ import {
   appendConfidentCloseLog,
   loadConfidentCloseLog,
   markConfidentCloseLogRestored,
+  resolveConfidentCloseHistoryEntryId,
   saveConfidentCloseLog,
   type ConfidentCloseLogEntry,
 } from './confident-close-log'
@@ -995,7 +996,15 @@ function App() {
   >([])
   // 「自信关闭」自动关掉的会话留下的通知（docs/specs/confident-close）。只在内存里：重启即清，会话本身仍在历史。
   const [confidentCloseNotices, setConfidentCloseNotices] = useState<
-    Array<{ id: string; columnId: string; workspacePath: string; title: string; summary: string; entryId?: string }>
+    Array<{
+      id: string
+      columnId: string
+      workspacePath: string
+      title: string
+      summary: string
+      entryId?: string
+      sessionId?: string
+    }>
   >([])
   // 「最近自动关闭」记录：通知 4 秒就走，这里留底供顶栏徽标点开翻看（src/confident-close-log.ts）。
   const [confidentCloseLog, setConfidentCloseLog] = useState<ConfidentCloseLogEntry[]>(loadConfidentCloseLog)
@@ -9580,7 +9589,9 @@ function App() {
       evictTextEditorModel(column.workspacePath, card.stickyNote ?? '')
     }
 
-    applyAction({ type: 'closeTab', columnId, paneId, tabId: cardId })
+    // 归档 id 必须在 reducer 外生成：applyActions 先同步跑一遍 ideReducer，React useReducer 渲染期再跑一遍，
+    // 在 reducer 内调 createId() 会让两次产出不同 id，导致关闭后读到的 entryId 与最终落盘的 id 对不上。
+    applyAction({ type: 'closeTab', columnId, paneId, tabId: cardId, archiveEntryId: createId() })
   }
 
   // Global keyboard shortcuts for tab management
@@ -9651,6 +9662,7 @@ function App() {
           title: archived?.title ?? card.title,
           summary: decision.summary,
           entryId: archived?.id,
+          sessionId: archived?.sessionId ?? card.sessionId,
         }
         setConfidentCloseNotices((current) => [notice, ...current].slice(0, 5))
         updateConfidentCloseLog((current) =>
@@ -10021,22 +10033,41 @@ function App() {
     })()
   }, [applyActions, getColumn, persistAfterActions, resolveColumnPaneTarget])
 
-  const restoreConfidentClosedSession = (notice: { columnId: string; workspacePath: string; entryId?: string }) => {
+  const restoreConfidentClosedSession = (notice: {
+    id?: string
+    columnId: string
+    workspacePath: string
+    title?: string
+    closedAt?: string
+    entryId?: string
+    sessionId?: string
+  }) => {
     // handleRestoreSession 对不存在的列也会把历史条目删掉：工作区已经关了就不动，会话留在历史里等用户自己恢复。
     const targetColumn =
       getColumn(notice.columnId) ??
       appStateRef.current.columns.find((entry) => entry.workspacePath === notice.workspacePath)
-    if (
-      !notice.entryId ||
-      !targetColumn ||
-      !appStateRef.current.sessionHistory.some((entry) => entry.id === notice.entryId)
-    ) {
+    const resolvedEntryId = resolveConfidentCloseHistoryEntryId(appStateRef.current.sessionHistory, {
+      entryId: notice.entryId,
+      sessionId: notice.sessionId,
+      workspacePath: notice.workspacePath,
+      title: notice.title ?? '',
+      closedAt: notice.closedAt ?? '',
+    })
+    if (!resolvedEntryId || !targetColumn) {
       return
     }
-    const entryId = notice.entryId
-    handleRestoreSession(targetColumn.id, entryId)
-    setConfidentCloseNotices((current) => current.filter((entry) => entry.entryId !== entryId))
-    updateConfidentCloseLog((current) => markConfidentCloseLogRestored(current, entryId, new Date().toISOString()))
+    handleRestoreSession(targetColumn.id, resolvedEntryId)
+    setConfidentCloseNotices((current) =>
+      current.filter(
+        (entry) =>
+          entry.entryId !== resolvedEntryId &&
+          (notice.entryId === undefined || entry.entryId !== notice.entryId) &&
+          (notice.id === undefined || entry.id !== notice.id),
+      ),
+    )
+    updateConfidentCloseLog((current) =>
+      markConfidentCloseLogRestored(current, resolvedEntryId, new Date().toISOString(), notice.id),
+    )
   }
 
   // 删除必须两边都做：reducer 只清 renderer 索引，磁盘上的 sidecar 正文与 catalog
@@ -10682,7 +10713,6 @@ function App() {
   }
 
   const renderConfidentCloseLog = () => {
-    const historyIds = new Set(appState.sessionHistory.map((entry) => entry.id))
     return (
       <div className="confident-close-log" data-testid="confident-close-log">
         <div className="confident-close-log-head">
@@ -10705,7 +10735,8 @@ function App() {
         ) : (
           <ul className="confident-close-log-list">
             {confidentCloseLog.map((entry) => {
-              const inHistory = Boolean(entry.entryId && historyIds.has(entry.entryId))
+              const resolvedEntryId = resolveConfidentCloseHistoryEntryId(appState.sessionHistory, entry)
+              const inHistory = Boolean(resolvedEntryId)
               const workspaceOpen = appState.columns.some(
                 (column) => column.id === entry.columnId || column.workspacePath === entry.workspacePath,
               )
@@ -10732,7 +10763,10 @@ function App() {
                   {status ? (
                     <span className="confident-close-log-status">{status}</span>
                   ) : (
-                    <AppButton type="button" onClick={() => restoreConfidentClosedSession(entry)}>
+                    <AppButton
+                      type="button"
+                      onClick={() => restoreConfidentClosedSession({ ...entry, entryId: resolvedEntryId })}
+                    >
                       {text.confidentCloseNoticeRestore}
                     </AppButton>
                   )}

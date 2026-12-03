@@ -1647,14 +1647,14 @@ const renderInterruptedSessionsAsIdle = (
           }
         }
 
-        // 子 agent 随进程树一起死了：快照里的 running 落成 interrupted，免得面板永远挂「运行中」；
+        // 子 agent 随进程树一起死了：快照里的 running/pendingInit/reconnecting 落成 interrupted，免得面板永远挂「运行中」；
         //   续跑时 entry.interruptedAgents 已带上名单，模型重新接回后会推新快照。
         if (message.meta.kind === 'agents' && payload.view === 'status' && Array.isArray(payload.agents)) {
           let changedAgents = false
           const agents = payload.agents.map((agent) => {
             if (!agent || typeof agent !== 'object' || Array.isArray(agent)) return agent
             const status = (agent as { status?: unknown }).status
-            if (status !== 'running' && status !== 'pendingInit') return agent
+            if (status !== 'running' && status !== 'pendingInit' && status !== 'reconnecting') return agent
             changedAgents = true
             return { ...(agent as Record<string, unknown>), status: 'interrupted' }
           })

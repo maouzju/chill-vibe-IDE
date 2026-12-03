@@ -105,3 +105,50 @@ test('a background Agent keeps running across the root turn when the Stop bounda
     t.mock.timers.reset()
   }
 })
+
+test('sidechain tool_progress subagent_retry updates the runtime panel to reconnecting and back to running', () => {
+  const updates: StreamAgentsActivity[] = []
+  const runtime = createClaudeAgentRuntime({ language: 'zh-CN', publish: (a) => updates.push(a), readCompletionBoundary: () => 'unknown' })
+  try {
+    runtime.onLine(JSON.stringify({
+      type: 'system',
+      subtype: 'task_started',
+      task_id: 'a-retry-1',
+      tool_use_id: 'toolu_retry_1',
+      description: 'Inspect logs',
+      subagent_type: 'Explore',
+      task_type: 'local_agent',
+    }))
+    assert.equal(updates.at(-1)?.agents[0]?.status, 'running')
+
+    ;(runtime as { onSidechainLine?: (line: string) => void }).onSidechainLine?.(JSON.stringify({
+      type: 'tool_progress',
+      tool_use_id: 'agent_msg_9',
+      tool_name: 'Agent',
+      parent_tool_use_id: 'toolu_retry_1',
+      elapsed_time_seconds: 0,
+      subagent_type: 'Explore',
+      subagent_retry: {
+        agent_id: 'a-retry-1',
+        attempt: 1,
+        max_retries: 5,
+        retry_delay_ms: 2000,
+        error_status: 529,
+        error_category: 'overloaded',
+      },
+    }))
+    assert.equal(updates.at(-1)?.agents[0]?.status, 'reconnecting')
+
+    ;(runtime as { onSidechainLine?: (line: string) => void }).onSidechainLine?.(JSON.stringify({
+      type: 'tool_progress',
+      tool_use_id: 'agent_msg_9',
+      tool_name: 'Agent',
+      parent_tool_use_id: 'toolu_retry_1',
+      elapsed_time_seconds: 0,
+      subagent_type: 'Explore',
+    }))
+    assert.equal(updates.at(-1)?.agents[0]?.status, 'running')
+  } finally {
+    runtime.dispose()
+  }
+})

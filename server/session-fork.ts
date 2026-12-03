@@ -408,17 +408,81 @@ const extractGeminiUserText = (content: unknown): string => {
   return ''
 }
 
+const parseGeminiJsonlConversation = (
+  sourceContent: string,
+): { metadata: Record<string, unknown>; messages: Record<string, unknown>[] } | null => {
+  const metadata: Record<string, unknown> = {}
+  const messages = new Map<string, Record<string, unknown>>()
+  let fallbackIndex = 0
+  let sawValidLine = false
+
+  for (const line of sourceContent.split(/\r?\n/)) {
+    const trimmed = line.trim()
+    if (!trimmed) continue
+    const record = tryParseJson(trimmed)
+    if (!isRecord(record)) continue
+    sawValidLine = true
+    if (typeof record.$rewindTo === 'string') {
+      let found = false
+      const toDelete: string[] = []
+      for (const id of messages.keys()) {
+        if (id === record.$rewindTo) found = true
+        if (found) toDelete.push(id)
+      }
+      if (found) {
+        for (const id of toDelete) messages.delete(id)
+      } else {
+        messages.clear()
+      }
+      continue
+    }
+    if (isRecord(record.$set)) {
+      for (const [k, v] of Object.entries(record.$set)) {
+        if (k === 'messages' && Array.isArray(v)) {
+          messages.clear()
+          for (const entry of v) {
+            if (!isRecord(entry)) continue
+            const id = typeof entry.id === 'string' ? entry.id : `__m_${fallbackIndex++}`
+            messages.set(id, entry)
+          }
+        } else {
+          metadata[k] = v
+        }
+      }
+      continue
+    }
+    if (typeof record.id === 'string' && !('$patch' in record)) {
+      messages.set(record.id, record)
+      continue
+    }
+    if (typeof record.sessionId === 'string') {
+      Object.assign(metadata, record)
+    }
+  }
+
+  if (!sawValidLine || typeof metadata.sessionId !== 'string') {
+    return null
+  }
+  return { metadata, messages: Array.from(messages.values()) }
+}
+
 export const planGeminiSessionFork = (
   sourceContent: string,
   options: PlanOptions,
 ): string | null => {
   const parsed = tryParseJson(sourceContent)
-  if (!isRecord(parsed) || typeof parsed.sessionId !== 'string' || !Array.isArray(parsed.messages)) {
+  const parsedJson =
+    isRecord(parsed) && typeof parsed.sessionId === 'string' && Array.isArray(parsed.messages)
+      ? parsed
+      : null
+  const jsonl = parsedJson ? null : parseGeminiJsonlConversation(sourceContent)
+  if (!parsedJson && !jsonl) {
     return null
   }
 
+  const allMessages: unknown[] = parsedJson ? (parsedJson.messages as unknown[]) : jsonl!.messages
   const candidates: UserTurnCandidate[] = []
-  parsed.messages.forEach((entry, index) => {
+  allMessages.forEach((entry, index) => {
     if (!isRecord(entry) || entry.type !== 'user') {
       return
     }
@@ -438,16 +502,24 @@ export const planGeminiSessionFork = (
     return null
   }
 
-  const keptMessages = parsed.messages.slice(0, cutIndex)
+  const keptMessages = allMessages.slice(0, cutIndex)
   const lastKept = keptMessages[keptMessages.length - 1]
+  const baseLastUpdated = parsedJson ? parsedJson.lastUpdated : jsonl!.metadata.lastUpdated
   const lastUpdated =
     isRecord(lastKept) && typeof lastKept.timestamp === 'string'
       ? lastKept.timestamp
-      : typeof parsed.lastUpdated === 'string'
-        ? parsed.lastUpdated
+      : typeof baseLastUpdated === 'string'
+        ? baseLastUpdated
         : new Date().toISOString()
 
-  return `${JSON.stringify({ ...parsed, sessionId: options.newSessionId, lastUpdated, messages: keptMessages }, null, 2)}\n`
+  if (parsedJson) {
+    return `${JSON.stringify({ ...parsedJson, sessionId: options.newSessionId, lastUpdated, messages: keptMessages }, null, 2)}\n`
+  }
+
+  const nextMeta: Record<string, unknown> = { ...jsonl!.metadata, sessionId: options.newSessionId, lastUpdated }
+  delete nextMeta.messages
+  const lines = [JSON.stringify(nextMeta), ...keptMessages.map((entry) => JSON.stringify(entry))]
+  return `${lines.join('\n')}\n`
 }
 
 const resolveConfiguredPath = (value: string | undefined) => {
@@ -538,7 +610,9 @@ export const findGeminiSessionFile = (sessionId: string) => {
   if (trimmed.length < 8) {
     return null
   }
-  const suffix = `-${trimmed.slice(0, 8)}.json`
+  const shortId = trimmed.slice(0, 8)
+  const jsonSuffix = `-${shortId}.json`
+  const jsonlSuffix = `-${shortId}.jsonl`
   const geminiHome = resolveConfiguredPath(process.env.GEMINI_CLI_HOME)
   const homeDirs = geminiHome ? [geminiHome, ...resolveHomeDirs()] : resolveHomeDirs()
   let best: { filePath: string; mtimeMs: number } | null = null
@@ -554,13 +628,28 @@ export const findGeminiSessionFile = (sessionId: string) => {
         continue
       }
       for (const name of entries) {
-        if (!name.startsWith('session-') || !name.endsWith(suffix)) {
+        if (!name.startsWith('session-')) {
+          continue
+        }
+        const isJsonl = name.endsWith(jsonlSuffix)
+        if (!isJsonl && !name.endsWith(jsonSuffix)) {
           continue
         }
         const candidate = path.join(chatsDir, name)
         try {
-          const parsed = JSON.parse(fs.readFileSync(candidate, 'utf8')) as { sessionId?: unknown }
-          if (parsed.sessionId !== trimmed) {
+          const raw = fs.readFileSync(candidate, 'utf8')
+          let matchedSessionId = false
+          if (isJsonl) {
+            const firstLine = raw.split(/\r?\n/, 1)[0]?.trim()
+            if (firstLine) {
+              const meta = JSON.parse(firstLine) as { sessionId?: unknown }
+              matchedSessionId = meta.sessionId === trimmed
+            }
+          } else {
+            const parsed = JSON.parse(raw) as { sessionId?: unknown }
+            matchedSessionId = parsed.sessionId === trimmed
+          }
+          if (!matchedSessionId) {
             continue
           }
           const stats = fs.statSync(candidate)
@@ -627,8 +716,9 @@ export const forkProviderSession = async (
       if (!plan) {
         return null
       }
-      const oldSuffix = `-${options.sessionId.trim().slice(0, 8)}.json`
-      const newSuffix = `-${newSessionId.slice(0, 8)}.json`
+      const ext = sourcePath.endsWith('.jsonl') ? '.jsonl' : '.json'
+      const oldSuffix = `-${options.sessionId.trim().slice(0, 8)}${ext}`
+      const newSuffix = `-${newSessionId.slice(0, 8)}${ext}`
       const baseName = path.basename(sourcePath)
       const forkedName = baseName.endsWith(oldSuffix)
         ? `${baseName.slice(0, -oldSuffix.length)}${newSuffix}`

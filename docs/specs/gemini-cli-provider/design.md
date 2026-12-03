@@ -60,3 +60,22 @@ provider 标签 `Gemini`；模型选择器按 provider 分组自动出现。
 - **无损分叉**：`shared/provider-session-fork.ts` 与 `server/session-fork.ts`（`planGeminiSessionFork` / `findGeminiSessionFile`）支持截断 Gemini CLI 的 JSON 会话文件并生成新 `sessionId`；手动重连/兜底续传仍优先原地 `--resume`。
 - **Shell 子 Agent 面板**：`server/gemini-runtime.ts` 复用 `detectShellAgentDispatch`，当 Gemini 通过 `run_shell_command` 派出 Codex / Claude / Gemini CLI 时在卡片子 Agent 面板实时展示状态与型号。
 - **粘贴图片读图**：gemini-cli 0.24.5 无头模式不消费 `--include-directories`（只在交互 TUI 的 `useIncludeDirsTrust` 消费），因此工作区外的粘贴截图会被 `handleAtCommand` 跳过且被 `read_file` 拦截；`launchGeminiRun` 在启动前调用 `stageGeminiAttachmentPaths` 把工作区外的附件复制到 CLI 的项目临时目录（`~/.gemini/tmp/<sha256(path.resolve(workspacePath))>/attachments/`），让 `read_file` 直接放行且不污染用户工作区。
+
+## 新版 Gemini CLI（0.72+）配套升级与双版本兼容（2026-12-03）
+- **鉴权覆盖**：`gemini-cli` 0.72.0 的 `getAuthTypeFromEnv()` 见到 `GOOGLE_GEMINI_BASE_URL` 会优先返回 `gateway`，但无头校验 `validateAuthMethod()` 未覆盖 `gateway`，直接报 `Invalid auth method selected.`（exit 41）退出。API Key 配置（含 Claude/Codex 互调继承环境）统一注入 `GEMINI_CLI_AUTH_OVERRIDE=gemini-api-key`；官方会员登录模式清除该变量。
+- **目录信任**：0.72.0 在未信任目录下会把 `--approval-mode yolo` 降级为 `default`；Gemini 运行时与互调环境默认注入 `GEMINI_CLI_TRUST_WORKSPACE=true`（0.24.5 实测会静默忽略上述两个变量）。
+- **配置注入双模式（`server/gemini-home-overlay.ts`）**：
+  - 0.72.0 起对 `GEMINI_CLI_SYSTEM_SETTINGS_PATH` 及其祖先目录做 Windows ACL 校验（仅 Administrators/SYSTEM 可写），`AppData` 下的派生系统配置会被跳过；同时 `0.72.0` 把钩子开关从 `hooks.enabled`/`hooks.disabled` 迁到了 `hooksConfig.enabled`/`hooksConfig.disabled`，给 `hooks.enabled` 传 boolean 会触发 schema 校验报错。
+  - 启动前探测当前 `gemini` CLI 版本（复用按路径+mtime 缓存的 `readCliVersion`）：
+    - **0.24.x / 版本未知**：沿用现有 `GEMINI_CLI_SYSTEM_SETTINGS_PATH` 派生系统配置层（完全保持既有行为）。
+    - **>= 0.25.0（含 0.72.0+）**：通过 `GEMINI_CLI_HOME` 指向应用数据目录下的隔离 home overlay（`<dataDir>/gemini-home-overlay/<hash>`），在该目录下生成合并后的 `.gemini/settings.json`（先读用户原 `~/.gemini/settings.json`，再把安全钩子、内部模型改道、思考档位、`context.fileName`、MCP 叠进去，并把 `hooks.enabled`/`hooks.disabled` 规范到 `hooksConfig`，且不设 `GEMINI_CLI_SYSTEM_SETTINGS_PATH` 彻底消除 ACL 警告）。
+    - overlay 的 `.gemini/` 下把真实 `~/.gemini` 里的 `tmp`、`history`、`skills`、`commands`、`agents`、`extensions`、`policies`、`acknowledgments` 等目录做 junction/symlink 挂载，把 `projects.json`、`oauth_creds.json`、`google_accounts.json`、`mcp-oauth-tokens.json`、`a2a-oauth-tokens.json`、`trustedFolders.json`、`GEMINI.md`、`installation_id`、`policy_integrity.json` 做硬链接（跨卷回退复制），从而完整共享用户原有的登录态、历史会话与项目注册表，同时绝不修改用户原 `~/.gemini/settings.json`。
+- **内置内部模型改道表补全（`server/gemini-model-pins.ts`）**：补齐 0.72.0 `DEFAULT_MODEL_CONFIGS` 新增的内置型号（`gemini-3.1-pro-preview`、`gemini-3.1-pro-preview-customtools`、`gemini-3.1-flash-lite-preview`、`gemini-3.1-flash-lite`、`gemini-3.5-flash-lite`、`gemini-3.5-flash`、`gemini-3.8-flash`、`flash-lite`），避免中转站场景下压缩/循环检测/路由分类器回退到未开通的内置型号。
+- **项目目录 slug 与 `.jsonl` 会话格式双兼容**：
+  - 0.72.0 把 `~/.gemini/tmp/<sha256>` 迁成了 `~/.gemini/projects.json` 映射的 slug 目录，且新建/续聊的会话文件从整份 `.json` 改为追加写 `.jsonl`（每行一条 metadata / message / `$set` / `$patch` / `$rewindTo`）。
+  - **上下文占用（`server/gemini-session-usage.ts`）**：同时匹配 `session-*-<id8>.json` 与 `.jsonl`，新增 `extractGeminiJsonlSessionContextUsage`（按 id 归并覆盖、支持 `$rewindTo`），读取最后一条 `gemini` 消息的 tokens。
+  - **用量账本（`server/gemini-usage-ledger.ts` + `server/all-usage.ts`）**：同时扫描 `session-*.json`（原流式状态机）和 `session-*.jsonl`（新增逐行累加器，按 message id 去重防同一消息写两次重复记账，支持 `$rewindTo`），项目归属优先查 `~/.gemini/projects.json` 和目录内 `.project_root` 标记，再回落原 sha256 反算。
+  - **无损分叉（`server/session-fork.ts`）**：`findGeminiSessionFile` 同时认 `.json` 和 `.jsonl`；`planGeminiSessionFork` 对 `.jsonl` 先归并还原当前消息列表，再按同一 forkPoint 截断，生成新的 `.jsonl`（首行 metadata + 保留的消息行）。
+  - **粘贴图片暂存（`server/gemini-runtime.ts`）**：`resolveGeminiProjectTempDir` 优先查 `~/.gemini/projects.json` 对应的 slug 目录（0.72.0），查不到回落 sha256 目录（0.24.5）；同时 0.72.0 无头模式已消费 `--include-directories`，两边都能稳定读图。
+
+

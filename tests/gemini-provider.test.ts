@@ -451,6 +451,30 @@ describe('gemini session context usage', () => {
     assert.equal(extractGeminiSessionContextUsage(session, 'other'), undefined)
     assert.equal(extractGeminiSessionContextUsage({ sessionId: 'x', messages: [] }, 'x'), undefined)
   })
+
+  it('reads the last gemini message tokens from a gemini-cli 0.72+ .jsonl session file', async () => {
+    const { readGeminiSessionContextUsage } = await import('../server/gemini-session-usage.ts')
+    const root = await mkdtemp(path.join(os.tmpdir(), 'chill-vibe-gemini-jsonl-usage-'))
+    try {
+      const chatsDir = path.join(root, '.gemini', 'tmp', 'my-slug', 'chats')
+      const { mkdir } = await import('node:fs/promises')
+      await mkdir(chatsDir, { recursive: true })
+      const sessionId = '12345678-aaaa-bbbb-cccc-000000000001'
+      const lines = [
+        JSON.stringify({ sessionId, projectHash: 'abc', startTime: '2026-12-03T01:00:00.000Z' }),
+        JSON.stringify({ id: 'u1', type: 'user', content: 'hi' }),
+        JSON.stringify({ id: 'g1', type: 'gemini', content: 'hello', tokens: { input: 1200, output: 30 } }),
+        JSON.stringify({ id: 'g2', type: 'gemini', content: 'thinking' }),
+        // 0.72.0 writes an updated line with the same id once tokens arrive
+        JSON.stringify({ id: 'g2', type: 'gemini', content: 'done', tokens: { input: 5400, output: 120 } }),
+      ]
+      await writeFile(path.join(chatsDir, 'session-2026-12-03T01-00-12345678.jsonl'), `${lines.join('\n')}\n`, 'utf8')
+      const usage = await readGeminiSessionContextUsage(sessionId, { GEMINI_CLI_HOME: root })
+      assert.deepEqual(usage, { used: 5520, size: GEMINI_CLI_TOKEN_LIMIT })
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
 })
 
 // 2026-11-30：中转站间歇 404 `Resource not found`，Gemini 卡停在终态不自动续传——Gemini 报错从没带续传分类。
@@ -495,6 +519,36 @@ describe('gemini attachment staging', () => {
         `expected ${staged[0]} to live under ${path.join(expectedTempDir, 'attachments')}`,
       )
       assert.deepEqual(await readFile(staged[0]!), Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('prefers the projects.json slug directory when gemini-cli 0.72+ registered the workspace', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'chill-vibe-gemini-slug-img-'))
+    try {
+      const fakeHome = path.join(root, 'home')
+      const workspace = path.join(root, 'MyWorkspace')
+      const externalDir = path.join(root, 'external')
+      const { mkdir } = await import('node:fs/promises')
+      await mkdir(path.join(fakeHome, '.gemini'), { recursive: true })
+      await mkdir(workspace, { recursive: true })
+      await mkdir(externalDir, { recursive: true })
+      const key = process.platform === 'win32' ? path.resolve(workspace).toLowerCase() : path.resolve(workspace)
+      await writeFile(
+        path.join(fakeHome, '.gemini', 'projects.json'),
+        JSON.stringify({ projects: { [key]: 'my-workspace-slug' } }),
+        'utf8',
+      )
+      const sourceImage = path.join(externalDir, 'shot.png')
+      await writeFile(sourceImage, Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+
+      const staged = await stageGeminiAttachmentPaths(workspace, [sourceImage], { homeDir: fakeHome })
+      const expectedDir = path.join(fakeHome, '.gemini', 'tmp', 'my-workspace-slug', 'attachments')
+      assert.ok(
+        staged[0]!.startsWith(expectedDir + path.sep),
+        `expected ${staged[0]} to live under ${expectedDir}`,
+      )
     } finally {
       await rm(root, { recursive: true, force: true })
     }

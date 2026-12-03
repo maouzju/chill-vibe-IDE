@@ -2175,6 +2175,7 @@ export type StreamCompactionActivity = z.infer<typeof streamCompactionActivitySc
 export const streamAgentStatusSchema = z.enum([
   'pendingInit',
   'running',
+  'reconnecting',
   'interrupted',
   'completed',
   'errored',
@@ -2182,6 +2183,9 @@ export const streamAgentStatusSchema = z.enum([
   'notFound',
 ])
 export type StreamAgentStatus = z.infer<typeof streamAgentStatusSchema>
+
+export const isLiveStreamAgentStatus = (status: unknown): boolean =>
+  status === 'running' || status === 'pendingInit' || status === 'reconnecting'
 
 export const streamAgentToolSchema = z.enum(['spawnAgent', 'sendInput', 'resumeAgent', 'wait', 'closeAgent'])
 export type StreamAgentTool = z.infer<typeof streamAgentToolSchema>

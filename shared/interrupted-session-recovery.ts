@@ -1,4 +1,4 @@
-import type { ChatMessage, InterruptedSessionEntry, ImageAttachment, Provider } from './schema.js'
+import { isLiveStreamAgentStatus, type ChatMessage, type InterruptedSessionEntry, type ImageAttachment, type Provider } from './schema.js'
 
 type InterruptedSessionResumeSource = Pick<
   InterruptedSessionEntry,
@@ -7,7 +7,7 @@ type InterruptedSessionResumeSource = Pick<
 
 export type InterruptedAgent = InterruptedSessionEntry['interruptedAgents'][number]
 
-const isRunningAgentStatus = (status: unknown) => status === 'running' || status === 'pendingInit'
+const isRunningAgentStatus = isLiveStreamAgentStatus
 
 const readOptionalString = (value: unknown) =>
   typeof value === 'string' && value.trim() ? value.trim() : undefined

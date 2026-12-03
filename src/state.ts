@@ -603,7 +603,7 @@ export type IdeAction =
       newPaneId: string
       splitId?: string
     }
-  | { type: 'closeTab'; columnId: string; paneId: string; tabId: string }
+  | { type: 'closeTab'; columnId: string; paneId: string; tabId: string; archiveEntryId?: string }
   | {
       type: 'moveTab'
       sourceColumnId: string
@@ -1385,7 +1385,7 @@ const settleStoppedStreamMessages = (messages: ChatMessage[]) => {
         //   "in_progress → declined" 的收敛写法不一致。
         const priorAgents = payload.agents as Record<string, unknown>[]
         const settledAgents = priorAgents.map((agent) =>
-          agent && (agent.status === 'running' || agent.status === 'pendingInit')
+          agent && (agent.status === 'running' || agent.status === 'pendingInit' || agent.status === 'reconnecting')
             ? { ...agent, status: 'interrupted' }
             : agent,
         )
@@ -3056,7 +3056,14 @@ const ideReducerCore = (state: AppState, action: IdeAction): AppState => {
 
       const sessionHistory =
         column.workspacePath.trim() !== ''
-          ? archiveCardToHistory(state.sessionHistory, card, column.workspacePath, undefined, state.settings.language)
+          ? archiveCardToHistory(
+              state.sessionHistory,
+              card,
+              column.workspacePath,
+              undefined,
+              state.settings.language,
+              action.archiveEntryId,
+            )
           : state.sessionHistory
 
       const next = updateColumn({ ...state, sessionHistory }, action.columnId, (currentColumn) => {

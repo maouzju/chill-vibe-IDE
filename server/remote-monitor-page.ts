@@ -1583,10 +1583,21 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
         emptyAgents.textContent = '没有正在运行的子智能体。'
         box.appendChild(emptyAgents)
       }
+      var agentStatusLabels = {
+        pendingInit: '待启动',
+        running: '运行中',
+        reconnecting: '断线续传',
+        interrupted: '已中断',
+        completed: '已完成',
+        errored: '错误',
+        shutdown: '已关闭',
+        notFound: '未找到',
+      }
       ;(act.agents || []).forEach(function (agentEntry) {
         var rowA = document.createElement('div')
         rowA.className = 'act-line'
-        rowA.textContent = (agentEntry.path || agentEntry.nickname || agentEntry.role || agentEntry.threadId) + ' · ' + (agentEntry.status || '')
+        var statusText = agentStatusLabels[agentEntry.status] || agentEntry.status || ''
+        rowA.textContent = (agentEntry.path || agentEntry.nickname || agentEntry.role || agentEntry.threadId) + ' · ' + statusText
         box.appendChild(rowA)
         ;(agentEntry.activity || []).slice(-3).forEach(function (activityLine) {
           var activityRow = document.createElement('div')

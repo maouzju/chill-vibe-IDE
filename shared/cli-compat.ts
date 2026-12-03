@@ -18,8 +18,10 @@ import type { Provider } from './schema.js'
 export const compatibleCliVersions: Record<Provider, { version: string; minVersion: string; npmPackage: string }> = {
   claude: { version: '2.1.322', minVersion: '2.1.290', npmPackage: '@anthropic-ai/claude-code' },
   codex: { version: '0.158.0', minVersion: '0.156.1', npmPackage: '@openai/codex' },
-  // 2026-10-14 本机实测 0.24.5 的 `-o stream-json` / `--resume` / `--approval-mode` 均可用（docs/specs/gemini-cli-provider）。
-  gemini: { version: '0.24.5', minVersion: '0.24.0', npmPackage: '@google/gemini-cli' },
+  // 2026-10-14 本机实测 0.24.5 的 `-o stream-json` / `--resume` / `--approval-mode` 均可用；
+  // 2026-12-03 配套升级至 0.72.0（GEMINI_CLI_HOME overlay + hooksConfig + 鉴权/信任 env + .jsonl/slug 兼容），
+  // minVersion 保持 0.24.0，已装 0.24.5 的老用户与新装 0.72.0 的用户均免折腾可用（docs/specs/gemini-cli-provider）。
+  gemini: { version: '0.72.0', minVersion: '0.24.0', npmPackage: '@google/gemini-cli' },
 }
 
 const parseCliVersion = (version: string) => (version.match(/\d+/g) ?? []).slice(0, 3).map(Number)

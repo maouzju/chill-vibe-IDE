@@ -8,6 +8,15 @@ import {
   settleRunEndMessages,
   type ContextUsageSnapshot,
 } from './context-usage'
+import {
+  addTurnWaste,
+  attachTurnWasteMeta,
+  diffServerWasteTotals,
+  EMPTY_TURN_WASTE,
+  hasTurnWaste,
+  type ServerWasteTotals,
+  type TurnWaste,
+} from './turn-waste'
 
 // 回合进行中的上下文占用（docs/specs/context-usage-auto-compact）。
 //
@@ -38,6 +47,14 @@ const listeners = new Map<string, Set<() => void>>()
 // 压没压成它不知道；挂着的边界 readPersistedContextUsage 也特意不认（挂着不等于压过）。
 const compactedDuringRun = new Set<string>()
 
+// 额外消耗的「待记账」（docs/specs/token-waste-indicator）：还没落到 run-duration 消息上的计数。
+// 和占用放在同一个 store、通知同一组订阅者，理由同文件头——几百次 503 重试不能每次都走 reducer。
+// 只在有 run-duration 消息的收尾（settleRunEndForCard）清零；后台任务还挂着的回合、出错等兜底重试的
+// 间隙都继续留着，指示器照样显示。应用重启就丢（v1 接受）。
+const pendingTurnWaste = new Map<string, TurnWaste>()
+// 每张卡上次见到的服务端累计值（按 streamId），只把增量记进待记账。
+const serverWasteTotals = new Map<string, ServerWasteTotals>()
+
 const notify = (cardId: string) => {
   const cardListeners = listeners.get(cardId)
 
@@ -61,6 +78,42 @@ const setSnapshot = (cardId: string, next: ContextUsageSnapshot) => {
 
 export const getContextUsageSnapshot = (cardId: string): ContextUsageSnapshot | undefined =>
   snapshots.get(cardId)
+
+/** 这张卡还没落盘的额外消耗；没有就是 undefined。引用只在内容变化时换。 */
+export const getPendingTurnWaste = (cardId: string): TurnWaste | undefined =>
+  pendingTurnWaste.get(cardId)
+
+/** 渲染端自己数的消耗（整轮重发、会话清空重开）。 */
+export const noteTurnWaste = (cardId: string, patch: Partial<TurnWaste>) => {
+  const next = addTurnWaste(pendingTurnWaste.get(cardId) ?? EMPTY_TURN_WASTE, patch)
+
+  if (!hasTurnWaste(next)) {
+    return
+  }
+
+  pendingTurnWaste.set(cardId, next)
+  notify(cardId)
+}
+
+/** context_usage 带来的服务端累计值（重试、缓存重写）：只记比上次多出来的部分。 */
+export const applyServerTurnWaste = (
+  cardId: string,
+  streamId: string | undefined,
+  event: StreamContextUsageEvent,
+) => {
+  if (!streamId) {
+    return
+  }
+
+  const diff = diffServerWasteTotals(serverWasteTotals.get(cardId), streamId, event)
+
+  if (!diff) {
+    return
+  }
+
+  serverWasteTotals.set(cardId, diff.totals)
+  noteTurnWaste(cardId, diff.delta)
+}
 
 /** 这张卡当前这个回合里，CLI 有没有报过压缩。回合开始（seedContextUsage）时从头算。 */
 export const hasContextCompactedDuringRun = (cardId: string) => compactedDuringRun.has(cardId)
@@ -134,6 +187,11 @@ export const clearContextUsage = (cardId: string) => {
 /** 卡片没了：连条目一起删掉。 */
 export const forgetContextUsage = (cardId: string) => {
   compactedDuringRun.delete(cardId)
+  serverWasteTotals.delete(cardId)
+
+  if (pendingTurnWaste.delete(cardId)) {
+    notify(cardId)
+  }
 
   if (!snapshots.delete(cardId)) {
     return
@@ -208,6 +266,14 @@ export const settleRunEndForCard = ({
   const autoCompactNotCompleted = isAutoCompactRun && !compactionObserved
   const liveUsage = snapshots.get(cardId)
   const usage = autoCompactNotCompleted ? markAutoCompactNotCompleted(liveUsage) : liveUsage
+  // 额外消耗只挂在 run-duration 消息上：没有它的收尾（后台任务还挂着）继续留着待记账，
+  // 不往「最后一条消息」上塞——那条可能是任意一种消息，下一次收尾还会再挂一遍。
+  const waste = durationMessage ? pendingTurnWaste.get(cardId) : undefined
+
+  if (waste) {
+    pendingTurnWaste.delete(cardId)
+    notify(cardId)
+  }
 
   return {
     updates: settleRunEndMessages({
@@ -216,7 +282,9 @@ export const settleRunEndForCard = ({
       boundary: boundary ? { stopped: boundary.stopped, compactionObserved } : undefined,
       usage: durationMessage ? undefined : usage,
     }),
-    durationMessage: durationMessage ? attachContextUsageMeta(durationMessage, usage, provider) : undefined,
+    durationMessage: durationMessage
+      ? attachTurnWasteMeta(attachContextUsageMeta(durationMessage, usage, provider), waste)
+      : undefined,
     autoCompactNotCompleted,
   }
 }
@@ -225,4 +293,6 @@ export const resetContextUsageStoreForTests = () => {
   snapshots.clear()
   listeners.clear()
   compactedDuringRun.clear()
+  pendingTurnWaste.clear()
+  serverWasteTotals.clear()
 }

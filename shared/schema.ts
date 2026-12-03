@@ -2340,6 +2340,10 @@ export type ProviderTurnUsage = {
   cacheReadTokens?: number
   cacheCreationTokens?: number
   costUsd?: number
+  // 这条流里「整段上下文被重新写进缓存」的次数和写入 token（docs/specs/token-waste-indicator）。
+  // 只在 > 0 时出现：没有时 done 的形状和以前一致。
+  cacheRewriteCount?: number
+  cacheRewriteTokens?: number
 }
 
 // 「当前上下文占了多少」的实时信号（docs/specs/context-usage-auto-compact）。
@@ -2350,6 +2354,11 @@ export type StreamContextUsageEvent = {
   used?: number
   size?: number
   reset?: true
+  // 额外消耗（docs/specs/token-waste-indicator）：都是**这条流到目前为止的累计值**，只增不减。
+  // 渲染端按 streamId 记上次见到的值、只加增量，backlog 重放同一个累计值不会重复计数。
+  retryCount?: number
+  cacheRewriteCount?: number
+  cacheRewriteTokens?: number
 }
 
 export type StreamEventMap = {

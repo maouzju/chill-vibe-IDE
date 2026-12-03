@@ -4694,6 +4694,47 @@ body.is-card-dragging .lane-drop-zone-top {
   stroke-linecap: round;
 }
 
+/* 额外消耗角标（docs/specs/token-waste-indicator）：只在这段对话有额外消耗时出现。绝对定位压在圆环
+   右上角，不占位、不推动旁边的按钮；外圈一道面板色描边，警示档的圆环本身也是 --warn 时还分得开。 */
+.composer-context-usage-waste {
+  position: absolute;
+  top: calc(50% - 0.62rem);
+  left: 0.72rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 0.55rem;
+  height: 0.55rem;
+  border-radius: 999px;
+  background: var(--warn);
+  box-shadow: 0 0 0 1px var(--panel-strong);
+  color: var(--panel-strong);
+  pointer-events: none;
+  animation: composer-context-usage-waste-in 150ms ease-out;
+}
+
+.composer-context-usage-waste svg {
+  width: 100%;
+  height: 100%;
+  fill: currentColor;
+}
+
+/* 窗口未知时没有圆环，只有数字：角标挂到数字右上角。 */
+.composer-context-usage:not(:has(.composer-context-usage-ring)) .composer-context-usage-waste {
+  left: auto;
+  right: -0.2rem;
+}
+
+@keyframes composer-context-usage-waste-in {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
 /* 悬停说明：圆环贴着卡片右缘，HoverTooltip 默认的居中气泡会伸出卡片、被 .card-shell 的
    overflow 裁掉。锚点退回 static，气泡改以 .composer 为准：贴右缘、浮在输入区上方、
    宽度不超过它，窄卡里也不会伸出去。右对齐后小箭头对不准圆环，不画。 */
@@ -4707,6 +4748,8 @@ body.is-card-dragging .lane-drop-zone-top {
   min-width: min(12rem, 100%);
   max-width: min(18rem, 100%);
   transform: none;
+  /* 缓存命中、额外消耗各占一行（docs/specs/token-waste-indicator）。 */
+  white-space: pre-line;
 }
 
 .composer-context-usage + .git-hover-tooltip::after {

@@ -53,6 +53,12 @@ type LocaleText = {
   contextUsageAutoCompactHint: (summary: string, thresholdPercent: number) => string
   contextUsageCacheHit: (percent: number) => string
   contextUsageCacheDrop: (percent: number, previousPercent: number) => string
+  turnWasteTitle: string
+  turnWasteDisconnects: (count: number) => string
+  turnWasteTurnResends: (count: number) => string
+  turnWasteSessionRestarts: (count: number) => string
+  turnWasteCacheRewrites: (count: number, tokens: string) => string
+  turnWasteSpoken: (lines: readonly string[]) => string
   autoUrgeMessageLabel: string
   autoUrgeMessagePlaceholder: string
   autoUrgeSuccessKeywordLabel: string
@@ -701,6 +707,12 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
     contextUsageCacheHit: (percent) => `最近一轮缓存命中 ${percent}%`,
     contextUsageCacheDrop: (percent, previousPercent) =>
       `最近一轮缓存命中 ${percent}%（较上轮 ${previousPercent}% 骤降）`,
+    turnWasteTitle: '额外消耗',
+    turnWasteDisconnects: (count) => `503/断线自动重试 ${count} 次（一般不计费）`,
+    turnWasteTurnResends: (count) => `整轮重发 ${count} 次`,
+    turnWasteSessionRestarts: (count) => `会话清空后带摘要重开 ${count} 次`,
+    turnWasteCacheRewrites: (count, tokens) => `缓存整段重写 ${count} 次，约 ${tokens} tokens`,
+    turnWasteSpoken: (lines) => `额外消耗：${lines.join('；')}`,
     autoUrgeMessageLabel: '鞭策消息',
     autoUrgeMessagePlaceholder: '每次 Agent 回答后自动发送的消息',
     autoUrgeSuccessKeywordLabel: '成功触发词',
@@ -1409,6 +1421,15 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
     contextUsageCacheHit: (percent) => `Last turn cache hit: ${percent}%`,
     contextUsageCacheDrop: (percent, previousPercent) =>
       `Last turn cache hit: ${percent}% (dropped from ${previousPercent}%)`,
+    turnWasteTitle: 'Extra spend',
+    turnWasteDisconnects: (count) =>
+      `Auto-retried after 503/disconnect ${count} ${count === 1 ? 'time' : 'times'} (usually not billed)`,
+    turnWasteTurnResends: (count) => `Whole turn resent ${count} ${count === 1 ? 'time' : 'times'}`,
+    turnWasteSessionRestarts: (count) =>
+      `Session cleared and reopened with a summary ${count} ${count === 1 ? 'time' : 'times'}`,
+    turnWasteCacheRewrites: (count, tokens) =>
+      `Cache fully rewritten ${count} ${count === 1 ? 'time' : 'times'}, ~${tokens} tokens`,
+    turnWasteSpoken: (lines) => `Extra spend: ${lines.join('; ')}`,
     autoUrgeMessageLabel: 'Urge Message',
     autoUrgeMessagePlaceholder: 'Message sent automatically after each agent response',
     autoUrgeSuccessKeywordLabel: 'Success Keyword',

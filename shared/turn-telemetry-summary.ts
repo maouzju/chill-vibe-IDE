@@ -54,6 +54,10 @@ const usageKeys = {
   cacheReadTokens: 'turnUsageCacheRead',
   cacheCreationTokens: 'turnUsageCacheCreation',
   costUsd: 'turnUsageCostUsd',
+  // 和「额外消耗」共用键（src/components/turn-waste.ts）：那边记账时取两者较大值，
+  // 不另起一对 turnUsage* 键让同一个数在 meta 里出现两遍。只写不读回 usage。
+  cacheRewriteCount: 'wasteCacheRewriteCount',
+  cacheRewriteTokens: 'wasteCacheRewriteTokens',
 } as const satisfies Record<keyof ProviderTurnUsage, string>
 
 const readNumericMeta = (meta: Record<string, string>, key: string): number | undefined => {

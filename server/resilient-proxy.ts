@@ -83,6 +83,37 @@ type ParsedSseBlock = {
   dataString: string
 }
 
+// 「这次失败之后还会重试」的通知，按 Claude 会话号认回卡片（docs/specs/token-waste-indicator）。
+// 症状：中转站连着几百次 503，代理在背后一次次重试，用户在卡片上看不到任何痕迹。
+// 根因：代理按 provider 共用一个，重试只记进全局 proxy-stats，不进任何一张卡的流；
+//   2026-12-02 用假中转站实测 CLI 2.1.322 每个请求都带 X-Claude-Code-Session-Id（= system/init 的 session_id）。
+// 被否决：给每张卡起自己的代理地址——改的是所有请求的路由，keepalive 签名也会跟着变。
+type ProxyRetryListener = (sessionId: string) => void
+const proxyRetryListeners = new Set<ProxyRetryListener>()
+
+export const subscribeResilientProxyRetries = (listener: ProxyRetryListener) => {
+  proxyRetryListeners.add(listener)
+  return () => {
+    proxyRetryListeners.delete(listener)
+  }
+}
+
+export const notifyResilientProxyRetry = (sessionId: string) => {
+  for (const listener of [...proxyRetryListeners]) {
+    try {
+      listener(sessionId)
+    } catch {
+      // 订阅方出错不能影响代理本身的重试。
+    }
+  }
+}
+
+const readClaudeSessionIdHeader = (headers: http.IncomingHttpHeaders): string | undefined => {
+  const raw = headers['x-claude-code-session-id']
+  const value = (Array.isArray(raw) ? raw[0] : raw)?.trim()
+  return value || undefined
+}
+
 class RetryableProxyError extends Error {}
 
 class StreamTimeoutError extends RetryableProxyError {}
@@ -1007,6 +1038,10 @@ class ResilientProxyServer {
           return
         }
 
+        const retrySessionId = readClaudeSessionIdHeader(request.headers)
+        if (retrySessionId) {
+          notifyResilientProxyRetry(retrySessionId)
+        }
         attempt += 1
       }
     }

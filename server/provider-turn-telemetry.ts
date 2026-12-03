@@ -197,6 +197,64 @@ export const readClaudeRequestContextUsage = (
   )
 }
 
+// ---------------------------------------------------------------------------
+// 额外消耗（docs/specs/token-waste-indicator）
+// ---------------------------------------------------------------------------
+
+/** 一次 Claude **主线程**请求开头（`message_start`）的用量；子 Agent 的、`message_delta` 的都不认。 */
+export const readClaudeMainThreadRequestStartUsage = (
+  event: Record<string, unknown>,
+): Record<string, unknown> | undefined => {
+  if (event.type !== 'stream_event') {
+    return undefined
+  }
+
+  if (event.parent_tool_use_id !== null && event.parent_tool_use_id !== undefined) {
+    return undefined
+  }
+
+  const streamEvent = readRecord(event.event)
+  return streamEvent?.type === 'message_start'
+    ? readRecord(readRecord(streamEvent.message)?.usage)
+    : undefined
+}
+
+const cacheRewriteMinCreationTokens = 20_000
+const cacheRewriteMaxReadRatio = 0.2
+
+/**
+ * 这一次请求是不是把整段上下文重新写进了缓存；是就返回写入的 token 数，否则 0。
+ *
+ * 症状：中转站连着 503 时回合会卡在中途，超过 5 分钟提示词缓存就过期，下一次请求整段上下文按
+ *   「写缓存」重新计费（2026-12-03 实测约占当天花费 9%），用户完全看不见。
+ * 根因：只有请求级用量能看出来——写入很大、读命中却几乎没有。阈值：写入 ≥ 2 万且读命中 < 写入的 20%；
+ *   读了个大文件那种「追加一大段」读命中仍然很高，不会误报。
+ * 被否决：按两次请求的间隔猜缓存过期——服务端不知道上游真实的缓存 TTL，读写比就是结果本身。
+ * 全新会话（不带 --resume 起的进程）的第一次请求是正常冷启动，不算。
+ */
+export const detectClaudeCacheRewrite = (
+  usage: Record<string, unknown> | undefined,
+  options: { isFreshSessionFirstRequest: boolean },
+): number => {
+  if (!usage || options.isFreshSessionFirstRequest) {
+    return 0
+  }
+
+  const creation = readFiniteNumber(usage.cache_creation_input_tokens) ?? 0
+  const read = readFiniteNumber(usage.cache_read_input_tokens) ?? 0
+
+  return creation >= cacheRewriteMinCreationTokens && read < creation * cacheRewriteMaxReadRatio
+    ? creation
+    : 0
+}
+
+/**
+ * CLI 自己的重试通知。2026-12-02 用假中转站实测 CLI 2.1.322：上游回 503 时 stdout 上是
+ * `{"type":"system","subtype":"api_retry","attempt":1,"error_status":503,...}`。
+ */
+export const isClaudeApiRetryEvent = (event: Record<string, unknown>): boolean =>
+  event.type === 'system' && event.subtype === 'api_retry'
+
 export type ClaudeCompactBoundary = {
   trigger: 'manual' | 'auto'
   preTokens: number | undefined

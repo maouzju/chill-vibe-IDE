@@ -580,6 +580,113 @@ test.describe('composer context usage indicator', () => {
   }
 })
 
+// docs/specs/token-waste-indicator：这段对话里有额外消耗时，圆环右上角多一个「!」角标，悬停说明末尾列出各项。
+// 取警示档（圆环本身也是 --warn）：角标要和同色圆环分得开。
+const createContextUsageWasteState = (theme: 'dark' | 'light'): AppState => {
+  const state = createContextUsageState(theme, 144_000)
+  const card = state.columns[0]!.cards[0]!
+  card.messages = card.messages.map((message) =>
+    message.meta?.kind === 'run-duration'
+      ? {
+          ...message,
+          meta: {
+            ...message.meta,
+            wasteDisconnects: '12',
+            wasteTurnResends: '3',
+            wasteSessionRestarts: '1',
+            wasteCacheRewriteCount: '2',
+            wasteCacheRewriteTokens: '300000',
+          },
+        }
+      : message,
+  )
+
+  return state
+}
+
+test.describe('composer context usage waste badge', () => {
+  for (const theme of ['dark', 'light'] as const) {
+    test(`marks the ring without shifting the composer actions in ${theme} theme`, async ({ page }) => {
+      await mockAppApis(page, { state: createContextUsageWasteState(theme) })
+      await page.setViewportSize({ width: 900, height: 720 })
+      await page.goto(appUrl)
+
+      const actions = page.locator('.composer-actions').first()
+      const indicator = actions.locator('.composer-context-usage')
+      const badge = indicator.locator('.composer-context-usage-waste')
+      await expect(badge).toBeVisible()
+      await expect(indicator).toHaveText('72%')
+      await expect(indicator).toHaveAttribute(
+        'aria-label',
+        '上下文已用 144k / 200k（72%）。额外消耗：503/断线自动重试 12 次（一般不计费）；整轮重发 3 次；' +
+          '会话清空后带摘要重开 1 次；缓存整段重写 2 次，约 30 万 tokens',
+      )
+
+      // 角标绝对定位：拿掉它，圆环和后面的按钮一个像素都不动。
+      const settings = actions.locator('.composer-settings-trigger')
+      const [withBadge, settingsWithBadge, ringRect, badgeRect] = await Promise.all([
+        readRect(indicator),
+        readRect(settings),
+        readRect(indicator.locator('.composer-context-usage-ring')),
+        readRect(badge),
+      ])
+      await badge.evaluate((node) => {
+        ;(node as HTMLElement).style.display = 'none'
+      })
+      const [withoutBadge, settingsWithoutBadge] = await Promise.all([readRect(indicator), readRect(settings)])
+      expect(withBadge).toEqual(withoutBadge)
+      expect(settingsWithBadge).toEqual(settingsWithoutBadge)
+      await badge.evaluate((node) => {
+        ;(node as HTMLElement).style.removeProperty('display')
+      })
+
+      // 压在圆环右上角：中心落在圆环的右上四分之一里，整个角标仍在按钮区那一行之内。
+      const badgeCenterX = badgeRect.left + badgeRect.width / 2
+      const badgeCenterY = badgeRect.top + badgeRect.height / 2
+      expect(badgeCenterX).toBeGreaterThanOrEqual(ringRect.left + ringRect.width / 2)
+      expect(badgeCenterX).toBeLessThanOrEqual(ringRect.right + 1)
+      expect(badgeCenterY).toBeLessThanOrEqual(ringRect.top + ringRect.height / 2)
+      const actionsRect = await readRect(actions)
+      expect(badgeRect.top).toBeGreaterThanOrEqual(actionsRect.top)
+
+      await expect(actions).toHaveScreenshot(`composer-context-usage-waste-${theme}.png`, {
+        animations: 'disabled',
+        caret: 'hide',
+      })
+    })
+
+    test(`lists the extra spend in the ring hint in ${theme} theme`, async ({ page }) => {
+      await mockAppApis(page, { state: createContextUsageWasteState(theme) })
+      await page.setViewportSize({ width: 900, height: 720 })
+      await page.goto(appUrl)
+
+      const cardShell = page.locator('.card-shell').first()
+      const actions = page.locator('.composer-actions').first()
+      await actions.locator('.composer-context-usage').hover()
+      const tooltip = actions.locator('.git-hover-tooltip')
+      await expect(tooltip).toBeVisible()
+      expect(await tooltip.evaluate((node) => node.textContent?.split('\n'))).toEqual([
+        '上下文已用 144k / 200k（72%）。到 80% 时，下一条消息发出前会先自动压缩。',
+        '额外消耗',
+        '503/断线自动重试 12 次（一般不计费）',
+        '整轮重发 3 次',
+        '会话清空后带摘要重开 1 次',
+        '缓存整段重写 2 次，约 30 万 tokens',
+      ])
+
+      const [cardRect, tooltipRect] = await Promise.all([readRect(cardShell), readRect(tooltip)])
+      expect(tooltipRect.left).toBeGreaterThanOrEqual(cardRect.left)
+      expect(tooltipRect.right).toBeLessThanOrEqual(cardRect.right)
+      expect(tooltipRect.top).toBeGreaterThanOrEqual(cardRect.top)
+
+      await expect(tooltip).toHaveScreenshot(`composer-context-usage-waste-hint-${theme}.png`, {
+        animations: 'disabled',
+        caret: 'hide',
+      })
+    })
+  }
+})
+
 const createColumnHeaderDropState = (): AppState => {
   const state = createMockState()
   state.settings.language = 'en'

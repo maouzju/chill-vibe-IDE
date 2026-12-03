@@ -8,6 +8,7 @@ import {
   settlePendingCompactBoundary,
 } from './chat-card-compaction'
 import type { SendMessageOrigin } from './deferred-send-queue'
+import type { TurnWasteDescription } from './turn-waste'
 
 // 上下文占用的渲染端纯逻辑（docs/specs/context-usage-auto-compact）。
 //
@@ -211,6 +212,8 @@ export type ContextUsageDisplay = {
   summary: string
   /** 悬停提示：说明，外加自动压缩会在什么时候发生与最近一轮缓存命中率。 */
   tooltip: string
+  /** 这段对话里有额外消耗（docs/specs/token-waste-indicator）：圆环右上角画角标。 */
+  hasWaste: boolean
 }
 
 /**
@@ -225,12 +228,15 @@ export const describeContextUsage = ({
   autoCompactEnabled,
   autoCompactThresholdPercent,
   cacheHit,
+  waste,
 }: {
   snapshot: ContextUsageSnapshot | undefined
   language: AppLanguage
   autoCompactEnabled: boolean
   autoCompactThresholdPercent: number | undefined
   cacheHit?: CacheHitSummary
+  /** 额外消耗那一段（turn-waste.ts 的 describeTurnWaste）；没有消耗就不传。 */
+  waste?: TurnWasteDescription
 }): ContextUsageDisplay | undefined => {
   const used = snapshot?.used
 
@@ -247,11 +253,22 @@ export const describeContextUsage = ({
       : text.contextUsageCacheHit(cacheHit.percent)
     : undefined
 
+  // 额外消耗跟在所有说明后面：提示里另起一段，读屏文本接在那句话后面。
+  const withWaste = (display: Omit<ContextUsageDisplay, 'hasWaste'>): ContextUsageDisplay =>
+    waste
+      ? {
+          ...display,
+          summary: `${display.summary}${language === 'en' ? '. ' : '。'}${waste.spoken}`,
+          tooltip: `${display.tooltip}\n${waste.tooltip}`,
+          hasWaste: true,
+        }
+      : { ...display, hasWaste: false }
+
   if (percent === undefined || snapshot?.size === undefined) {
     const summary = text.contextUsageSummaryUnknownWindow(usedLabel)
     const tooltip = cacheLine ? `${summary}\n${cacheLine}` : summary
 
-    return { valueLabel: usedLabel, level: 'normal', summary, tooltip }
+    return withWaste({ valueLabel: usedLabel, level: 'normal', summary, tooltip })
   }
 
   const shownPercent = Math.floor(percent)
@@ -261,7 +278,7 @@ export const describeContextUsage = ({
       ? text.contextUsageAutoCompactHint(summary, autoCompactThresholdPercent)
       : summary
 
-  return {
+  return withWaste({
     valueLabel: `${shownPercent}%`,
     percent,
     level:
@@ -270,7 +287,7 @@ export const describeContextUsage = ({
         : getContextUsageLevel(percent, autoCompactThresholdPercent),
     summary,
     tooltip: cacheLine ? `${baseTooltip}\n${cacheLine}` : baseTooltip,
-  }
+  })
 }
 
 // ---------------------------------------------------------------------------

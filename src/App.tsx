@@ -330,7 +330,9 @@ import {
 } from './components/context-usage'
 import {
   applyContextUsageEvent,
+  applyServerTurnWaste,
   forgetContextUsage,
+  noteTurnWaste,
   seedContextUsage,
   settleRunEndForCard,
 } from './components/context-usage-store'
@@ -1251,6 +1253,10 @@ function App() {
   >(null)
   const resumeSessionLoopCountRef = useRef(new Map<string, number>())
   const freshClaudeRecoveryAttemptRef = useRef(new Set<string>())
+  // 卡 id：会话是被断线恢复清掉的（recoverLiveStream 清会话重开），之后还没接上新会话。
+  // 这期间用户再发的消息又要带着整段历史重开，同样记进「额外消耗」（docs/specs/token-waste-indicator）；
+  // 换模型 / 换 provider 那种用户自己要的重开不在这里，不算。
+  const sessionClearedByRecoveryRef = useRef(new Set<string>())
   // 卡 id → 被中转站屏蔽的会话号（shared/relay-session-blocked.ts）。recoverLiveStream 靠它把
   // 这张卡之后的每一种恢复都改成「用可见历史重开」；卡换到新会话后这条记录自然不再命中。
   const relayBlockedSessionRef = useRef(new Map<string, string>())
@@ -6340,6 +6346,8 @@ function App() {
         // 一回合里每次请求都会报一次，走 reducer 会拖垮持久化队列和整条 memo 链。
         // 落盘在 onDone 里跟着耗时消息一起做。
         onContextUsage: (payload) => {
+          // 额外消耗的服务端累计值（重试、缓存重写）：按 streamId 只记增量，重连重放不重复计数。
+          applyServerTurnWaste(card.id, card.streamId, payload)
           applyContextUsageEvent(card.id, payload, () => {
             const liveCard = getColumn(columnId)?.cards[card.id]
             return liveCard
@@ -8581,6 +8589,13 @@ function App() {
     // 每个回合开始时把实时占用对齐到落盘值：接着同一个 CLI 会话聊就沿用上一回合记下的数，
     // 另开会话（换模型、带着历史重发）就是「还不知道」，免得指示器顶着旧会话的数字跑一整轮。
     seedContextUsage(cardId, resumeSessionId && !seedsTranscript ? usageBeforeSend : undefined)
+    // 断线恢复清掉的会话还没接上，这条消息又要带着整段历史重开：记一次「会话清空后带摘要重开」。
+    // 用户自己换模型的重开（shouldStartFreshForModelChange）不算；接回会话后的普通发送清掉标记。
+    if (!seedsTranscript) {
+      sessionClearedByRecoveryRef.current.delete(cardId)
+    } else if (!shouldStartFreshForModelChange && sessionClearedByRecoveryRef.current.has(cardId)) {
+      noteTurnWaste(cardId, { sessionRestarts: 1 })
+    }
     queueFollowUpDuringStreamRef.current.set(cardId, isCompactBoundaryMessage(userMessage, card.provider))
     const startActions: IdeAction[] = [
       {
@@ -9269,6 +9284,15 @@ function App() {
           status: card.status,
         })
     const streamId = crypto.randomUUID()
+    // 额外消耗（docs/specs/token-waste-indicator）：走到这里就是真要把这一轮重新发出去了
+    // （「其实已经跑完」的事实核对在上面已经提前返回）。清会话重开要把整段上下文重新计费一遍，
+    // 单独记；原地续 / 原生分叉只记整轮重发。手动「重连」也算：一样是 503 引出来的又一轮。
+    if (shouldClearSessionId) {
+      sessionClearedByRecoveryRef.current.add(cardId)
+      noteTurnWaste(cardId, { sessionRestarts: 1 })
+    } else {
+      noteTurnWaste(cardId, { turnResends: 1 })
+    }
     recordRunStart(runStartedAtRef.current, cardId, Date.now())
     const startedLocalRecoveryStats = beginOrContinueLocalRecoveryStatsRun(
       localRecoveryStatsRef.current.get(cardId),

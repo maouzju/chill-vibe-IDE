@@ -8,8 +8,9 @@ import {
   supportsAutoCompact,
   supportsContextUsage,
 } from './context-usage'
-import { getContextUsageSnapshot, subscribeContextUsage } from './context-usage-store'
+import { getContextUsageSnapshot, getPendingTurnWaste, subscribeContextUsage } from './context-usage-store'
 import { HoverTooltip } from './HoverTooltip'
+import { describeTurnWaste, summarizeConversationWaste } from './turn-waste'
 
 export type ContextUsageIndicatorProps = {
   cardId: string
@@ -49,6 +50,9 @@ export const ContextUsageIndicator = memo(function ContextUsageIndicator({
   )
   const getSnapshot = useCallback(() => getContextUsageSnapshot(cardId), [cardId])
   const live = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+  // 额外消耗的待记账（docs/specs/token-waste-indicator）：回合进行中实时涨，出错等兜底重试时也还在。
+  const getPendingWaste = useCallback(() => getPendingTurnWaste(cardId), [cardId])
+  const pendingWaste = useSyncExternalStore(subscribe, getPendingWaste, getPendingWaste)
   const liveForTurn = streaming ? live : undefined
   const supported = supportsContextUsage(provider)
 
@@ -63,12 +67,14 @@ export const ContextUsageIndicator = memo(function ContextUsageIndicator({
       autoCompactEnabled: autoCompactEnabled && supportsAutoCompact(provider),
       autoCompactThresholdPercent,
       cacheHit: readRecentCacheHitRate(messages, provider),
+      waste: describeTurnWaste(summarizeConversationWaste(messages, pendingWaste), language),
     })
   }, [
     supported,
     streaming,
     hasSession,
     liveForTurn,
+    pendingWaste,
     messages,
     provider,
     language,
@@ -102,6 +108,15 @@ export const ContextUsageIndicator = memo(function ContextUsageIndicator({
           </svg>
         )}
         <span className="composer-context-usage-value">{display.valueLabel}</span>
+        {display.hasWaste ? (
+          // 「!」画成 SVG：8px 的圆里用字体画，1 倍缩放下糊成一团、也居不了中。
+          <span className="composer-context-usage-waste" aria-hidden="true">
+            <svg viewBox="0 0 8 8">
+              <rect x="3.25" y="1.4" width="1.5" height="3.4" rx="0.5" />
+              <rect x="3.25" y="5.4" width="1.5" height="1.4" rx="0.5" />
+            </svg>
+          </span>
+        ) : null}
       </span>
     </HoverTooltip>
   )

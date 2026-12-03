@@ -82,10 +82,13 @@ import {
   isClaudeBackgroundAwaitTool,
 } from './claude-structured-output.js'
 import {
+  detectClaudeCacheRewrite,
+  isClaudeApiRetryEvent,
   isClaudeNoOpTaskNotificationResult,
   mapClaudeTurnStopReason,
   readClaudeCompactBoundary,
   readClaudeContextWindow,
+  readClaudeMainThreadRequestStartUsage,
   readClaudeRequestContextUsage,
   readClaudeTurnUsage,
   readCodexContextUsage,
@@ -155,7 +158,7 @@ import { applyGeminiMcpServers } from './gemini-mcp-servers.js'
 import { applyGeminiModelSettings, pinGeminiInternalModels } from './gemini-model-pins.js'
 import { geminiSseProxyPool } from './gemini-sse-proxy.js'
 import { createGeminiDoneHandler, readGeminiSessionContextUsage } from './gemini-session-usage.js'
-import { resilientProxyPool } from './resilient-proxy.js'
+import { resilientProxyPool, subscribeResilientProxyRetries } from './resilient-proxy.js'
 import { createArchiveRecallRuntimeOverrides, getCodexArchiveRecallInstruction } from './archive-recall.js'
 import { createWorkspaceAdminRuntime } from './automation-board-session.js'
 import { createComputerUseRuntime } from './computer-use-runtime.js'
@@ -2622,6 +2625,7 @@ const launchCodexAppServerRun = async (
   let currentRequest = request
   let transientPlaceholderStallTimer: ReturnType<typeof setTimeout> | undefined
   let transientPlaceholderDisconnectStatsReported = false
+  let codexNativeRetryCount = 0
   let nativeReconnectFeedbackActive = false
   let localStreamStallTimer: ReturnType<typeof setTimeout> | undefined
   let sawVisibleStreamOutput = false
@@ -2736,6 +2740,10 @@ const launchCodexAppServerRun = async (
       })
     }
     sink.onStats?.(event)
+    // 额外消耗（docs/specs/token-waste-indicator）：「这条流重连过几次」的累计值走 context_usage，
+    // 不让渲染端数 stats 事件——stats 会随 backlog 重放，渲染端照单累加会重复计数。
+    codexNativeRetryCount += 1
+    sink.onContextUsage?.({ retryCount: codexNativeRetryCount })
   }
 
   const recordTransientPlaceholderControlSignal = (
@@ -3897,6 +3905,18 @@ export const createClaudeTurnParser = (hooks: {
   // 那时要把它和最近的占用一起带出去；压缩边界之后清成未知。
   let latestClaudeContextUsed: number | undefined
   let claudeCompactionCount = 0
+  // 额外消耗（docs/specs/token-waste-indicator）：这条流到目前为止的累计值，随 context_usage 发出。
+  // 不带会话号的请求一定起新进程、不带 --resume（keepalive 池只在会话号相同时复用进程），
+  // 它的第一次主线程请求是正常冷启动，不算缓存重写。
+  const claudeFreshSession = !request.sessionId?.trim()
+  let sawClaudeMainThreadRequest = false
+  let claudeCacheRewriteCount = 0
+  let claudeCacheRewriteTokens = 0
+  let claudeRetryCount = 0
+  const noteClaudeRetry = () => {
+    claudeRetryCount += 1
+    sink.onContextUsage?.({ retryCount: claudeRetryCount })
+  }
   // 症状：气泡「完成。末」下面紧跟一条完整的「已完成。……」（2026-09-16 用户截图，会话
   //   a2621231：半截属于 msg_011Cf6phFS，完整的是 msg_011Cf6pkDY）。
   // 根因：上游流吐了几个字就断，CLI 在同一进程内静默重试开了新 message；被弃的半截既没有
@@ -3939,6 +3959,13 @@ export const createClaudeTurnParser = (hooks: {
   let sawBackgroundAwaitTool = false
   let claudeStallTimer: ReturnType<typeof setTimeout> | undefined
   let finished = false
+  // 断线续传代理替这条流重试时按会话号通知过来（server/resilient-proxy.ts）。emittedSessionId 起点是
+  // 请求里带的会话号：keepalive 进程的后续回合不一定再发 system/init。回合收尾（markFinished）时退订。
+  const unsubscribeClaudeProxyRetries = subscribeResilientProxyRetries((sessionId) => {
+    if (!finished && sessionId === emittedSessionId) {
+      noteClaudeRetry()
+    }
+  })
 
   const clearClaudeStallTimer = () => {
     if (claudeStallTimer) {
@@ -3987,6 +4014,7 @@ export const createClaudeTurnParser = (hooks: {
     }
     syntheticClaudeAgentIds.clear()
     finished = true
+    unsubscribeClaudeProxyRetries()
     clearClaudeStallTimer()
     clearClaudeAgentTicker()
   }
@@ -4058,6 +4086,27 @@ export const createClaudeTurnParser = (hooks: {
       if (requestContextUsed !== undefined) {
         latestClaudeContextUsed = requestContextUsed
         sink.onContextUsage?.({ used: requestContextUsed })
+      }
+
+      // 额外消耗（docs/specs/token-waste-indicator）：同样只读不改，放在提前 return 的分支之前。
+      const mainThreadRequestUsage = readClaudeMainThreadRequestStartUsage(event)
+      if (mainThreadRequestUsage) {
+        const rewriteTokens = detectClaudeCacheRewrite(mainThreadRequestUsage, {
+          isFreshSessionFirstRequest: claudeFreshSession && !sawClaudeMainThreadRequest,
+        })
+        sawClaudeMainThreadRequest = true
+        if (rewriteTokens > 0) {
+          claudeCacheRewriteCount += 1
+          claudeCacheRewriteTokens += rewriteTokens
+          sink.onContextUsage?.({
+            cacheRewriteCount: claudeCacheRewriteCount,
+            cacheRewriteTokens: claudeCacheRewriteTokens,
+          })
+        }
+      }
+
+      if (isClaudeApiRetryEvent(event)) {
+        noteClaudeRetry()
       }
 
       const compactBoundary = readClaudeCompactBoundary(event)
@@ -4404,7 +4453,19 @@ export const createClaudeTurnParser = (hooks: {
             ? 'background-pending'
             : 'terminal',
           ...(turnStopReason ? { turnStopReason } : {}),
-          ...(turnUsage ? { usage: turnUsage } : {}),
+          ...(turnUsage
+            ? {
+                usage: {
+                  ...turnUsage,
+                  ...(claudeCacheRewriteCount > 0
+                    ? {
+                        cacheRewriteCount: claudeCacheRewriteCount,
+                        cacheRewriteTokens: claudeCacheRewriteTokens,
+                      }
+                    : {}),
+                },
+              }
+            : {}),
         })
         hooks.onSettled?.()
         return

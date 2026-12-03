@@ -6,7 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import zlib from 'node:zlib'
 
 import { classifyProviderStreamErrorRecovery } from '../server/provider-stream-recovery.ts'
-import { startResilientProxyServer } from '../server/resilient-proxy.ts'
+import { startResilientProxyServer, subscribeResilientProxyRetries } from '../server/resilient-proxy.ts'
 
 const readJsonBody = async (request: http.IncomingMessage) => {
   const chunks: Buffer[] = []
@@ -1413,6 +1413,66 @@ describe('internal resilient proxy', () => {
       assert.equal(requestCount, 1, 'the proxy regenerated the reply on top of a half-delivered tool call')
       assert.equal(events.at(-1)?.type, 'error', 'the client must be told the stream failed')
     } finally {
+      await proxy.stop()
+      await closeServer(upstream)
+    }
+  })
+})
+
+// docs/specs/token-waste-indicator：代理是按 provider 共用的，重试要能按请求头里的 Claude 会话号认回卡片。
+describe('resilient proxy retry attribution', () => {
+  it('reports each retried Claude request with the session id the CLI sent', async () => {
+    let requestCount = 0
+    const upstream = http.createServer(async (request, response) => {
+      requestCount += 1
+      await drainRequest(request)
+      if (requestCount <= 2) {
+        response.statusCode = 503
+        response.setHeader('Content-Type', 'application/json')
+        response.end('{"type":"error","error":{"type":"overloaded_error","message":"busy"}}')
+        return
+      }
+      response.statusCode = 200
+      response.setHeader('Content-Type', 'text/event-stream')
+      response.end(
+        [
+          'event: message_start',
+          'data: {"type":"message_start","message":{"id":"msg-1","model":"claude-opus-5"}}',
+          '',
+          'event: message_stop',
+          'data: {"type":"message_stop"}',
+          '',
+          '',
+        ].join('\n'),
+      )
+    })
+
+    const upstreamBaseUrl = await listenOnLoopback(upstream)
+    const proxy = await startResilientProxyServer({
+      provider: 'claude',
+      upstreamBaseUrl,
+      maxRecoveryRetries: 6,
+      retryDelayBaseMs: 2,
+    })
+    const reported: string[] = []
+    const unsubscribe = subscribeResilientProxyRetries((sessionId) => reported.push(sessionId))
+
+    try {
+      const response = await fetch(`${proxy.origin}/v1/messages`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': 'sk-test',
+          'X-Claude-Code-Session-Id': 'session-503',
+        },
+        body: JSON.stringify({ model: 'claude-opus-5', stream: true, messages: [{ role: 'user', content: 'hi' }] }),
+      })
+      await response.text()
+
+      assert.equal(requestCount, 3)
+      assert.deepEqual(reported, ['session-503', 'session-503'])
+    } finally {
+      unsubscribe()
       await proxy.stop()
       await closeServer(upstream)
     }

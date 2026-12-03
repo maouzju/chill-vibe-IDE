@@ -1035,3 +1035,21 @@ test('acquireForTurn never keeps a live-agent process for a different session', 
   assert.equal(first.killed, true)
   pool.dispose()
 })
+
+// pitfall #524 同根：空闲回收计时只认 backgroundWorkPending（回合开始会被清掉，Stop 钩子没报时不会补回），
+//   后台子 agent 跑一条半小时不出声的命令时，30 分钟空闲回收会把进程连同它们一起杀掉。
+test('idle recycling waits the longer background window while background agents are still running', async () => {
+  const pool = createPool({ idleTimeoutMs: 40, backgroundIdleTimeoutMs: 400 })
+  const child = createFakeChild()
+  await pool.acquireForTurn({ key: 'card-agents', signature: 'sig-a', sessionId: undefined, spawn: async () => child })
+  let live = true
+  pool.observeProcess('card-agents', child, { onLine: () => {}, dispose: () => {}, hasLiveAgents: () => live })
+  const { attachment } = createAttachment()
+  pool.beginTurn('card-agents', attachment)
+  pool.endTurn('card-agents')
+  await new Promise((resolve) => setTimeout(resolve, 150))
+  assert.equal(child.killed, false)
+  live = false
+  await waitFor(() => child.killed === true, 2_000)
+  pool.dispose()
+})

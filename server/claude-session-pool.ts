@@ -836,15 +836,24 @@ export class ClaudeSessionPool {
       return
     }
 
+    // 进程里还有在跑的子 agent 也按长窗口算：杀进程 = 杀掉它们（pitfall #524 同根）。
+    //   backgroundWorkPending 在回合开始时被清、只靠 Stop 钩子补回，子 agent 长时间不出声时靠不住。
+    const longWindow =
+      entry.meta.backgroundWorkPending === true || entry.observer?.hasLiveAgents?.() === true
     entry.idleTimer = setTimeout(() => {
       entry.idleTimer = undefined
       if (entry.closed || entry.state === 'turn-active') {
         return
       }
+      // 计时开始时还没登记上的子 agent（回合收尾后才转后台），到点再看一眼，改按长窗口重新计时。
+      if (!longWindow && entry.observer?.hasLiveAgents?.() === true) {
+        this.armIdleTimer(entry)
+        return
+      }
       // Quiet for the whole idle window: no background task came back, recycle
       // the process. The next user message simply resumes via `-r <sessionId>`.
       this.removeEntry(entry, { kill: true, notifyPendingIdleClose: true })
-    }, entry.meta.backgroundWorkPending === true ? this.backgroundIdleTimeoutMs : this.idleTimeoutMs)
+    }, longWindow ? this.backgroundIdleTimeoutMs : this.idleTimeoutMs)
   }
 
   private clearIdleTimer(entry: PoolEntry) {

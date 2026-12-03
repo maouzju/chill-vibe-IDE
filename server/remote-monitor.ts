@@ -220,6 +220,24 @@ export const buildRemoteMonitorSnapshot = (state: SnapshotSourceState): RemoteMo
   })),
 })
 
+// 主机状态里「手机页看得见」的部分的指纹：变了才推 state 事件让页面重拉快照。
+// 正在跑的卡只记用户消息条数（电脑端插话）——助手输出的增长已由实时流推送，
+// 不为它反复让手机整份重拉。
+export const buildRemoteMonitorStateFingerprint = (state: SnapshotSourceState) =>
+  JSON.stringify(
+    state.columns.map((column) => {
+      const cards = Object.values(column.cards).map((card) => {
+        const last = card.messages.at(-1)
+        const progress =
+          card.status === 'streaming'
+            ? `u${card.messages.filter((message) => message.role === 'user').length}`
+            : `${card.messages.length}:${last?.id ?? ''}:${last?.content.length ?? 0}`
+        return [card.id, card.title, card.status, card.model, card.reasoningEffort ?? '', card.streamId ?? '', progress]
+      })
+      return [column.id, columnDisplayTitle(column), ...cards]
+    }),
+  )
+
 // 历史转录出门前统一走 session-history-compaction 的 transfer 压缩（消息数
 // 上限 + command/structuredData 字段级截断），再映射成手机端可直接渲染的
 // 轻量条目 —— 与快照同一条红线：绝不把全量转录发出程序边界（pitfall 183）。
@@ -288,6 +306,8 @@ const readRequestBody = (request: http.IncomingMessage, maxBytes = maxActionBody
 
 const defaultPort = 8791
 const sseHeartbeatIntervalMs = 15_000
+// 主机落盘很密（流式期间每次交状态都落）：state 事件合并后最多这么久推一次。
+const stateChangeBroadcastDelayMs = 400
 // 症状：手机锁屏 / 浏览器切后台后连接不断、只是不读，电脑上所有会话的流式事件在本进程里无限堆积。
 // 根因：2026-11-20 审查。response.write 的返回值没人看，内核缓冲满后数据全留在 socket 的用户态写队列，
 //   要等 TCP 自己超时才释放（实测一个不读的连接能攒下 96MB 还挂着）。
@@ -468,6 +488,12 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
   // 根因：恢复失败时内存里没有这些链接，任何一次写盘都会用空快照整份覆盖。这里一旦恢复失败就冻结写盘，直到下次启动恢复成功。
   let keepSavedRecord = false
   let saveChain: Promise<void> = Promise.resolve()
+  // 症状：2026-12-02 用户——远程网页更新不及时，有时要刷新才看到最新状态。
+  // 根因：页面只在收到流事件时重拉快照；电脑端新建 / 关会话、改名、换模型、跑着时插话
+  //   只落盘不起新流，页面收不到任何事件。改为主机落盘后、看得见的内容变了就推 state。
+  // 必须在落盘之后推：快照接口读的是盘，早推一拍手机拉到的还是旧的。
+  let lastStateFingerprint: string | null = null
+  let stateBroadcastTimer: ReturnType<typeof setTimeout> | null = null
 
   const snapshotForDisk = (): PersistedRemoteLinks => ({
     version: 1,
@@ -1216,6 +1242,10 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
   }
 
   const stopServer = async () => {
+    if (stateBroadcastTimer) {
+      clearTimeout(stateBroadcastTimer)
+      stateBroadcastTimer = null
+    }
     untap?.()
     untap = null
     ownerToken = null
@@ -1468,6 +1498,25 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
 
     listDispatchLinks(): RemoteDispatchLinkInfo[] {
       return [...links.values()].map(describeLink)
+    },
+
+    /** 宿主在主机状态落盘之后调用：手机页看得见的内容变了，就通知所有连着的页面重拉快照。 */
+    noteHostStateSaved(state: SnapshotSourceState) {
+      const fingerprint = buildRemoteMonitorStateFingerprint(state)
+      if (fingerprint === lastStateFingerprint) {
+        return
+      }
+      lastStateFingerprint = fingerprint
+      if (stateBroadcastTimer || sseClients.size === 0) {
+        return
+      }
+      stateBroadcastTimer = setTimeout(() => {
+        stateBroadcastTimer = null
+        for (const client of [...sseClients.keys()]) {
+          writeLiveSseChunk(client, 'event: state\ndata: {}\n\n')
+        }
+      }, stateChangeBroadcastDelayMs)
+      stateBroadcastTimer.unref?.()
     },
 
     /**

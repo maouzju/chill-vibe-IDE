@@ -1318,12 +1318,12 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
       .catch(function () {})
   }
 
-  function scheduleSnapshot() {
+  function scheduleSnapshot(delay) {
     if (snapshotTimer) { return }
     snapshotTimer = setTimeout(function () {
       snapshotTimer = null
       loadSnapshot()
-    }, 1200)
+    }, typeof delay === 'number' ? delay : 1200)
   }
 
   // 主机落盘比事件晚一拍（排队写盘）：动作 / 回合结束之后再补看两次，拿到落盘后的最终内容。
@@ -1345,8 +1345,27 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
     source.addEventListener('revoked', markRevoked)
     // 主机改了这条链接的权限：能看到的会话变了，重新拉一次。
     source.addEventListener('scope', function () { loadSnapshot() })
-    source.onopen = function () { connDot.classList.add('is-on') }
+    // 主机落盘了看得见的变化（电脑端操作、插话等）：短延迟合并后重拉。
+    source.addEventListener('state', function () { scheduleSnapshot(300) })
+    source.onopen = function () {
+      connDot.classList.add('is-on')
+      // 断线期间漏掉的变化补回来；首次连上时首屏快照已经在拉了。
+      if (hasConnectedOnce) { scheduleSnapshot(300) }
+      hasConnectedOnce = true
+    }
     source.onerror = function () {
+  // 症状：2026-12-02 用户——远程网页更新不及时，有时要刷新才有最新状态。
+  // 根因：只在流事件时重拉快照；电脑端只落盘不起新流的改动（新建 / 关会话、改名、插话）收不到，
+  //   手机切后台 / 断网回来不补拉，连接被浏览器判死（readyState CLOSED）后也不会自己重连。
+  var hasConnectedOnce = false
+  var reconnectTimer = null
+
+  function reconnectIfClosed() {
+    if (revoked || !eventSource || eventSource.readyState !== 2) { return }
+    if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null }
+    connect()
+  }
+
       connDot.classList.remove('is-on')
       // 断线可能是链接被作废而没收到通知（比如刚好掉线）：拉一次快照，401 就落到失效页。
       if (scope) { scheduleSnapshot() }
@@ -1358,5 +1377,25 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
 })()
 </script>
 </body>
+      if (source !== eventSource) { return }
 </html>
 `
+      // 浏览器放弃自动重连（CLOSED）时自己隔几秒再连。
+      if (source.readyState === 2 && !revoked && !reconnectTimer) {
+        reconnectTimer = setTimeout(function () {
+          reconnectTimer = null
+          reconnectIfClosed()
+        }, 3000)
+      }
+  // 手机锁屏 / 切走再回来：连接多半已被系统掐过，状态也可能过时了。
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState !== 'visible' || revoked) { return }
+    reconnectIfClosed()
+    scheduleSnapshot(0)
+  })
+  window.addEventListener('pageshow', function (event) {
+    if (!event || !event.persisted || revoked) { return }
+    reconnectIfClosed()
+    scheduleSnapshot(0)
+  })
+

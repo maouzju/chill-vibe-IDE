@@ -381,6 +381,11 @@ export const createDesktopBackend = (deps: DesktopBackendDependencies = {}) => {
     remoteMonitorManager.noteHostCards(liveCardIds)
   }
 
+  // 落盘之后再通知远程页面重拉快照（快照接口读盘）。见 remote-monitor.ts noteHostStateSaved。
+  const noteSavedStateForRemoteMonitor = (state: AppState) => {
+    remoteMonitorManager?.noteHostStateSaved(state)
+  }
+
   const getMusicManager = () => {
     if (!musicManager) {
       musicManager = deps.createMusicManager?.() ?? new MusicManager()
@@ -427,11 +432,15 @@ export const createDesktopBackend = (deps: DesktopBackendDependencies = {}) => {
       const parsed = appStateSchema.parse(state)
       noteHostCardsForRemoteMonitor(parsed)
       await saveState(parsed)
+      noteSavedStateForRemoteMonitor(parsed)
     },
     queueStateSave(state: AppState) {
       const parsed = appStateSchema.parse(state)
       noteHostCardsForRemoteMonitor(parsed)
-      void queueSaveState(parsed)
+      void queueSaveState(parsed).then(
+        () => noteSavedStateForRemoteMonitor(parsed),
+        () => undefined,
+      )
     },
     syncRuntimeSettings(settings: AppState['settings']) {
       const parsed = appSettingsSchema.parse(settings)

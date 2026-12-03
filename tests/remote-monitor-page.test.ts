@@ -582,6 +582,7 @@ const bootMonitorPage = async (
     // 这张卡是不是本链接开的（页面据此给不给「关闭会话」）。
     closable: boolean
     actionStatus: number
+    snapshotFetches: number
   } = {
     history: [],
     revision: undefined,
@@ -590,6 +591,7 @@ const bootMonitorPage = async (
     closedBySelf: false,
     closable: options.closable ?? true,
     actionStatus: 202,
+    snapshotFetches: 0,
   }
   const html = renderRemoteMonitorPage()
   const scripts = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)].map((match) => match[1])
@@ -696,6 +698,7 @@ const bootMonitorPage = async (
   const fakeFetch = (input: unknown, init?: { body?: string }) => {
     const url = new URL(String(input), 'http://192.168.1.2:8791')
     if (url.pathname === '/api/snapshot') {
+      server.snapshotFetches += 1
       if (options.failSnapshot) {
         return respond(200, () => Promise.reject(new Error('坏快照：JSON 解析失败')))
       }
@@ -869,6 +872,31 @@ const bootMonitorPage = async (
     emitRaw,
     emit: (payload: StreamPayload) => emitRaw(JSON.stringify(payload)),
     // 服务端推来的具名事件（scope / revoked）。
+    // 连接断开 / 恢复、页面切后台 / 回前台，都由测试手动触发。
+    eventSourceCount: () => eventSources.length,
+    fireOpen: async () => {
+      const source = eventSources.at(-1)
+      assert.ok(source, '页面没开 EventSource')
+      source.readyState = 1
+      source.onopen?.({ type: 'open' })
+      await flush()
+    },
+    fireError: async (closed: boolean) => {
+      const source = eventSources.at(-1)
+      assert.ok(source, '页面没开 EventSource')
+      source.readyState = closed ? 2 : 0
+      source.onerror?.({ type: 'error' })
+      await flush()
+    },
+    setVisible: async (visible: boolean) => {
+      fakeDocument.hidden = !visible
+      fakeDocument.visibilityState = visible ? 'visible' : 'hidden'
+      for (const listener of documentListeners.get('visibilitychange') ?? []) {
+        listener({ type: 'visibilitychange' })
+      }
+      await flush()
+    },
+    advance,
     emitNamed: async (name: string) => {
       for (const listener of eventSources.flatMap((source) => source.listeners.get(name) ?? [])) {
         listener({ type: name, data: '{}' })
@@ -1253,4 +1281,59 @@ test('不是自己开的会话、手机监工：没有「关闭会话」', async
   await owner.openCard(CARD_TITLE)
   assert.equal(owner.byId('closeSessionBtn').hidden, true)
   owner.assertNoPageErrors()
+})
+
+// 症状：2026-12-02 用户——局域网远程网页更新不及时，有时要刷新才有最新状态。
+// 根因：页面只在流事件时重拉快照；电脑端只落盘不起新流的改动收不到，
+//   手机切后台 / 断网回来后也不补拉，连接彻底断了也不重连。
+test('主机推 state：重拉快照，打开着的会话也跟着拉到新历史', async () => {
+  const page = await bootMonitorPage()
+  await page.openCard(CARD_TITLE)
+  const before = page.server.snapshotFetches
+  page.server.history = [
+    { id: 'u-9', role: 'user', content: '电脑端插的一句话' },
+  ]
+  page.server.revision = '1:u-9:8'
+  await page.emitNamed('state')
+  await page.settle()
+  assert.ok(page.server.snapshotFetches > before, '收到 state 要重拉快照')
+  assert.equal(page.countInDetail('电脑端插的一句话'), 1)
+  page.assertNoPageErrors()
+})
+
+test('断线重连上：补拉一次快照（第一次连上不重复拉）', async () => {
+  const page = await bootMonitorPage()
+  await page.fireOpen()
+  await page.settle()
+  const afterFirstOpen = page.server.snapshotFetches
+  assert.equal(afterFirstOpen, 1, '首次连上时首屏快照已经拉过，不该再拉')
+  await page.fireError(false)
+  await page.fireOpen()
+  await page.settle()
+  assert.ok(page.server.snapshotFetches > afterFirstOpen, '重连上要补拉快照')
+  page.assertNoPageErrors()
+})
+
+test('手机切回前台：补拉快照；连接已彻底断开就重新连', async () => {
+  const page = await bootMonitorPage()
+  await page.fireOpen()
+  await page.setVisible(false)
+  await page.fireError(true)
+  const fetchesWhileHidden = page.server.snapshotFetches
+  const sourcesBefore = page.eventSourceCount()
+  await page.setVisible(true)
+  await page.settle()
+  assert.ok(page.server.snapshotFetches > fetchesWhileHidden, '回前台要补拉快照')
+  assert.ok(page.eventSourceCount() > sourcesBefore, '连接已关闭，回前台要重新连')
+  page.assertNoPageErrors()
+})
+
+test('连接彻底断开（浏览器不再自动重连）：过几秒自己重连', async () => {
+  const page = await bootMonitorPage()
+  await page.fireOpen()
+  const sourcesBefore = page.eventSourceCount()
+  await page.fireError(true)
+  await page.advance(10_000)
+  assert.ok(page.eventSourceCount() > sourcesBefore, '断开后要自动重连')
+  page.assertNoPageErrors()
 })

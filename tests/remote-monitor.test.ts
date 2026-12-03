@@ -994,3 +994,99 @@ test('a failed startup restore never overwrites the saved dispatch links on disk
   const wipedRecords = savedRecords.filter((data) => (data as { links: unknown[] }).links.length === 0)
   assert.deepEqual(wipedRecords, [])
 })
+
+// 症状：2026-12-02 用户——远程网页更新不及时，有时要刷新才看到最新状态。
+// 根因：页面只在收到流事件时重拉快照；电脑端新建 / 关会话、改名、换模型、正在跑时插话等
+//   只落盘、不起新流，页面一个事件都收不到。这里要求主机落盘后、快照相关内容变了就推 state。
+test('remote monitor pushes a state event after a saved host change, and stays quiet when nothing visible changed', async () => {
+  const harness = createHarness()
+  const info = await startOnLoopback(harness)
+  const baseState = {
+    columns: [
+      {
+        id: 'col-1',
+        title: '工作区 A',
+        cards: {
+          'card-1': {
+            id: 'card-1',
+            title: '修复登录',
+            provider: 'claude',
+            model: 'claude-fable-5',
+            status: 'idle',
+            messages: [{ id: 'm1', role: 'user', content: '你好' }],
+          },
+        },
+      },
+    ],
+  }
+
+  try {
+    const controller = new AbortController()
+    const response = await fetch(`http://127.0.0.1:${info.port}/api/events?token=${info.token}`, {
+      signal: controller.signal,
+    })
+    const deadline = Date.now() + 5000
+    while (harness.manager.getStatus().clientCount < 1) {
+      if (Date.now() > deadline) throw new Error('SSE client never registered')
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+
+    assert.ok(response.body)
+    const reader = response.body.getReader()
+    const decoder = new TextDecoder()
+    let received = ''
+    // 超时那一刻还挂着的 read 不能丢：留到下一轮接着等，否则它读到的数据就没了。
+    let pendingRead: ReturnType<typeof reader.read> | null = null
+    const readFor = async (ms: number) => {
+      const until = Date.now() + ms
+      while (Date.now() < until) {
+        pendingRead ??= reader.read()
+        const result = await Promise.race([
+          pendingRead,
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), until - Date.now())),
+        ])
+        if (!result) break
+        pendingRead = null
+        if (result.done) break
+        received += decoder.decode(result.value, { stream: true })
+      }
+    }
+    const stateEvents = () => received.split('event: state\n').length - 1
+
+    harness.manager.noteHostStateSaved(baseState)
+    await readFor(1500)
+    assert.equal(stateEvents(), 1, '第一次拿到主机状态就推一次')
+
+    harness.manager.noteHostStateSaved(structuredClone(baseState))
+    await readFor(1200)
+    assert.equal(stateEvents(), 1, '内容没变不推')
+
+    const renamed = structuredClone(baseState)
+    renamed.columns[0].cards['card-1'].title = '修复登录（电脑端改名）'
+    harness.manager.noteHostStateSaved(renamed)
+    await readFor(1500)
+    assert.equal(stateEvents(), 2, '电脑端改名要推')
+
+    // 正在跑的卡：助手输出变长由实时流负责，不为它推；电脑端插话（多一条 user）要推。
+    const streaming = structuredClone(renamed)
+    const card = streaming.columns[0].cards['card-1']
+    card.status = 'streaming'
+    card.messages.push({ id: 'a1', role: 'assistant', content: '好' })
+    harness.manager.noteHostStateSaved(streaming)
+    await readFor(1500)
+    assert.equal(stateEvents(), 3, '开跑要推')
+    card.messages[1].content = '好的，正在看代码……'
+    card.messages.push({ id: 'a2', role: 'assistant', content: '再看一处' })
+    harness.manager.noteHostStateSaved(structuredClone(streaming))
+    await readFor(1200)
+    assert.equal(stateEvents(), 3, '跑的过程中助手输出变化不推')
+    card.messages.push({ id: 'u2', role: 'user', content: '顺便看下样式' })
+    harness.manager.noteHostStateSaved(structuredClone(streaming))
+    await readFor(1500)
+    assert.equal(stateEvents(), 4, '电脑端插话要推')
+
+    controller.abort()
+  } finally {
+    await harness.manager.stop()
+  }
+})

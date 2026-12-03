@@ -214,24 +214,84 @@ const providerRoutingSignature = (settings: AppSettings, provider: Provider) => 
   ].join('\0')
 }
 
-const clearProviderNativeSessions = (state: AppState, provider: Provider): AppState => ({
+// 中转站寄存键：只放签名的短哈希，不把 baseUrl / apiKey 写进卡片（卡片会进历史、远程监工、导出）。
+const hashRoutingSignature = (signature: string) => {
+  let hash = 0x811c9dc5
+  for (let index = 0; index < signature.length; index += 1) {
+    hash ^= signature.charCodeAt(index)
+    hash = Math.imul(hash, 0x01000193)
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0')
+}
+const routeSessionStashPrefix = (provider: Provider) => `${provider}@route:`
+const routeSessionStashKey = (provider: Provider, signature: string) =>
+  `${routeSessionStashPrefix(provider)}${hashRoutingSignature(signature)}`
+const routeSessionStashModelKey = (key: string) => `${key}#model`
+
+// 症状：2026-12-03 用户把 Claude 中转站 duck→YUNDU→duck 来回切了一次，所有 Claude 卡（含几天没动的
+//   空闲卡）会话号全被清空；重启后一张都接不回原会话，只能「请在一个新的会话里继续」摘要重开，
+//   中转站一抖又整批再重开（13:40–13:53 四轮）。
+// 根因：换中转站一律清会话（v0.16.7 起，防止把 A 家的原生上下文——尤其 Codex 加密推理——接到 B 家），
+//   但切回 A 时 A 的原会话本来完全可用，也一起丢了。
+// 为什么这样修：切走时按「服务商 + 中转站指纹」把会话号寄存在卡的 providerSessions 里（复制 / 重置 /
+//   换列这些路径本来就会清空 providerSessions，寄存跟着失效，语义正好）；切回时只还给「在别家没跑出
+//   新会话」的卡——跑过的卡旧会话缺了后面几轮，还回去反而丢上下文，所以那时把它的旧寄存一并作废。
+const switchProviderNativeSessions = (
+  state: AppState,
+  provider: Provider,
+  previousSignature: string,
+  nextSignature: string,
+): AppState => ({
   ...state,
   columns: state.columns.map((column) => ({
     ...column,
     cards: Object.fromEntries(
       Object.entries(column.cards).map(([cardId, card]) => {
+        const ownsProvider = card.provider === provider
+        const currentSessionId = (ownsProvider ? card.sessionId : card.providerSessions[provider])?.trim() || undefined
+        const currentSessionModel = ownsProvider ? card.sessionModel?.trim() || undefined : undefined
+        const previousKey = routeSessionStashKey(provider, previousSignature)
+        const nextKey = routeSessionStashKey(provider, nextSignature)
+
         const providerSessions = { ...card.providerSessions }
         delete providerSessions[provider]
 
-        const sessionId = card.provider === provider ? undefined : card.sessionId
-        const sessionModel = card.provider === provider ? undefined : card.sessionModel
+        let restoredSessionId: string | undefined
+        let restoredSessionModel: string | undefined
+        if (currentSessionId) {
+          // 卡在当前中转站上有会话：别家的旧寄存都过期了（缺了这之后的轮次），只留这一条。
+          for (const key of Object.keys(providerSessions)) {
+            if (key.startsWith(routeSessionStashPrefix(provider))) {
+              delete providerSessions[key]
+            }
+          }
+          providerSessions[previousKey] = currentSessionId
+          if (currentSessionModel) {
+            providerSessions[routeSessionStashModelKey(previousKey)] = currentSessionModel
+          }
+        } else {
+          restoredSessionId = providerSessions[nextKey]?.trim() || undefined
+          restoredSessionModel = providerSessions[routeSessionStashModelKey(nextKey)]?.trim() || undefined
+          delete providerSessions[nextKey]
+          delete providerSessions[routeSessionStashModelKey(nextKey)]
+        }
+
+        if (!ownsProvider && restoredSessionId) {
+          providerSessions[provider] = restoredSessionId
+        }
+
+        const sessionId = ownsProvider ? restoredSessionId : card.sessionId
+        const sessionModel = ownsProvider ? (restoredSessionId ? restoredSessionModel : undefined) : card.sessionModel
         const contextTransfer =
           card.contextTransfer?.sourceProvider === provider ? undefined : card.contextTransfer
+        const providerSessionsChanged =
+          Object.keys(providerSessions).length !== Object.keys(card.providerSessions).length ||
+          Object.entries(providerSessions).some(([key, value]) => card.providerSessions[key] !== value)
         if (
           sessionId === card.sessionId &&
           sessionModel === card.sessionModel &&
           contextTransfer === card.contextTransfer &&
-          Object.keys(providerSessions).length === Object.keys(card.providerSessions).length
+          !providerSessionsChanged
         ) {
           return [cardId, card]
         }
@@ -317,13 +377,13 @@ const clearSessionsForRoutingChanges = (
   next: AppState,
   providers: Provider[] = ['codex', 'claude', 'gemini'],
 ) =>
-  providers.reduce(
-    (current, provider) =>
-      providerRoutingSignature(previous.settings, provider) !== providerRoutingSignature(next.settings, provider)
-        ? clearProviderNativeSessions(current, provider)
-        : current,
-    next,
-  )
+  providers.reduce((current, provider) => {
+    const previousSignature = providerRoutingSignature(previous.settings, provider)
+    const nextSignature = providerRoutingSignature(next.settings, provider)
+    return previousSignature !== nextSignature
+      ? switchProviderNativeSessions(current, provider, previousSignature, nextSignature)
+      : current
+  }, next)
 
 export type IdeAction =
   | { type: 'replace'; state: AppState }

@@ -1336,14 +1336,119 @@ describe('ideReducer pane layout', () => {
 
     assert.equal(next.settings.providerProfiles.codex.activeProfileId, 'codex-profile-new')
     assert.equal(next.columns[0]!.cards['card-1']?.sessionId, undefined)
-    assert.deepEqual(next.columns[0]!.cards['card-1']?.providerSessions, {
-      claude: 'claude-session-safe',
-    })
+    // 旧中转站的会话按中转站寄存在带 @route: 的键里（切回时归还），不再是可直接续接的 codex 键。
+    const card1Sessions = next.columns[0]!.cards['card-1']?.providerSessions ?? {}
+    assert.equal(card1Sessions.claude, 'claude-session-safe')
+    assert.equal(card1Sessions.codex, undefined)
     assert.equal(next.columns[1]!.cards['card-3']?.sessionId, 'claude-session-active')
-    assert.deepEqual(next.columns[1]!.cards['card-3']?.providerSessions, {})
+    assert.equal(next.columns[1]!.cards['card-3']?.providerSessions.codex, undefined)
     assert.equal(next.columns[1]!.cards['card-3']?.contextTransfer, undefined)
     assert.equal(next.sessionHistory[0]?.sessionId, undefined)
     assert.equal(next.sessionHistory[0]?.contextTransfer, undefined)
+  })
+
+  // 2026-12-03 用户实证：Claude 中转站 duck→YUNDU→duck 来回切了一次，所有 Claude 卡（含几天没动的
+  // 空闲卡）会话号全被清空，重启后一张都接不回原会话，只能用摘要续传重开。切回原中转站时，
+  // 原会话本来完全可用。
+  it('restores each card’s native session when switching back to the original routing profile', () => {
+    const state = createState()
+    state.settings.providerProfiles.claude = {
+      activeProfileId: 'duck',
+      profiles: [
+        { id: 'duck', name: 'Duck', baseUrl: 'https://duck.example.com', apiKey: 'sk-duck' },
+        { id: 'yundu', name: 'Yundu', baseUrl: 'https://yundu.example.com', apiKey: 'sk-yundu' },
+      ],
+    }
+    state.columns[1]!.cards['card-3'] = createCard({
+      id: 'card-3',
+      provider: 'claude',
+      model: 'claude-opus-4-7',
+      sessionId: 'claude-idle-session-on-duck',
+      sessionModel: 'claude-opus-4-7',
+    })
+    state.columns[1]!.cards['card-4'] = createCard({
+      id: 'card-4',
+      provider: 'claude',
+      model: 'claude-opus-4-7',
+      sessionId: 'claude-busy-session-on-duck',
+      sessionModel: 'claude-opus-4-7',
+    })
+    state.columns[0]!.cards['card-1'] = createCard({
+      id: 'card-1',
+      provider: 'codex',
+      model: DEFAULT_CODEX_MODEL,
+      sessionId: 'codex-session',
+      providerSessions: { claude: 'claude-saved-on-duck' },
+    })
+
+    const onYundu = ideReducer(state, {
+      type: 'setActiveProviderProfile',
+      provider: 'claude',
+      profileId: 'yundu',
+    })
+    // 换到别家中转站时照旧不带着原会话续接。
+    assert.equal(onYundu.columns[1]!.cards['card-3']?.sessionId, undefined)
+    assert.equal(onYundu.columns[1]!.cards['card-4']?.sessionId, undefined)
+    assert.equal(onYundu.columns[0]!.cards['card-1']?.providerSessions.claude, undefined)
+
+    // card-4 在 YUNDU 上又跑了一轮，拿到了新会话。
+    const ranOnYundu = ideReducer(onYundu, {
+      type: 'updateCard',
+      columnId: 'column-2',
+      cardId: 'card-4',
+      patch: { sessionId: 'claude-new-session-on-yundu', sessionModel: 'claude-opus-4-7' },
+    })
+
+    const backOnDuck = ideReducer(ranOnYundu, {
+      type: 'setActiveProviderProfile',
+      provider: 'claude',
+      profileId: 'duck',
+    })
+
+    const idleCard = backOnDuck.columns[1]!.cards['card-3']
+    assert.equal(idleCard?.sessionId, 'claude-idle-session-on-duck')
+    assert.equal(idleCard?.sessionModel, 'claude-opus-4-7')
+    assert.equal(backOnDuck.columns[0]!.cards['card-1']?.providerSessions.claude, 'claude-saved-on-duck')
+    assert.equal(backOnDuck.columns[0]!.cards['card-1']?.sessionId, 'codex-session')
+    // 在 YUNDU 上跑过的卡，旧的 duck 会话缺了后面几轮，不能还回去；YUNDU 的会话也不能带回 duck。
+    assert.equal(backOnDuck.columns[1]!.cards['card-4']?.sessionId, undefined)
+
+    // 再切回 YUNDU：card-4 在 duck 上没动过，YUNDU 那条新会话照样还回来。
+    const onYunduAgain = ideReducer(backOnDuck, {
+      type: 'setActiveProviderProfile',
+      provider: 'claude',
+      profileId: 'yundu',
+    })
+    assert.equal(onYunduAgain.columns[1]!.cards['card-4']?.sessionId, 'claude-new-session-on-yundu')
+    assert.equal(onYunduAgain.columns[1]!.cards['card-3']?.sessionId, undefined)
+  })
+
+  it('never writes the routing api key into card session stash keys', () => {
+    const state = createState()
+    state.settings.providerProfiles.claude = {
+      activeProfileId: 'duck',
+      profiles: [
+        { id: 'duck', name: 'Duck', baseUrl: 'https://duck.example.com', apiKey: 'sk-secret-duck-key' },
+        { id: 'yundu', name: 'Yundu', baseUrl: 'https://yundu.example.com', apiKey: 'sk-secret-yundu-key' },
+      ],
+    }
+    state.columns[1]!.cards['card-3'] = createCard({
+      id: 'card-3',
+      provider: 'claude',
+      model: 'claude-opus-4-7',
+      sessionId: 'claude-session',
+      sessionModel: 'claude-opus-4-7',
+    })
+
+    const next = ideReducer(state, {
+      type: 'setActiveProviderProfile',
+      provider: 'claude',
+      profileId: 'yundu',
+    })
+
+    const serialized = JSON.stringify(next.columns)
+    assert.equal(serialized.includes('sk-secret'), false)
+    assert.equal(serialized.includes('duck.example.com'), false)
   })
 
   it('changes only the selected card and leaves other open chats on their model', () => {

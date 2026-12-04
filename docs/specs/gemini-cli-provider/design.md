@@ -39,7 +39,9 @@
 - 只认行首 + 工具名 + 冒号：正文里用反引号举例不会误伤。12-04 回放本机 698 个 Gemini 会话，只命中 4 条，全是当晚 relay-d 期间的编造回复。
 - 根因在中转站：relay-d 的部分后端把工具调用历史压平成带 `[Tool result for x]:` / `[Assistant]:` 标签的纯文本再喂给模型，模型照着格式续写（12-04 直发探测：同一请求 prompt 278→605 token，模型能逐字复述这两个标签；relay-b.example 10/10 保持结构化）。AGENTS.md pitfall #538。
 - 真 CLI 已复核（12-04 深夜，gemini-cli 0.24.5 真读两个文件后让模型自述）：走 relay-d 3/3 看到 `[Tool result for read_file]:`，走 relay-b.example 2/2 结构化。
-- Chill Vibe 侧绕不过去，不要再试改写请求：relay-d 只要请求带工具就压平（20/20），一回合只调一个工具、给历史调用补占位 `thoughtSignature`、去掉调用 id、改非流式都一样；不带工具的纯对话不受影响。所以这类中转站只能拿来纯聊天，不能拿来让 Agent 干活，护栏只负责让用户当场看出来。
+- Chill Vibe 侧绕不过去，不要再试改写请求：落到压平线路时，只要请求带工具就压平（20/20），一回合只调一个工具、给历史调用补占位 `thoughtSignature`、去掉调用 id、改非流式都一样；不带工具的纯对话不受影响。护栏只负责让用户当场看出来。
+- 压平的是中转站多条上游线路里的一条，而且同一个请求体总落在同一条线路上：relay-d 的 gemini-4-neon 在 12-04 23:37 起，三个固定探测请求 22/22 结构化（prompt 605→7779 token），同一分钟里换了问法的请求、真 gemini-cli、带随机编号的请求却仍然全被压平。固定请求体的探测会把坏中转站误报成「已恢复」。
+- 体检脚本：`node scripts/probe-gemini-relay.mjs`（读应用里配的全部 Gemini 中转站，各发几条最小请求，每条带随机编号以采到不同线路）——查工具历史有没有被压平、工具调用带不带 `thoughtSignature`、回的型号对不对、prompt 被多算多少 token。只要有一次被压平，就不要拿它跑 Agent。
 
 ## 别的会话里调 Gemini（2026-11-29）
 - Claude / Codex 会话的运行环境里一并带上 Gemini 卡会拿到的 `GEMINI_API_KEY` 和清洗代理地址，agent 在 shell 里直接 `gemini -m <型号>` 就能用应用里配的账号。

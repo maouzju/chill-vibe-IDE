@@ -33,6 +33,12 @@
 - 这是止损不是治本：治本是用回 `thoughtSignature` 的中转站（12-02 实测 relay-c 回、relay-b.example 不回）。不在代理里改写请求去「提醒」模型——真 CLI A/B 没有证据，且会影响所有用户。
 - 背景：中转站不回 `thoughtSignature` 时模型会退化成无思考的工具循环，CLI 自带的「Loop detected」只认连续相同调用，认不出几处轮流读（AGENTS.md pitfall #519）。
 
+## 编造工具结果护栏（server/gemini-runtime.ts，2026-12-04）
+- 正文行首出现「[Tool result for <工具名>]:」即判定模型在编造执行结果（没真调工具，自己续写整段对话，常以「已解决」收尾）。
+- 截掉标记及之后的正文，打日志说明，按**正常收尾**结算并停进程（理由同防空转护栏）；分块切在标记半截时先扣住那一行，等下一块再判。
+- 只认行首 + 工具名 + 冒号：正文里用反引号举例不会误伤。12-04 回放本机 698 个 Gemini 会话，只命中 4 条，全是当晚 relay-d 期间的编造回复。
+- 背景：中转站不回 `thoughtSignature` 时的另一种退化形态（AGENTS.md pitfall #538）。
+
 ## 别的会话里调 Gemini（2026-11-29）
 - Claude / Codex 会话的运行环境里一并带上 Gemini 卡会拿到的 `GEMINI_API_KEY` 和清洗代理地址，agent 在 shell 里直接 `gemini -m <型号>` 就能用应用里配的账号。
 - 走中转站时，CLI 内部调用的型号钉到设置里的默认 Gemini 型号（agent 传哪个 `-m` 事先不知道）。

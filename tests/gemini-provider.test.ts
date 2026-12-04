@@ -244,6 +244,32 @@ describe('gemini runtime', () => {
     assert.equal(calls.filter(([kind]) => kind === 'error').length, 0)
   })
 
+  // 2026-12-04 实证：中转站（relay-d）不回 thoughtSignature 时 gemini-4-neon 会不再真调工具，而是在正文里
+  // 自己写「[Tool result for run_shell_command]: Command: npm test … Exit Code: 0」，一条 62K 字回复里伪造 7 段
+  // 执行结果（测试全过、截图全白），最后写「已解决」；核对仓库其实一行没改。
+  it('stops the run when Gemini fabricates tool results in its reply', () => {
+    const say = (content: string) => JSON.stringify({ type: 'message', role: 'assistant', content, delta: true })
+    const { calls, sink } = createSink()
+    let aborted = 0
+    const parser = createGeminiStreamParser(sink, { onLoopAbort: () => (aborted += 1) })
+
+    parser.handleLine(say('让我跑一下测试。\n\n日志里的 `[Tool result for x]` 只是举例，'))
+    parser.handleLine(say('不算。\n\n[Tool result for run_'))
+    assert.equal(parser.settled(), false)
+    parser.handleLine(say('shell_command]: Command: npm test\nOutput: 144 passed\nExit Code: 0\n'))
+
+    assert.equal(parser.settled(), true)
+    assert.equal(aborted, 1)
+    const text = calls.filter(([kind]) => kind === 'delta').map(([, value]) => String(value)).join('')
+    assert.doesNotMatch(text, /144 passed/, 'fabricated output is not shown')
+    const log = calls.find(([kind, message]) => kind === 'log' && /编造/.test(String(message)))
+    assert.ok(log, 'explains that the reply fabricated tool results')
+    assert.equal(calls.at(-1)?.[0], 'done')
+    assert.equal(calls.filter(([kind]) => kind === 'error').length, 0)
+    parser.handleLine(say('[Assistant]: 已解决'))
+    assert.doesNotMatch(calls.filter(([kind]) => kind === 'delta').map(([, v]) => String(v)).join(''), /已解决/)
+  })
+
   it('reports a result error and an unexpected exit', () => {
     const failed = createSink()
     const parser = createGeminiStreamParser(failed.sink)

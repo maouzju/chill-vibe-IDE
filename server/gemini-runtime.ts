@@ -431,6 +431,20 @@ const formatLoopGuardMessage = (language: AppLanguage, call: string, count: numb
     ? `Stopped automatically: Gemini repeated the same call ${count} times in this turn (${call}) and looks stuck in a loop. Rephrase the request or switch this card to another model.`
     : `已自动停下：Gemini 这一轮把同一个操作重复了 ${count} 次（${call}），像是在原地打转。可以换个说法重新提，或把这张卡换成别的模型。`
 
+// 症状：Gemini 卡「胡言乱语」，正文里满是「[Tool result for run_shell_command]: Command: … Exit Code: 0」
+//   「[Assistant]:」，最后写「已解决」（2026-12-04 用户截图）。
+// 根因：中转站（relay-d）不回 thoughtSignature，gemini-4-neon 不再真调工具，而在正文里自己续写整段对话：
+//   一条 62K 字回复 0 个真工具调用、伪造 7 段执行结果（测试全过、截图全白），核对仓库一行没改。
+// 做法：正文行首出现「[Tool result for <工具名>]:」即判定编造，截掉之后的内容、打日志、按正常收尾、停进程
+//   （同防空转护栏：报错会被兜底续传接着跑）。只认行首+工具名+冒号，正文里用反引号举例不会误伤。
+const FABRICATED_TOOL_RESULT_MARKER = '[Tool result for '
+const FABRICATED_TOOL_RESULT_PATTERN = /(^|\n)\[Tool result for ([A-Za-z_][\w.-]*)\]:/
+
+const formatFabricatedToolResultMessage = (language: AppLanguage, toolName: string) =>
+  language === 'en'
+    ? `Stopped automatically: Gemini did not actually run any tool — it wrote a made-up "tool result" (${toolName}) into its reply, so this turn's conclusions can't be trusted. This usually means the relay drops thoughtSignature; switch Gemini to another relay or switch this card to another model.`
+    : `已自动停下：Gemini 没有真的运行工具，而是在回复里自己编造了一段「执行结果」（${toolName}），这一轮的结论不可信。多半是中转站没回 thoughtSignature，建议把 Gemini 换到别的中转站，或把这张卡换成别的模型。`
+
 // 症状：Gemini 卡用自带子 agent（codebase_investigator 等）时子 agent 面板什么都不显示，
 //   只多一条「delegate_to_agent {…}」终端命令（2026-12-04 用户反馈）。
 // 根因：stream-json 把子 agent 当普通 tool_use/tool_result 上报，解析器只认 shell 派发的 agent CLI。
@@ -521,11 +535,53 @@ export const createGeminiStreamParser = (
     }
   }
 
+  // 正文行首可能是编造标记的半截（分块边界切在「[Tool result for run_」），先扣住不发，等下一块再判。
+  let heldText = ''
+  let emittedAtLineStart = true
+  const flushHeldText = () => {
+    if (!heldText) return
+    sink.onDelta(heldText)
+    emittedAtLineStart = heldText.endsWith('\n')
+    heldText = ''
+  }
+  const emitAssistantText = (content: string) => {
+    const combined = heldText + content
+    heldText = ''
+    const probe = (emittedAtLineStart ? '\n' : '') + combined
+    const match = FABRICATED_TOOL_RESULT_PATTERN.exec(probe)
+    if (match) {
+      const cut = match.index + match[1].length - (emittedAtLineStart ? 1 : 0)
+      const before = combined.slice(0, Math.max(0, cut))
+      if (before.trim()) sink.onDelta(before)
+      sink.onLog(formatFabricatedToolResultMessage(language, match[2]))
+      settle(() => sink.onDone(), 'interrupted')
+      options.onLoopAbort?.()
+      return
+    }
+    const lastBreak = combined.lastIndexOf('\n')
+    const tailStart = lastBreak >= 0 ? lastBreak + 1 : emittedAtLineStart ? 0 : -1
+    let emit = combined
+    if (tailStart >= 0) {
+      const tail = combined.slice(tailStart)
+      const mayBeMarker = tail.length > 0 && tail.length < 120 && !tail.includes(']')
+        && (FABRICATED_TOOL_RESULT_MARKER.startsWith(tail) || tail.startsWith(FABRICATED_TOOL_RESULT_MARKER))
+      if (mayBeMarker) {
+        heldText = tail
+        emit = combined.slice(0, tailStart)
+      }
+    }
+    if (emit) {
+      sink.onDelta(emit)
+      emittedAtLineStart = emit.endsWith('\n')
+    }
+  }
+
   const settle = (finish: () => void, agentFinalStatus: 'completed' | 'interrupted' | 'errored' = 'completed') => {
     if (settled) {
       return
     }
     settled = true
+    flushHeldText()
     settleRunningShellAgents(agentFinalStatus)
     finish()
   }
@@ -541,14 +597,15 @@ export const createGeminiStreamParser = (
       }
       case 'message': {
         const content = readString(event, 'content')
-        if (event.role === 'assistant' && content) {
+        if (event.role === 'assistant' && content && !settled) {
           sawOutput = true
-          sink.onDelta(content)
+          emitAssistantText(content)
         }
         return
       }
       case 'tool_use': {
         sawOutput = true
+        flushHeldText()
         const itemId = readString(event, 'tool_id') || `gemini-tool-${tools.size + pendingEdits.size + 1}`
         const toolName = readString(event, 'tool_name')
         const params = isRecord(event.parameters) ? event.parameters : {}

@@ -14,6 +14,7 @@ import type {
   StreamEventMap,
 } from '../shared/schema.js'
 import { mergeContextUsageEvents } from '../shared/context-usage.js'
+import { compactStreamErrorMessage } from '../shared/stream-error-text.js'
 import { createClaudeAgentRuntime } from './claude-agent-runtime.js'
 import { readClaudeCompletionBoundary } from './claude-completion-boundary.js'
 import {
@@ -321,8 +322,10 @@ export const buildStreamErrorPayload = (
   hint?: StreamErrorHint,
   recovery?: Pick<StreamErrorEvent, 'recoverable' | 'recoveryMode' | 'transientOnly'>,
   latestSessionId?: string | null,
+  language?: ChatRequest['language'],
 ): StreamErrorEvent => {
-  const payload: StreamErrorEvent = { message }
+  // 续传分类在各 provider 的 sink 里已经按原文做完了，这里封顶只影响展示和落盘（Known Pitfall #536）。
+  const payload: StreamErrorEvent = { message: compactStreamErrorMessage(message, language) }
 
   if (hint) {
     payload.hint = hint
@@ -954,7 +957,13 @@ export class ChatManager {
           workspaceSnapshot,
           touchedPaths,
           'error',
-          buildStreamErrorPayload(message, hint, recovery, stream.latestSessionId ?? request.sessionId),
+          buildStreamErrorPayload(
+            message,
+            hint,
+            recovery,
+            stream.latestSessionId ?? request.sessionId,
+            request.language,
+          ),
         )
       },
     }, { claudeSessionPool: this.claudePool })

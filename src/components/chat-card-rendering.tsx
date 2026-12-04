@@ -519,6 +519,69 @@ const closeDanglingStrongSpan = (content: string) => {
   return openStrongSpans > 0 ? `${content}${'**'.repeat(openStrongSpans)}` : content
 }
 
+// 症状：整个窗口卡死、8 秒后被自动重置，反复发生（2026-12-04 一下午 4 次）。
+// 根因：中转站把整页 Cloudflare 拦截网页当报错返回（1,306,758 字符，单行最长 478,592 的压缩 JS）。
+//   remark-gfm 的自动识别网址在「前面有没闭合的 `[`」时每个词都往回扫一遍，单行越长越接近平方：
+//   实测同一行 2 万字符 75ms、4 万 381ms、16 万 16.5s，整条消息 106s（Known Pitfall #536）。
+// 决策：只截围栏外超过 2 万字符的单行，留开头 2000 字符并写明省略了多少；其余内容照常走 Markdown。
+// 被否决：按整条消息长度降级成纯文本——正常长回复有 38 万字符（多行），那样会连它们的排版一起丢；
+//   拆掉 remark-gfm 的自动链接——表格、任务列表也在同一个插件里，且裸网址识别是日常在用的功能。
+const oversizedMarkdownLineChars = 20_000
+const oversizedMarkdownLineKeptChars = 2_000
+const markdownFencePattern = /^ {0,3}(`{3,}|~{3,})/
+
+export const clampOversizedMarkdownLines = (content: string, language: AppLanguage = 'zh-CN'): string => {
+  if (content.length <= oversizedMarkdownLineChars) {
+    return content
+  }
+
+  const numberFormat = new Intl.NumberFormat('en-US')
+  let output: string[] | null = null
+  let openFence: { marker: string; length: number } | null = null
+  let lineStart = 0
+  let lineIndex = 0
+
+  while (lineStart <= content.length) {
+    const newlineIndex = content.indexOf('\n', lineStart)
+    const lineEnd = newlineIndex < 0 ? content.length : newlineIndex
+    const lineLength = lineEnd - lineStart
+    // 围栏判断只看行首几个字符，别为它把几十万字符的行整行切出来。
+    const fenceMatch = markdownFencePattern.exec(content.slice(lineStart, Math.min(lineEnd, lineStart + 16)))
+    const fence = fenceMatch?.[1]
+
+    let replacement: string | null = null
+    if (fence && !openFence) {
+      openFence = { marker: fence[0]!, length: fence.length }
+    } else if (fence && openFence && fence[0] === openFence.marker && fence.length >= openFence.length) {
+      openFence = null
+    } else if (!openFence && lineLength > oversizedMarkdownLineChars) {
+      const line = content.slice(lineStart, lineEnd)
+      // 内嵌图片的 base64 没有方括号，不会触发回扫；截断它反而会丢图。
+      if (!/data:image\//i.test(line)) {
+        const omitted = numberFormat.format(lineLength - oversizedMarkdownLineKeptChars)
+        replacement = line.slice(0, oversizedMarkdownLineKeptChars) + (language === 'en'
+          ? ` … (line too long, ${omitted} characters omitted)`
+          : ` …（此行过长，已省略 ${omitted} 个字符）`)
+      }
+    }
+
+    if (replacement !== null) {
+      output ??= lineIndex === 0 ? [] : content.slice(0, lineStart - 1).split('\n')
+      output.push(replacement)
+    } else {
+      output?.push(content.slice(lineStart, lineEnd))
+    }
+
+    if (newlineIndex < 0) {
+      break
+    }
+    lineStart = newlineIndex + 1
+    lineIndex += 1
+  }
+
+  return output ? output.join('\n') : content
+}
+
 // While a reply is still streaming, the text can end mid-markdown: a lone
 // opening backtick (the closing one has not arrived yet) or an unterminated
 // ``` fenced block. CommonMark then keeps the trailing prose inside an
@@ -1280,10 +1343,13 @@ const renderPlainMarkdown = (content: string, workspacePath: string | undefined,
 // message sanitize chain); keep the old export name for existing callers.
 export const stripLeakedClaudeToolXmlFromMarkdown = stripLeakedClaudeToolXml
 
-export const renderMarkdown = (content: string, workspacePath?: string) => {
+export const renderMarkdown = (content: string, workspacePath?: string, language?: AppLanguage) => {
   // <chill-vibe-pending> 是给 Chill Vibe 看的「未完成」标记，状态条已经展示了，正文里藏起来。
+  // 超长单行最先截：后面每一步（含这几条正则）都不该再碰几十万字符的行。
   const safeContent = stripConfidentCloseMarkers(
-    stripAgentPendingMarkers(stripLeakedClaudeToolXmlFromMarkdown(content)),
+    stripAgentPendingMarkers(
+      stripLeakedClaudeToolXmlFromMarkdown(clampOversizedMarkdownLines(content, language)),
+    ),
   )
   const chunks = splitMarkdownAndSafeHtmlTables(safeContent)
 

@@ -271,3 +271,20 @@ transform/opacity 无限点动画。inactive pane panel 为保留状态持续挂
 `(?:[^()\s]+|\([^()\n]*\))+`。Provider 流式输出 `[artifact](D:\...` 时，右括号到达前的合法中间态会迫使 V8 枚举同一长字符串的指数级分组方式。独立复现中，未闭合目标串长度 24 已约 129ms，28 已超过 1.5 秒；现场路径更长，因此足以让整个 renderer 失去响应。
 
 修复不再尝试给该正则加更多限定，而是用单次字符扫描识别行内链接、平衡括号、标题后缀和 reference destination。只有找到完整链接时才改写反斜杠；未闭合流式中间态立即原样返回。有效 Windows 图片、平衡括号路径和 reference link 的既有行为由回归测试保留。
+
+## 2026-12-04 超大单行消息 × Markdown 自动链接的平方耗时
+
+现场包 `release-20261204-131056`（v0.22.16）在 16:24、16:29、16:34、16:43 四次进入持续无响应，8 秒后均由 renderer 进程级恢复自动重置；`collectJavaScriptCallStack()` 仍为空，系统空闲内存 72GB，GPU 不忙。
+
+用 Electron 36.9.5 官方 Breakpad symbols 翻三份 minidump，renderer main 都在 `RunMicrotasks → JS`（`Builtins_LoadIC_Megamorphic`、`Builtins_ArrayFrom`）里，即在跑 JS 而不是等 GPU。统计 `state.json` 每张卡的最大单条消息后找到凶手：一张 Gemini 卡 16:21:48 写入的 system 报错有 1,306,758 字符——中转站被 Cloudflare 拦截，CLI 把整页拦截网页当报错交了上来，其中单行最长 478,592 字符（压缩 JS）。
+
+把这条消息另存后喂 `renderMarkdown` 做 CPU 采样，87% 落在 `micromark-extension-gfm-autolink-literal`：`previousUnbalanced` 在前面存在未闭合方括号时，每个候选词都要从事件表末尾往回扫到那个括号。同一行 2 万字符 75ms、4 万 381ms、8 万 990ms、16 万 16.5s；整条消息在 Node 里 106–176s。每次自动重置后页面重新渲染这张卡，立刻再次卡死，直到用户关掉这张卡。
+
+修复分两层，都不改已有消息数据：
+
+- 渲染端 `clampOversizedMarkdownLines`：进 Markdown 之前，把围栏外超过 2 万字符的单行截到 2000 字符并写明省略了多少。按行而不是按整条消息判断，是因为正常长回复有 38 万字符（多行）；围栏内的代码行不经过自动链接、内嵌 base64 图片没有方括号，两者都不动。
+- 服务端 `compactStreamErrorMessage`：`buildStreamErrorPayload` 里把超过 4000 字符的报错封顶；整页网页只留页面标题。续传分类在各 provider 的 sink 里已经按原文做完，封顶不影响它。这一层同时避免 1.3MB 文本进 IPC、落盘和会话历史。
+
+验证：同一条现场消息渲染 106s → 68ms；`tests/markdown-oversized-line.test.tsx`（修复前 20 万字符单行 110s 未完成）、`tests/stream-error-text.test.ts`、真实页面 `tests/oversized-message-render.spec.ts`。
+
+已知未覆盖：由许多中等长度的行组成、且不含空行的超大段落（没有按段落封顶，为了不误伤大表格和长列表）。

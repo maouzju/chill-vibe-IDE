@@ -447,7 +447,7 @@ const AutomationBoardItemTranscript = ({
             key={entryKey(entry, index)}
             className={`automation-board-item-line is-${message.role}`}
           >
-            {renderMarkdown(message.content, workspacePath)}
+            {renderMarkdown(message.content, workspacePath, language)}
           </div>
         )
       })}

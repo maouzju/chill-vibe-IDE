@@ -244,7 +244,7 @@ const MessageContent = ({
             dialogTitle={labels.thinking}
             variant="prose"
             renderDialogContent={() => (
-              <div className="structured-block-body structured-preview-prose">{renderMarkdown(reasoning.text, workspacePath)}</div>
+              <div className="structured-block-body structured-preview-prose">{renderMarkdown(reasoning.text, workspacePath, language)}</div>
             )}
           />
         </section>
@@ -323,7 +323,7 @@ const MessageContent = ({
           <p className="message-streaming-plain">{message.content}</p>
         ) : (
           <MessageImageSnapshotContext.Provider value={message.id}>
-            {renderMarkdown(message.content, workspacePath)}
+            {renderMarkdown(message.content, workspacePath, language)}
           </MessageImageSnapshotContext.Provider>
         )
       ) : null}

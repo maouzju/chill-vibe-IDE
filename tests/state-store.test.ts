@@ -317,6 +317,22 @@ describe('state-store persistence', () => {
     const loaded = await loadState()
     assert.equal(loaded.columns[0]?.cards[card.id]?.remoteDispatched, true)
   })
+  // 2026-12-04：tab 右键「固定」后只显示图标、没有关闭按钮。白名单漏掉它，重启即取消固定。
+  it('loadState keeps the pinned-tab marker', async () => {
+    const state = createDefaultState('D:/pinned-tab')
+    const card = getFirstCard(state)
+    assert.ok(card)
+
+    const rawState = structuredClone(state) as unknown as Record<string, unknown>
+    const rawColumns = rawState.columns as Array<Record<string, unknown>>
+    const rawCards = rawColumns[0]?.cards as Record<string, Record<string, unknown>>
+    rawCards[card.id]!.tabPinned = true
+    await writeFile(path.join(tmpDir, 'state.json'), JSON.stringify(rawState, null, 2), 'utf8')
+
+    const { loadState } = await import('../server/state-store.ts')
+    const loaded = await loadState()
+    assert.equal(loaded.columns[0]?.cards[card.id]?.tabPinned, true)
+  })
   // 2026-11-11：Claude CLI 2.1.322 起 ultracode 是与档位正交的会话勾选项，卡片上
   // 存独立布尔。normalizePersistedCard 是手抄白名单，漏掉它重启即丢勾选。
   it('loadState keeps the per-card ultracode toggle', async () => {

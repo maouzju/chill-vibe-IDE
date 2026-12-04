@@ -167,6 +167,7 @@ type PaneViewProps = {
         | 'wakeTimerActive'
         | 'wakeTimerMode'
         | 'wakeTimerDurationMinutes'
+        | 'tabPinned'
       >
     >,
   ) => void
@@ -1079,6 +1080,11 @@ const PaneViewView = ({
       return
     }
 
+    // 固定的 tab 不响应中键关闭（没有关闭按钮就不该被误关）。
+    if (column.cards[tabId]?.tabPinned === true) {
+      return
+    }
+
     // Middle-click close is destructive; never act on a phantom-routed event
     // whose coordinates disagree with this button (investigation §3.5).
     if (
@@ -1188,10 +1194,16 @@ const PaneViewView = ({
   const contextMenuActions = contextMenu
     ? (() => {
         const {
-          others: otherTabs,
-          toTheLeft: tabsBefore,
-          toTheRight: tabsAfter,
+          others: otherTabsAll,
+          toTheLeft: tabsBeforeAll,
+          toTheRight: tabsAfterAll,
         } = resolvePaneTabCloseTargets(visibleStripTabIds, contextMenu.tabId)
+        // 固定的 tab 不参与任何关闭（含批量关闭其他/左侧/右侧）。
+        const isPinnedTab = (id: string) => column.cards[id]?.tabPinned === true
+        const contextTabPinned = isPinnedTab(contextMenu.tabId)
+        const otherTabs = otherTabsAll.filter((id) => !isPinnedTab(id))
+        const tabsBefore = tabsBeforeAll.filter((id) => !isPinnedTab(id))
+        const tabsAfter = tabsAfterAll.filter((id) => !isPinnedTab(id))
         // 「收进看板」：拖回去的那条路要求泳道落点当场可见，这条不要求。判据与
         // 泳道选择见 resolveTabAbsorbTarget。
         const absorbTarget = automationBoardActions
@@ -1214,8 +1226,15 @@ const PaneViewView = ({
                 setContextMenu(null)
               }
             : null,
-          close: () => {
-            onCloseTab(pane.id, contextMenu.tabId)
+          close: contextTabPinned
+            ? null
+            : () => {
+                onCloseTab(pane.id, contextMenu.tabId)
+                setContextMenu(null)
+              },
+          pinned: contextTabPinned,
+          togglePin: () => {
+            onPatchCard(contextMenu.tabId, { tabPinned: contextTabPinned ? undefined : true })
             setContextMenu(null)
           },
           closeOthers: otherTabs.length > 0
@@ -1354,6 +1373,7 @@ const PaneViewView = ({
               isStreaming ? 'is-streaming' : '',
               isBeforeActive ? 'is-before-active' : '',
               card.remoteDispatched === true ? 'is-remote-dispatched' : '',
+              card.tabPinned === true ? 'is-pinned' : '',
               tabDropHint?.tabId === tabId ? `drop-${tabDropHint.placement}` : '',
             ].filter(Boolean).join(' ')
 
@@ -1418,9 +1438,9 @@ const PaneViewView = ({
                 onDrop={handleTabDrop(tabId)}
               >
                 {getPaneTabIcon(card)}
-                <span className="pane-tab-label">{tabTitle}</span>
+                {card.tabPinned === true ? null : <span className="pane-tab-label">{tabTitle}</span>}
                 {card.unread && !isActive ? <span className="pane-tab-status is-unread" /> : null}
-                <span
+                {card.tabPinned === true ? null : <span
                   className="pane-tab-close"
                   role="button"
                   tabIndex={0}
@@ -1452,7 +1472,7 @@ const PaneViewView = ({
                   }}
                 >
                   <CloseIcon />
-                </span>
+                </span>}
               </button>
             )
           })}
@@ -1727,7 +1747,17 @@ const PaneViewView = ({
           className="pane-tab-context-menu"
           style={{ left: contextMenu.x, top: contextMenu.y }}
         >
-          <button type="button" onClick={contextMenuActions.close}>
+          <button type="button" onClick={contextMenuActions.togglePin}>
+            {contextMenuActions.pinned
+              ? (language === 'zh-CN' ? '\u53d6\u6d88\u56fa\u5b9a' : 'Unpin')
+              : (language === 'zh-CN' ? '\u56fa\u5b9a\u5230\u6807\u7b7e\u680f' : 'Pin Tab')}
+          </button>
+          <hr className="pane-tab-context-divider" />
+          <button
+            type="button"
+            disabled={!contextMenuActions.close}
+            onClick={contextMenuActions.close ?? undefined}
+          >
             {language === 'zh-CN' ? '\u5173\u95ed' : 'Close'}
           </button>
           <button

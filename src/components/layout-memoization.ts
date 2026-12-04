@@ -204,6 +204,9 @@ const haveSameInactivePaneTabChrome = (previous: ChatCard | undefined, next: Cha
     previous.model === next.model &&
     previous.status === next.status &&
     previous.unread === next.unread &&
+    // 固定 tab 只显示图标、无关闭按钮：漏比它，非活动 tab 右键固定后不重绘。
+    previous.tabPinned === next.tabPinned &&
+    previous.remoteDispatched === next.remoteDispatched &&
     // An untitled tab renders a "waiting to wake" label while sends are queued,
     // so the queue depth is part of the inactive tab chrome.
     (previous.wakeTimerQueuedSends?.length ?? 0) === (next.wakeTimerQueuedSends?.length ?? 0) &&

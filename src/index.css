@@ -15159,6 +15159,16 @@ body.is-pane-resizing .split-resize-handle::before {
   flex: 1 1 0;
 }
 
+/* 固定的 tab：只剩图标，宽度收成小方块。 */
+.pane-tab.is-pinned,
+.pane-tab-strip[data-sizing='shrink'] .pane-tab.is-pinned {
+  min-width: 0;
+  width: auto;
+  padding: 0 0.625rem;
+  flex: 0 0 auto;
+  justify-content: center;
+}
+
 .pane-tab::before {
   content: '';
   position: absolute;

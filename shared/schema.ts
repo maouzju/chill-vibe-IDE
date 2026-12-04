@@ -331,6 +331,8 @@ export const chatCardSchema = z.object({
   // 那一刻写一次。主机据此在 tab 上给出区别标识，并在关闭前确认 —— 2026-12-01 用户把对方开的
   // 会话当成自己的关掉，对方那边就此用不了。
   remoteDispatched: z.boolean().optional(),
+  // tab 右键「固定」：只显示图标、不显示关闭按钮，也不会被关闭/中键/批量关闭关掉（2026-12-04 用户要求）。
+  tabPinned: z.boolean().optional(),
   parentCardId: z.string().min(1).optional(),
   // 症状（要防的）：监工被「拖出为独立 tab」再拖回泳道之后，每答完一轮就把自己
   //   再叫起来一轮，无限自触发烧钱。

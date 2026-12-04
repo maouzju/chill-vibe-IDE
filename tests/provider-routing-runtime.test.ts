@@ -928,6 +928,54 @@ describe('cc-switch provider profile import merge', () => {
     })
   })
 
+  // 2026-12-05 需求：个别会话钉到另一个 profile，优先于模型绑定与全局 active，且不受路由总开关短路。
+  describe('card pinned to a provider profile', () => {
+    const stagePinned = () => {
+      const settings = stageSettings([])
+      settings.providerProfiles.claude.profiles.push(
+        { id: 'claude-extra', name: 'Extra', apiKey: 'sk-extra', baseUrl: 'https://extra.example/anthropic' },
+        { id: 'claude-bound', name: 'Bound', apiKey: 'sk-bound', baseUrl: 'https://bound.example/anthropic' },
+        { id: 'claude-empty', name: 'Empty', apiKey: '', baseUrl: 'https://empty.example/anthropic' },
+      )
+      settings.modelPickerCustomModels = [
+        { id: 'm1', provider: 'claude', model: 'bound-model', label: '', profileId: 'claude-bound' },
+      ]
+      return settings
+    }
+
+    it('routes the card through its pinned profile ahead of model binding and the routing switch', async () => {
+      const { resolveProviderRuntime, setProviderRuntimeSettingsOverride } = await import(
+        '../server/providers.ts'
+      )
+      const settings = stagePinned()
+      settings.cliRoutingEnabled = false
+      setProviderRuntimeSettingsOverride(settings)
+      try {
+        const runtime = await resolveProviderRuntime('claude', { model: 'bound-model', profileId: 'claude-extra' })
+        assert.equal(runtime.env.ANTHROPIC_BASE_URL, 'https://extra.example/anthropic')
+        assert.equal(runtime.env.ANTHROPIC_API_KEY, 'sk-extra')
+      } finally {
+        setProviderRuntimeSettingsOverride(null)
+      }
+    })
+
+    it('falls back to the normal routing when the pinned profile is gone or has no key', async () => {
+      const { resolveProviderRuntime, setProviderRuntimeSettingsOverride } = await import(
+        '../server/providers.ts'
+      )
+      setProviderRuntimeSettingsOverride(stagePinned())
+      try {
+        for (const profileId of ['deleted-profile', 'claude-empty']) {
+          const runtime = await resolveProviderRuntime('claude', { model: 'claude-opus-4-7', profileId })
+          assert.equal(runtime.env.ANTHROPIC_BASE_URL, 'https://cloud.example', profileId)
+          assert.equal(runtime.env.ANTHROPIC_API_KEY, 'sk-cloud', profileId)
+        }
+      } finally {
+        setProviderRuntimeSettingsOverride(null)
+      }
+    })
+  })
+
   // 症状：自定义端点（DeepSeek 等）的卡里，子 agent / 标题生成等后台调用向端点请求 claude-haiku-*
   //   这类 Anthropic 型号名，端点不认而失败。
   // 根因：CLI 的 haiku/sonnet/opus/fable 别名落点被钉成 Anthropic 官方型号（shared/models.ts），

@@ -113,6 +113,7 @@ type LayoutRendererProps = {
         | 'wakeTimerActive'
         | 'wakeTimerMode'
         | 'wakeTimerDurationMinutes'
+        | 'profileId'
       >
     >,
   ) => void

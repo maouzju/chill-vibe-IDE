@@ -1,0 +1,151 @@
+import { expect, test, type Page } from '@playwright/test'
+import { installMockElectronBridge } from './electron-bridge.ts'
+import { createPlaywrightState } from './playwright-state.ts'
+import { appUrl } from './playwright-app-url.ts'
+import type { AppSettings, AppState } from '../shared/schema.ts'
+
+// docs/specs/per-card-provider-profile：卡片模型下拉里单独给这个会话切接口。
+
+const createSeededState = (settings: Partial<AppSettings> = {}) =>
+  createPlaywrightState({
+    version: 1 as const,
+    settings: { language: 'zh-CN', theme: 'dark', ...settings },
+    updatedAt: new Date().toISOString(),
+    columns: [
+      {
+        id: 'col-1',
+        title: 'Wheel',
+        provider: 'codex' as const,
+        workspacePath: 'd:\\Git\\chill-vibe',
+        model: 'gpt-6-luna',
+        cards: [
+          {
+            id: 'card-1',
+            title: '滚轮卡',
+            status: 'idle' as const,
+            size: 560,
+            provider: 'codex' as const,
+            model: 'gpt-6-luna',
+            reasoningEffort: 'medium',
+            draft: '',
+            messages: [],
+          },
+        ],
+      },
+    ],
+  })
+
+const mockApis = async (page: Page, initial: AppState) => {
+  await installMockElectronBridge(page)
+
+  const saved: AppState[] = []
+  let state = initial
+  const remember = (body: string | null) => {
+    state = createPlaywrightState(JSON.parse(body ?? '{}'))
+    saved.push(state)
+  }
+
+  await page.route('**/api/state', async (route) => {
+    if (route.request().method() === 'GET') {
+      await route.fulfill({ json: state })
+      return
+    }
+    if (route.request().method() === 'PUT') {
+      remember(route.request().postData())
+      await route.fulfill({ json: state })
+      return
+    }
+    await route.fallback()
+  })
+  await page.route('**/api/state/snapshot', async (route) => {
+    remember(route.request().postData())
+    await route.fulfill({ status: 204 })
+  })
+  await page.route('**/api/providers', async (route) => {
+    await route.fulfill({
+      json: [
+        { provider: 'codex', available: true, command: 'codex' },
+        { provider: 'claude', available: true, command: 'claude' },
+      ],
+    })
+  })
+  await page.route('**/api/setup/status', async (route) => {
+    await route.fulfill({ json: { state: 'idle', logs: [] } })
+  })
+  await page.route('**/api/slash-commands', async (route) => {
+    await route.fulfill({ json: [] })
+  })
+  await page.route('**/api/ollama/**', async (route) => {
+    await route.fulfill({ status: 500, json: { error: 'ollama not installed' } })
+  })
+
+  return { saved, current: () => state }
+}
+
+
+const profiles = {
+  activeProfileId: 'p-duck',
+  profiles: [
+    { id: 'p-duck', name: 'Duck', apiKey: 'sk-duck', baseUrl: 'https://duck.example.com' },
+    { id: 'p-yun', name: 'Yun', apiKey: 'sk-yun', baseUrl: 'https://yun.example.com' },
+  ],
+}
+
+const seed = () =>
+  createSeededState({
+    providerProfiles: {
+      codex: profiles,
+      claude: { activeProfileId: '', profiles: [] },
+      gemini: { activeProfileId: '', profiles: [] },
+    } as unknown as AppSettings['providerProfiles'],
+  })
+
+const savedCard = (state: AppState) => state.columns[0]?.cards['card-1']
+
+test('a single card can pin another provider profile from the model menu', async ({ page }) => {
+  const api = await mockApis(page, seed())
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.goto(appUrl)
+
+  const modelSelect = page.locator('.model-select').first()
+  await expect(modelSelect).toContainText('GPT-6 Luna')
+  await modelSelect.click()
+  const menu = page.locator('.model-dropdown-menu')
+  const section = menu.getByRole('group', { name: '这个会话的接口' })
+  await expect(section).toBeVisible()
+  await expect(section.getByRole('option', { name: /跟随全局/ })).toHaveAttribute('aria-selected', 'true')
+  await section.scrollIntoViewIfNeeded()
+  await expect(menu).toHaveScreenshot('card-profile-menu-dark.png')
+
+  await section.getByRole('option', { name: 'Yun', exact: true }).click()
+  await expect(menu).toHaveCount(0)
+  await expect(modelSelect).toContainText('Yun')
+  await expect.poll(() => savedCard(api.current())?.profileId).toBe('p-yun')
+  // 全局启用项没动。
+  expect(api.current().settings.providerProfiles.codex.activeProfileId).toBe('p-duck')
+  await expect(page.locator('.card-shell, .chat-card').first()).toBeVisible()
+  await page.screenshot({ path: 'test-results/card-profile-pinned.png' })
+
+  // 切回跟随全局：清掉钉住。
+  await modelSelect.click()
+  await page.locator('.model-dropdown-menu').getByRole('option', { name: /跟随全局/ }).click()
+  await expect.poll(() => savedCard(api.current())?.profileId).toBeUndefined()
+  await expect(modelSelect).not.toContainText('Yun')
+})
+
+test('no profile section when the provider has only one usable profile', async ({ page }) => {
+  await mockApis(
+    page,
+    createSeededState({
+      providerProfiles: {
+        codex: { ...profiles, profiles: [profiles.profiles[0], { ...profiles.profiles[1], apiKey: '' }] },
+        claude: { activeProfileId: '', profiles: [] },
+        gemini: { activeProfileId: '', profiles: [] },
+      } as unknown as AppSettings['providerProfiles'],
+    }),
+  )
+  await page.goto(appUrl)
+  await page.locator('.model-select').first().click()
+  await expect(page.locator('.model-dropdown-menu')).toBeVisible()
+  await expect(page.locator('.model-dropdown-section')).toHaveCount(0)
+})

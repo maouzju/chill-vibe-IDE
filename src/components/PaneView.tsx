@@ -168,6 +168,7 @@ type PaneViewProps = {
         | 'wakeTimerMode'
         | 'wakeTimerDurationMinutes'
         | 'tabPinned'
+        | 'profileId'
       >
     >,
   ) => void

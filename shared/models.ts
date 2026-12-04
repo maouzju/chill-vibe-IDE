@@ -1,4 +1,4 @@
-import type { LocalModelEntry, ModelPickerCustomModel, Provider } from './schema.js'
+import type { LocalModelEntry, ModelPickerCustomModel, Provider, ProviderProfiles } from './schema.js'
 
 export const DEFAULT_CODEX_MODEL = 'gpt-6-sol'
 export const DEFAULT_CLAUDE_MODEL = 'claude-opus-5-5'
@@ -755,6 +755,9 @@ export const listSelectableModelCatalog = (settings: {
 export type ModelPickerCustomization = {
   visibility?: Record<string, boolean>
   customModels?: ModelPickerCustomModel[]
+  // 不参与选项构建，只是顺路把供应商配置送到卡片的模型下拉里做「这个会话的接口」分组
+  // （docs/specs/per-card-provider-profile），省得再穿四层 props。
+  providerProfiles?: ProviderProfiles
 }
 
 export const getModelPickerOptionKey = (option: Pick<ModelOption, 'provider' | 'model'>) =>

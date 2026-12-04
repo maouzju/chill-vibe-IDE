@@ -242,6 +242,9 @@ export const chatCardSchema = z.object({
   sessionModel: z.string().optional(),
   providerSessions: z.record(z.string(), z.string()).default({}),
   contextTransfer: contextTransferSchema.optional(),
+  // 这张卡单独钉住的供应商配置（docs/specs/per-card-provider-profile）。缺省 = 跟随全局启用项；
+  // profile 被删或没有密钥时运行时按缺省处理。
+  profileId: z.string().optional(),
   streamId: z.string().min(1).optional(),
   status: cardStatusSchema,
   size: z.number().positive().optional(),
@@ -583,6 +586,8 @@ export const sessionHistoryEntrySchema = z.object({
   contextTransfer: contextTransferSchema.optional(),
   provider: providerSchema,
   model: z.string().default(''),
+  // 卡片钉住的接口跟着归档走，从历史重开仍走原接口、接回原会话（docs/specs/per-card-provider-profile）。
+  profileId: z.string().optional(),
   workspacePath: z.string().min(1),
   messages: z.array(chatMessageSchema).default([]),
   messageCount: z.number().int().nonnegative().optional(),
@@ -1511,6 +1516,8 @@ export const chatRequestSchema = z.object({
   provider: providerSchema,
   workspacePath: z.string().min(1),
   model: z.string().optional().default(''),
+  // 卡片钉住的供应商配置 id（docs/specs/per-card-provider-profile）；省略 = 跟随全局。
+  profileId: z.string().optional(),
   reasoningEffort: z.string().default('max'),
   thinkingEnabled: z.boolean().default(true),
   planMode: z.boolean().default(false),
@@ -1570,6 +1577,11 @@ export const chatRequestSchema = z.object({
   // （docs/specs/context-usage-auto-compact）。只给手机监工用——不把它当用户消息镜像、
   // 不为它响铃 / 弹「跑完了」。普通回合不带；只认这一个值，别的来源一律拒收。
   origin: z.literal('auto-compact').optional(),
+  // 只用于诊断：这一回合是哪个入口发出的（composer / auto-urge / stream-recovery …）。
+  // 症状：已答完的空闲卡十几分钟后被塞一条「Please continue.」，agent 当成用户批准
+  //   擅自动手（2026-12-04 会话 bc119f06、11-18 会话 5a1321e6 两例）。
+  // 根因查不出：空发送有七八个入口，服务端从不记来源。服务端只在空发送时把它写进日志。
+  sendSource: z.string().max(64).optional(),
   // 这一回合带超管权限（card.adminAccess === true），是唯一会把工作区 MCP
   // 接进 provider 启动的回合。`selfCardId` 让 MCP 侧把请求方自己从会话清单里
   // 滤掉 —— 否则模型会把自己列出来再给自己发消息。
@@ -1577,11 +1589,6 @@ export const chatRequestSchema = z.object({
     .object({
       columnId: z.string().min(1),
       selfCardId: z.string().min(1),
-  // 只用于诊断：这一回合是哪个入口发出的（composer / auto-urge / stream-recovery …）。
-  // 症状：已答完的空闲卡十几分钟后被塞一条「Please continue.」，agent 当成用户批准
-  //   擅自动手（2026-12-04 会话 bc119f06、11-18 会话 5a1321e6 两例）。
-  // 根因查不出：空发送有七八个入口，服务端从不记来源。服务端只在空发送时把它写进日志。
-  sendSource: z.string().max(64).optional(),
     })
     .optional(),
 }).refine((value) => {

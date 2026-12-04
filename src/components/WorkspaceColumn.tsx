@@ -209,6 +209,7 @@ type WorkspaceColumnProps = {
         | 'wakeTimerActive'
         | 'wakeTimerMode'
         | 'wakeTimerDurationMinutes'
+        | 'profileId'
       >
     >,
   ) => void

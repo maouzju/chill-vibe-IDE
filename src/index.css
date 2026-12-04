@@ -8772,6 +8772,10 @@ a.message-file-reference-link:focus-visible {
   max-width: 7.6rem;
 }
 
+.composer-input-row > .composer-model-select.has-card-profile {
+  max-width: 13.6rem;
+}
+
 .composer-input-row > .composer-model-select .model-select {
   width: 100%;
   min-width: 0;
@@ -8919,6 +8923,55 @@ a.message-file-reference-link:focus-visible {
 .model-dropdown-option.is-selected {
   background-color: var(--accent-soft);
   color: var(--accent-text);
+}
+
+/* 卡片单独钉住的接口（docs/specs/per-card-provider-profile） */
+.model-select-profile {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 6rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+  color: var(--ink-3);
+}
+
+.model-select.has-card-profile {
+  /* 钉了单独接口时按钮要同时放下型号和接口名，别把两边都截成「GPT-6 L… · Y…」。 */
+  max-width: 15rem;
+}
+
+.model-select.has-card-profile .model-select-label {
+  flex-shrink: 0;
+}
+
+.model-select-profile::before {
+  content: '· ';
+}
+
+.model-dropdown-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.05rem;
+  margin-top: 0.2rem;
+  padding-top: 0.2rem;
+  border-top: 1px solid var(--line);
+}
+
+.model-dropdown-section-title {
+  padding: 0.2rem 0.5rem 0.15rem;
+  font-size: 0.6rem;
+  font-weight: 600;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.model-dropdown-option-detail {
+  margin-left: auto;
+  padding-left: 0.6rem;
+  font-weight: 500;
+  color: var(--ink-3);
 }
 
 /* -- Plan mode toggle ---------------*/

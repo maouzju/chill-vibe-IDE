@@ -340,6 +340,8 @@ type LocaleText = {
   localCliUnavailable: string
   statusProvider: string
   statusModel: string
+  cardProfileSection: string
+  cardProfileFollowGlobal: string
   statusWorkspace: string
   statusSession: string
   statusCli: string
@@ -1062,6 +1064,8 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
     localCliUnavailable: '本地 CLI 不可用。',
     statusProvider: '提供方',
     statusModel: '卡片类型',
+    cardProfileSection: '这个会话的接口',
+    cardProfileFollowGlobal: '跟随全局',
     statusWorkspace: '工作区',
     statusSession: '会话',
     statusCli: 'CLI',
@@ -1814,6 +1818,8 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
     localCliUnavailable: 'The local CLI is not available.',
     statusProvider: 'Provider',
     statusModel: 'Card Type',
+    cardProfileSection: 'Endpoint for this chat',
+    cardProfileFollowGlobal: 'Follow global',
     statusWorkspace: 'Workspace',
     statusSession: 'Session',
     statusCli: 'CLI',

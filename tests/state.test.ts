@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
 import { attachImagesToMessageMeta } from '../shared/chat-attachments.ts'
-import { createDefaultSettings } from '../shared/default-state.ts'
+import { archiveCardToHistory, createDefaultSettings } from '../shared/default-state.ts'
 import { getDuplicateColumnTitle } from '../shared/i18n.ts'
 import {
   BRAINSTORM_TOOL_MODEL,
@@ -1421,6 +1421,138 @@ describe('ideReducer pane layout', () => {
     })
     assert.equal(onRelayBAgain.columns[1]!.cards['card-4']?.sessionId, 'claude-new-session-on-relay-b')
     assert.equal(onRelayBAgain.columns[1]!.cards['card-3']?.sessionId, undefined)
+  })
+
+  // 2026-12-05 需求：个别会话单独切到另一个接口，其它会话继续跟随全局。
+  it('pins a single card to another provider profile and swaps only that card’s session', () => {
+    const state = createState()
+    state.settings.providerProfiles.claude = {
+      activeProfileId: 'duck',
+      profiles: [
+        { id: 'duck', name: 'Duck', baseUrl: 'https://duck.example.com', apiKey: 'sk-duck' },
+        { id: 'relay-b', name: 'Relay-B', baseUrl: 'https://relay-b.example.com', apiKey: 'sk-relay-b' },
+      ],
+    }
+    state.columns[1]!.cards['card-3'] = createCard({
+      id: 'card-3',
+      provider: 'claude',
+      model: 'claude-opus-4-7',
+      sessionId: 'card3-on-duck',
+      sessionModel: 'claude-opus-4-7',
+    })
+    state.columns[1]!.cards['card-4'] = createCard({
+      id: 'card-4',
+      provider: 'claude',
+      model: 'claude-opus-4-7',
+      sessionId: 'card4-on-duck',
+      sessionModel: 'claude-opus-4-7',
+    })
+
+    const pinned = ideReducer(state, {
+      type: 'setCardProviderProfile',
+      columnId: 'column-2',
+      cardId: 'card-3',
+      profileId: 'relay-b',
+    })
+    assert.equal(pinned.columns[1]!.cards['card-3']?.profileId, 'relay-b')
+    assert.equal(pinned.columns[1]!.cards['card-3']?.sessionId, undefined)
+    assert.equal(pinned.columns[1]!.cards['card-4']?.sessionId, 'card4-on-duck')
+    assert.equal(pinned.settings.providerProfiles.claude.activeProfileId, 'duck')
+
+    // 全局切到 relay-b：钉在 relay-b 的 card-3 路由没变，会话不动；card-4 照常寄存。
+    const ranOnRelayB = ideReducer(pinned, {
+      type: 'updateCard',
+      columnId: 'column-2',
+      cardId: 'card-3',
+      patch: { sessionId: 'card3-on-relay-b', sessionModel: 'claude-opus-4-7' },
+    })
+    const globalRelayB = ideReducer(ranOnRelayB, {
+      type: 'setActiveProviderProfile',
+      provider: 'claude',
+      profileId: 'relay-b',
+    })
+    assert.equal(globalRelayB.columns[1]!.cards['card-3']?.sessionId, 'card3-on-relay-b')
+    assert.equal(globalRelayB.columns[1]!.cards['card-4']?.sessionId, undefined)
+
+    // 切回跟随全局（此时全局 = relay-b）：路由没变，会话保留。
+    const followGlobal = ideReducer(globalRelayB, {
+      type: 'setCardProviderProfile',
+      columnId: 'column-2',
+      cardId: 'card-3',
+      profileId: '',
+    })
+    assert.equal(followGlobal.columns[1]!.cards['card-3']?.profileId, undefined)
+    assert.equal(followGlobal.columns[1]!.cards['card-3']?.sessionId, 'card3-on-relay-b')
+  })
+
+  // 2026-12-05 用户补充：切的接口要持久化——关掉再从历史打开，仍走原接口、接回原会话。
+  it('keeps a card’s pinned profile and session through archive and restore', () => {
+    const state = createState()
+    state.settings.providerProfiles.claude = {
+      activeProfileId: 'duck',
+      profiles: [
+        { id: 'duck', name: 'Duck', baseUrl: 'https://duck.example.com', apiKey: 'sk-duck' },
+        { id: 'relay-b', name: 'Relay-B', baseUrl: 'https://relay-b.example.com', apiKey: 'sk-relay-b' },
+      ],
+    }
+    const card = createCard({
+      id: 'card-9',
+      provider: 'claude',
+      model: 'claude-opus-4-7',
+      sessionId: 'card9-on-relay-b',
+      sessionModel: 'claude-opus-4-7',
+      messages: [assistantMessage],
+    })
+    card.profileId = 'relay-b'
+    state.sessionHistory = archiveCardToHistory([], card, 'D:/repo/one', undefined, 'zh-CN')
+    assert.equal(state.sessionHistory[0]?.profileId, 'relay-b')
+
+    // 全局换接口不影响钉住接口的归档条目。
+    const switched = ideReducer(state, { type: 'setActiveProviderProfile', provider: 'claude', profileId: 'relay-b' })
+    const switchedBack = ideReducer(switched, { type: 'setActiveProviderProfile', provider: 'claude', profileId: 'duck' })
+    assert.equal(switchedBack.sessionHistory[0]?.sessionId, 'card9-on-relay-b')
+
+    const next = ideReducer(switchedBack, {
+      type: 'restoreSession',
+      columnId: 'column-1',
+      entryId: switchedBack.sessionHistory[0]!.id,
+    })
+    const restoredPane = next.columns[0]!.layout as PaneNode
+    const restored = next.columns[0]!.cards[restoredPane.activeTabId]
+    assert.equal(restored?.profileId, 'relay-b')
+    assert.equal(restored?.sessionId, 'card9-on-relay-b')
+  })
+
+  it('returns the original session when a card is pinned back to its original profile', () => {
+    const state = createState()
+    state.settings.providerProfiles.claude = {
+      activeProfileId: 'duck',
+      profiles: [
+        { id: 'duck', name: 'Duck', baseUrl: 'https://duck.example.com', apiKey: 'sk-duck' },
+        { id: 'relay-b', name: 'Relay-B', baseUrl: 'https://relay-b.example.com', apiKey: 'sk-relay-b' },
+      ],
+    }
+    state.columns[1]!.cards['card-3'] = createCard({
+      id: 'card-3',
+      provider: 'claude',
+      model: 'claude-opus-4-7',
+      sessionId: 'card3-on-duck',
+      sessionModel: 'claude-opus-4-7',
+    })
+    const away = ideReducer(state, {
+      type: 'setCardProviderProfile',
+      columnId: 'column-2',
+      cardId: 'card-3',
+      profileId: 'relay-b',
+    })
+    const back = ideReducer(away, {
+      type: 'setCardProviderProfile',
+      columnId: 'column-2',
+      cardId: 'card-3',
+      profileId: '',
+    })
+    assert.equal(back.columns[1]!.cards['card-3']?.sessionId, 'card3-on-duck')
+    assert.equal(back.columns[1]!.cards['card-3']?.sessionModel, 'claude-opus-4-7')
   })
 
   it('never writes the routing api key into card session stash keys', () => {

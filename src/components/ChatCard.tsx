@@ -511,6 +511,7 @@ type ChatCardProps = {
         | 'ultracode'
         | 'reasoningEffort'
         | 'backgroundWorkPending'
+        | 'profileId'
       >
     >,
   ) => void
@@ -3914,6 +3915,28 @@ const ChatCardView = ({
     selectOptions.find((option) => `${option.provider}:${option.model}` === selectValue) ??
     MODEL_OPTIONS.find((option) => `${option.provider}:${option.model}` === selectValue) ??
     selectOptions[0]
+  // 这个会话单独走哪个接口（docs/specs/per-card-provider-profile）。同一服务商只有一个配置时没得选，不显示。
+  const cardProviderProfiles =
+    isToolCard || isBrainstormCard
+      ? []
+      : (modelPickerCustomization?.providerProfiles?.[effectiveProvider]?.profiles ?? []).filter(
+          // 与 getCardPinnedProviderProfile 同口径：没密钥的配置钉了也会回落全局，干脆不列。
+          (profile) => profile.authMode === 'cli-login' || profile.apiKey.trim(),
+        )
+  const showCardProfilePicker = cardProviderProfiles.length >= 2
+  const pinnedCardProfile = card.profileId
+    ? cardProviderProfiles.find((profile) => profile.id === card.profileId)
+    : undefined
+  const activeProviderProfileId = modelPickerCustomization?.providerProfiles?.[effectiveProvider]?.activeProfileId ?? ''
+  const getProviderProfileLabel = (profile: { name: string; baseUrl: string }) => {
+    const name = profile.name.trim()
+    if (name) return name
+    try {
+      return new URL(profile.baseUrl.trim()).host || profile.baseUrl.trim()
+    } catch {
+      return profile.baseUrl.trim()
+    }
+  }
   const displayedModelOption =
     (wheelPreviewKey !== null
       ? selectOptions.find((option) => getModelPickerOptionKey(option) === wheelPreviewKey)
@@ -4793,13 +4816,13 @@ const ChatCardView = ({
 
   const renderModelSelect = (location: 'header' | 'composer') => (
     <div
-      className={`model-select-shell${location === 'composer' ? ' composer-model-select is-composer-anchor' : ''}`}
+      className={`model-select-shell${location === 'composer' ? ' composer-model-select is-composer-anchor' : ''}${showCardProfilePicker && pinnedCardProfile ? ' has-card-profile' : ''}`}
       ref={modelMenuRef}
     >
       <button
         ref={attachModelSelectWheel}
         type="button"
-        className={`model-select${modelMenuOpen ? ' is-open' : ''}`}
+        className={`model-select${modelMenuOpen ? ' is-open' : ''}${showCardProfilePicker && pinnedCardProfile ? ' has-card-profile' : ''}`}
         aria-label={text.statusModel}
         aria-haspopup="listbox"
         aria-expanded={modelMenuOpen}
@@ -4816,6 +4839,9 @@ const ChatCardView = ({
           <>
             {getModelOptionIcon(displayedModelOption)}
             <span className="model-select-label">{getModelOptionLabel(displayedModelOption)}</span>
+            {showCardProfilePicker && pinnedCardProfile ? (
+              <span className="model-select-profile">{getProviderProfileLabel(pinnedCardProfile)}</span>
+            ) : null}
           </>
         ) : null}
       </button>
@@ -4866,6 +4892,37 @@ const ChatCardView = ({
                   </button>
                 )
               })}
+              {showCardProfilePicker ? (
+                <div className="model-dropdown-section" role="group" aria-label={text.cardProfileSection}>
+                  <div className="model-dropdown-section-title">{text.cardProfileSection}</div>
+                  {[
+                    { id: '', label: text.cardProfileFollowGlobal, detail: getProviderProfileLabel(
+                      cardProviderProfiles.find((profile) => profile.id === activeProviderProfileId) ?? { name: '', baseUrl: '' },
+                    ) },
+                    ...cardProviderProfiles.map((profile) => ({ id: profile.id, label: getProviderProfileLabel(profile), detail: '' })),
+                  ].map((entry) => {
+                    const selected = (pinnedCardProfile?.id ?? '') === entry.id
+                    return (
+                      <button
+                        key={`profile:${entry.id}`}
+                        type="button"
+                        role="option"
+                        className={`model-dropdown-option is-profile${selected ? ' is-selected' : ''}`}
+                        aria-selected={selected}
+                        onClick={(event) => {
+                          event.stopPropagation()
+                          if (!selected) onPatchCard({ profileId: entry.id || undefined })
+                          setModelMenuStyle(null)
+                          setModelMenuOpen(false)
+                        }}
+                      >
+                        <span>{entry.label}</span>
+                        {entry.detail ? <span className="model-dropdown-option-detail">{entry.detail}</span> : null}
+                      </button>
+                    )
+                  })}
+                </div>
+              ) : null}
             </div>,
             document.body,
           )

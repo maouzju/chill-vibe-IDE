@@ -24,6 +24,7 @@ import {
   getActiveProviderProfile,
   getConfiguredModel,
   getModelBoundProviderProfile,
+  getCardPinnedProviderProfile,
 } from '../shared/default-state.js'
 import {
   buildClaudeAgentAliasModelEnv,
@@ -807,7 +808,7 @@ const resolveSiblingProviderEnv = async (
 
 export const resolveProviderRuntime = async (
   provider: Provider,
-  options: { localModelId?: string; model?: string } = {},
+  options: { localModelId?: string; model?: string; profileId?: string } = {},
 ): Promise<ProviderRuntime> => {
   const runtime = await resolveProviderRuntimeCore(provider, options)
   const siblingEnv = await resolveSiblingProviderEnv(provider).catch(() => ({}) as NodeJS.ProcessEnv)
@@ -827,7 +828,7 @@ const loadClaudeSubagentCap = async () => {
 
 const resolveProviderRuntimeCore = async (
   provider: Provider,
-  options: { localModelId?: string; model?: string } = {},
+  options: { localModelId?: string; model?: string; profileId?: string } = {},
 ): Promise<ProviderRuntime> => {
   // 别名落点从模型目录钉给 CLI（见 shared/models.ts 的 CLAUDE_AGENT_MODEL_ALIASES）；
   // 用户自己在环境里配过的别名优先，不覆盖。
@@ -880,10 +881,18 @@ const resolveProviderRuntimeCore = async (
     //   例外，不是移除判断。
     // 模型绑定了供应商配置同理：选中那个模型本身就是逐模型的显式指定，不受全局路由开关短路。
     // 绑定的配置没填密钥就当没绑定：否则下面 !apiKey 早退会让请求悄悄落到用户 ~/.claude、~/.codex 自带的端点。
+    // 卡片单独钉住的接口（docs/specs/per-card-provider-profile）比模型绑定更具体，排在它前面；
+    // 钉住的可以是官方会员登录，所以这里不要求密钥，下面按 cli-login 分流。
+    const cardPinnedProfile = localEntry
+      ? undefined
+      : getCardPinnedProviderProfile(settings, provider, options.profileId)
     const candidateBoundProfile = localEntry
       ? undefined
-      : getModelBoundProviderProfile(settings, provider, options.model)
-    const boundProfile = candidateBoundProfile?.apiKey.trim() ? candidateBoundProfile : undefined
+      : cardPinnedProfile ?? getModelBoundProviderProfile(settings, provider, options.model)
+    const boundProfile =
+      candidateBoundProfile && (cardPinnedProfile || candidateBoundProfile.apiKey.trim())
+        ? candidateBoundProfile
+        : undefined
 
     if (!localEntry && !boundProfile && !isCliRoutingEnabledFor(settings, provider)) {
       return {
@@ -989,7 +998,9 @@ const resolveProviderRuntimeCore = async (
       // 只压 API_KEY 会让 CLI 拿着用户的云端 token 去打我们指定的端点。
       // 自定义端点条目：端点只认自己的模型名，CLI 的 haiku/sonnet/opus/fable 别名与后台小模型
       // 默认落到 Anthropic 官方型号会被拒（子 agent、标题生成等），统一钉到条目的模型名。
-      const entryModel = localEntry?.model.trim() || (boundProfile ? options.model?.trim() : undefined)
+      // 卡片钉住的接口只是换一家中转站（同全局 active），不钉别名；只有模型绑定的自定义端点才钉。
+      const entryModel =
+        localEntry?.model.trim() || (boundProfile && !cardPinnedProfile ? options.model?.trim() : undefined)
       const aliasPins: Record<string, string> = entryModel
         ? Object.fromEntries(
             [
@@ -3657,6 +3668,7 @@ export const launchProviderRun = async (
   const runtime = await resolveProviderRuntime(currentRequest.provider, {
     localModelId: requestedLocalModelId ?? undefined,
     model: currentRequest.model,
+    profileId: currentRequest.profileId,
   })
 
   // 超管回合：把工作区 MCP 接进本次 provider 启动。只有 `card.adminAccess`

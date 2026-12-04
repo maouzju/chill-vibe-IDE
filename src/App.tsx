@@ -972,8 +972,13 @@ function App() {
     () => ({
       visibility: appState.settings.modelPickerVisibility,
       customModels: appState.settings.modelPickerCustomModels,
+      providerProfiles: appState.settings.providerProfiles,
     }),
-    [appState.settings.modelPickerCustomModels, appState.settings.modelPickerVisibility],
+    [
+      appState.settings.modelPickerCustomModels,
+      appState.settings.modelPickerVisibility,
+      appState.settings.providerProfiles,
+    ],
   )
   const topTabText = useMemo(() => getTopTabText(appState.settings.language), [appState.settings.language])
   const autoUrgeDescription = appState.settings.language === 'zh-CN'
@@ -1292,7 +1297,7 @@ function App() {
       const card = state.columns
         .flatMap((column) => Object.values(column.cards ?? {}))
         .find((candidate) => candidate.id === cardId)
-      const relay = resolveTurnRelay(state.settings, provider, card?.model)
+      const relay = resolveTurnRelay(state.settings, provider, card?.model, card?.profileId)
       void recordTurnWaste({ at: Date.now(), provider, relayKey: relay.key, relayLabel: relay.label, waste }).catch(
         () => undefined,
       )
@@ -3915,12 +3920,12 @@ function App() {
     queueMicrotask(() => {
       void sendMessageRef.current?.(targetColumnId, cardId, nextRequest.prompt, nextRequest.attachments, {
         mode: 'interrupt',
+        sendSource: 'queued-send-interrupt',
       })
     })
   }, [clearQueuedSends, commitQueuedSends, resolveQueuedSendColumnId])
 
   const buildWakeTimerTargetReleaseActions = useCallback((
-        sendSource: 'queued-send-interrupt',
     finishedCardId: string,
     { forceRelease = false }: { forceRelease?: boolean } = {},
   ): IdeAction[] => {
@@ -4418,12 +4423,12 @@ function App() {
         }
         void sendMessageRef.current?.(columnId, settledCard.id, message, [], {
           origin: 'auto-urge',
+          sendSource: `auto-urge-settled:${plan.source}`,
         })
       }
 
       if (plan.kind === 'judge') {
         const judgeModel = plan.judgeModel.trim()
-          sendSource: `auto-urge-settled:${plan.source}`,
         const judgeText = getLatestAssistantTurnText(settledCard.messages)
         if (!judgeModel || !judgeText) {
           return
@@ -8704,6 +8709,7 @@ function App() {
         ...buildCodexChatRequestOverrides(card.provider, appStateRef.current.settings),
         workspacePath: column.workspacePath,
         model: resolvedModel,
+        ...(card.profileId ? { profileId: card.profileId } : {}),
         reasoningEffort: resolvedReasoningEffort,
         thinkingEnabled: card.thinkingEnabled !== false,
         planMode: effectivePlanMode,
@@ -8733,13 +8739,13 @@ function App() {
         // App 替用户发的 /compact：告诉服务端这不是用户消息，手机监工才不把它镜像成
         // 用户气泡、不为它响铃（docs/specs/context-usage-auto-compact）。
         ...(isAutoCompactSend ? { origin: 'auto-compact' as const } : {}),
+        sendSource: options.sendSource ?? sendOrigin,
       })
 
       if (response.streamId !== streamId) {
         const action: IdeAction = {
           type: 'updateCard',
           columnId,
-        sendSource: options.sendSource ?? sendOrigin,
           cardId,
           patch: { streamId: response.streamId },
         }
@@ -8988,6 +8994,7 @@ function App() {
         ...buildCodexChatRequestOverrides(card.provider, appStateRef.current.settings),
         workspacePath: column.workspacePath,
         model: resolvedModel,
+        ...(card.profileId ? { profileId: card.profileId } : {}),
         reasoningEffort: resolvedReasoningEffort,
         thinkingEnabled: card.thinkingEnabled !== false,
         planMode: card.planMode ?? false,
@@ -9433,6 +9440,7 @@ function App() {
         ...buildCodexChatRequestOverrides(card.provider, appStateRef.current.settings),
         workspacePath: column.workspacePath,
         model: resolvedModel,
+        ...(card.profileId ? { profileId: card.profileId } : {}),
         reasoningEffort: resolvedReasoningEffort,
         thinkingEnabled: card.thinkingEnabled !== false,
         planMode: card.planMode ?? false,
@@ -9450,6 +9458,7 @@ function App() {
         prompt: recoveryPrompt,
         attachments: recoveryAttachments,
         archiveRecall,
+        sendSource: 'stream-recovery',
         // Native-checkpoint recovery keeps the full conversation; a one-shot process is
         // only needed by the explicit fresh-session path. Normal turns remain pooled.
         forceClaudeSingleShot:
@@ -9458,7 +9467,6 @@ function App() {
 
       if (response.streamId !== streamId) {
         const action: IdeAction = {
-        sendSource: 'stream-recovery',
           type: 'updateCard',
           columnId,
           cardId,
@@ -14239,11 +14247,24 @@ function App() {
             stickyNoteArchivedViewState={
               appState.stickyNoteArchive[column.workspacePath]?.viewState
             }
-            onPatchCard={(cardId, patch) =>
+            onPatchCard={(cardId, patch) => {
+              // 换接口要连带寄存 / 归还原生会话，走专门的 action 而不是普通 updateCard。
+              if ('profileId' in patch) {
+                const { profileId, ...rest } = patch
+                const action: IdeAction = {
+                  type: 'setCardProviderProfile',
+                  columnId: column.id,
+                  cardId,
+                  profileId: profileId ?? '',
+                }
+                persistAfterAction(action.type, applyAction(action))
+                if (Object.keys(rest).length === 0) return
+                patch = rest
+              }
               patchCardWithWakeTimerRearm(column.id, cardId, patch, {
                 rememberPreference: true,
               })
-            }
+            }}
             onChangeCardTitle={(cardId, title) =>
               (() => {
                 const action: IdeAction = {

@@ -1,4 +1,4 @@
-import { getActiveProviderProfile, getModelBoundProviderProfile } from './default-state.js'
+import { getActiveProviderProfile, getCardPinnedProviderProfile, getModelBoundProviderProfile } from './default-state.js'
 import { parseLocalModelToken } from './models.js'
 import {
   isCliLoginProfile,
@@ -55,13 +55,14 @@ const profileLabel = (provider: Provider, profile: ProviderProfile) =>
 
 /**
  * 这一回合跑在哪个中转站上。顺序复刻 server/providers.ts 的 resolveProviderRuntimeCore：
- * 本地模型条目 → 模型绑定的 profile（有 key）→ 路由关着 = CLI 自带配置 → 官方会员登录 → 当前启用的 profile（有 key）。
+ * 本地模型条目 → 卡片钉住的 profile → 模型绑定的 profile（有 key）→ 路由关着 = CLI 自带配置 → 官方会员登录 → 当前启用的 profile（有 key）。
  * 显示名为空串时由显示层套「CLI 自带配置」文案。
  */
 export const resolveTurnRelay = (
   settings: AppSettings,
   provider: Provider,
   model?: string | null,
+  cardProfileId?: string | null,
 ): TurnRelay => {
   const localModelId = parseLocalModelToken(model)
   if (localModelId) {
@@ -69,6 +70,11 @@ export const resolveTurnRelay = (
     return entry
       ? { key: `${provider}|local:${entry.id}`, label: entry.label.trim() || entry.model.trim() || hostLabel(entry.baseUrl) }
       : { key: cliDefaultRelayKey(provider), label: '' }
+  }
+
+  const pinned = getCardPinnedProviderProfile(settings, provider, cardProfileId)
+  if (pinned) {
+    return { key: relayKeyForProfile(provider, pinned), label: profileLabel(provider, pinned) }
   }
 
   const bound = getModelBoundProviderProfile(settings, provider, model)

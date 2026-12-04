@@ -70,6 +70,18 @@ describe('relay identity', () => {
       label: 'RELAY-B',
     })
 
+    // 卡片单独钉住的接口优先于模型绑定，路由开关关着也照样生效（2026-12-05）。
+    assert.deepEqual(resolveTurnRelay({ ...bound, cliRoutingEnabled: false }, 'claude', 'relay-b-model', 'empty-url'), {
+      key: 'claude|https://api.anthropic.com',
+      label: '默认地址',
+    })
+    assert.deepEqual(resolveTurnRelay(settings, 'claude', 'claude-opus-5', 'official'), {
+      key: 'claude|cli-login',
+      label: '官方',
+    })
+    // 钉住的接口被删了：按跟随全局记账。
+    assert.equal(resolveTurnRelay(settings, 'claude', 'claude-opus-5', 'gone').key, 'claude|https://api.duck.example')
+
     // 路由关着：走 CLI 自带配置。
     assert.equal(
       resolveTurnRelay({ ...settings, cliRoutingEnabled: false }, 'claude', 'claude-opus-5').key,

@@ -11,6 +11,7 @@ import {
   defaultProviderByIndex,
   getEffectiveCardModel,
   getConfiguredModel,
+  getCardPinnedProviderProfile,
   getFirstPane,
   getAutomationBoard,
   getLayoutTabIds,
@@ -236,93 +237,142 @@ const routeSessionStashModelKey = (key: string) => `${key}#model`
 // 为什么这样修：切走时按「服务商 + 中转站指纹」把会话号寄存在卡的 providerSessions 里（复制 / 重置 /
 //   换列这些路径本来就会清空 providerSessions，寄存跟着失效，语义正好）；切回时只还给「在别家没跑出
 //   新会话」的卡——跑过的卡旧会话缺了后面几轮，还回去反而丢上下文，所以那时把它的旧寄存一并作废。
-const switchProviderNativeSessions = (
-  state: AppState,
+// 卡片自己的路由签名（docs/specs/per-card-provider-profile）：卡钉住了可用的 profile 就用那个 profile，
+// 否则跟随全局。钉住只管卡自己的服务商；寄存在 providerSessions 里的别家会话仍按全局算。
+const cardRoutingSignature = (settings: AppSettings, card: ChatCard, provider: Provider) => {
+  if (card.provider === provider) {
+    const pinned = getCardPinnedProviderProfile(settings, provider, card.profileId)
+    if (pinned) {
+      // 与 providerRoutingSignature 同形：钉住的正好是全局启用项时，两边算作同一条路由，会话不动。
+      return [pinned.id, pinned.baseUrl.trim(), pinned.apiKey.trim()].join('\0')
+    }
+  }
+  return providerRoutingSignature(settings, provider)
+}
+
+// 单张卡换中转站：切走时寄存，切回时只还给「在别家没跑出新会话」的卡。签名没变原样返回。
+const swapCardRouteSession = (
+  card: ChatCard,
   provider: Provider,
   previousSignature: string,
   nextSignature: string,
-): AppState => ({
-  ...state,
-  columns: state.columns.map((column) => ({
-    ...column,
-    cards: Object.fromEntries(
+): ChatCard => {
+  if (previousSignature === nextSignature) {
+    return card
+  }
+  const ownsProvider = card.provider === provider
+  const currentSessionId = (ownsProvider ? card.sessionId : card.providerSessions[provider])?.trim() || undefined
+  const currentSessionModel = ownsProvider ? card.sessionModel?.trim() || undefined : undefined
+  const previousKey = routeSessionStashKey(provider, previousSignature)
+  const nextKey = routeSessionStashKey(provider, nextSignature)
+
+  const providerSessions = { ...card.providerSessions }
+  delete providerSessions[provider]
+
+  let restoredSessionId: string | undefined
+  let restoredSessionModel: string | undefined
+  if (currentSessionId) {
+    // 卡在当前中转站上有会话：别家的旧寄存都过期了（缺了这之后的轮次），只留这一条。
+    for (const key of Object.keys(providerSessions)) {
+      if (key.startsWith(routeSessionStashPrefix(provider))) {
+        delete providerSessions[key]
+      }
+    }
+    providerSessions[previousKey] = currentSessionId
+    if (currentSessionModel) {
+      providerSessions[routeSessionStashModelKey(previousKey)] = currentSessionModel
+    }
+  } else {
+    restoredSessionId = providerSessions[nextKey]?.trim() || undefined
+    restoredSessionModel = providerSessions[routeSessionStashModelKey(nextKey)]?.trim() || undefined
+    delete providerSessions[nextKey]
+    delete providerSessions[routeSessionStashModelKey(nextKey)]
+  }
+
+  if (!ownsProvider && restoredSessionId) {
+    providerSessions[provider] = restoredSessionId
+  }
+
+  const sessionId = ownsProvider ? restoredSessionId : card.sessionId
+  const sessionModel = ownsProvider ? (restoredSessionId ? restoredSessionModel : undefined) : card.sessionModel
+  const contextTransfer =
+    card.contextTransfer?.sourceProvider === provider ? undefined : card.contextTransfer
+  const providerSessionsChanged =
+    Object.keys(providerSessions).length !== Object.keys(card.providerSessions).length ||
+    Object.entries(providerSessions).some(([key, value]) => card.providerSessions[key] !== value)
+  if (
+    sessionId === card.sessionId &&
+    sessionModel === card.sessionModel &&
+    contextTransfer === card.contextTransfer &&
+    !providerSessionsChanged
+  ) {
+    return card
+  }
+
+  return {
+    ...card,
+    sessionId,
+    sessionModel,
+    providerSessions,
+    contextTransfer,
+  }
+}
+
+const switchProviderNativeSessions = (
+  state: AppState,
+  provider: Provider,
+  previousSettings: AppSettings,
+  nextSettings: AppSettings,
+): AppState => {
+  const globalChanged =
+    providerRoutingSignature(previousSettings, provider) !== providerRoutingSignature(nextSettings, provider)
+  let cardsChanged = false
+  const columns = state.columns.map((column) => {
+    let columnChanged = false
+    const cards = Object.fromEntries(
       Object.entries(column.cards).map(([cardId, card]) => {
-        const ownsProvider = card.provider === provider
-        const currentSessionId = (ownsProvider ? card.sessionId : card.providerSessions[provider])?.trim() || undefined
-        const currentSessionModel = ownsProvider ? card.sessionModel?.trim() || undefined : undefined
-        const previousKey = routeSessionStashKey(provider, previousSignature)
-        const nextKey = routeSessionStashKey(provider, nextSignature)
-
-        const providerSessions = { ...card.providerSessions }
-        delete providerSessions[provider]
-
-        let restoredSessionId: string | undefined
-        let restoredSessionModel: string | undefined
-        if (currentSessionId) {
-          // 卡在当前中转站上有会话：别家的旧寄存都过期了（缺了这之后的轮次），只留这一条。
-          for (const key of Object.keys(providerSessions)) {
-            if (key.startsWith(routeSessionStashPrefix(provider))) {
-              delete providerSessions[key]
-            }
-          }
-          providerSessions[previousKey] = currentSessionId
-          if (currentSessionModel) {
-            providerSessions[routeSessionStashModelKey(previousKey)] = currentSessionModel
-          }
-        } else {
-          restoredSessionId = providerSessions[nextKey]?.trim() || undefined
-          restoredSessionModel = providerSessions[routeSessionStashModelKey(nextKey)]?.trim() || undefined
-          delete providerSessions[nextKey]
-          delete providerSessions[routeSessionStashModelKey(nextKey)]
-        }
-
-        if (!ownsProvider && restoredSessionId) {
-          providerSessions[provider] = restoredSessionId
-        }
-
-        const sessionId = ownsProvider ? restoredSessionId : card.sessionId
-        const sessionModel = ownsProvider ? (restoredSessionId ? restoredSessionModel : undefined) : card.sessionModel
-        const contextTransfer =
-          card.contextTransfer?.sourceProvider === provider ? undefined : card.contextTransfer
-        const providerSessionsChanged =
-          Object.keys(providerSessions).length !== Object.keys(card.providerSessions).length ||
-          Object.entries(providerSessions).some(([key, value]) => card.providerSessions[key] !== value)
-        if (
-          sessionId === card.sessionId &&
-          sessionModel === card.sessionModel &&
-          contextTransfer === card.contextTransfer &&
-          !providerSessionsChanged
-        ) {
-          return [cardId, card]
-        }
-
-        return [
-          cardId,
-          {
-            ...card,
-            sessionId,
-            sessionModel,
-            providerSessions,
-            contextTransfer,
-          },
-        ]
+        const nextCard = swapCardRouteSession(
+          card,
+          provider,
+          cardRoutingSignature(previousSettings, card, provider),
+          cardRoutingSignature(nextSettings, card, provider),
+        )
+        if (nextCard !== card) columnChanged = true
+        return [cardId, nextCard]
       }),
-    ),
-  })),
-  sessionHistory: state.sessionHistory.map((entry) =>
-    (entry.provider === provider && entry.sessionId) || entry.contextTransfer?.sourceProvider === provider
-      ? {
-          ...entry,
-          ...(entry.provider === provider
-            ? { sessionId: undefined, sessionModel: undefined }
-            : {}),
-          ...(entry.contextTransfer?.sourceProvider === provider
-            ? { contextTransfer: undefined }
-            : {}),
-        }
-      : entry,
-  ),
-})
+    )
+    if (!columnChanged) return column
+    cardsChanged = true
+    return { ...column, cards }
+  })
+
+  if (!cardsChanged && !globalChanged) {
+    return state
+  }
+
+  return {
+    ...state,
+    columns: cardsChanged ? columns : state.columns,
+    // 会话历史条目不带钉住信息，仍只在全局路由变化时清。
+    sessionHistory: !globalChanged
+      ? state.sessionHistory
+      : state.sessionHistory.map((entry) => {
+          // 归档时钉住了可用接口的条目，全局切换不影响它自己的会话。
+          const clearsSession =
+            entry.provider === provider &&
+            Boolean(entry.sessionId) &&
+            !getCardPinnedProviderProfile(previousSettings, provider, entry.profileId)
+          const clearsTransfer = entry.contextTransfer?.sourceProvider === provider
+          return clearsSession || clearsTransfer
+            ? {
+                ...entry,
+                ...(clearsSession ? { sessionId: undefined, sessionModel: undefined } : {}),
+                ...(clearsTransfer ? { contextTransfer: undefined } : {}),
+              }
+            : entry
+        }),
+  }
+}
 
 // 本地模型条目换了端点/密钥/模型，指向它的卡必须丢掉原生 session —— 否则会把上一个端点
 // 的 session id 发给下一个端点（provider profile 切换早就踩过这个坑，见上面的 routing
@@ -377,13 +427,12 @@ const clearSessionsForRoutingChanges = (
   next: AppState,
   providers: Provider[] = ['codex', 'claude', 'gemini'],
 ) =>
-  providers.reduce((current, provider) => {
-    const previousSignature = providerRoutingSignature(previous.settings, provider)
-    const nextSignature = providerRoutingSignature(next.settings, provider)
-    return previousSignature !== nextSignature
-      ? switchProviderNativeSessions(current, provider, previousSignature, nextSignature)
-      : current
-  }, next)
+  previous.settings.providerProfiles === next.settings.providerProfiles
+    ? next
+    : providers.reduce(
+        (current, provider) => switchProviderNativeSessions(current, provider, previous.settings, next.settings),
+        next,
+      )
 
 export type IdeAction =
   | { type: 'replace'; state: AppState }
@@ -515,6 +564,13 @@ export type IdeAction =
   | {
       type: 'setActiveProviderProfile'
       provider: Provider
+      profileId: string
+    }
+  | {
+      // 单张卡改走另一个供应商配置；'' = 跟随全局（docs/specs/per-card-provider-profile）。
+      type: 'setCardProviderProfile'
+      columnId: string
+      cardId: string
       profileId: string
     }
   | {
@@ -1912,6 +1968,7 @@ const buildRestoredCard = (state: AppState, entry: SessionHistoryEntry): ChatCar
   status: 'idle',
   provider: entry.provider,
   model: entry.model,
+  ...(entry.profileId ? { profileId: entry.profileId } : {}),
   reasoningEffort: getPreferredReasoningEffort(state.settings, entry.provider, entry.model),
   thinkingEnabled: true,
   planMode: false,
@@ -2473,6 +2530,27 @@ const ideReducerCore = (state: AppState, action: IdeAction): AppState => {
           profiles: rest,
         })),
       )
+    }
+    case 'setCardProviderProfile': {
+      const current = state.columns.find((column) => column.id === action.columnId)?.cards[action.cardId]
+      if (!current) {
+        return state
+      }
+      const profileId = action.profileId.trim() || undefined
+      if (profileId === (current.profileId?.trim() || undefined)) {
+        return state
+      }
+      const pinnedCard: ChatCard = { ...current, profileId }
+      if (!profileId) {
+        delete pinnedCard.profileId
+      }
+      const nextCard = swapCardRouteSession(
+        pinnedCard,
+        current.provider,
+        cardRoutingSignature(state.settings, current, current.provider),
+        cardRoutingSignature(state.settings, pinnedCard, current.provider),
+      )
+      return touchState(updateCard(state, action.columnId, action.cardId, () => nextCard))
     }
     case 'setActiveProviderProfile': {
       const next = updateProviderProfileCollection(state, action.provider, (collection) => ({

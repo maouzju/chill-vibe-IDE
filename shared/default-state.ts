@@ -1192,6 +1192,21 @@ export const getActiveProviderProfile = (settings: AppSettings, provider: Provid
   return collection.profiles.find((profile) => profile.id === collection.activeProfileId)
 }
 
+// 卡片单独钉住的供应商配置（docs/specs/per-card-provider-profile）。profile 已被删、或既没有密钥
+// 又不是官方会员登录 → undefined，调用方按「跟随全局」处理——否则请求会悄悄落到 CLI 自带的端点。
+export const getCardPinnedProviderProfile = (
+  settings: AppSettings,
+  provider: Provider,
+  profileId?: string | null,
+) => {
+  const id = profileId?.trim()
+  if (!id) {
+    return undefined
+  }
+  const profile = settings.providerProfiles[provider].profiles.find((candidate) => candidate.id === id)
+  return profile && (profile.authMode === 'cli-login' || profile.apiKey.trim()) ? profile : undefined
+}
+
 // 模型下拉自定义项上绑定的供应商配置。没绑、profile 已被删、或该模型不是自定义项 → undefined，
 // 调用方回落全局 active profile。
 export const getModelBoundProviderProfile = (
@@ -2023,6 +2038,7 @@ const createSessionHistoryEntry = (
     contextTransfer: card.contextTransfer,
     provider: card.provider,
     model: card.model,
+    ...(card.profileId ? { profileId: card.profileId } : {}),
     workspacePath,
     messageCount: card.messages.length,
     messages: card.messages,

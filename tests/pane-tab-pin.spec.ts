@@ -3,6 +3,7 @@ import { expect, test, type Page } from '@playwright/test'
 import { installMockElectronBridge } from './electron-bridge.ts'
 import { createPlaywrightState } from './playwright-state.ts'
 import { appUrl } from './playwright-app-url.ts'
+import { GIT_TOOL_MODEL, STICKYNOTE_TOOL_MODEL } from '../shared/models.ts'
 
 /**
  * tab 右键「固定到标签栏」：固定后只剩图标、没有关闭按钮，批量关闭也跳过它；
@@ -41,11 +42,11 @@ const mockAppApis = async (page: Page) => {
         provider: 'codex' as const,
         workspacePath: 'd:\\Git\\chill-vibe',
         model: 'gpt-5.5',
-        cards: [chatCard('chat-1', 'First'), chatCard('chat-2', 'Second'), chatCard('chat-3', 'Third')],
+        cards: [chatCard('chat-1', 'First'), chatCard('chat-2', 'Second'), chatCard('chat-3', 'Third'), { ...chatCard('note-1', 'Note'), model: STICKYNOTE_TOOL_MODEL, stickyNote: 'hi' }, { ...chatCard('git-1', 'Git'), model: GIT_TOOL_MODEL }],
         layout: {
           type: 'pane' as const,
           id: 'col-1-pane',
-          tabs: ['chat-1', 'chat-2', 'chat-3'],
+          tabs: ['chat-1', 'chat-2', 'chat-3', 'note-1', 'git-1'],
           activeTabId: 'chat-2',
           tabHistory: ['chat-1', 'chat-3', 'chat-2'],
         },
@@ -128,4 +129,26 @@ test('pinning a tab collapses it to an icon without a close button and protects 
   await page.locator('.pane-tab-context-menu button', { hasText: 'Unpin' }).click()
   await expect(firstTab.locator('.pane-tab-label')).toHaveCount(1)
   await expect(firstTab.locator('.pane-tab-close')).toHaveCount(1)
+})
+
+test('sticky-note and Git tabs can be pinned too, and stay pinned after a reload', async ({ page }) => {
+  const mock = await mockAppApis(page)
+  await page.setViewportSize({ width: 1440, height: 960 })
+  await page.goto(appUrl)
+
+  for (const id of ['note-1', 'git-1']) {
+    const tab = page.locator(`.pane-tab[data-pane-tab-id="${id}"]`)
+    await tab.click({ button: 'right' })
+    await page.locator('.pane-tab-context-menu button', { hasText: 'Pin Tab' }).click()
+    await expect(tab).toHaveClass(/is-pinned/)
+    await expect.poll(() => mock.readCard(id)?.tabPinned).toBe(true)
+  }
+
+  await page.reload()
+  for (const id of ['note-1', 'git-1']) {
+    const tab = page.locator(`.pane-tab[data-pane-tab-id="${id}"]`)
+    await expect(tab).toHaveClass(/is-pinned/)
+    await expect(tab.locator('.pane-tab-close')).toHaveCount(0)
+  }
+  if (process.env.PIN_SHOT) await page.locator('.pane-tab-bar').first().screenshot({ path: process.env.PIN_SHOT })
 })

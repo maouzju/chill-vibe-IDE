@@ -333,6 +333,33 @@ describe('state-store persistence', () => {
     const loaded = await loadState()
     assert.equal(loaded.columns[0]?.cards[card.id]?.tabPinned, true)
   })
+  // 便签、Git、文件这些非会话 tab 也能固定，重启后同样要保留。
+  it('loadState keeps the pinned-tab marker on non-chat tool tabs', async () => {
+    const { GIT_TOOL_MODEL, STICKYNOTE_TOOL_MODEL, FILETREE_TOOL_MODEL } = await import('../shared/models.ts')
+    const state = createDefaultState('D:/pinned-tool-tabs')
+    const column = state.columns[0]!
+    const pane = getFirstPane(column.layout)!
+    const tools = [GIT_TOOL_MODEL, STICKYNOTE_TOOL_MODEL, FILETREE_TOOL_MODEL].map((model) =>
+      createCard('tool', undefined, 'codex', model),
+    )
+    for (const tool of tools) {
+      column.cards[tool.id] = tool
+      pane.tabs.push(tool.id)
+    }
+
+    const rawState = structuredClone(state) as unknown as Record<string, unknown>
+    const rawColumns = rawState.columns as Array<Record<string, unknown>>
+    const rawCards = rawColumns[0]?.cards as Record<string, Record<string, unknown>>
+    for (const tool of tools) rawCards[tool.id]!.tabPinned = true
+    await writeFile(path.join(tmpDir, 'state.json'), JSON.stringify(rawState, null, 2), 'utf8')
+
+    const { loadState } = await import('../server/state-store.ts')
+    const loaded = await loadState()
+    for (const tool of tools) {
+      assert.equal(loaded.columns[0]?.cards[tool.id]?.model, tool.model)
+      assert.equal(loaded.columns[0]?.cards[tool.id]?.tabPinned, true)
+    }
+  })
   // 2026-11-11：Claude CLI 2.1.322 起 ultracode 是与档位正交的会话勾选项，卡片上
   // 存独立布尔。normalizePersistedCard 是手抄白名单，漏掉它重启即丢勾选。
   it('loadState keeps the per-card ultracode toggle', async () => {

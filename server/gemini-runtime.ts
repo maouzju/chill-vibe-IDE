@@ -104,13 +104,17 @@ const resolveGeminiProjectSlugFromRegistry = async (
 export const stageGeminiAttachmentPaths = async (
   workspacePath: string,
   attachmentPaths: string[],
-  options: { homeDir?: string; env?: NodeJS.ProcessEnv } = {},
+  options: { homeDir?: string; env?: NodeJS.ProcessEnv; useProjectSlug?: boolean } = {},
 ): Promise<string[]> => {
   if (attachmentPaths.length === 0 || !workspacePath.trim()) {
     return attachmentPaths
   }
   const homeDir = options.homeDir ?? resolveGeminiHomeDir(options.env)
-  const slug = await resolveGeminiProjectSlugFromRegistry(workspacePath, homeDir)
+  // 症状：本机装过 0.72+ 留下 ~/.gemini/projects.json 后，切回 0.24.5 粘贴截图仍被暂存到 tmp/<slug>/attachments，
+  // 而 0.24.5 只放行 tmp/<sha256>，read_file 直接报路径越界（2026-12-03 实证）。
+  // 做法：调用方按 CLI 版本传 useProjectSlug（0.24.x 传 false 强制走 sha256 目录）。
+  const slug =
+    options.useProjectSlug === false ? null : await resolveGeminiProjectSlugFromRegistry(workspacePath, homeDir)
   const projectTempDir = slug
     ? path.join(homeDir ? path.join(homeDir, '.gemini') : path.join(os.tmpdir(), '.gemini'), 'tmp', slug)
     : resolveGeminiProjectTempDir(workspacePath, homeDir)

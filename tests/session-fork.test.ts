@@ -878,4 +878,144 @@ describe('forkProviderSession', () => {
       ['g-u1', 'g-a1'],
     )
   })
+
+  it('clones the full Gemini session when forking a tail user turn not yet flushed to disk', () => {
+    // 2026-12-03 现场（5b7d3ce9 -> e3c48eb9）：首轮读完 9 个文件，追问后 3 秒点分叉修改错字；
+    // gemini-cli 还没把追问写进会话文件，文件末尾恰好就是分叉点前的完整上下文。
+    const sourceObj = {
+      sessionId: '409d7278-0000-4000-8000-000000000001',
+      projectHash: 'projhash',
+      startTime: '2026-12-03T15:44:43.000Z',
+      lastUpdated: '2026-12-03T15:44:53.547Z',
+      messages: [
+        {
+          id: 'g-u1',
+          type: 'user',
+          timestamp: '2026-12-03T15:44:43.634Z',
+          content: '<system_instructions>\n规则\n</system_instructions>\n\n第一轮问题',
+        },
+        {
+          id: 'g-a1',
+          type: 'gemini',
+          timestamp: '2026-12-03T15:44:53.547Z',
+          content: '',
+          toolCalls: [{ id: 'tc-1', name: 'read_file', args: { file_path: 'README.md' } }],
+        },
+      ],
+    }
+
+    const planned = planGeminiSessionFork(JSON.stringify(sourceObj, null, 2), {
+      newSessionId: '99999999-1111-2222-3333-444444444445',
+      forkPoint: {
+        content: '你是指的就是洞见部分',
+        createdAtMs: Date.parse('2026-12-03T15:45:00.294Z'),
+      },
+    })
+
+    assert.ok(planned, 'expected unwritten tail fork point to clone the entire persisted pre-fork session')
+    const parsedPlan = JSON.parse(planned) as { sessionId: string; messages: Array<{ id: string }> }
+    assert.equal(parsedPlan.sessionId, '99999999-1111-2222-3333-444444444445')
+    assert.deepEqual(
+      parsedPlan.messages.map((m) => m.id),
+      ['g-u1', 'g-a1'],
+    )
+
+    // 同理覆盖 0.72+ JSONL 格式。
+    const jsonlSource = [
+      JSON.stringify({
+        sessionId: '409d7278-0000-4000-8000-000000000002',
+        projectHash: 'projhash',
+        startTime: '2026-12-03T15:44:43.000Z',
+        lastUpdated: '2026-12-03T15:44:53.547Z',
+      }),
+      ...sourceObj.messages.map((m) => JSON.stringify(m)),
+    ].join('\n')
+    const plannedJsonl = planGeminiSessionFork(`${jsonlSource}\n`, {
+      newSessionId: '99999999-1111-2222-3333-444444444446',
+      forkPoint: {
+        content: '你是指的就是洞见部分',
+        createdAtMs: Date.parse('2026-12-03T15:45:00.294Z'),
+      },
+    })
+    assert.ok(plannedJsonl)
+    const outLines = plannedJsonl.trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>)
+    assert.equal(outLines[0]?.sessionId, '99999999-1111-2222-3333-444444444446')
+    assert.deepEqual(
+      outLines.slice(1).map((m) => m.id),
+      ['g-u1', 'g-a1'],
+    )
+  })
+
+  it('refuses unwritten-tail cloning when the Gemini session already has entries newer than the fork point or lacks a timestamp', () => {
+    const sourceObj = {
+      sessionId: '409d7278-0000-4000-8000-000000000003',
+      projectHash: 'projhash',
+      startTime: '2026-12-03T15:44:43.000Z',
+      lastUpdated: '2026-12-03T15:46:00.000Z',
+      messages: [
+        {
+          id: 'g-u1',
+          type: 'user',
+          timestamp: '2026-12-03T15:44:43.000Z',
+          content: '第一轮问题',
+        },
+        {
+          id: 'g-a1',
+          type: 'gemini',
+          timestamp: '2026-12-03T15:44:53.000Z',
+          content: '第一轮回答',
+        },
+        {
+          id: 'g-u2',
+          type: 'user',
+          timestamp: '2026-12-03T15:45:30.000Z',
+          content: '第二轮问题',
+        },
+        {
+          id: 'g-a2',
+          type: 'gemini',
+          timestamp: '2026-12-03T15:46:00.000Z',
+          content: '第二轮回答',
+        },
+      ],
+    }
+
+    const earlierFork = planGeminiSessionFork(JSON.stringify(sourceObj), {
+      newSessionId: '99999999-1111-2222-3333-444444444447',
+      forkPoint: {
+        content: '未匹配的早先消息',
+        createdAtMs: Date.parse('2026-12-03T15:45:10.000Z'),
+      },
+    })
+    assert.equal(earlierFork, null, 'must never leak later turns into an earlier fork')
+
+    const noTimestampFork = planGeminiSessionFork(JSON.stringify(sourceObj), {
+      newSessionId: '99999999-1111-2222-3333-444444444448',
+      forkPoint: {
+        content: '未落盘消息',
+      },
+    })
+    assert.equal(noTimestampFork, null, 'must refuse tail cloning when forkPoint.createdAtMs is absent')
+
+    const syntheticOnlySource = {
+      ...sourceObj,
+      lastUpdated: '2026-12-03T15:44:53.000Z',
+      messages: [
+        {
+          id: 'g-fn',
+          type: 'user',
+          timestamp: '2026-12-03T15:44:53.000Z',
+          content: '[Function Response: read_file]<image/png>',
+        },
+      ],
+    }
+    const syntheticOnlyFork = planGeminiSessionFork(JSON.stringify(syntheticOnlySource), {
+      newSessionId: '99999999-1111-2222-3333-444444444449',
+      forkPoint: {
+        content: '新问题',
+        createdAtMs: Date.parse('2026-12-03T15:45:00.000Z'),
+      },
+    })
+    assert.equal(syntheticOnlyFork, null, 'function-response-only entries must not count as real conversation')
+  })
 })

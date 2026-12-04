@@ -4666,7 +4666,8 @@ const launchGeminiRun = async (
   // 探测到新版 CLI 时，把合并好的配置迁到隔离 GEMINI_CLI_HOME/.gemini/settings.json，零警告且全功能生效。
   const geminiCommandPath = await resolveCommand('gemini').catch(() => null)
   const geminiCliVersion = geminiCommandPath ? await readCachedCliVersion(geminiCommandPath).catch(() => null) : null
-  if (shouldUseGeminiHomeOverlayForVersion(geminiCliVersion)) {
+  const useModernGeminiOverlay = shouldUseGeminiHomeOverlayForVersion(geminiCliVersion)
+  if (useModernGeminiOverlay) {
     await applyGeminiModernUserSettingsOverlay(safetyRuntime.env).catch((error: unknown) => {
       console.warn(`[gemini-home-overlay] skipped: ${error instanceof Error ? error.message : String(error)}`)
     })
@@ -4680,6 +4681,7 @@ const launchGeminiRun = async (
   // 把工作区外的粘贴附件暂存到 Gemini CLI 的项目临时目录，绕开无头模式不消费 --include-directories 导致无法读图的问题。
   const effectiveAttachmentPaths = await stageGeminiAttachmentPaths(request.workspacePath, attachmentPaths, {
     env: safetyRuntime.env,
+    useProjectSlug: geminiCliVersion ? useModernGeminiOverlay : true,
   }).catch(() => attachmentPaths)
 
   // 续聊不再带系统提示：开关 / 约定变了就在这条消息前补一次（server/agent-convention-sync.ts）。读不到记录不拦发送。

@@ -555,6 +555,39 @@ describe('gemini attachment staging', () => {
     }
   })
 
+  it('ignores projects.json slug and uses the sha256 temp dir when useProjectSlug is false (gemini-cli 0.24.x)', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'chill-vibe-gemini-legacy-img-'))
+    try {
+      const fakeHome = path.join(root, 'home')
+      const workspace = path.join(root, 'MyWorkspace')
+      const externalDir = path.join(root, 'external')
+      const { mkdir } = await import('node:fs/promises')
+      await mkdir(path.join(fakeHome, '.gemini'), { recursive: true })
+      await mkdir(workspace, { recursive: true })
+      await mkdir(externalDir, { recursive: true })
+      const key = process.platform === 'win32' ? path.resolve(workspace).toLowerCase() : path.resolve(workspace)
+      await writeFile(
+        path.join(fakeHome, '.gemini', 'projects.json'),
+        JSON.stringify({ projects: { [key]: 'my-workspace-slug' } }),
+        'utf8',
+      )
+      const sourceImage = path.join(externalDir, 'shot.png')
+      await writeFile(sourceImage, Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+
+      const staged = await stageGeminiAttachmentPaths(workspace, [sourceImage], {
+        homeDir: fakeHome,
+        useProjectSlug: false,
+      })
+      const expectedDir = path.join(resolveGeminiProjectTempDir(workspace, fakeHome), 'attachments')
+      assert.ok(
+        staged[0]!.startsWith(expectedDir + path.sep),
+        `expected ${staged[0]} to live under ${expectedDir}`,
+      )
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   it('keeps paths already inside the workspace untouched and falls back if a source file is missing', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'chill-vibe-gemini-img-'))
     try {

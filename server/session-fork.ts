@@ -482,18 +482,48 @@ export const planGeminiSessionFork = (
 
   const allMessages: unknown[] = parsedJson ? (parsedJson.messages as unknown[]) : jsonl!.messages
   const candidates: UserTurnCandidate[] = []
+  let latestPersistedMs: number | null = parseTimestampMs(
+    parsedJson ? parsedJson.lastUpdated : jsonl!.metadata.lastUpdated,
+  )
   allMessages.forEach((entry, index) => {
-    if (!isRecord(entry) || entry.type !== 'user') {
+    if (!isRecord(entry)) {
+      return
+    }
+    const entryTimestampMs = parseTimestampMs(entry.timestamp)
+    if (entryTimestampMs !== null && (latestPersistedMs === null || entryTimestampMs > latestPersistedMs)) {
+      latestPersistedMs = entryTimestampMs
+    }
+    if (entry.type !== 'user') {
+      return
+    }
+    const text = extractGeminiUserText(entry.content)
+    // gemini-cli 将含图片的工具返回写成 type: 'user' 且以 `[Function Response:` 开头，不是用户输入。
+    if (text.trimStart().startsWith('[Function Response:')) {
       return
     }
     candidates.push({
       lineIndex: index,
-      text: extractGeminiUserText(entry.content),
-      timestampMs: parseTimestampMs(entry.timestamp),
+      text,
+      timestampMs: entryTimestampMs,
     })
   })
 
-  const cutIndex = findForkCutIndex(candidates, options.forkPoint)
+  const matchedCutIndex = findForkCutIndex(candidates, options.forkPoint)
+  const forkCreatedAtMs = options.forkPoint.createdAtMs ?? null
+  // 症状：用户在 Gemini 首轮读完一批文件后追发消息、数秒内点分叉修改错字（或追问首轮未落盘就出错恢复），
+  // 分叉卡丢失原生会话退回 seeded 冷启动并把全部文件重读一遍（2026-12-03 实证：5b7d3ce9 -> e3c48eb9）。
+  // 根因：gemini-cli 仅在整批工具完成或回合落定后才把该轮写入会话文件；此时未落盘的尾部追问不在文件里，
+  // 现有文件本身就是分叉点之前的完整状态。只有当分叉点时间戳严格不早于文件内所有已落盘记录时才整份克隆，
+  // 绝不把更晚的回合泄漏进更早的分叉点。
+  const cutIndex =
+    matchedCutIndex !== null
+      ? matchedCutIndex
+      : forkCreatedAtMs !== null &&
+          latestPersistedMs !== null &&
+          latestPersistedMs <= forkCreatedAtMs &&
+          allMessages.length > 0
+        ? allMessages.length
+        : null
   if (cutIndex === null || cutIndex <= 0) {
     return null
   }

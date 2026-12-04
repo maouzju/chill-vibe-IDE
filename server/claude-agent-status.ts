@@ -168,7 +168,35 @@ const maskShellQuotedText = (command: string) => command
   .replace(/<<-?\s*(['"]?)(\w+)\1[\s\S]*?\n[ \t]*\2[ \t]*(?=\n|$)/gu, (block) => ' '.repeat(block.length))
   .replace(/"[^"\n]*"|'[^'\n]*'/gu, (quoted) => `${quoted[0]}${'x'.repeat(quoted.length - 2)}${quoted.at(-1)}`)
 
-export const detectShellAgentDispatch = (command: string): { role: string; model?: string } | undefined => {
+// 症状：Claude 原生子 agent 都有标题，shell 派发的只有「Codex」（2026-12-04 用户追问）。
+// 根因：原生 Agent 的 description 必填，Bash 的可选；没写时只能从命令本身取标题。
+// 做法：取命令段里最后一个不作旗标取值的引号参数（交给 agent 的任务），没有就取 `< BRIEF.md` 的文件名。
+//   只跳过已知带值旗标后的引号：布尔旗标（--skip-git-repo-check、-p）后面紧跟的正是任务。
+const shellAgentValueFlags = new Set([
+  '-m', '--model', '-c', '--config', '-s', '--sandbox', '-o', '--output-format', '--output-last-message',
+  '-C', '--cd', '-i', '--image', '--profile', '--approval-mode', '--add-dir', '--allowedTools',
+  '--append-system-prompt', '--system-prompt', '--settings', '--permission-mode', '--effort',
+])
+
+const deriveShellAgentTitle = (command: string, masked: string, start: number, end: number) => {
+  const segment = masked.slice(start, end)
+  let title: string | undefined
+  for (const match of segment.matchAll(/(^|\s)("[^"\n]*"|'[^'\n]*')/gu)) {
+    const quoteAt = match.index + match[1]!.length
+    const previous = segment.slice(0, quoteAt).trim().split(/\s+/u).at(-1) ?? ''
+    if (shellAgentValueFlags.has(previous)) continue
+    title = command.slice(start + quoteAt + 1, start + quoteAt + match[2]!.length - 1)
+  }
+  if (!title) {
+    const stdin = /(?:^|[^<\d])<\s*([^\s<>]+)/u.exec(segment)
+    if (stdin) title = command.slice(start + stdin.index + stdin[0].length - stdin[1]!.length, start + stdin.index + stdin[0].length).split(/[\\/]/u).at(-1)
+  }
+  const compact = title?.replace(/\s+/gu, ' ').trim()
+  if (!compact) return undefined
+  return compact.length > 60 ? `${compact.slice(0, 60)}…` : compact
+}
+
+export const detectShellAgentDispatch = (command: string): { role: string; model?: string; title?: string } | undefined => {
   const masked = maskShellQuotedText(command)
   if (/\s--(?:help|version)\b/u.test(masked)) return undefined
   for (const { role, pattern } of shellAgentPatterns) {
@@ -185,7 +213,8 @@ export const detectShellAgentDispatch = (command: string): { role: string; model
       : undefined
     // `for m in …; do codex exec -m $m` 这类 shell 变量不是模型名，徽章会显示成「$」（2026-12-04 用户截图）。
     const model = rawModel && !/[$%{}()`]/u.test(rawModel) ? rawModel : undefined
-    return { role, ...(model ? { model } : {}) }
+    const title = deriveShellAgentTitle(command, masked, start, start + segment.length)
+    return { role, ...(model ? { model } : {}), ...(title ? { title } : {}) }
   }
   return undefined
 }
@@ -640,7 +669,7 @@ export const createClaudeAgentStatusTracker = ({
         const dispatch = detectShellAgentDispatch(readString(input, 'command') ?? '')
         if (!id || !dispatch || agents.has(resolveTask(syntheticClaudeAgentId(id)))) continue
         ensureAgent(syntheticClaudeAgentId(id), {
-          nickname: readString(input, 'description') ?? dispatch.role,
+          nickname: readString(input, 'description') ?? dispatch.title ?? dispatch.role,
           role: dispatch.role,
           status: 'running',
           model: dispatch.model,

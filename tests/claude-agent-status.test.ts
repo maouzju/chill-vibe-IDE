@@ -7,6 +7,7 @@ import {
   claudeAgentElapsedPrefix,
   claudeWorkflowSummaryPrefix,
   createClaudeAgentStatusTracker,
+  detectShellAgentDispatch,
   isCatastrophicWorkflowError,
   syntheticClaudeAgentId,
 } from '../server/claude-agent-status'
@@ -1197,13 +1198,30 @@ test('a shell dispatch keeps a short name and drops shell-variable models', () =
   }] } })
   tracker.handleEvent({ type: 'system', subtype: 'task_started', task_id: 'bloop', tool_use_id: 'toolu_loop', description: command, task_type: 'local_bash' })
   const entry = tracker.snapshot().agents[0]
-  assert.equal(entry?.nickname, 'Codex')
+  assert.equal(entry?.nickname, 'ok')
   assert.equal(entry?.model, undefined)
   for (const variable of ['-m "$MODEL"', '-m ${m}', '--model=%M%', '-m $(cat m.txt)']) {
     const t = createClaudeAgentStatusTracker()
     t.handleEvent(codexShellDispatch(`codex exec ${variable} - < B.md`))
     assert.equal(t.snapshot().agents[0]?.model, undefined, variable)
   }
+})
+
+// 2026-12-04 用户追问：Claude 原生子 agent 都有标题，shell 派发的却只有「Codex」。
+// 原生 Agent 的 description 必填，Bash 的可选；没写时从命令里取交给 agent 的任务当标题。
+test('a shell dispatch without a description is titled by the task it hands over', () => {
+  const cases: Array<[string, string | undefined]> = [
+    ['codex exec -m gpt-6.2 --skip-git-repo-check "修一下登录页的报错" 2>&1 | tail', '修一下登录页的报错'],
+    ['codex exec -m gpt-6.2-astra -c model_reasoning_effort="high" - < tmp/BRIEF.md > tmp/log 2>&1', 'BRIEF.md'],
+    ['claude -p --model haiku "总结 README"', '总结 README'],
+    ['gemini -m gemini-4-neon -o stream-json \'review the diff\'', 'review the diff'],
+    ['codex exec -m "gpt-6.2" -', undefined],
+  ]
+  for (const [command, title] of cases) {
+    assert.equal(detectShellAgentDispatch(command)?.title, title, command)
+  }
+  const long = detectShellAgentDispatch(`codex exec "${'很长的任务'.repeat(30)}"`)?.title ?? ''
+  assert.ok(long.length <= 61 && long.endsWith('…'), long)
 })
 
 test('tool_progress with subagent_retry transitions the sub-agent to reconnecting and clears when resolved', () => {

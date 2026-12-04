@@ -669,7 +669,7 @@ export const createGeminiStreamParser = (
             const modelLabel = dispatch.model ? resolveReportedModelLabel(dispatch.model) : undefined
             shellAgents.set(itemId, {
               threadId: `shell:${itemId}`,
-              nickname: dispatch.role,
+              nickname: dispatch.title ?? dispatch.role,
               role: dispatch.role,
               status: 'running',
               ...(modelLabel ? { model: modelLabel } : {}),

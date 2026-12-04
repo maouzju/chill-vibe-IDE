@@ -433,7 +433,9 @@ const formatLoopGuardMessage = (language: AppLanguage, call: string, count: numb
 
 // 症状：Gemini 卡「胡言乱语」，正文里满是「[Tool result for run_shell_command]: Command: … Exit Code: 0」
 //   「[Assistant]:」，最后写「已解决」（2026-12-04 用户截图）。
-// 根因：中转站（relay-d）不回 thoughtSignature，gemini-4-neon 不再真调工具，而在正文里自己续写整段对话：
+// 根因：中转站（relay-d）部分后端把工具调用历史压平成纯文本再喂给模型（2026-12-04 实测：同一请求 prompt
+//   278→605 token，模型能逐字复述出「[Tool result for read_file]:」「[Assistant]:」这两个标签；relay-b.example 10/10 无），
+//   gemini-4-neon 照着这个格式在正文里自己续写整段对话：
 //   一条 62K 字回复 0 个真工具调用、伪造 7 段执行结果（测试全过、截图全白），核对仓库一行没改。
 // 做法：正文行首出现「[Tool result for <工具名>]:」即判定编造，截掉之后的内容、打日志、按正常收尾、停进程
 //   （同防空转护栏：报错会被兜底续传接着跑）。只认行首+工具名+冒号，正文里用反引号举例不会误伤。
@@ -442,8 +444,8 @@ const FABRICATED_TOOL_RESULT_PATTERN = /(^|\n)\[Tool result for ([A-Za-z_][\w.-]
 
 const formatFabricatedToolResultMessage = (language: AppLanguage, toolName: string) =>
   language === 'en'
-    ? `Stopped automatically: Gemini did not actually run any tool — it wrote a made-up "tool result" (${toolName}) into its reply, so this turn's conclusions can't be trusted. This usually means the relay drops thoughtSignature; switch Gemini to another relay or switch this card to another model.`
-    : `已自动停下：Gemini 没有真的运行工具，而是在回复里自己编造了一段「执行结果」（${toolName}），这一轮的结论不可信。多半是中转站没回 thoughtSignature，建议把 Gemini 换到别的中转站，或把这张卡换成别的模型。`
+    ? `Stopped automatically: Gemini did not actually run any tool — it wrote a made-up "tool result" (${toolName}) into its reply, so this turn's conclusions can't be trusted. The relay most likely flattens tool history into plain text, which the model then imitates; switch Gemini to another relay or switch this card to another model.`
+    : `已自动停下：Gemini 没有真的运行工具，而是在回复里自己编造了一段「执行结果」（${toolName}），这一轮的结论不可信。多半是中转站把工具调用记录压成了纯文本、模型照着续写，建议把 Gemini 换到别的中转站，或把这张卡换成别的模型。`
 
 // 症状：Gemini 卡用自带子 agent（codebase_investigator 等）时子 agent 面板什么都不显示，
 //   只多一条「delegate_to_agent {…}」终端命令（2026-12-04 用户反馈）。

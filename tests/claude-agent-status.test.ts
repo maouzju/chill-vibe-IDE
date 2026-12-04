@@ -1186,6 +1186,26 @@ test('the model badge only reads the -m of the agent command itself', () => {
   assert.equal(before.snapshot().agents[0]?.model, undefined)
 })
 
+// 2026-12-04 用户截图：探型号的 for 循环 shell 派发，面板标题变成整条命令折 5 行，模型徽章显示「$」。
+// 根因：Bash 没带 description，CLI 给 local_bash 的 task_started.description 就是命令原文，覆盖了昵称；
+//   `-m $m` 把 shell 变量当成了模型名。
+test('a shell dispatch keeps a short name and drops shell-variable models', () => {
+  const tracker = createClaudeAgentStatusTracker()
+  const command = 'cd /d/x; for m in "gpt-6.2-astra" "gpt-6.2"; do timeout 60 codex exec -m $m -s read-only "ok" 2>&1 | tail -4; done'
+  tracker.handleEvent({ type: 'assistant', message: { id: 'msg_loop', content: [{
+    type: 'tool_use', id: 'toolu_loop', name: 'Bash', input: { command },
+  }] } })
+  tracker.handleEvent({ type: 'system', subtype: 'task_started', task_id: 'bloop', tool_use_id: 'toolu_loop', description: command, task_type: 'local_bash' })
+  const entry = tracker.snapshot().agents[0]
+  assert.equal(entry?.nickname, 'Codex')
+  assert.equal(entry?.model, undefined)
+  for (const variable of ['-m "$MODEL"', '-m ${m}', '--model=%M%', '-m $(cat m.txt)']) {
+    const t = createClaudeAgentStatusTracker()
+    t.handleEvent(codexShellDispatch(`codex exec ${variable} - < B.md`))
+    assert.equal(t.snapshot().agents[0]?.model, undefined, variable)
+  }
+})
+
 test('tool_progress with subagent_retry transitions the sub-agent to reconnecting and clears when resolved', () => {
   const now = 10_000
   const tracker = createClaudeAgentStatusTracker({ now: () => now, language: 'zh-CN' })

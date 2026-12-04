@@ -180,9 +180,11 @@ export const detectShellAgentDispatch = (command: string): { role: string; model
     const segmentEnd = rest.search(/[;&|\n]/u)
     const segment = segmentEnd === -1 ? rest : rest.slice(0, segmentEnd)
     const modelAt = /(?:^|\s)(?:-m|--model)(?:\s+|=)/u.exec(segment)
-    const model = modelAt
+    const rawModel = modelAt
       ? /^\s*(?:-m|--model)(?:\s+|=)["']?([^\s"';&|]+)/u.exec(command.slice(start + modelAt.index))?.[1]
       : undefined
+    // `for m in …; do codex exec -m $m` 这类 shell 变量不是模型名，徽章会显示成「$」（2026-12-04 用户截图）。
+    const model = rawModel && !/[$%{}()`]/u.test(rawModel) ? rawModel : undefined
     return { role, ...(model ? { model } : {}) }
   }
   return undefined
@@ -847,8 +849,11 @@ export const createClaudeAgentStatusTracker = ({
         return { handled: true }
       }
       retireSyntheticFor(value)
+      // 症状：shell 派发的条目标题变成整条命令、折 5 行（2026-12-04 用户截图）。
+      // 根因：Bash 不带 description 时，CLI 给 local_bash 的 task_started.description 是命令原文；
+      //   shell 派发条目的昵称在 tool_use 那一刻已按 description/角色定好，这里不再覆盖。
       const started = ensureAgent(taskId, {
-        nickname: readString(value, 'description'),
+        nickname: readString(value, 'task_type') === 'local_bash' ? undefined : readString(value, 'description'),
         role: readString(value, 'subagent_type'),
         status: 'running',
       })

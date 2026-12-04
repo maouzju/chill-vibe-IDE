@@ -477,7 +477,8 @@ export const StructuredToolCard = ({
 const formatAgentName = (agent: StructuredAgentsMessage['agents'][number]) => {
   const shortId = agent.threadId.length > 8 ? agent.threadId.slice(0, 8) : agent.threadId
   const name = agent.nickname || shortId || 'agent'
-  return agent.role ? `${name} [${agent.role}]` : name
+  // shell 派发没写 description 时昵称就是角色名，别显示成「Codex [Codex]」。
+  return agent.role && agent.role !== name ? `${name} [${agent.role}]` : name
 }
 
 export const StructuredAgentsCard = ({
@@ -546,7 +547,7 @@ export const StructuredAgentsCard = ({
                   return (
                     <SubagentDetailAnchor key={agent.threadId} className="structured-agent-status-entry" language={language} agent={agent}>
                       <div className="structured-agent-status-title-row">
-                        <code className="structured-agent-path">{agentLabel}</code>
+                        <code className="structured-agent-path" title={agentLabel}>{agentLabel}</code>
                         {agent.model ? (
                           <span className="structured-agent-model">
                             {agent.reasoningEffort ? `${resolveReportedModelLabel(agent.model)} · ${agent.reasoningEffort}` : resolveReportedModelLabel(agent.model)}

@@ -6619,6 +6619,39 @@ for (const theme of ['dark', 'light'] as const) {
     await expect(panel.locator('.structured-agent-status-entry')).toHaveCount(2)
   })
 
+  // 2026-12-04 用户截图：整条 shell 命令当标题折 5 行，「运行中」被挤成一字一行。
+  test(`a long sub-agent title stays on one line with an unsqueezed status in ${theme} theme`, async ({ page }) => {
+    const state = createCodexSubAgentStatusState(theme)
+    const message = state.columns[0]!.cards[0]!.messages[0]!
+    const data = JSON.parse(message.meta!.structuredData!)
+    data.agents = [{
+      threadId: 'claude-shell:toolu_loop',
+      nickname: 'cd /d/Git/demo/tmp/astra-art; for m in "gpt-6.2-astra" "gpt-6.2" "astra"; do echo "== $m"; timeout 60 codex exec -m $m --skip-git-repo-check -s read-only "ok" 2>&1 | tail -4; done',
+      role: 'Codex',
+      status: 'running',
+      activity: ['⏳ running 30s'],
+    }]
+    message.meta!.structuredData = JSON.stringify(data)
+    await mockAppApis(page, { state })
+    await page.setViewportSize({ width: 760, height: 720 })
+    await page.goto(appUrl)
+
+    const panel = page.locator('.subagent-dock .structured-agents-card.is-status').first()
+    const title = panel.locator('.structured-agent-path').first()
+    const status = panel.locator('.structured-agent-status').first()
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
+    await expect(title).toBeVisible()
+    const [titleBox, statusBox] = await Promise.all([title.boundingBox(), status.boundingBox()])
+    expect(titleBox?.height ?? 999).toBeLessThan(24)
+    expect(statusBox?.height ?? 999).toBeLessThan(24)
+    await expect(title).toHaveAttribute('title', /for m in/)
+
+    await expect(panel).toHaveScreenshot(`sub-agent-long-title-${theme}.png`, {
+      animations: 'disabled',
+      caret: 'hide',
+    })
+  })
+
   test(`Codex sub-agent empty status stays quiet in ${theme} theme`, async ({ page }) => {
     await mockAppApis(page, { state: createCodexSubAgentStatusState(theme, true) })
     await page.setViewportSize({ width: 760, height: 720 })

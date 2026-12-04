@@ -7150,9 +7150,13 @@ a.message-file-reference-link:focus-visible {
   min-width: 0;
 }
 
+/* 2026-12-04：长标题（整条命令）曾折成 5 行并把「运行中」挤成一字一行；标题单行省略，状态不收缩。 */
 .structured-agent-path {
+  flex: 0 1 auto;
   min-width: 0;
-  overflow-wrap: anywhere;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   border: 0;
   background: transparent;
   color: var(--accent-2);
@@ -7222,6 +7226,8 @@ a.message-file-reference-link:focus-visible {
 }
 
 .structured-agent-status {
+  flex: 0 0 auto;
+  white-space: nowrap;
   color: var(--ink-3);
   font-size: 0.64rem;
   font-weight: 650;

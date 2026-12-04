@@ -433,8 +433,8 @@ const formatLoopGuardMessage = (language: AppLanguage, call: string, count: numb
 
 // 症状：Gemini 卡「胡言乱语」，正文里满是「[Tool result for run_shell_command]: Command: … Exit Code: 0」
 //   「[Assistant]:」，最后写「已解决」（2026-12-04 用户截图）。
-// 根因：中转站（relay-d）部分后端把工具调用历史压平成纯文本再喂给模型（2026-12-04 实测：同一请求 prompt
-//   278→605 token，模型能逐字复述出「[Tool result for read_file]:」「[Assistant]:」这两个标签；relay-b.example 10/10 无），
+// 根因：出事的第三方中转站把工具调用历史压平成纯文本再喂给模型（2026-12-04 实测：同一请求 prompt token
+//   翻倍，模型能逐字复述出「[Tool result for read_file]:」「[Assistant]:」这两个标签；换一家中转站 10/10 无），
 //   gemini-4-neon 照着这个格式在正文里自己续写整段对话：
 //   一条 62K 字回复 0 个真工具调用、伪造 7 段执行结果（测试全过、截图全白），核对仓库一行没改。
 // 做法：正文行首出现「[Tool result for <工具名>]:」即判定编造，截掉之后的内容、打日志、按正常收尾、停进程

@@ -244,7 +244,7 @@ describe('gemini runtime', () => {
     assert.equal(calls.filter(([kind]) => kind === 'error').length, 0)
   })
 
-  // 2026-12-04 实证：中转站（relay-d）不回 thoughtSignature 时 gemini-4-neon 会不再真调工具，而是在正文里
+  // 2026-12-04 实证：走一家把工具历史压平成文本的中转站时 gemini-4-neon 会不再真调工具，而是在正文里
   // 自己写「[Tool result for run_shell_command]: Command: npm test … Exit Code: 0」，一条 62K 字回复里伪造 7 段
   // 执行结果（测试全过、截图全白），最后写「已解决」；核对仓库其实一行没改。
   it('stops the run when Gemini fabricates tool results in its reply', () => {

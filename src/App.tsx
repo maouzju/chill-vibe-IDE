@@ -343,7 +343,7 @@ import {
   applyContextUsageEvent,
   applyServerTurnWaste,
   forgetContextUsage,
-  hasStreamResponded,
+  consumeStreamResponded,
   noteStreamResponded,
   noteTurnWaste,
   resetStreamResponded,
@@ -6091,9 +6091,9 @@ function App() {
       }
 
       streamMeaningfulProgressRef.current.delete(card.id)
+      resetStreamResponded(card.id)
       const source = openChatStream(card.streamId, {
         onSession: ({ sessionId }) => {
-      resetStreamResponded(card.id)
           if (shouldResetStreamRecoveryAttemptsForActivity('session')) {
             streamRetryCountRef.current.delete(card.id)
             transientRetryStreakRef.current.delete(card.id)
@@ -6112,9 +6112,9 @@ function App() {
           if (active?.suppressOutputAfterAskUser) {
             return
           }
+          noteStreamResponded(card.id)
 
           const messageId = ensureAssistantMessage(
-          noteStreamResponded(card.id)
             columnId,
             card.id,
             card.provider,
@@ -6163,9 +6163,9 @@ function App() {
             return
           }
 
+          noteStreamResponded(card.id)
           flushBufferedActivitiesForCard(card.id)
           if (
-          noteStreamResponded(card.id)
             shouldResetStreamRecoveryAttemptsForActivity('assistant_message') &&
             shouldResetStreamRecoveryAttemptsForText(payload.content)
           ) {
@@ -6236,10 +6236,10 @@ function App() {
           if (currentActive?.suppressOutputAfterAskUser && payload.kind !== 'ask-user') {
             return
           }
-
-          // 命令落定就提醒同仓库的 Git 卡重读（agent 可能刚 commit），见 git-external-change-signal.ts。
           // 思考也算：思考 token 同样计费（额外消耗的「被放弃的流拿到过回复」）。
           noteStreamResponded(card.id)
+
+          // 命令落定就提醒同仓库的 Git 卡重读（agent 可能刚 commit），见 git-external-change-signal.ts。
           if (shouldSignalGitChangeForActivity(payload)) {
             notifyGitWorkspaceMayHaveChanged(getColumn(columnId)?.workspacePath ?? '')
           }
@@ -6397,11 +6397,11 @@ function App() {
         onContextUsage: (payload) => {
           // 额外消耗的服务端累计值（重试、缓存重写）：按 streamId 只记增量，重连重放不重复计数。
           applyServerTurnWaste(card.id, card.streamId, payload)
-          applyContextUsageEvent(card.id, payload, () => {
-            const liveCard = getColumn(columnId)?.cards[card.id]
           if (isBilledContextUsageEvent(payload)) {
             noteStreamResponded(card.id)
           }
+          applyContextUsageEvent(card.id, payload, () => {
+            const liveCard = getColumn(columnId)?.cards[card.id]
             return liveCard
               ? readPersistedContextUsage(liveCard.messages, liveCard.provider)
               : undefined
@@ -9354,14 +9354,14 @@ function App() {
     // 额外消耗（docs/specs/token-waste-indicator）：走到这里就是真要把这一轮重新发出去了
     // （「其实已经跑完」的事实核对在上面已经提前返回）。清会话重开要把整段上下文重新计费一遍，
     // 单独记；原地续 / 原生分叉只记整轮重发。手动「重连」也算：一样是 503 引出来的又一轮。
-    if (shouldClearSessionId) {
-      sessionClearedByRecoveryRef.current.add(cardId)
     // 被放弃的流一个字没回（503 在回复开始前就被拒）、重开也只重放用户那句话时不记：什么都没多花
     // （2026-12-04 Fable 挂 75 分钟，一句话的卡记出重发 11 + 重开 11，见 resolveRecoveryResendWaste）。
+    if (shouldClearSessionId) {
+      sessionClearedByRecoveryRef.current.add(cardId)
     }
     const resendWaste = resolveRecoveryResendWaste({
       clearsSession: shouldClearSessionId,
-      abandonedStreamResponded: hasStreamResponded(cardId),
+      abandonedStreamResponded: consumeStreamResponded(cardId),
       replaysModelOutput: shouldClearSessionId && !requestsFreshSessionOnly && hasReplayableModelOutput(card.messages),
     })
     if (resendWaste) {

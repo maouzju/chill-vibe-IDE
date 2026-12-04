@@ -15,6 +15,7 @@ import { notifyResilientProxyRetry } from '../server/resilient-proxy.ts'
 import { describeContextUsage } from '../src/components/context-usage.ts'
 import {
   applyServerTurnWaste,
+  consumeStreamResponded,
   getPendingTurnWaste,
   hasStreamResponded,
   noteStreamResponded,
@@ -538,4 +539,13 @@ test('stream response marks live until the next stream is attached', () => {
   noteStreamResponded('card-1')
   resetContextUsageStoreForTests()
   assert.equal(hasStreamResponded('card-1'), false)
+})
+
+test('consumeStreamResponded reads and clears, so a failed resend cannot count the same abandoned stream twice', () => {
+  const cardId = 'card-consume-once'
+  resetStreamResponded(cardId)
+  assert.equal(consumeStreamResponded(cardId), false)
+  noteStreamResponded(cardId)
+  assert.equal(consumeStreamResponded(cardId), true)
+  assert.equal(consumeStreamResponded(cardId), false)
 })

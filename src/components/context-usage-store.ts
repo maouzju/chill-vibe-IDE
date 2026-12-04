@@ -119,6 +119,13 @@ export const noteStreamResponded = (cardId: string) => {
 
 export const hasStreamResponded = (cardId: string): boolean => respondedCards.has(cardId)
 
+/** 读并清掉这条流的「拿到过回复」标记：续传计数只认一次，失败的续传不会对同一条被放弃的流重复计数。 */
+export const consumeStreamResponded = (cardId: string): boolean => {
+  const responded = respondedCards.has(cardId)
+  respondedCards.delete(cardId)
+  return responded
+}
+
 /** 接上了一条新流：从头算它有没有拿到回复。 */
 export const resetStreamResponded = (cardId: string) => {
   respondedCards.delete(cardId)

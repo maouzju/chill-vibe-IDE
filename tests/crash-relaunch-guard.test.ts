@@ -201,7 +201,8 @@ for (const dirName of ['中文 下载', 'plain dir']) {
       child.unref()
 
       let marker: string | null = null
-      for (let attempt = 0; attempt < 100 && marker === null; attempt += 1) {
+      // 30 s budget: under full-suite load the cmd + node cold start alone can exceed the old 10 s cap.
+      for (let attempt = 0; attempt < 300 && marker === null; attempt += 1) {
         await new Promise((resolve) => setTimeout(resolve, 100))
         marker = await readFile(markerPath, 'utf8').catch(() => null)
       }

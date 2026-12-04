@@ -152,6 +152,7 @@ import { loadStateForRenderer } from './state-store.js'
 import { proxyStats, type ProxyStatsEvent } from './proxy-stats-store.js'
 import type { ResilientProxyRuntimeConfig } from './resilient-proxy.js'
 import { applyGeminiContextFiles } from './gemini-context-files.js'
+import { applyGeminiUtf8ConsoleCodePage } from './gemini-console-codepage.js'
 import {
   applyGeminiModernUserSettingsOverlay,
   shouldUseGeminiHomeOverlayForVersion,
@@ -4670,6 +4671,11 @@ const launchGeminiRun = async (
       console.warn(`[gemini-home-overlay] skipped: ${error instanceof Error ? error.message : String(error)}`)
     })
   }
+
+  // 中文 Windows 上 Gemini 跑 shell 拿回的中文全是乱码 → 模型换写法反复重读（详见 server/gemini-console-codepage.ts）。
+  await applyGeminiUtf8ConsoleCodePage(safetyRuntime.env).catch((error: unknown) => {
+    console.warn(`[gemini-utf8-console] skipped: ${error instanceof Error ? error.message : String(error)}`)
+  })
 
   // 把工作区外的粘贴附件暂存到 Gemini CLI 的项目临时目录，绕开无头模式不消费 --include-directories 导致无法读图的问题。
   const effectiveAttachmentPaths = await stageGeminiAttachmentPaths(request.workspacePath, attachmentPaths, {

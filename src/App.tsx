@@ -7566,6 +7566,13 @@ function App() {
                 columnId: column.id,
                 paneId: getFirstPane(column.layout).id,
                 ...(command.cardId ? { cardId: command.cardId, remoteDispatched: true } : {}),
+                // 对方这台设备上次用过的模型/档位（服务端已校验）。空串模型 = provider 默认，
+                // 只给 provider，让 reducer 按设置解析默认模型。
+                ...(command.provider ? { provider: command.provider } : {}),
+                ...(command.provider && command.model ? { model: command.model } : {}),
+                ...(command.provider && command.reasoningEffort
+                  ? { reasoningEffort: command.reasoningEffort }
+                  : {}),
               }),
             )
           }

@@ -1627,6 +1627,11 @@ export const remoteMonitorCommandSchema = z.discriminatedUnion('type', [
     columnId: z.string().min(1),
     // 派发链接建会话时由服务端生成并登记归属（lan-remote-dispatch SPEC）；手机监工不传。
     cardId: z.string().min(1).optional(),
+    // 2026-12-04：新会话默认用对方这台设备上次用过的模型/档位（页面 localStorage 记的）。
+    // 服务端按选择器同源名单校验，不合法就整组丢掉，回退主机默认。
+    provider: providerSchema.optional(),
+    model: z.string().optional(),
+    reasoningEffort: z.string().min(1).optional(),
   }),
   z.object({
     type: z.literal('set-card-model'),

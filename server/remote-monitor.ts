@@ -191,6 +191,31 @@ const buildCardPickerOptions = (provider: string, model: string) => {
   }
 }
 
+// 新建会话带来的模型/档位与手机端选择器同源校验：模型必须是选择器里看得到的（空串 = provider 默认），
+// 档位必须是该模型的合法档位。模型不认识 → 整组丢；只有档位不认识 → 只丢档位。
+const sanitizeAddTabModelPick = (command: {
+  provider?: Provider
+  model?: string
+  reasoningEffort?: string
+}): { provider?: Provider; model?: string; reasoningEffort?: string } => {
+  const { provider, model, reasoningEffort } = command
+  if (!provider || model === undefined) {
+    return {}
+  }
+  const modelKnown =
+    model === '' ||
+    MODEL_OPTIONS.some(
+      (option) => option.provider === provider && option.model === model && isModelPickerOptionVisible(option),
+    )
+  if (!modelKnown) {
+    return {}
+  }
+  const effortKnown =
+    reasoningEffort !== undefined &&
+    getReasoningOptionsForModel(provider, model).some((option) => option.value === reasoningEffort)
+  return { provider, model, ...(effortKnown ? { reasoningEffort } : {}) }
+}
+
 export const buildRemoteMonitorSnapshot = (state: SnapshotSourceState): RemoteMonitorSnapshot => ({
   generatedAt: Date.now(),
   columns: state.columns.map((column) => ({
@@ -893,10 +918,13 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
       command = link ? { type: 'close-tab', cardId: command.cardId } : { type: 'close-tab', cardId: command.cardId, byOwner: true }
     }
 
+    // 对方上次用过的模型/档位：只放行选择器里看得到的组合，其余整组（或档位）丢掉回退主机默认。
+    const lastUsedPick = command.type === 'add-tab' ? sanitizeAddTabModelPick(command) : {}
+
     if (!link && command.type === 'add-tab') {
       // 卡 id 只有服务端替派发链接生成这一个来源；全权链接自报的一律丢掉，
       // 免得拿一张已有卡的 id 去撞 addTab。
-      command = { type: 'add-tab', columnId: command.columnId }
+      command = { type: 'add-tab', columnId: command.columnId, ...lastUsedPick }
     }
 
     if (link) {
@@ -904,7 +932,7 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
         // 客户端自报的列和卡 id 都不作数：列强制为链接绑定的项目，卡 id 服务端生成，
         // 归属在转发之前就登记好 —— 新卡的第一条事件到来时范围判定必须已经认得它。
         createdCardId = crypto.randomUUID()
-        command = { type: 'add-tab', columnId: link.columnId, cardId: createdCardId }
+        command = { type: 'add-tab', columnId: link.columnId, cardId: createdCardId, ...lastUsedPick }
         link.cardIds.add(createdCardId)
       } else {
         // 宿主没喂过最新名单时，自己的卡要对一次落盘态才知道还在不在。

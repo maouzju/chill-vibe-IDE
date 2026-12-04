@@ -975,3 +975,55 @@ test('each link tallies the tokens its own sessions burned and when they were la
     await restarted.manager.stop()
   }
 })
+
+// 2026-12-04 用户：「局域网那个远程，模型和思考度应该默认上次用过的那个」。
+// 页面把对方上次用的模型/档位随 add-tab 带上；服务端只放行合法组合，非法的丢掉回退主机默认。
+test('add-tab carries the remote side last-used model and effort; invalid picks are dropped', async () => {
+  const harness = createHarness()
+  try {
+    const link = await createLink(harness)
+
+    const ok = await postAction(link.url, {
+      type: 'add-tab',
+      columnId: 'col-a',
+      provider: 'claude',
+      model: 'claude-sonnet-5-5',
+      reasoningEffort: 'high',
+    })
+    assert.equal(ok.status, 202)
+    const created = harness.dispatchedCommands.at(-1)
+    assert.ok(created && created.type === 'add-tab')
+    assert.equal(created.type === 'add-tab' && created.provider, 'claude')
+    assert.equal(created.type === 'add-tab' && created.model, 'claude-sonnet-5-5')
+    assert.equal(created.type === 'add-tab' && created.reasoningEffort, 'high')
+
+    const badEffort = await postAction(link.url, {
+      type: 'add-tab',
+      columnId: 'col-a',
+      provider: 'claude',
+      model: 'claude-sonnet-5-5',
+      reasoningEffort: 'ultra-mega',
+    })
+    assert.equal(badEffort.status, 202)
+    const second = harness.dispatchedCommands.at(-1)
+    assert.ok(second && second.type === 'add-tab')
+    assert.equal(second.type === 'add-tab' && second.model, 'claude-sonnet-5-5')
+    assert.equal(second.type === 'add-tab' && second.reasoningEffort, undefined, '不认识的档位不能转发')
+
+    const badModel = await postAction(link.url, {
+      type: 'add-tab',
+      columnId: 'col-a',
+      provider: 'claude',
+      model: 'not-a-real-model',
+      reasoningEffort: 'high',
+    })
+    assert.equal(badModel.status, 202)
+    const third = harness.dispatchedCommands.at(-1)
+    assert.ok(third && third.type === 'add-tab')
+    assert.equal(third.type === 'add-tab' && third.provider, undefined, '不认识的模型整组丢掉，回退主机默认')
+    assert.equal(third.type === 'add-tab' && third.model, undefined)
+    assert.equal(third.type === 'add-tab' && third.reasoningEffort, undefined)
+  } finally {
+    await harness.manager.stop()
+  }
+})

@@ -16,6 +16,7 @@ export type CodexChatSettings = Pick<
       | 'memoryBudgetEnabled'
       | 'memoryBudgetMinFreeGb'
       | 'memoryBudgetMinCommitGb'
+      | 'memoryBudgetMaxCpuPercent'
     >
   > &
   Partial<Pick<AppSettings, 'desktopControlEnabled' | 'confidentCloseEnabled' | 'jevEnabled' | 'jevApiUrl'>>
@@ -50,6 +51,7 @@ export const defaultCodexChatSettings: CodexChatSettings = {
   memoryBudgetEnabled: false,
   memoryBudgetMinFreeGb: 8,
   memoryBudgetMinCommitGb: 8,
+  memoryBudgetMaxCpuPercent: 90,
 }
 
 // AI 内存预算对三个 provider 都生效（docs/specs/agent-memory-budget）；只在开启时带字段，省略 = 关闭。
@@ -61,6 +63,7 @@ const buildMemoryBudgetOverride = (settings: CodexChatSettings) =>
         memoryBudget: {
           minFreeGb: settings.memoryBudgetMinFreeGb ?? 8,
           minCommitGb: settings.memoryBudgetMinCommitGb ?? 8,
+          maxCpuPercent: settings.memoryBudgetMaxCpuPercent ?? 90,
         },
       }
 

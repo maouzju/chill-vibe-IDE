@@ -459,6 +459,7 @@ export type IdeAction =
           | 'memoryBudgetEnabled'
           | 'memoryBudgetMinFreeGb'
           | 'memoryBudgetMinCommitGb'
+          | 'memoryBudgetMaxCpuPercent'
           | 'claudeMaxConcurrentSubagents'
           | 'defaultAdminAccess'
           | 'pinNewSessionDefaults'

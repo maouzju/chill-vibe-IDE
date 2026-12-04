@@ -950,6 +950,8 @@ export const appSettingsSchema = z.object({
   memoryBudgetEnabled: z.boolean().default(false),
   memoryBudgetMinFreeGb: z.number().finite().min(0).max(256).default(8),
   memoryBudgetMinCommitGb: z.number().finite().min(0).max(256).default(8),
+  // 整机 CPU 占用上限（%），0 = 不检查 CPU（2026-12-04 加，同一开关）。
+  memoryBudgetMaxCpuPercent: z.number().finite().min(0).max(100).default(90),
   // Claude 父 agent 同时运行子 agent 的上限，注入 CLI 的 CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS（pitfall #518）。
   claudeMaxConcurrentSubagents: z.number().int().min(1).max(1000).catch(50).default(50),
   codexIsolatedHomeEnabled: z.boolean().default(true),
@@ -1275,6 +1277,7 @@ export const appStateSchema = z.object({
     memoryBudgetEnabled: false,
     memoryBudgetMinFreeGb: 8,
     memoryBudgetMinCommitGb: 8,
+    memoryBudgetMaxCpuPercent: 90,
     claudeMaxConcurrentSubagents: 50,
     codexIsolatedHomeEnabled: true,
     computerUseEnabled: false,
@@ -1544,6 +1547,8 @@ export const chatRequestSchema = z.object({
     .object({
       minFreeGb: z.number().finite().min(0).max(256),
       minCommitGb: z.number().finite().min(0).max(256),
+      // optional：旧渲染进程不带，钩子按默认 90% 检查。
+      maxCpuPercent: z.number().finite().min(0).max(100).optional(),
     })
     .optional(),
   // 这一回合是否注入浏览器控制 MCP（两条 provider 共用，见 docs/specs/computer-use-toggle）。

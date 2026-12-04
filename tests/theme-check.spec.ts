@@ -3460,15 +3460,17 @@ for (const theme of ['dark', 'light'] as const) {
     await memoryBudgetToggle.check()
     await expect(safetySettings.locator('input[id$="-memory-budget-min-free"]')).toHaveValue('8')
     await expect(safetySettings.locator('input[id$="-memory-budget-min-commit"]')).toHaveValue('8')
-    await expect(safetySettings.locator('.memory-budget-fields input')).toHaveCount(2)
+    // 2026-12-04 加整机 CPU 上限，默认 90%。
+    await expect(safetySettings.locator('input[id$="-memory-budget-max-cpu"]')).toHaveValue('90')
+    await expect(safetySettings.locator('.memory-budget-fields input')).toHaveCount(3)
     await expect(safetySettings.locator('input[id$="-memory-budget-max-heavy"]')).toHaveCount(0)
     await memoryBudgetToggle.uncheck()
     // 勾选后焦点留在开关上，悬停说明会一直盖住其它行；截图前把焦点拿走。
     await memoryBudgetToggle.blur()
     await expect(safetySettings).toContainText(
       theme === 'dark'
-        ? 'AI 内存预算：内存紧张时暂缓 Agent 的重任务'
-        : 'AI memory budget: hold heavy Agent commands when memory is low',
+        ? 'AI 资源预算：内存或 CPU 紧张时暂缓 Agent 的重任务'
+        : 'AI resource budget: hold heavy Agent commands when memory or CPU is tight',
     )
     // 超管默认关闭、隔离主目录默认开启 —— 原断言写的是 .first()/.last() 索引，
     // 两条都对不上实际默认值（同属上面那笔陈旧计数的遗留债）。

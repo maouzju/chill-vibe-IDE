@@ -947,11 +947,13 @@ function App() {
       memoryBudgetEnabled: appState.settings.memoryBudgetEnabled,
       memoryBudgetMinFreeGb: appState.settings.memoryBudgetMinFreeGb,
       memoryBudgetMinCommitGb: appState.settings.memoryBudgetMinCommitGb,
+      memoryBudgetMaxCpuPercent: appState.settings.memoryBudgetMaxCpuPercent,
     }),
     [
       appState.settings.memoryBudgetEnabled,
       appState.settings.memoryBudgetMinFreeGb,
       appState.settings.memoryBudgetMinCommitGb,
+      appState.settings.memoryBudgetMaxCpuPercent,
       appState.settings.agentOutsideWorkspaceWriteEnabled,
       appState.settings.codexDestructiveCommandProtectionEnabled,
       appState.settings.attackPatternProtectionEnabled,
@@ -11198,6 +11200,7 @@ function App() {
             [
               ['min-free', 'memoryBudgetMinFreeGb', text.memoryBudgetMinFreeLabel, 0, 256],
               ['min-commit', 'memoryBudgetMinCommitGb', text.memoryBudgetMinCommitLabel, 0, 256],
+              ['max-cpu', 'memoryBudgetMaxCpuPercent', text.memoryBudgetMaxCpuLabel, 0, 100],
             ] as const
           ).map(([suffix, key, label, min, max]) => (
             <label className="settings-field" htmlFor={`${idPrefix}-memory-budget-${suffix}`} key={key}>

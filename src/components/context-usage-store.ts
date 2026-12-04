@@ -54,6 +54,10 @@ const compactedDuringRun = new Set<string>()
 const pendingTurnWaste = new Map<string, TurnWaste>()
 // 每张卡上次见到的服务端累计值（按 streamId），只把增量记进待记账。
 const serverWasteTotals = new Map<string, ServerWasteTotals>()
+// 当前这条流拿到过回复的卡。续传时据此判断被放弃的流有没有被计过费，一个字没回的重发 / 重开
+// 不记额外消耗（turn-waste.ts 的 resolveRecoveryResendWaste）。每接上一条新流就清掉（App 的 attachStream）。
+// 不按 streamId 记：出错收尾会先把卡上的 streamId 清掉，等兜底重试走到续传时已经对不上了。
+const respondedCards = new Set<string>()
 
 const notify = (cardId: string) => {
   const cardListeners = listeners.get(cardId)
@@ -106,6 +110,18 @@ export const noteTurnWaste = (cardId: string, patch: Partial<TurnWaste>) => {
 
   pendingTurnWaste.set(cardId, next)
   notify(cardId)
+}
+
+/** 当前这条流拿到了回复（文字、思考、工具、带 token 数的用量）。 */
+export const noteStreamResponded = (cardId: string) => {
+  respondedCards.add(cardId)
+}
+
+export const hasStreamResponded = (cardId: string): boolean => respondedCards.has(cardId)
+
+/** 接上了一条新流：从头算它有没有拿到回复。 */
+export const resetStreamResponded = (cardId: string) => {
+  respondedCards.delete(cardId)
 }
 
 /** context_usage 带来的服务端累计值（重试、缓存重写）：只记比上次多出来的部分。 */
@@ -201,6 +217,7 @@ export const clearContextUsage = (cardId: string) => {
 export const forgetContextUsage = (cardId: string) => {
   compactedDuringRun.delete(cardId)
   serverWasteTotals.delete(cardId)
+  respondedCards.delete(cardId)
 
   if (pendingTurnWaste.delete(cardId)) {
     notify(cardId)
@@ -313,4 +330,5 @@ export const resetContextUsageStoreForTests = () => {
   compactedDuringRun.clear()
   pendingTurnWaste.clear()
   serverWasteTotals.clear()
+  respondedCards.clear()
 }

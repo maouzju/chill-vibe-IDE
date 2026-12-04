@@ -5,8 +5,8 @@
 | 计数 | 谁数 | 挂在哪 |
 | --- | --- | --- |
 | 503/断线自动重试 `disconnects` | 服务端，按流累计 | 断线续传代理的每次重试（按请求头认卡）+ Claude `system/api_retry` + Codex 原生重连 |
-| 整轮重发 `turnResends` | 渲染端 | `recoverLiveStream` 真正发出续传请求、且没有清会话 |
-| 会话清空后带摘要重开 `sessionRestarts` | 渲染端 | `recoverLiveStream` 清会话重开；之后这张卡仍没会话时用户再发的带历史请求 |
+| 整轮重发 `turnResends` | 渲染端 | `recoverLiveStream` 真正发出续传请求、且没有清会话，**且被放弃的流拿到过回复** |
+| 会话清空后带摘要重开 `sessionRestarts` | 渲染端 | `recoverLiveStream` 清会话重开；之后这张卡仍没会话时用户再发的带历史请求。**都要求被放弃的流拿到过回复，或要重放的历史里有模型产出** |
 | 缓存整段重写 `cacheRewriteCount/Tokens` | 服务端，仅 Claude 主线程 | 每次主线程请求的 `message_start` |
 
 ### 503 重试为什么要改代理
@@ -44,6 +44,18 @@ CLI 自己的重试在 stdout 上是 `system/api_retry`（`error_status: 503`）
   等下一次收尾。meta 每个数一个键（pitfall #180）：`wasteDisconnects`、`wasteTurnResends`、`wasteSessionRestarts`、
   `wasteCacheRewriteCount`、`wasteCacheRewriteTokens`。`done.usage` 的两个缓存字段经 `attachTurnTelemetry` 写进同名键，
   记账时取两者较大值（待记账覆盖了整个逻辑回合，含被重发掉的流）。
+
+### 一个字没回的重发 / 重开不算（2026-12-04）
+
+中转站上 Fable 5.2 挂了 75 分钟，一张只发了一句话的卡每 4 分钟「原地续一次 → 清会话重开一次」，记出重发 11 + 重开 11。
+这 22 次一个字都没拿到（503 在回复开始前就被拒），重开要重放的也只有用户那一句，没有多花钱。于是：
+
+- 渲染端记「当前这条流拿到过回复」：文字、`assistant_message`、任何 activity（含思考——思考也计费）、带 `used` 的 `context_usage`
+  （只带重试计数 / 窗口大小的不算）。`attachStream` 接上新流时清零；不按 streamId 记，因为出错收尾会先清掉卡上的 streamId。
+- `resolveRecoveryResendWaste`：原地续传 / 原生分叉只在被放弃的流拿到过回复时记重发；清会话重开在「拿到过回复」或
+  「要重放的历史里有模型产出」（`hasReplayableModelOutput`：assistant 文字或工具调用，报错回显 / 日志不算）时记重开。
+  只重放最后一句的 fresh-only 重开不看历史。
+- 503 重试次数照旧记（本来就标了「一般不计费」）。
 
 ## 显示
 

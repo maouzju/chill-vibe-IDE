@@ -343,11 +343,19 @@ import {
   applyContextUsageEvent,
   applyServerTurnWaste,
   forgetContextUsage,
+  hasStreamResponded,
+  noteStreamResponded,
   noteTurnWaste,
+  resetStreamResponded,
   seedContextUsage,
   setTurnWasteRecorder,
   settleRunEndForCard,
 } from './components/context-usage-store'
+import {
+  hasReplayableModelOutput,
+  isBilledContextUsageEvent,
+  resolveRecoveryResendWaste,
+} from './components/turn-waste'
 import { collectChangesSummaryFilesForStream } from './components/chat-card-parsing'
 import {
   buildQueuedSendRuntimeState,
@@ -6083,6 +6091,7 @@ function App() {
       streamMeaningfulProgressRef.current.delete(card.id)
       const source = openChatStream(card.streamId, {
         onSession: ({ sessionId }) => {
+      resetStreamResponded(card.id)
           if (shouldResetStreamRecoveryAttemptsForActivity('session')) {
             streamRetryCountRef.current.delete(card.id)
             transientRetryStreakRef.current.delete(card.id)
@@ -6103,6 +6112,7 @@ function App() {
           }
 
           const messageId = ensureAssistantMessage(
+          noteStreamResponded(card.id)
             columnId,
             card.id,
             card.provider,
@@ -6153,6 +6163,7 @@ function App() {
 
           flushBufferedActivitiesForCard(card.id)
           if (
+          noteStreamResponded(card.id)
             shouldResetStreamRecoveryAttemptsForActivity('assistant_message') &&
             shouldResetStreamRecoveryAttemptsForText(payload.content)
           ) {
@@ -6225,6 +6236,8 @@ function App() {
           }
 
           // 命令落定就提醒同仓库的 Git 卡重读（agent 可能刚 commit），见 git-external-change-signal.ts。
+          // 思考也算：思考 token 同样计费（额外消耗的「被放弃的流拿到过回复」）。
+          noteStreamResponded(card.id)
           if (shouldSignalGitChangeForActivity(payload)) {
             notifyGitWorkspaceMayHaveChanged(getColumn(columnId)?.workspacePath ?? '')
           }
@@ -6384,6 +6397,9 @@ function App() {
           applyServerTurnWaste(card.id, card.streamId, payload)
           applyContextUsageEvent(card.id, payload, () => {
             const liveCard = getColumn(columnId)?.cards[card.id]
+          if (isBilledContextUsageEvent(payload)) {
+            noteStreamResponded(card.id)
+          }
             return liveCard
               ? readPersistedContextUsage(liveCard.messages, liveCard.provider)
               : undefined
@@ -8635,7 +8651,12 @@ function App() {
     // 用户自己换模型的重开（shouldStartFreshForModelChange）不算；接回会话后的普通发送清掉标记。
     if (!seedsTranscript) {
       sessionClearedByRecoveryRef.current.delete(cardId)
-    } else if (!shouldStartFreshForModelChange && sessionClearedByRecoveryRef.current.has(cardId)) {
+    } else if (
+      !shouldStartFreshForModelChange &&
+      sessionClearedByRecoveryRef.current.has(cardId) &&
+      hasReplayableModelOutput(card.messages)
+    ) {
+      // 要重放的历史里没有模型产出（只有几句没回成的提问）就不算：和第一次发送花的一样。
       noteTurnWaste(cardId, { sessionRestarts: 1 })
     }
     queueFollowUpDuringStreamRef.current.set(cardId, isCompactBoundaryMessage(userMessage, card.provider))
@@ -9333,9 +9354,16 @@ function App() {
     // 单独记；原地续 / 原生分叉只记整轮重发。手动「重连」也算：一样是 503 引出来的又一轮。
     if (shouldClearSessionId) {
       sessionClearedByRecoveryRef.current.add(cardId)
-      noteTurnWaste(cardId, { sessionRestarts: 1 })
-    } else {
-      noteTurnWaste(cardId, { turnResends: 1 })
+    // 被放弃的流一个字没回（503 在回复开始前就被拒）、重开也只重放用户那句话时不记：什么都没多花
+    // （2026-12-04 Fable 挂 75 分钟，一句话的卡记出重发 11 + 重开 11，见 resolveRecoveryResendWaste）。
+    }
+    const resendWaste = resolveRecoveryResendWaste({
+      clearsSession: shouldClearSessionId,
+      abandonedStreamResponded: hasStreamResponded(cardId),
+      replaysModelOutput: shouldClearSessionId && !requestsFreshSessionOnly && hasReplayableModelOutput(card.messages),
+    })
+    if (resendWaste) {
+      noteTurnWaste(cardId, resendWaste)
     }
     recordRunStart(runStartedAtRef.current, cardId, Date.now())
     const startedLocalRecoveryStats = beginOrContinueLocalRecoveryStatsRun(

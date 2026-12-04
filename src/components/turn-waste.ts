@@ -1,5 +1,6 @@
 import { getLocaleText } from '../../shared/i18n'
 import type { AppLanguage, ChatMessage, StreamContextUsageEvent } from '../../shared/schema'
+import { shouldResetStreamRecoveryAttemptsForText } from '../stream-recovery'
 
 // 「额外消耗」的渲染端纯逻辑（docs/specs/token-waste-indicator）。
 //
@@ -226,6 +227,57 @@ export const describeTurnWasteInline = (
   }
 
   return parts.length > 0 ? parts.join(' · ') : undefined
+}
+
+// ---------------------------------------------------------------------------
+// 整轮重发 / 会话重开：什么时候才真算一次「额外消耗」
+// ---------------------------------------------------------------------------
+//
+// 症状（2026-12-04）：中转站上的 Fable 5.2 整整 75 分钟一条都没回成，一张只发了一句话的卡每 4 分钟
+//   「等 2 分钟没字 → 原地续一次 → 再等 2 分钟 → 清会话重开」，角标记出整轮重发 11 次、会话重开 11 次，
+//   用户看到「这么点上下文就整轮重开这么多次」。可这 22 次一个字都没拿到，503 在回复开始前就被拒，
+//   重开时要重放的也只有用户那一句——一分钱没多花。
+// 根因：recoverLiveStream 只要真发出续传请求就记一次，不看被放弃的那条流有没有被计过费。
+// 口径：原地续传 / 原生分叉只在被放弃的流拿到过回复时算（否则什么都没丢）；清会话重开还要算上
+//   「重放的历史里有模型产出」（那部分要按全价再计一遍）。
+// 被否决：直接复用 streamMeaningfulProgressRef——它是给续传决策用的，不认只有思考的流（思考也计费），
+//   手动重连还会在调 recoverLiveStream 之前把它清掉。
+
+/** context_usage 带着真实 token 数才说明这次请求被上游受理（计费了）；只有重试计数 / 窗口大小的不算。 */
+export const isBilledContextUsageEvent = (event: StreamContextUsageEvent): boolean =>
+  toCount(event.used) > 0
+
+/** 这段消息里有没有模型产出过的东西（文字回复或工具调用）。用户提问、报错回显、日志、耗时行都不算。 */
+export const hasReplayableModelOutput = (messages: readonly ChatMessage[]): boolean =>
+  messages.some((message) => {
+    if (message.role !== 'assistant' || message.meta?.kind === 'log') {
+      return false
+    }
+
+    if (message.meta?.structuredData) {
+      return true
+    }
+
+    return shouldResetStreamRecoveryAttemptsForText(message.content)
+  })
+
+/** 一次续传请求该记哪一项；什么都不该记时返回 undefined。 */
+export const resolveRecoveryResendWaste = ({
+  clearsSession,
+  abandonedStreamResponded,
+  replaysModelOutput,
+}: {
+  clearsSession: boolean
+  /** 被放弃的那条流拿到过回复（文字、思考、工具、带 token 数的用量）。 */
+  abandonedStreamResponded: boolean
+  /** 清会话重开时要重放的历史里有模型产出。原地续传不看这一项。 */
+  replaysModelOutput: boolean
+}): Partial<TurnWaste> | undefined => {
+  if (clearsSession) {
+    return abandonedStreamResponded || replaysModelOutput ? { sessionRestarts: 1 } : undefined
+  }
+
+  return abandonedStreamResponded ? { turnResends: 1 } : undefined
 }
 
 // ---------------------------------------------------------------------------

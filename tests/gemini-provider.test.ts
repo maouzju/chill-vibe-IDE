@@ -431,6 +431,67 @@ describe('gemini tool activities', () => {
     assert.equal(finished.status, 'completed')
     assert.equal(finished.agents[0]?.status, 'completed')
   })
+
+  // 症状：Gemini 卡用自带子 agent（codebase_investigator 等）时子 agent 面板什么都不显示，
+  //   只多一条「delegate_to_agent …」终端命令（2026-12-04 用户反馈）。
+  const lastAgents = (calls: Array<[string, unknown]>) => {
+    const hit = [...calls]
+      .reverse()
+      .find(([kind, value]) => kind === 'activity' && (value as { kind?: string }).kind === 'agents')
+    return hit?.[1] as
+      | { itemId: string; agents: Array<{ threadId: string; nickname?: string; role?: string; status: string; message?: string; activity?: string[] }> }
+      | undefined
+  }
+
+  it('tracks Gemini native sub-agents (delegate_to_agent / invoke_agent / direct agent tools)', () => {
+    const { calls, sink } = createSink()
+    const parser = createGeminiStreamParser(sink)
+    parser.handleLine(tool('delegate_to_agent', 'd1', { agent_name: 'codebase_investigator', objective: 'map the auth flow' }))
+    parser.handleLine(tool('invoke_agent', 'd2', { agent_name: 'generalist', prompt: 'refactor utils' }))
+    parser.handleLine(tool('cli_help', 'd3', { question: 'how do hooks work?' }))
+
+    const running = lastAgents(calls as Array<[string, unknown]>)
+    assert.ok(running, 'expected an agents activity for native Gemini sub-agents')
+    assert.equal(running.itemId, 'agent-status:gemini')
+    assert.deepEqual(running.agents.map((agent) => agent.nickname), ['codebase_investigator', 'generalist', 'cli_help'])
+    assert.ok(running.agents.every((agent) => agent.role === 'Gemini' && agent.status === 'running'))
+    assert.equal(running.agents[0]?.activity?.[0], 'map the auth flow')
+    assert.equal(running.agents[1]?.activity?.[0], 'refactor utils')
+    assert.equal(running.agents[2]?.activity?.[0], 'how do hooks work?')
+    // 不再额外刷一条「delegate_to_agent …」终端命令
+    assert.equal(
+      calls.filter(([kind, value]) => kind === 'activity' && (value as { kind?: string }).kind === 'command').length,
+      0,
+    )
+
+    parser.handleLine(result('d1', 'success', 'auth lives in server/auth.ts'))
+    parser.handleLine(result('d2', 'error'))
+    const settled = lastAgents(calls as Array<[string, unknown]>)
+    assert.equal(settled?.agents[0]?.status, 'completed')
+    assert.equal(settled?.agents[0]?.message, 'auth lives in server/auth.ts')
+    assert.equal(settled?.agents[1]?.status, 'errored')
+    assert.equal(settled?.agents[1]?.message, 'boom')
+    assert.equal(settled?.agents[2]?.status, 'running')
+  })
+
+  it('tracks Gemini CLIs launched headless without -p (positional prompt + stream-json / yolo)', () => {
+    for (const command of [
+      'gemini -m gemini-4-neon -o stream-json "review the diff"',
+      'gemini --yolo "fix the test"',
+      'Get-Content brief.md | gemini --approval-mode yolo',
+    ]) {
+      const { calls, sink } = createSink()
+      const parser = createGeminiStreamParser(sink)
+      parser.handleLine(tool('run_shell_command', 's1', { command }))
+      assert.equal(lastAgents(calls as Array<[string, unknown]>)?.agents[0]?.role, 'Gemini', command)
+    }
+    for (const command of ['gemini --version', 'gemini mcp list', 'rg "gemini -o stream-json" src']) {
+      const { calls, sink } = createSink()
+      const parser = createGeminiStreamParser(sink)
+      parser.handleLine(tool('run_shell_command', 's1', { command }))
+      assert.equal(lastAgents(calls as Array<[string, unknown]>), undefined, command)
+    }
+  })
 })
 
 // 症状：Gemini 卡没有上下文占用圈。result.stats 是整轮累加，真实占用只在 CLI 会话文件里。

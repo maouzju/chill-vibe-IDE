@@ -155,7 +155,9 @@ const looksLikeSubAgentTask = (event: JsonRecord) => {
 const shellAgentPatterns: Array<{ role: string; pattern: RegExp }> = [
   { role: 'Codex', pattern: /(?:^|[\s;&|(])codex(?:\.cmd|\.exe)?\s+(?:exec|e)(?:\s|$)/u },
   { role: 'Claude', pattern: /(?:^|[\s;&|(])claude(?:\.cmd|\.exe)?\s+(?:[^|;&\n]*\s)?(?:-p|--print)(?:\s|$)/u },
-  { role: 'Gemini', pattern: /(?:^|[\s;&|(])gemini(?:\.cmd)?\s+(?:[^|;&\n]*\s)?(?:-p|--prompt)(?:\s|$)/u },
+  // Gemini 的位置参数本身就是无头一次性提示（`gemini -m gemini-4-neon -o stream-json "…"`、`… | gemini --yolo`），
+  //   不带 -p 也算派发；只认无头才会用的旗标，`gemini mcp list`、交互式 `gemini` 不算（2026-12-04）。
+  { role: 'Gemini', pattern: /(?:^|[\s;&|(])gemini(?:\.cmd|\.exe)?\s+(?:[^|;&\n]*\s)?(?:-p|--prompt|-o|--output-format|-y|--yolo|--approval-mode)(?:[\s=]|$)/u },
 ]
 
 // 症状：`echo "next: codex exec …"`、heredoc 写的简报正文里的 `codex exec`，被当成派发建出假的已完成子 agent；
@@ -172,7 +174,8 @@ export const detectShellAgentDispatch = (command: string): { role: string; model
   for (const { role, pattern } of shellAgentPatterns) {
     const match = pattern.exec(masked)
     if (!match) continue
-    const start = match.index + match[0].length
+    // 模型旗标可能在派发旗标之前（`gemini -m x -o stream-json`），从命令名开始找，不从匹配末尾开始。
+    const start = match.index + (/^[\s;&|(]/u.test(match[0]) ? 1 : 0)
     const rest = masked.slice(start)
     const segmentEnd = rest.search(/[;&|\n]/u)
     const segment = segmentEnd === -1 ? rest : rest.slice(0, segmentEnd)

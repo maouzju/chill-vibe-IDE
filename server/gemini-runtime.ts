@@ -431,6 +431,45 @@ const formatLoopGuardMessage = (language: AppLanguage, call: string, count: numb
     ? `Stopped automatically: Gemini repeated the same call ${count} times in this turn (${call}) and looks stuck in a loop. Rephrase the request or switch this card to another model.`
     : `已自动停下：Gemini 这一轮把同一个操作重复了 ${count} 次（${call}），像是在原地打转。可以换个说法重新提，或把这张卡换成别的模型。`
 
+// 症状：Gemini 卡用自带子 agent（codebase_investigator 等）时子 agent 面板什么都不显示，
+//   只多一条「delegate_to_agent {…}」终端命令（2026-12-04 用户反馈）。
+// 根因：stream-json 把子 agent 当普通 tool_use/tool_result 上报，解析器只认 shell 派发的 agent CLI。
+//   三代工具名都要认：0.24.x `delegate_to_agent {agent_name, objective}`；上游现行 `invoke_agent {agent_name, prompt}`；
+//   中间版本把每个子 agent 直接注册成同名工具（SubagentToolWrapper）。stream-json 不给子 agent 中间进度，只能给起止。
+const geminiAgentDispatchTools = new Set(['delegate_to_agent', 'invoke_agent'])
+const geminiBuiltInAgentTools = new Set([
+  'codebase_investigator',
+  'cli_help',
+  'generalist',
+  'introspection_agent',
+  'browser_agent',
+  'skill_extraction_agent',
+])
+
+const readGeminiNativeAgentCall = (toolName: string, params: Record<string, unknown>) => {
+  const firstString = (record: Record<string, unknown>, keys: string[]) => {
+    for (const key of keys) {
+      const value = record[key]
+      if (typeof value === 'string' && value.trim()) return value.trim()
+    }
+    return ''
+  }
+  const briefKeys = ['objective', 'prompt', 'query', 'question', 'task', 'request']
+  if (geminiAgentDispatchTools.has(toolName)) {
+    const name = firstString(params, ['agent_name', 'agentName', 'name'])
+    if (!name) return undefined
+    const brief = firstString(params, briefKeys)
+    return { name, brief: brief.slice(0, 200) }
+  }
+  if (geminiBuiltInAgentTools.has(toolName)) {
+    const brief = firstString(params, briefKeys)
+      || Object.values(params).find((value): value is string => typeof value === 'string' && value.trim() !== '')?.trim()
+      || ''
+    return { name: toolName, brief: brief.slice(0, 200) }
+  }
+  return undefined
+}
+
 export const createGeminiStreamParser = (
   sink: GeminiSink,
   options: {
@@ -452,6 +491,7 @@ export const createGeminiStreamParser = (
   // 结果报错时用同一 itemId 换成失败命令，否则读失败也显示成成功的 Read。
   const readOnlyTools = new Map<string, { toolName: string; params: Record<string, unknown> }>()
   const shellAgents = new Map<string, StreamAgentEntry>()
+  const nativeAgentCalls = new Set<string>()
 
   const publishShellAgents = () => {
     if (shellAgents.size === 0) {
@@ -532,6 +572,19 @@ export const createGeminiStreamParser = (
             return
           }
         }
+        const nativeAgent = readGeminiNativeAgentCall(toolName, params)
+        if (nativeAgent) {
+          nativeAgentCalls.add(itemId)
+          shellAgents.set(itemId, {
+            threadId: `gemini-agent:${itemId}`,
+            nickname: nativeAgent.name,
+            role: 'Gemini',
+            status: 'running',
+            ...(nativeAgent.brief ? { activity: [nativeAgent.brief] } : { activity: [] }),
+          })
+          publishShellAgents()
+          return
+        }
         const alias = geminiToolAliases[toolName]
         if (alias) {
           const input = toClaudeToolInput(toolName, params)
@@ -609,6 +662,20 @@ export const createGeminiStreamParser = (
               output: errorMessage || readString(event, 'output'),
               exitCode: 1,
             })
+          }
+          return
+        }
+        if (nativeAgentCalls.has(itemId)) {
+          nativeAgentCalls.delete(itemId)
+          const agent = shellAgents.get(itemId)
+          const message = (failed ? errorMessage || readString(event, 'output') : readString(event, 'output') || errorMessage).trim()
+          if (agent) {
+            shellAgents.set(itemId, {
+              ...agent,
+              status: failed ? 'errored' : 'completed',
+              ...(message ? { message: message.slice(0, 300) } : {}),
+            })
+            publishShellAgents()
           }
           return
         }

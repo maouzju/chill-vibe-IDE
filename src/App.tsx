@@ -3800,7 +3800,9 @@ function App() {
     commitQueuedSends(cardId, currentQueue.slice(1))
 
     queueMicrotask(() => {
-      void sendMessageRef.current?.(targetColumnId, cardId, nextRequest.prompt, nextRequest.attachments)
+      void sendMessageRef.current?.(targetColumnId, cardId, nextRequest.prompt, nextRequest.attachments, {
+        sendSource: 'queued-send',
+      })
     })
   }, [clearQueuedSends, commitQueuedSends, resolveQueuedSendColumnId])
 
@@ -3918,6 +3920,7 @@ function App() {
   }, [clearQueuedSends, commitQueuedSends, resolveQueuedSendColumnId])
 
   const buildWakeTimerTargetReleaseActions = useCallback((
+        sendSource: 'queued-send-interrupt',
     finishedCardId: string,
     { forceRelease = false }: { forceRelease?: boolean } = {},
   ): IdeAction[] => {
@@ -4420,6 +4423,7 @@ function App() {
 
       if (plan.kind === 'judge') {
         const judgeModel = plan.judgeModel.trim()
+          sendSource: `auto-urge-settled:${plan.source}`,
         const judgeText = getLatestAssistantTurnText(settledCard.messages)
         if (!judgeModel || !judgeText) {
           return
@@ -5275,7 +5279,7 @@ function App() {
         void sendMessageRef.current?.(columnId, cardId, requirement, attachments)
       } else if (effects.send === 'continue') {
         // 空续传：语义是"接着干"，而不是把原需求再投一遍。
-        void sendMessageRef.current?.(columnId, cardId, '', [])
+        void sendMessageRef.current?.(columnId, cardId, '', [], { sendSource: 'automation-board-continue' })
       }
     },
     [applyAction, getColumnCard, persistAfterAction, requestStopForCard],
@@ -5580,7 +5584,7 @@ function App() {
         void requestStopForCard(cardId, 'manual')
       },
       sendToItem: (columnId, cardId, message) => {
-        void sendMessageRef.current?.(columnId, cardId, message, [])
+        void sendMessageRef.current?.(columnId, cardId, message, [], { sendSource: 'automation-board-item' })
       },
       patchItemCard: (columnId, cardId, patch) => {
         patchCardWithWakeTimerRearm(columnId, cardId, patch)
@@ -7563,7 +7567,9 @@ function App() {
         case 'send-message': {
           const columnId = findColumnIdForCard(command.cardId)
           if (columnId) {
-            void sendMessageRef.current?.(columnId, command.cardId, command.prompt, command.attachments ?? [])
+            void sendMessageRef.current?.(columnId, command.cardId, command.prompt, command.attachments ?? [], {
+              sendSource: 'remote-monitor',
+            })
           }
           return
         }
@@ -8733,6 +8739,7 @@ function App() {
         const action: IdeAction = {
           type: 'updateCard',
           columnId,
+        sendSource: options.sendSource ?? sendOrigin,
           cardId,
           patch: { streamId: response.streamId },
         }
@@ -9451,6 +9458,7 @@ function App() {
 
       if (response.streamId !== streamId) {
         const action: IdeAction = {
+        sendSource: 'stream-recovery',
           type: 'updateCard',
           columnId,
           cardId,

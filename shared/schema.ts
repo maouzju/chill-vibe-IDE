@@ -1577,6 +1577,11 @@ export const chatRequestSchema = z.object({
     .object({
       columnId: z.string().min(1),
       selfCardId: z.string().min(1),
+  // 只用于诊断：这一回合是哪个入口发出的（composer / auto-urge / stream-recovery …）。
+  // 症状：已答完的空闲卡十几分钟后被塞一条「Please continue.」，agent 当成用户批准
+  //   擅自动手（2026-12-04 会话 bc119f06、11-18 会话 5a1321e6 两例）。
+  // 根因查不出：空发送有七八个入口，服务端从不记来源。服务端只在空发送时把它写进日志。
+  sendSource: z.string().max(64).optional(),
     })
     .optional(),
 }).refine((value) => {

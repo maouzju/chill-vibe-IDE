@@ -448,6 +448,18 @@ export class ChatManager {
 
     this.streams.set(id, record)
 
+    // 空发送 + 续会话 = provider 层补一句「Please continue.」，模型会把它当成用户批准。
+    // 记下是哪个入口发的，事后才能分清是续传、鞭策、看板、监工还是用户自己按的（见 schema.ts sendSource）。
+    if (!request.prompt.trim() && request.attachments.length === 0 && request.sessionId) {
+      void writeServerLog('INFO', '[chat-empty-continue]', {
+        streamId: id,
+        cardId: request.cardId,
+        provider: request.provider,
+        sessionId: request.sessionId,
+        source: request.sendSource ?? 'unknown',
+      })
+    }
+
     // 用户需求先于一切 assistant 输出进 backlog：手机监工（含 late-joiner
     // 重放）才能看到"需求在前、回答在后"的正确时间线。
     const userEnvelope = buildUserMessageEnvelope(request.prompt, request.origin)

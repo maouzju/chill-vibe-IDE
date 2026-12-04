@@ -2087,7 +2087,7 @@ const ChatCardView = ({
     [],
   )
   const sendAutoUrge = useCallback((message: string) => {
-    void onSendRef.current(message, [], { origin: 'auto-urge' })
+    void onSendRef.current(message, [], { origin: 'auto-urge', sendSource: 'auto-urge-activation' })
   }, [])
   const runAutoUrge = useCallback(
     (

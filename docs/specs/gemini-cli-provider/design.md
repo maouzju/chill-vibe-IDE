@@ -38,6 +38,8 @@
 - 截掉标记及之后的正文，打日志说明，按**正常收尾**结算并停进程（理由同防空转护栏）；分块切在标记半截时先扣住那一行，等下一块再判。
 - 只认行首 + 工具名 + 冒号：正文里用反引号举例不会误伤。12-04 回放本机 698 个 Gemini 会话，只命中 4 条，全是当晚 relay-d 期间的编造回复。
 - 根因在中转站：relay-d 的部分后端把工具调用历史压平成带 `[Tool result for x]:` / `[Assistant]:` 标签的纯文本再喂给模型，模型照着格式续写（12-04 直发探测：同一请求 prompt 278→605 token，模型能逐字复述这两个标签；relay-b.example 10/10 保持结构化）。AGENTS.md pitfall #538。
+- 真 CLI 已复核（12-04 深夜，gemini-cli 0.24.5 真读两个文件后让模型自述）：走 relay-d 3/3 看到 `[Tool result for read_file]:`，走 relay-b.example 2/2 结构化。
+- Chill Vibe 侧绕不过去，不要再试改写请求：relay-d 只要请求带工具就压平（20/20），一回合只调一个工具、给历史调用补占位 `thoughtSignature`、去掉调用 id、改非流式都一样；不带工具的纯对话不受影响。所以这类中转站只能拿来纯聊天，不能拿来让 Agent 干活，护栏只负责让用户当场看出来。
 
 ## 别的会话里调 Gemini（2026-11-29）
 - Claude / Codex 会话的运行环境里一并带上 Gemini 卡会拿到的 `GEMINI_API_KEY` 和清洗代理地址，agent 在 shell 里直接 `gemini -m <型号>` 就能用应用里配的账号。

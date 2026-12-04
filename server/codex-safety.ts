@@ -22,6 +22,7 @@ const safetyEnvironmentKeys = [
   'CHILL_VIBE_MEMORY_BUDGET_ENABLED',
   'CHILL_VIBE_MEMORY_BUDGET_MIN_FREE_GB',
   'CHILL_VIBE_MEMORY_BUDGET_MIN_COMMIT_GB',
+  'CHILL_VIBE_MEMORY_BUDGET_MAX_CPU_PERCENT',
   'CHILL_VIBE_MEMORY_BUDGET_MAX_HEAVY_PROCESSES',
   'CHILL_VIBE_CODEX_GUARD_EXECUTABLE',
   'CHILL_VIBE_CODEX_GUARD_SCRIPT',
@@ -179,6 +180,9 @@ export const prepareDestructiveCommandGuardRuntime = async (
     env.CHILL_VIBE_MEMORY_BUDGET_ENABLED = '1'
     env.CHILL_VIBE_MEMORY_BUDGET_MIN_FREE_GB = String(memoryBudget.minFreeGb)
     env.CHILL_VIBE_MEMORY_BUDGET_MIN_COMMIT_GB = String(memoryBudget.minCommitGb)
+    if (typeof memoryBudget.maxCpuPercent === 'number') {
+      env.CHILL_VIBE_MEMORY_BUDGET_MAX_CPU_PERCENT = String(memoryBudget.maxCpuPercent)
+    }
   }
   env.CHILL_VIBE_CODEX_GUARD_EXECUTABLE = process.execPath
   env.CHILL_VIBE_CODEX_GUARD_SCRIPT = guardScriptPath

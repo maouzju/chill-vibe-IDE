@@ -697,6 +697,7 @@ export const createDefaultSettings = (language: AppLanguage = defaultAppLanguage
   memoryBudgetEnabled: false,
   memoryBudgetMinFreeGb: 8,
   memoryBudgetMinCommitGb: 8,
+  memoryBudgetMaxCpuPercent: 90,
   claudeMaxConcurrentSubagents: 50,
   defaultAdminAccess: false,
   pinNewSessionDefaults: false,
@@ -1006,6 +1007,9 @@ export const normalizeAppSettings = (settings?: Partial<AppSettings> | null): Ap
     ),
     memoryBudgetMinCommitGb: Math.round(
       clampScale(settings?.memoryBudgetMinCommitGb, 0, 256, defaults.memoryBudgetMinCommitGb),
+    ),
+    memoryBudgetMaxCpuPercent: Math.round(
+      clampScale(settings?.memoryBudgetMaxCpuPercent, 0, 100, defaults.memoryBudgetMaxCpuPercent),
     ),
     claudeMaxConcurrentSubagents: Math.round(
       clampScale(settings?.claudeMaxConcurrentSubagents, 1, 1000, defaults.claudeMaxConcurrentSubagents),

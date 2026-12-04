@@ -34,3 +34,10 @@ agent 每次要执行「会启动重任务」的 shell 命令前，由 IDE 检�
 - 预算单独开启（其它防护全关）时 Claude `--settings` 带 PreToolUse 钩子、Codex 带 `hooks.PreToolUse`、Gemini 带 BeforeTool；预算关且其它关时不注入。
 - 真实执行：经 `powershell -Command "& 'x.cmd'; exit $LASTEXITCODE"` 跑钩子，超标的 `pnpm test` 退出码 = 2，`git status` / `taskkill` 退出码 = 0。
 - 设置面板快照（深浅两套）有意更新。
+
+## 增补：整机 CPU 上限（2026-12-04）
+
+- 同一开关下第三个阈值「整机 CPU 占用上限」，默认 90%，范围 0–100，0 = 不检查 CPU。
+- 判据是整机总占用率（不是进程个数、不是单进程占用）；达到上限时只拦重任务命令，规则与内存线相同（轻命令 / kill 放行、探测失败放行）。
+- 拒绝信息列出 CPU 占用最高的前 5 个进程（占整机百分比 + 命令行摘要）。
+- 内存探测超时不能连带丢掉 CPU 判定：CPU 吃满时恰恰是 PowerShell 启动最慢的时候。

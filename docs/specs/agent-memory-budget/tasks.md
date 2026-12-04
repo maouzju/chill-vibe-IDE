@@ -36,3 +36,13 @@
 - [x] `tests/theme-check.spec.ts` 断言改为默认未勾选、打开后只有两个输入；`codex-safety-settings-{dark,light}` 快照有意刷新。
 
 原因：用户确认进程个数不影响性能、只会误拦（多会话并行时 node / electron 常驻就超过 8 个），并要求新用户默认不开这项功能。
+
+## Slice 6 — 加整机 CPU 上限（2026-12-04）
+
+- [x] 红：`tests/memory-budget-guard.test.ts`（内存充足但 CPU 97% 要拦并点名吃 CPU 的进程；上限 0 / 测不到放行；env 读 `_MAX_CPU_PERCENT`，缺省 90，越界夹到 100）、`tests/agent-memory-budget.test.ts`（设置默认 90、请求 / env / 常驻进程签名带上限）先红 7 条。
+- [x] 绿：同一开关下加第三个阈值「整机 CPU 占用上限（%）」，默认 90，0 = 不查 CPU。整机占用率用钩子进程内 `os.cpus()` 两次采样（800ms 窗口）；Windows 的「吃 CPU 最多的 5 个进程」并进原内存探测脚本（同一个 PowerShell 里给进程累计 CPU 秒采两次），命令行与内存前 5 合并一次 WMI 查询。
+- [x] 内存探测超时不再整体放行：整机吃满时 powershell.exe 启动实测 1.4–4s，旧逻辑 3s 超时直接 fail-open，恰好在最该拦时失效；现在 CPU 结果单独保留、空闲内存退回 `os.freemem()`、可提交内存记 null 不判。
+- [x] 设置文案改成「AI 资源预算：内存或 CPU 紧张时暂缓 Agent 的重任务」，字段 key 沿用 `memoryBudget*`（老存档兼容，不改名）。`codex-safety-settings-{dark,light}` 快照因标题文字变化有意刷新。
+- [x] 真钩子：CPU 上限 1% 时 PowerShell 工具的 `node tools/sim.mjs 16` 退出码 2，`git status` 退出码 0。
+
+原因：用户问「有内存护栏却没有 CPU 护栏」——内存充足时多路模拟照样能把 CPU 吃满、所有会话一起卡。

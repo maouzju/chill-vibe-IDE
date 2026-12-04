@@ -51,3 +51,11 @@ Chill Vibe 内存预算：整机资源紧张，已暂缓这条会启动重任务
 
 - 误拦：`node -e` 小脚本在资源紧张时也会被拦（无法确定它会不会起重任务）；信息里写明可以等。
 - 探测进程本身的开销：只在重命令时探测，单次 ≤ 1s。
+
+## CPU 上限（2026-12-04）
+
+- env `CHILL_VIBE_MEMORY_BUDGET_MAX_CPU_PERCENT`（缺省 90，越界夹到 0–100，0 = 关）；请求字段 `memoryBudget.maxCpuPercent` optional，旧渲染进程不带即按 90。
+- 整机占用率：钩子进程内 `os.cpus()` 在探测开始和 800ms 后各读一次，`1 − Δidle/Δtotal`（`computeCpuPercent`）。不用 PowerShell / 性能计数器：CPU 吃满时它们本身就要好几秒。
+- Windows 点名：原内存探测脚本开头记一次所有进程累计 CPU 秒，内存查询之后（至少隔 300ms）再记一次，按逻辑核数折成整机百分比取前 5；命令行与内存前 5 合并成一次 `Win32_Process` 查询。Linux / macOS 只在超标时跑一次 `ps -o pid=,pcpu=,args=`。
+- `probeSystemMemory` 的内存探测单独限时（timeoutMs − 50）；超时时快照仍带 CPU 结果，`freeBytes` 退回 `os.freemem()`，`commitAvailableBytes` 为 null。内存与 CPU 都测不到才返回 null。
+- 拒绝信息标题改为「Chill Vibe 资源预算」；CPU 超标列「CPU 占用最高的进程」，内存超标列「内存占用最大的进程」，各自只在对应项超标时出现。哨兵仍为 `CHILL_VIBE_MEMORY_BUDGET_BLOCK`。

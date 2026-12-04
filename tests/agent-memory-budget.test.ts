@@ -14,6 +14,7 @@ const memoryBudgetOff = {
   memoryBudgetEnabled: false,
   memoryBudgetMinFreeGb: 8,
   memoryBudgetMinCommitGb: 8,
+  memoryBudgetMaxCpuPercent: 90,
 }
 
 test('memory budget settings default off with 8 GB / 8 GB and normalize bad values', () => {
@@ -21,6 +22,7 @@ test('memory budget settings default off with 8 GB / 8 GB and normalize bad valu
   assert.equal(defaults.memoryBudgetEnabled, false)
   assert.equal(defaults.memoryBudgetMinFreeGb, 8)
   assert.equal(defaults.memoryBudgetMinCommitGb, 8)
+  assert.equal(defaults.memoryBudgetMaxCpuPercent, 90)
   assert.equal('memoryBudgetMaxHeavyProcesses' in defaults, false)
 
   // 老存档没有这些字段：按默认补齐（2026-11-29 起默认关闭，新用户自己打开）。
@@ -29,27 +31,32 @@ test('memory budget settings default off with 8 GB / 8 GB and normalize bad valu
   // 已经存了「开」的老用户保持开。
   assert.equal(normalizeAppSettings({ memoryBudgetEnabled: true } as never).memoryBudgetEnabled, true)
   assert.equal(legacy.memoryBudgetMinFreeGb, 8)
+  assert.equal(legacy.memoryBudgetMaxCpuPercent, 90)
 
   const explicit = normalizeAppSettings({
     memoryBudgetEnabled: false,
     memoryBudgetMinFreeGb: 12,
     memoryBudgetMinCommitGb: 4,
+    memoryBudgetMaxCpuPercent: 75,
     // 老存档里还留着已删除的「大进程上限」：读档时丢掉，不报错。
     memoryBudgetMaxHeavyProcesses: 3,
   } as never)
   assert.equal(explicit.memoryBudgetEnabled, false)
   assert.equal(explicit.memoryBudgetMinFreeGb, 12)
   assert.equal(explicit.memoryBudgetMinCommitGb, 4)
+  assert.equal(explicit.memoryBudgetMaxCpuPercent, 75)
   assert.equal('memoryBudgetMaxHeavyProcesses' in explicit, false)
 
   const garbage = normalizeAppSettings({
     memoryBudgetEnabled: 'yes',
     memoryBudgetMinFreeGb: Number.NaN,
     memoryBudgetMinCommitGb: 9999,
+    memoryBudgetMaxCpuPercent: 400,
   } as never)
   assert.equal(garbage.memoryBudgetEnabled, false)
   assert.equal(garbage.memoryBudgetMinFreeGb, 8)
   assert.equal(garbage.memoryBudgetMinCommitGb, 256)
+  assert.equal(garbage.memoryBudgetMaxCpuPercent, 100)
 })
 
 test('every provider request carries the memory budget only while it is enabled', () => {
@@ -58,11 +65,12 @@ test('every provider request carries the memory budget only while it is enabled'
     memoryBudgetEnabled: true,
     memoryBudgetMinFreeGb: 6,
     memoryBudgetMinCommitGb: 7,
+    memoryBudgetMaxCpuPercent: 80,
   }
   for (const provider of ['claude', 'codex', 'gemini'] as const) {
     assert.deepEqual(
       buildCodexChatRequestOverrides(provider, enabled).memoryBudget,
-      { minFreeGb: 6, minCommitGb: 7 },
+      { minFreeGb: 6, minCommitGb: 7, maxCpuPercent: 80 },
       provider,
     )
     assert.equal(
@@ -80,6 +88,13 @@ test('every provider request carries the memory budget only while it is enabled'
   })
   // 旧渲染进程还带着已删除的字段：解析时丢掉。
   assert.deepEqual(parsed.memoryBudget, { minFreeGb: 6, minCommitGb: 7 })
+  const withCpu = chatRequestSchema.parse({
+    provider: 'claude',
+    workspacePath: 'D:/repo',
+    prompt: 'go',
+    memoryBudget: { minFreeGb: 6, minCommitGb: 7, maxCpuPercent: 80 },
+  })
+  assert.deepEqual(withCpu.memoryBudget, { minFreeGb: 6, minCommitGb: 7, maxCpuPercent: 80 })
 })
 
 const baseRequest = (overrides: Partial<ChatRequest> = {}): ChatRequest => ({
@@ -107,10 +122,11 @@ test('the shared guard hook is injected for the memory budget even with every ot
     assert.equal(off.env.CHILL_VIBE_MEMORY_BUDGET_ENABLED, undefined)
 
     const on = await prepareDestructiveCommandGuardRuntime(
-      baseRequest({ memoryBudget: { minFreeGb: 6, minCommitGb: 7 } }),
+      baseRequest({ memoryBudget: { minFreeGb: 6, minCommitGb: 7, maxCpuPercent: 80 } }),
       // 父进程残留的旧值必须被清掉，不能漏进 agent。
       {
         PATH: process.env.PATH,
+        CHILL_VIBE_MEMORY_BUDGET_MAX_CPU_PERCENT: '5',
         CHILL_VIBE_MEMORY_BUDGET_MIN_FREE_GB: '999',
         CHILL_VIBE_MEMORY_BUDGET_MAX_HEAVY_PROCESSES: '3',
       },
@@ -119,14 +135,17 @@ test('the shared guard hook is injected for the memory budget even with every ot
     assert.equal(on.env.CHILL_VIBE_MEMORY_BUDGET_ENABLED, '1')
     assert.equal(on.env.CHILL_VIBE_MEMORY_BUDGET_MIN_FREE_GB, '6')
     assert.equal(on.env.CHILL_VIBE_MEMORY_BUDGET_MIN_COMMIT_GB, '7')
+    assert.equal(on.env.CHILL_VIBE_MEMORY_BUDGET_MAX_CPU_PERCENT, '80')
     assert.equal(on.env.CHILL_VIBE_MEMORY_BUDGET_MAX_HEAVY_PROCESSES, undefined)
     assert.equal(on.env.CHILL_VIBE_DESTRUCTIVE_COMMAND_PROTECTION_ENABLED, '0')
 
     const stale = await prepareDestructiveCommandGuardRuntime(baseRequest(), {
       PATH: process.env.PATH,
       CHILL_VIBE_MEMORY_BUDGET_ENABLED: '1',
+      CHILL_VIBE_MEMORY_BUDGET_MAX_CPU_PERCENT: '5',
     })
     assert.equal(stale.env.CHILL_VIBE_MEMORY_BUDGET_ENABLED, undefined)
+    assert.equal(stale.env.CHILL_VIBE_MEMORY_BUDGET_MAX_CPU_PERCENT, undefined)
   } finally {
     if (previous === undefined) delete process.env.CHILL_VIBE_DATA_DIR
     else process.env.CHILL_VIBE_DATA_DIR = previous
@@ -172,4 +191,10 @@ test('Claude keepalive signature changes with the memory budget so a pooled CLI 
   )
   assert.notEqual(off, on)
   assert.notEqual(on, tighter)
+  const cpuCapped = buildClaudeKeepaliveSignature(
+    baseRequest({ memoryBudget: { minFreeGb: 8, minCommitGb: 8, maxCpuPercent: 70 } }),
+    true,
+    runtime,
+  )
+  assert.notEqual(on, cpuCapped)
 })

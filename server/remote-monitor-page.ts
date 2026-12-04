@@ -481,6 +481,25 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
     try { if (window.localStorage) { window.localStorage.setItem(key, value) } } catch (e) { return }
   }
 
+  // 2026-12-04：新会话默认用这台设备上次用过的模型/档位。发消息、切模型、调档位都记一笔，
+  // 只存在本机，随 add-tab 带给主机（服务端校验，不合法的回退主机默认）。
+  var LAST_PICK_KEY = 'chill-vibe-remote-last-model'
+
+  function rememberPick(provider, model, effort) {
+    if (!provider) { return }
+    var pick = { provider: provider, model: model || '' }
+    if (effort) { pick.reasoningEffort = effort }
+    storageSet(LAST_PICK_KEY, JSON.stringify(pick))
+  }
+
+  function lastPick() {
+    try {
+      var pick = JSON.parse(storageGet(LAST_PICK_KEY) || 'null')
+      if (!pick || typeof pick.provider !== 'string' || typeof pick.model !== 'string') { return null }
+      return pick
+    } catch (e) { return null }
+  }
+
   function isNarrow() { return (window.innerWidth || 1024) <= NARROW_MAX_WIDTH }
 
   function nextId(prefix) {
@@ -861,6 +880,7 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
       var card = activeCardOf(view)
       var option = view.modelSelect.options[view.modelSelect.selectedIndex]
       if (!card || !option) { return }
+      rememberPick(option.dataset.provider, option.dataset.model || '', card.reasoningEffort)
       postAction(
         { type: 'set-card-model', cardId: card.id, provider: option.dataset.provider, model: option.dataset.model || '' },
         '模型已切换',
@@ -869,6 +889,7 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
     view.effortSelect.addEventListener('change', function () {
       var card = activeCardOf(view)
       if (!card || !view.effortSelect.value) { return }
+      rememberPick(card.provider, card.model, view.effortSelect.value)
       postAction(
         { type: 'set-card-reasoning-effort', cardId: card.id, reasoningEffort: view.effortSelect.value },
         '推理档位已调整',
@@ -1121,7 +1142,14 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
     if (!column) { return }
     var layout = getLayout(column.id)
     var paneId = view.model && !view.model.virtual ? view.model.id : layout.focused
-    postAction({ type: 'add-tab', columnId: column.id }, '已创建新会话', function (payload) {
+    var command = { type: 'add-tab', columnId: column.id }
+    var pick = lastPick()
+    if (pick) {
+      command.provider = pick.provider
+      command.model = pick.model
+      if (pick.reasoningEffort) { command.reasoningEffort = pick.reasoningEffort }
+    }
+    postAction(command, '已创建新会话', function (payload) {
       if (payload && payload.cardId) {
         pendingOpen.set(payload.cardId, paneId)
         awaitNewCard(payload.cardId, 0)
@@ -1463,6 +1491,7 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
   // 发一条消息并本地回显。输入框发送和点提问卡选项共用：两边走同一个 send-message 写命令，
   // 主机那边就是电脑端的 sendMessage（计划审批卡退出计划模式等规矩也在那里）。
   function postMessage(card, prompt, ready) {
+    rememberPick(card.provider, card.model, card.reasoningEffort)
     var command = { type: 'send-message', cardId: card.id, prompt: prompt }
     if (ready.length) { command.attachments = ready.map(function (item) { return item.attachment }) }
     var echo = {

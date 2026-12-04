@@ -16,7 +16,10 @@ import { describeContextUsage } from '../src/components/context-usage.ts'
 import {
   applyServerTurnWaste,
   getPendingTurnWaste,
+  hasStreamResponded,
+  noteStreamResponded,
   noteTurnWaste,
+  resetStreamResponded,
   resetContextUsageStoreForTests,
   settleRunEndForCard,
 } from '../src/components/context-usage-store.ts'
@@ -27,8 +30,11 @@ import {
   diffServerWasteTotals,
   EMPTY_TURN_WASTE,
   formatWasteTokens,
+  hasReplayableModelOutput,
   hasTurnWaste,
+  isBilledContextUsageEvent,
   readTurnWasteMeta,
+  resolveRecoveryResendWaste,
   summarizeConversationWaste,
 } from '../src/components/turn-waste.ts'
 
@@ -454,4 +460,82 @@ test('pending turn waste accumulates live and lands on the run-duration message 
   assert.equal(settled.durationMessage?.meta?.wasteTurnResends, '1')
   assert.equal(getPendingTurnWaste('card-1'), undefined)
   resetContextUsageStoreForTests()
+})
+
+// ---------------------------------------------------------------------------
+// 整轮重发 / 会话重开：一个字都没拿到的那几圈不算（2026-12-04 Fable 挂 75 分钟，记出 11+11 次）
+// ---------------------------------------------------------------------------
+
+test('a resend after a stream that never got a response is not counted', () => {
+  assert.equal(
+    resolveRecoveryResendWaste({ clearsSession: false, abandonedStreamResponded: false, replaysModelOutput: false }),
+    undefined,
+  )
+  assert.deepEqual(
+    resolveRecoveryResendWaste({ clearsSession: false, abandonedStreamResponded: true, replaysModelOutput: false }),
+    { turnResends: 1 },
+  )
+  // 原地续传不重放历史：前面有多少输出都和这次重发的代价无关。
+  assert.equal(
+    resolveRecoveryResendWaste({ clearsSession: false, abandonedStreamResponded: false, replaysModelOutput: true }),
+    undefined,
+  )
+})
+
+test('a session restart only counts when it re-bills model output', () => {
+  // 截图场景：会话里只有用户那一条问题，被放弃的流一个字没回。
+  assert.equal(
+    resolveRecoveryResendWaste({ clearsSession: true, abandonedStreamResponded: false, replaysModelOutput: false }),
+    undefined,
+  )
+  assert.deepEqual(
+    resolveRecoveryResendWaste({ clearsSession: true, abandonedStreamResponded: true, replaysModelOutput: false }),
+    { sessionRestarts: 1 },
+  )
+  assert.deepEqual(
+    resolveRecoveryResendWaste({ clearsSession: true, abandonedStreamResponded: false, replaysModelOutput: true }),
+    { sessionRestarts: 1 },
+  )
+})
+
+test('hasReplayableModelOutput ignores the prompt, error echoes and run-duration rows', () => {
+  assert.equal(hasReplayableModelOutput([createMessage('user', '拿着箱子对着门向下之后')]), false)
+  assert.equal(
+    hasReplayableModelOutput([
+      createMessage('user', 'q'),
+      createMessage('assistant', 'API Error: 503 upstream unavailable'),
+      createMessage('system', '', { kind: 'run-duration', durationMs: '1000' }),
+      createMessage('assistant', 'npm warn something', { kind: 'log' }),
+    ]),
+    false,
+  )
+  assert.equal(hasReplayableModelOutput([createMessage('user', 'q'), createMessage('assistant', '好的，我先看一下')]), true)
+  assert.equal(
+    hasReplayableModelOutput([
+      createMessage('user', 'q'),
+      createMessage('assistant', '', { kind: 'command', structuredData: '{"command":"ls"}' }),
+    ]),
+    true,
+  )
+})
+
+test('only usage events that carry token numbers prove the request was billed', () => {
+  assert.equal(isBilledContextUsageEvent({ retryCount: 12 }), false)
+  assert.equal(isBilledContextUsageEvent({ reset: true }), false)
+  assert.equal(isBilledContextUsageEvent({ size: 200_000 }), false)
+  assert.equal(isBilledContextUsageEvent({ used: 0 }), false)
+  assert.equal(isBilledContextUsageEvent({ used: 41_000, size: 200_000 }), true)
+})
+
+test('stream response marks live until the next stream is attached', () => {
+  resetContextUsageStoreForTests()
+  assert.equal(hasStreamResponded('card-1'), false)
+  noteStreamResponded('card-1')
+  assert.equal(hasStreamResponded('card-1'), true)
+  assert.equal(hasStreamResponded('card-2'), false)
+  resetStreamResponded('card-1')
+  assert.equal(hasStreamResponded('card-1'), false)
+  noteStreamResponded('card-1')
+  resetContextUsageStoreForTests()
+  assert.equal(hasStreamResponded('card-1'), false)
 })

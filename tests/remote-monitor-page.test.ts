@@ -1580,3 +1580,32 @@ test('提问卡已经答过（主机或别处答的）：选项锁住并标出�
   assert.deepEqual(sentPrompts(page), ['要'])
   page.assertNoPageErrors()
 })
+
+// 2026-12-04 用户：「局域网那个远程，模型和思考度应该默认上次用过的那个」。
+test('新建会话默认用这台设备上次用过的模型和档位；刷新页面后还记得', async () => {
+  const storage = new Map<string, string>()
+  const fresh = await bootMonitorPage({ storage })
+  fresh.paneEl('.tab-add').click()
+  await fresh.settle()
+  assert.deepEqual(fresh.server.actions, [{ type: 'add-tab', columnId: 'col-1' }], '从没用过：不带，交给主机默认')
+
+  await fresh.openCard(CARD_TITLE)
+  await fresh.sendPrompt('开工')
+  fresh.paneEl('.tab-add').click()
+  await fresh.settle()
+  assert.deepEqual(fresh.server.actions.at(-1), {
+    type: 'add-tab',
+    columnId: 'col-1',
+    provider: 'claude',
+    model: 'claude-fable-5',
+  })
+  fresh.assertNoPageErrors()
+
+  const reloaded = await bootMonitorPage({ storage })
+  reloaded.paneEl('.tab-add').click()
+  await reloaded.settle()
+  assert.deepEqual(reloaded.server.actions, [
+    { type: 'add-tab', columnId: 'col-1', provider: 'claude', model: 'claude-fable-5' },
+  ])
+  reloaded.assertNoPageErrors()
+})

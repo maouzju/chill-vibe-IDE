@@ -137,7 +137,7 @@ test('still drops over-long noise that is not an error body', () => {
 })
 
 // 下面两条 payload 是 2026-08-14 用 scripts/probe-codex-app-server.mjs 对着真实上游
-// （duckcoding，故意请求一个不存在的模型）抓下来的原文，不是手编的。codex 对 5xx 会自动
+// （relay-a，故意请求一个不存在的模型）抓下来的原文，不是手编的。codex 对 5xx 会自动
 // 重连 5 次，每次发一条 willRetry:true 的通知，**真正的原因只在 additionalDetails 里**，
 // `message` 只有一句「Reconnecting... N/5」；重试耗尽后才发 willRetry:false 的终态。
 const retryingErrorParams = {
@@ -145,7 +145,7 @@ const retryingErrorParams = {
     message: 'Reconnecting... 1/5',
     codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 503 } },
     additionalDetails:
-      'unexpected status 503 Service Unavailable: No available channel for model gpt-9.9-nonexistent under group CodeX-Sale (distributor) (request id: 2026081417041380756), url: https://api.duckcoding.ai/v1/responses',
+      'unexpected status 503 Service Unavailable: No available channel for model gpt-9.9-nonexistent under group CodeX-Sale (distributor) (request id: 2026081417041380756), url: https://relay-a.example/v1/responses',
   },
   willRetry: true,
   threadId: '01a0013b-f54c-70b3-8c23-67a764c983a3',
@@ -154,7 +154,7 @@ const retryingErrorParams = {
 const terminalErrorParams = {
   error: {
     message:
-      'unexpected status 503 Service Unavailable: No available channel for model gpt-9.9-nonexistent under group CodeX-Sale (distributor) (request id: 2026081417060930594), url: https://api.duckcoding.ai/v1/responses',
+      'unexpected status 503 Service Unavailable: No available channel for model gpt-9.9-nonexistent under group CodeX-Sale (distributor) (request id: 2026081417060930594), url: https://relay-a.example/v1/responses',
     codexErrorInfo: 'other',
     additionalDetails: null,
   },

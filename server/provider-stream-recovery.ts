@@ -103,7 +103,7 @@ const recoverableErrorPatterns = [
   //   "含 certificate 即永久错"排除把它一起吃掉了，所以这里显式点名放行。
   // 被否决：不放行括号形式的全部 TLS 码——CERT_HAS_EXPIRED 这类真是配置错。
   'unknown_certificate_verification_error',
-  // 症状：中转站（api.duckcoding.ai）账号池耗尽时回 `503 No accounts are currently
+  // 症状：中转站（relay-a.example）账号池耗尽时回 `503 No accounts are currently
   //   available. Please try again later.`。2026-09-10 现场它带着 CLI 的 ≥500 固定后缀
   //   已能命中上面的 'server-side issue, usually temporary' 并自动续上（连续 5 条 503
   //   后接回正常输出）。这里把中转站自己的文案也钉进名单，Codex 路径和 CLI 改后缀

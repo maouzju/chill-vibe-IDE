@@ -6,7 +6,7 @@
 
 现状：
 - 只有一个全局「接口路由」开关。关掉 = 所有 provider 都用 CLI 自己的全局配置；开着 = 用各自的 API key profile。没法「Claude 走会员、Codex 走中转站」。
-- 更关键的是：用户（以及大量 cc-switch 用户）的全局配置本身就写死了中转站——`~/.claude/settings.json` 的 `env.ANTHROPIC_AUTH_TOKEN/BASE_URL`、`~/.codex/config.toml` 的 `model_provider = "duckcoding"`。这时就算关掉路由、`claude /login` 登了会员，CLI 照样走中转站。会员登录在今天的 IDE 里实际上用不了。
+- 更关键的是：用户（以及大量 cc-switch 用户）的全局配置本身就写死了中转站——`~/.claude/settings.json` 的 `env.ANTHROPIC_AUTH_TOKEN/BASE_URL`、`~/.codex/config.toml` 的 `model_provider = "relay-a"`。这时就算关掉路由、`claude /login` 登了会员，CLI 照样走中转站。会员登录在今天的 IDE 里实际上用不了。
 
 ## 需求
 

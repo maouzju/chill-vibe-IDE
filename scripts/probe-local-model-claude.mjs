@@ -98,7 +98,7 @@ const main = async () => {
 
   await new Promise((resolve) => proxy.listen(PROXY_PORT, '127.0.0.1', resolve))
   console.log(`proxy up on ${PROXY_PORT} -> ollama ${OLLAMA.port}`)
-  console.log('note: 用户 ~/.claude/settings.json 里有 duckcoding 的 env，正是要压制的对象')
+  console.log('note: 用户 ~/.claude/settings.json 里有 relay-a 的 env，正是要压制的对象')
 
   // 必须 shell:false —— `--settings` 的值是一整段 JSON，走 shell 会被引号规则吃掉，
   // 表现为 "Invalid JSON provided to --settings"。真实的 spawnProvider 同样不带 shell。

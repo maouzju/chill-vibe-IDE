@@ -17,7 +17,7 @@ import {
 const WORD = '违禁词甲'
 const OTHER = 'BADWORD'
 const rejection = (words: string) =>
-  `API Error: 500 user sensitive words detected: ${words} (request id: 202610200249453477149438268d9d6qkdZvedU). This is a server-side issue, usually temporary — try again in a moment. If it persists, check your inference gateway (api.duckcoding.ai).`
+  `API Error: 500 user sensitive words detected: ${words} (request id: 202610200249453477149438268d9d6qkdZvedU). This is a server-side issue, usually temporary — try again in a moment. If it persists, check your inference gateway (relay-a.example).`
 
 describe('sensitive word rejection', () => {
   it('parses the blocked words out of the relay error', () => {

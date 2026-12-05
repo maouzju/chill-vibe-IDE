@@ -1,6 +1,6 @@
 # 提交服务商：Codex 间歇性声称没有文件/命令工具
 
-端点：`https://api.mouxihub.com/v1/responses`；请求模型 `gpt-6-astra`；CLI `0.153.4`。
+端点：`https://relay-c.example/v1/responses`；请求模型 `gpt-6-astra`；CLI `0.153.4`。
 
 ## 现象
 

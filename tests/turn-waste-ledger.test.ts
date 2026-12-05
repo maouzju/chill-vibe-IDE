@@ -34,7 +34,7 @@ describe('turn waste ledger', () => {
 
     ledger.record({ at: at(3, 9), provider: 'claude', relayKey: 'claude|https://duck', relayLabel: 'duck', waste: waste({ disconnects: 3 }) })
     ledger.record({ at: at(3, 23), provider: 'claude', relayKey: 'claude|https://duck', relayLabel: 'duck2', waste: waste({ disconnects: 2, cacheRewriteCount: 1, cacheRewriteTokens: 30_000 }) })
-    ledger.record({ at: at(3, 10), provider: 'claude', relayKey: 'claude|https://yundu', relayLabel: 'YUNDU', waste: waste({ turnResends: 1 }) })
+    ledger.record({ at: at(3, 10), provider: 'claude', relayKey: 'claude|https://relay-b', relayLabel: 'RELAY-B', waste: waste({ turnResends: 1 }) })
     ledger.record({ at: at(2, 10), provider: 'claude', relayKey: 'claude|https://duck', relayLabel: 'duck', waste: waste({ sessionRestarts: 1 }) })
 
     const buckets = ledger.getBuckets()

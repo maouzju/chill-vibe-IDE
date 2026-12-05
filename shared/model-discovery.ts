@@ -40,7 +40,7 @@ export const parseModelListIds = (body: unknown): string[] => {
   return ids
 }
 
-// 中转站会把同一模型的压缩/审查变体、嵌入、语音等一并列出（2026-10-22 duckcoding 实测 15 条里 8 条是
+// 中转站会把同一模型的压缩/审查变体、嵌入、语音等一并列出（2026-10-22 relay-a 实测 15 条里 8 条是
 // `-openai-compact` 与 `codex-auto-review`），这些不是能在会话卡里聊天的模型。
 const noisePattern =
   /(compact|auto-review|embed|tts|whisper|image|imagen|audio|realtime|moderation|search|transcribe|veo|aqa|-\d{8}$|-latest$)/i

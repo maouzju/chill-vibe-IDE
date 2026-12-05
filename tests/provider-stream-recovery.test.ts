@@ -603,7 +603,7 @@ test('a diagnostic that reports real content is not treated as an empty relay re
 
 // 症状：卡片红出 `API Error: Repeated 529 Overloaded errors. The API is at
 //   capacity — this is usually temporary. Try again in a moment. If it persists,
-//   check your inference gateway (api.duckcoding.ai).`，停在「重连失败」等手点。
+//   check your inference gateway (relay-a.example).`，停在「重连失败」等手点。
 // 根因：2026-09-03 现场。这是 claude CLI 自身重试 529 耗尽后的固定文案，与名单里
 //   'model is at capacity' 是同一类瞬时上游容量故障，但词形不同（"API is at
 //   capacity" / "529 Overloaded"），现有名单命不中。
@@ -611,7 +611,7 @@ test('repeated 529 overloaded errors are resumable instead of dead-ending', () =
   assert.deepEqual(
     classifyProviderStreamErrorRecovery(
       { sessionId: 'session-1' },
-      'API Error: Repeated 529 Overloaded errors. The API is at capacity — this is usually temporary. Try again in a moment. If it persists, check your inference gateway (api.duckcoding.ai).',
+      'API Error: Repeated 529 Overloaded errors. The API is at capacity — this is usually temporary. Try again in a moment. If it persists, check your inference gateway (relay-a.example).',
     ),
     {
       recoverable: true,
@@ -708,7 +708,7 @@ test('CLI-classified certificate failures stay non-resumable next to the transie
   }
 })
 
-// 症状：中转站（api.duckcoding.ai）容量耗尽时回 `503 No accounts are currently available`。
+// 症状：中转站（relay-a.example）容量耗尽时回 `503 No accounts are currently available`。
 // 现状：claude CLI 给所有 ≥500 加的固定后缀 "This is a server-side issue, usually temporary"
 //   已经能命中名单（2026-09-10 现场连续 5 条 503 后自动续上）。这里把中转站自己的
 //   文案也钉进名单，让不带 CLI 后缀的形态（Codex 路径 / CLI 改文案）同样可恢复。
@@ -716,7 +716,7 @@ test('a relay 503 "No accounts are currently available" is resumable with the CL
   assert.deepEqual(
     classifyProviderStreamErrorRecovery(
       { sessionId: 'session-1' },
-      'API Error: 503 No accounts are currently available. Please try again later. (request id: 20260910225730272-69c09d65) (request id: 202609101457302676198128268d9d6nVd0RNip) (request id: 202609101457302136089828268d9d6d2kAgPkd) (request id: 202609101457301125382888268d9d6Hsy4mFM6). This is a server-side issue, usually temporary — try again in a moment. If it persists, check your inference gateway (api.duckcoding.ai).',
+      'API Error: 503 No accounts are currently available. Please try again later. (request id: 20260910225730272-69c09d65) (request id: 202609101457302676198128268d9d6nVd0RNip) (request id: 202609101457302136089828268d9d6d2kAgPkd) (request id: 202609101457301125382888268d9d6Hsy4mFM6). This is a server-side issue, usually temporary — try again in a moment. If it persists, check your inference gateway (relay-a.example).',
     ),
     { recoverable: true, recoveryMode: 'resume-session' },
   )

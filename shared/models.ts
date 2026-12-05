@@ -132,7 +132,7 @@ export const MODEL_OPTIONS: ModelOption[] = [
     usesConfiguredDefault: true,
   },
   {
-    // 2026-11-17 发布（OpenAI 官方 + duckcoding 中转站实测 none/low/max 均可用，none 不被拒，
+    // 2026-11-17 发布（OpenAI 官方 + relay-a 中转站实测 none/low/max 均可用，none 不被拒，
     // 所以不进 CODEX_NONE_EFFORT_UNSUPPORTED_MODELS）。裸别名 sol/6 仍归默认的 GPT-6 Sol。
     label: 'GPT-6.2 Sol',
     provider: 'codex',

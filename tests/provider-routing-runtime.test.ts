@@ -335,7 +335,7 @@ describe('cc-switch provider profile import merge', () => {
 
   // 这三条一律走 setProviderRuntimeSettingsOverride 注入，不落盘。
   // 2026-08-23 实测：走 saveState 时 CHILL_VIBE_DATA_DIR 对已被 import 的 state-store 不再生效，
-  // 测试会读到开发机 .chill-vibe/state.json 里的真实中转站配置（断言里冒出 api.duckcoding.ai）。
+  // 测试会读到开发机 .chill-vibe/state.json 里的真实中转站配置（断言里冒出 relay-a.example）。
   const stageSettings = (localModelEntries: AppSettings['localModelEntries']) => {
     const state = createDefaultState('')
     state.settings.cliRoutingEnabled = true
@@ -745,7 +745,7 @@ describe('cc-switch provider profile import merge', () => {
   // 条目被删掉后仍有卡片指向它：不能注入端点，更不能静默回落到云端 profile
   // ——那等于拿用户的云端 key 去跑他以为在本地跑的东西。
   // 注意必须先清掉宿主的 ANTHROPIC_*：baseEnv 继承 process.env，而开发机上这几个变量
-  // 常常本来就指着某个中转站（2026-08-23 实测断言里冒出 api.duckcoding.ai）。
+  // 常常本来就指着某个中转站（2026-08-23 实测断言里冒出 relay-a.example）。
   it('injects nothing when the requested local model entry is gone', async () => {
     const { resolveProviderRuntime, setProviderRuntimeSettingsOverride } = await import(
       '../server/providers.ts'

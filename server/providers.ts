@@ -5726,7 +5726,7 @@ export const buildClaudeArgs = (
     thinkingDisabled,
   )
   const ultracodeActive = isClaudeUltracodeActive(request)
-  // Symptom (October 6, 2026): Sonnet 5.5 through Mouxihub stayed terse at a high effort tier.
+  // Symptom (October 6, 2026): Sonnet 5.5 through relay-c stayed terse at a high effort tier.
   // Root cause: Claude CLI inherited alwaysThinkingEnabled from ~/.claude/settings.json;
   // false there disables adaptive thinking even when the card has thinkingEnabled=true.
   // The per-card toggle must be the final value instead of being shadowed by user settings.

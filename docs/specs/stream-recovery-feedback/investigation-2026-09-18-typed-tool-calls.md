@@ -2,7 +2,7 @@
 
 ## 结论与边界
 
-18:33 两个样本的异常在 Codex CLI 收到 `https://api.mouxihub.com/v1/responses` 响应时已经出现，不是 Chill Vibe 单纯把真实工具调用误渲染成文字。这个结论不覆盖所有“没有工具”截图，也尚不能排除 Chill Vibe 的请求配置与上游兼容性之间的交互。
+18:33 两个样本的异常在 Codex CLI 收到 `https://relay-c.example/v1/responses` 响应时已经出现，不是 Chill Vibe 单纯把真实工具调用误渲染成文字。这个结论不覆盖所有“没有工具”截图，也尚不能排除 Chill Vibe 的请求配置与上游兼容性之间的交互。
 
 两个独立会话在同一分钟出现同一组指纹：`cursor-sand-v1:` 字段标记、响应 ID 形态改变、正文中出现 `to=functions...`、CLI 报 `OutputTextDelta without active item`。高度怀疑该中转站当时路由到了不完整兼容 Codex 工具协议的转接通道。客户端证据不能进一步证明具体渠道、实际底层模型、是否丢弃工具定义或如何转换请求，需要服务商按请求编号查服务端日志。
 
@@ -13,7 +13,7 @@
 - CLI 日志：`~/.codex/logs_2.sqlite`，通过 Node 内置 SQLite 以只读模式按 `thread_id` 与时间索引查询，没有全库扫描或复制。
 - 主会话：`~/.codex/sessions/2026/09/18/rollout-2026-09-18T18-15-57-01a0b404-061d-7663-b46f-83a47f2a8276.jsonl`。
 - 对照会话：`~/.codex/sessions/2026/09/18/rollout-2026-09-18T18-28-04-01a0b40f-1b16-7d62-b13f-89deb9c00448.jsonl`。
-- 两会话均为 CLI `0.153.4`、请求模型 `gpt-6-astra`、provider 标识 `duckcoding`。该标识只是本地配置名称，实际请求域名以 HTTP 日志为准。
+- 两会话均为 CLI `0.153.4`、请求模型 `gpt-6-astra`、provider 标识 `relay-a`。该标识只是本地配置名称，实际请求域名以 HTTP 日志为准。
 
 只记录协议元数据、计数和请求编号，不复制认证信息、完整业务转录或推理正文。
 
@@ -47,7 +47,7 @@
 
 ## 服务商排查编号
 
-端点：`https://api.mouxihub.com/v1/responses`。
+端点：`https://relay-c.example/v1/responses`。
 
 响应头：`x-new-api-version: v4.9.49-v3`，两次 HTTP 状态均为 200。
 
@@ -69,7 +69,7 @@
 - 目标会话 `01a0b504-a5db-76f0-a3ec-951e7044b2ff`，工作区 `另一个无关的本地仓库`；对应 rollout 为 `~/.codex/sessions/2026/09/18/rollout-2026-09-18T22-56-15-01a0b504-a5db-76f0-a3ec-951e7044b2ff.jsonl`。
 - 22:56:17 原生 turn context 为 `danger-full-access` / `approval_policy: never`，CLI `0.153.4`、模型 `gpt-6-astra`。22:56:32 直接回复“当前会话未提供文件读写或命令执行工具”，随即 `task_complete`，这一轮没有真实工具调用；这句话本身不是工具注册失败的证据。
 - 22:58:54 用户发送 `Please continue.`；22:59:08.988 同一会话产生真实 `custom_tool_call: exec`，22:59:09.534 收到工具结果，此后继续读文件、执行命令。两轮的权限与模型相同，因此不能归因为持续性的本地权限关闭。没有代替用户重发业务请求，也没有改动路由或运行中会话。
-- 续发 HTTP 日志 `75258831` 的实际 URL 仍为 `https://api.mouxihub.com/v1/responses`，请求编号 `MC202609181458573830745608268d9d6ghyAYK5f`。但只读按 thread/time 以及首次进程 `pid:9764:a95e3385-2ee5-40f4-915d-fd3d4770a794` 对拍时，首次响应期间的 HTTP/SSE 细节未找到；没有捕获该轮 `cursor-sand-v1:` 或 `OutputTextDelta without active item`，不能直接沿用下午的已证结论。
+- 续发 HTTP 日志 `75258831` 的实际 URL 仍为 `https://relay-c.example/v1/responses`，请求编号 `MC202609181458573830745608268d9d6ghyAYK5f`。但只读按 thread/time 以及首次进程 `pid:9764:a95e3385-2ee5-40f4-915d-fd3d4770a794` 对拍时，首次响应期间的 HTTP/SSE 细节未找到；没有捕获该轮 `cursor-sand-v1:` 或 `OutputTextDelta without active item`，不能直接沿用下午的已证结论。
 - 当前结论：此次“无工具”是间歇性现象，继续后已恢复真实工具调用；首次请求的工具定义是否完整到达上游、上游是否错误转接，以及模型是否误判，仍需首次原始请求/响应或服务商日志才能区分。不能把续发恢复宣称为根因修复，不能单凭自然语言拒绝就自动重跑原生已完成任务。
 
 本次仅补充只读取证，不修改产品逻辑，不新增 SPEC、不触发构建或重启；遵循本 SPEC 与 native-agent-completion-boundary 的完成边界。
@@ -91,12 +91,12 @@
 - A/B 请求的工具实际位于 `input[0].type=additional_tools`，包含 `functions.exec`（`custom`）以及 `wait`、`sleep`、`list_agents` 等函数；不能再用顶层 `tools=[]` 判定“没有工具”。
 - 对 `~/.codex/sessions/2026/09/01–09/18` 按 `session_meta` 归属、response item ID 去重后，9/1–9/17 没有同类“无文件/命令工具”消息；9/18 首轮异常集中出现。4 个晚间异常根会话均是 `gpt-6-astra`、`effort=high`、`danger-full-access`、`approval_policy=never`，且 `base_instructions` 相同，没有新增超管/adminAccess 提示。故不是默认超管提示或本地权限配置共因，也不是 9/18 当天 CLI 刚升级（CLI 0.153.4 至少自 9/6 已在运行）。
 - 全日异常统计中，首轮异常直接落为 `item_*` 的 `message` 或 `function_call`；`function_call` 只出现 `list_agents`、`send_message`、`wait`、`sleep`、`spawn` 等普通 JSON 工具，`exec` 对应的新版 `custom_tool_call` 缺失。相邻正常轮次为 `ctc_* custom_tool_call: exec`。同一会话续发时可依次看到 `item_* function_call/list_agents`、`item_* function_call/wait`，随后恢复 `ctc_* custom_tool_call/exec`，说明 CLI/Chill Vibe 能处理工具，异常更像上游中转间歇性把新版 Responses item 类型降级或混用，而非 renderer 丢失工具。
-- 两个可回溯的晚间首轮请求：`MC202609181456352318531328268d9d6IbIL60nH`（约 22:56:41）与 `MC202609181506014622777108268d9d6CwW7lFu2`（约 23:06:06），均 `POST https://api.mouxihub.com/v1/responses`、HTTP 200；响应直接出现 `item_*` 普通 message，约 10ms 后记 token_count，`reasoning_output_tokens=0`，随即 `task_complete`。这与“上游返回错误 item 类型”相符，但没有上游原始响应体，仍不能断言具体转换代码或命中的渠道。
+- 两个可回溯的晚间首轮请求：`MC202609181456352318531328268d9d6IbIL60nH`（约 22:56:41）与 `MC202609181506014622777108268d9d6CwW7lFu2`（约 23:06:06），均 `POST https://relay-c.example/v1/responses`、HTTP 200；响应直接出现 `item_*` 普通 message，约 10ms 后记 token_count，`reasoning_output_tokens=0`，随即 `task_complete`。这与“上游返回错误 item 类型”相符，但没有上游原始响应体，仍不能断言具体转换代码或命中的渠道。
 
 ### 当前结论更新
 
 **已验证的边界（9/19 修正措辞）：** 已捕获的攻击检测开关对照未改变工具定义；所查四个晚间样本没有超管提示且权限正常；异常文字已存在于 CLI 原始记录而非仅在 renderer 中产生；CLI 并非 9/18 当天刚升级。有限成功样本不能彻底排除间歇性交互，不能笼统写成“已排除所有相关功能”。  
-**最强嫌疑：** `api.mouxihub.com` 某个间歇性转接渠道对 Codex Responses 新版 `additional_tools` namespace 与 `custom_tool_call` 的兼容/转换不稳定；异常时可能只保留旧式 JSON `function_call` 或普通 `message`。  
+**最强嫌疑：** `relay-c.example` 某个间歇性转接渠道对 Codex Responses 新版 `additional_tools` namespace 与 `custom_tool_call` 的兼容/转换不稳定；异常时可能只保留旧式 JSON `function_call` 或普通 `message`。  
 **尚未证实：** 具体渠道、底层模型映射、是否丢失/改写了 `custom_tool_call` 输入，以及为何同会话续发会恢复。需要服务商按上述请求编号查看服务端入站/出站日志。
 
 ## 2026-09-19 凌晨追加：同轮中途异常，父子线程接近同时受影响
@@ -109,7 +109,7 @@
 - 子线程：`01a0b56b-3dbb-7431-bc3f-5836d80df2fb`，子回合 `01a0b56b-3f36-70e0-b6ed-1b42d343c865`。
 - **根线程 00:44–00:49 已执行 9 次真正的 `exec` 调用；子线程 00:48–00:49 已执行 7 次。** 两者随后转为 `item_* function_call` 的代理通信/等待工具，最后分别于 00:51:24、00:50:25 明确声称文件/命令工具不可用，并记录 `task_complete`。不是两次新建会话首轮初始化失败。
 - 根线程同一用户回合内还出现过 `ctc_* → item_* → ctc_* → item_*` 交替；在其 00:44:37 开始至 00:51:24 完成之间，没有新的用户回合开始。最后一句“本轮没有落地修复”是模型自述，不代表此前未执行工具，也不能作为本地权限事实。
-- 日志中每次采样都直连 `https://api.mouxihub.com/v1/responses`。输出类型来自 CLI 对上游 item 的记录，不是由 Chill Vibe 前端生成。**`function_call` 和 `message` 本身是合法输出，不是协议错误；`item_` 前缀只是相关线索，不能据此判定工具被降级、模型被替换或自动重试。** 没有失败请求体，因此仍不能证明上游具体在哪一步删除或改写工具。
+- 日志中每次采样都直连 `https://relay-c.example/v1/responses`。输出类型来自 CLI 对上游 item 的记录，不是由 Chill Vibe 前端生成。**`function_call` 和 `message` 本身是合法输出，不是协议错误；`item_` 前缀只是相关线索，不能据此判定工具被降级、模型被替换或自动重试。** 没有失败请求体，因此仍不能证明上游具体在哪一步删除或改写工具。
 
 北京时间（UTC+8）与可核查编号：
 

@@ -4,7 +4,7 @@
 
 - 官方 Codex 0.159.2 `model/list`：`gpt-6.1-sol` 提供 low/medium/high/xhigh/max/ultra，`defaultReasoningEffort=low`，`supportsPersonality=false`，`serviceTiers` 含 `priority`（Fast），输入文本+图片，`isDefault=true`。`ultra` 是 CLI 的自动任务委派档，不是直接 API 的 `reasoning.effort`。
 - 官方 API 文档：档位 low…max，默认 medium，`none`/`minimal` 不支持；CLI 目录的默认档（low）与 API 默认不同，应用驱动的是 CLI，按 CLI 目录取默认。
-- 真实中转站探针（用户的 duckcoding，本机 CLI 0.156.1，`scripts/probe-codex-app-server.mjs` 走 app-server `turn/start`）：
+- 真实中转站探针（用户的 relay-a，本机 CLI 0.156.1，`scripts/probe-codex-app-server.mjs` 走 app-server `turn/start`）：
   - `effort=none` → 整轮 400：`gpt-6.1-sol does not support reasoning effort 'none'; use low, medium, high, xhigh, max, ultra`。
   - `effort=low` → 正常完成。
   - 对照 `gpt-6-sol`、`gpt-6-luna` 用 `effort=none` 均正常完成——`none` 是否合法是**逐型号**的，不是 Codex 全局属性。

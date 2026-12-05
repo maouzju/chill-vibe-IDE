@@ -25,7 +25,7 @@ const baseSettings = (): AppSettings => {
         activeProfileId: 'duck',
         profiles: [
           { id: 'duck', name: 'duck', apiKey: 'k1', baseUrl: 'https://api.duck.example/ ' },
-          { id: 'yundu', name: 'YUNDU', apiKey: 'k2', baseUrl: 'https://YUNDU.example' },
+          { id: 'relay-b', name: 'RELAY-B', apiKey: 'k2', baseUrl: 'https://RELAY-B.example' },
           { id: 'official', name: '官方', apiKey: '', baseUrl: '', authMode: 'cli-login' },
           { id: 'empty-url', name: '默认地址', apiKey: 'k3', baseUrl: '' },
         ],
@@ -62,12 +62,12 @@ describe('relay identity', () => {
     const bound: AppSettings = {
       ...settings,
       modelPickerCustomModels: [
-        { id: 'm1', provider: 'claude', model: 'yundu-model', label: '', profileId: 'yundu' },
+        { id: 'm1', provider: 'claude', model: 'relay-b-model', label: '', profileId: 'relay-b' },
       ] as AppSettings['modelPickerCustomModels'],
     }
-    assert.deepEqual(resolveTurnRelay(bound, 'claude', 'yundu-model'), {
-      key: 'claude|https://yundu.example',
-      label: 'YUNDU',
+    assert.deepEqual(resolveTurnRelay(bound, 'claude', 'relay-b-model'), {
+      key: 'claude|https://relay-b.example',
+      label: 'RELAY-B',
     })
 
     // 路由关着：走 CLI 自带配置。
@@ -124,7 +124,7 @@ describe('relay health summary', () => {
       entry({ event: 'disconnect' }),
       entry({ event: 'recovery_success' }),
       // 别家的、超出 1 小时的、没有上游地址的（渲染端补记）都不算。
-      entry({ upstream: 'https://yundu.example', firstTokenMs: 100 }),
+      entry({ upstream: 'https://relay-b.example', firstTokenMs: 100 }),
       entry({ timestamp: now - 3_700_000, firstTokenMs: 100 }),
       entry({ upstream: undefined, event: 'disconnect' }),
       entry({ provider: 'codex' }),

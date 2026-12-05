@@ -1347,7 +1347,7 @@ describe('ideReducer pane layout', () => {
     assert.equal(next.sessionHistory[0]?.contextTransfer, undefined)
   })
 
-  // 2026-12-03 用户实证：Claude 中转站 duck→YUNDU→duck 来回切了一次，所有 Claude 卡（含几天没动的
+  // 2026-12-03 用户实证：Claude 中转站 A→B→A 来回切了一次，所有 Claude 卡（含几天没动的
   // 空闲卡）会话号全被清空，重启后一张都接不回原会话，只能用摘要续传重开。切回原中转站时，
   // 原会话本来完全可用。
   it('restores each card’s native session when switching back to the original routing profile', () => {
@@ -1356,7 +1356,7 @@ describe('ideReducer pane layout', () => {
       activeProfileId: 'duck',
       profiles: [
         { id: 'duck', name: 'Duck', baseUrl: 'https://duck.example.com', apiKey: 'sk-duck' },
-        { id: 'yundu', name: 'Yundu', baseUrl: 'https://yundu.example.com', apiKey: 'sk-yundu' },
+        { id: 'relay-b', name: 'Relay-B', baseUrl: 'https://relay-b.example.com', apiKey: 'sk-relay-b' },
       ],
     }
     state.columns[1]!.cards['card-3'] = createCard({
@@ -1381,25 +1381,25 @@ describe('ideReducer pane layout', () => {
       providerSessions: { claude: 'claude-saved-on-duck' },
     })
 
-    const onYundu = ideReducer(state, {
+    const onRelayB = ideReducer(state, {
       type: 'setActiveProviderProfile',
       provider: 'claude',
-      profileId: 'yundu',
+      profileId: 'relay-b',
     })
     // 换到别家中转站时照旧不带着原会话续接。
-    assert.equal(onYundu.columns[1]!.cards['card-3']?.sessionId, undefined)
-    assert.equal(onYundu.columns[1]!.cards['card-4']?.sessionId, undefined)
-    assert.equal(onYundu.columns[0]!.cards['card-1']?.providerSessions.claude, undefined)
+    assert.equal(onRelayB.columns[1]!.cards['card-3']?.sessionId, undefined)
+    assert.equal(onRelayB.columns[1]!.cards['card-4']?.sessionId, undefined)
+    assert.equal(onRelayB.columns[0]!.cards['card-1']?.providerSessions.claude, undefined)
 
-    // card-4 在 YUNDU 上又跑了一轮，拿到了新会话。
-    const ranOnYundu = ideReducer(onYundu, {
+    // card-4 在 RELAY-B 上又跑了一轮，拿到了新会话。
+    const ranOnRelayB = ideReducer(onRelayB, {
       type: 'updateCard',
       columnId: 'column-2',
       cardId: 'card-4',
-      patch: { sessionId: 'claude-new-session-on-yundu', sessionModel: 'claude-opus-4-7' },
+      patch: { sessionId: 'claude-new-session-on-relay-b', sessionModel: 'claude-opus-4-7' },
     })
 
-    const backOnDuck = ideReducer(ranOnYundu, {
+    const backOnDuck = ideReducer(ranOnRelayB, {
       type: 'setActiveProviderProfile',
       provider: 'claude',
       profileId: 'duck',
@@ -1410,17 +1410,17 @@ describe('ideReducer pane layout', () => {
     assert.equal(idleCard?.sessionModel, 'claude-opus-4-7')
     assert.equal(backOnDuck.columns[0]!.cards['card-1']?.providerSessions.claude, 'claude-saved-on-duck')
     assert.equal(backOnDuck.columns[0]!.cards['card-1']?.sessionId, 'codex-session')
-    // 在 YUNDU 上跑过的卡，旧的 duck 会话缺了后面几轮，不能还回去；YUNDU 的会话也不能带回 duck。
+    // 在 RELAY-B 上跑过的卡，旧的 duck 会话缺了后面几轮，不能还回去；RELAY-B 的会话也不能带回 duck。
     assert.equal(backOnDuck.columns[1]!.cards['card-4']?.sessionId, undefined)
 
-    // 再切回 YUNDU：card-4 在 duck 上没动过，YUNDU 那条新会话照样还回来。
-    const onYunduAgain = ideReducer(backOnDuck, {
+    // 再切回 RELAY-B：card-4 在 duck 上没动过，RELAY-B 那条新会话照样还回来。
+    const onRelayBAgain = ideReducer(backOnDuck, {
       type: 'setActiveProviderProfile',
       provider: 'claude',
-      profileId: 'yundu',
+      profileId: 'relay-b',
     })
-    assert.equal(onYunduAgain.columns[1]!.cards['card-4']?.sessionId, 'claude-new-session-on-yundu')
-    assert.equal(onYunduAgain.columns[1]!.cards['card-3']?.sessionId, undefined)
+    assert.equal(onRelayBAgain.columns[1]!.cards['card-4']?.sessionId, 'claude-new-session-on-relay-b')
+    assert.equal(onRelayBAgain.columns[1]!.cards['card-3']?.sessionId, undefined)
   })
 
   it('never writes the routing api key into card session stash keys', () => {
@@ -1429,7 +1429,7 @@ describe('ideReducer pane layout', () => {
       activeProfileId: 'duck',
       profiles: [
         { id: 'duck', name: 'Duck', baseUrl: 'https://duck.example.com', apiKey: 'sk-secret-duck-key' },
-        { id: 'yundu', name: 'Yundu', baseUrl: 'https://yundu.example.com', apiKey: 'sk-secret-yundu-key' },
+        { id: 'relay-b', name: 'Relay-B', baseUrl: 'https://relay-b.example.com', apiKey: 'sk-secret-relayb' },
       ],
     }
     state.columns[1]!.cards['card-3'] = createCard({
@@ -1443,7 +1443,7 @@ describe('ideReducer pane layout', () => {
     const next = ideReducer(state, {
       type: 'setActiveProviderProfile',
       provider: 'claude',
-      profileId: 'yundu',
+      profileId: 'relay-b',
     })
 
     const serialized = JSON.stringify(next.columns)

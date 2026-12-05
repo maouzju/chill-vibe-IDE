@@ -2213,7 +2213,7 @@ const buildFakeCodexEmptyRolloutResumeScript = (
 // codex 对 5xx 自动重连 5 次，每次一条 willRetry:true 的 error（message 只是「Reconnecting
 // N/5」，真因藏在 additionalDetails），耗尽后才发 willRetry:false 的终态。
 const upstreamNoChannelDetail =
-  'unexpected status 503 Service Unavailable: No available channel for model gpt-9.9-nonexistent under group CodeX-Sale (distributor), url: https://api.duckcoding.ai/v1/responses'
+  'unexpected status 503 Service Unavailable: No available channel for model gpt-9.9-nonexistent under group CodeX-Sale (distributor), url: https://relay-a.example/v1/responses'
 
 const buildFakeCodexRetryingUpstreamErrorScript = (
   capturePath: string,

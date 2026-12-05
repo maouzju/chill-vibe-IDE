@@ -218,7 +218,7 @@ const createWasteFixture = () => {
   return [
     bucket(1, 'claude|https://duck.example', 'duck', 'claude', { disconnects: 4, cacheRewriteCount: 1, cacheRewriteTokens: 42_000 }),
     bucket(0, 'claude|https://duck.example', 'duck', 'claude', { disconnects: 2 }),
-    bucket(0, 'claude|https://yundu.example', 'YUNDU', 'claude', { disconnects: 17, turnResends: 2, sessionRestarts: 1, cacheRewriteCount: 3, cacheRewriteTokens: 156_000 }),
+    bucket(0, 'claude|https://relay-b.example', 'RELAY-B', 'claude', { disconnects: 17, turnResends: 2, sessionRestarts: 1, cacheRewriteCount: 3, cacheRewriteTokens: 156_000 }),
     bucket(1, 'codex|cli-default', '', 'codex', { turnResends: 1 }),
   ]
 }
@@ -381,9 +381,9 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(waste.locator('.stats-waste-summary')).toHaveText(
       '23 503/disconnect retries · 3 full-turn resends · 1 session restart · cache rewritten 4× (~198k tokens)',
     )
-    // 合计 3 行（YUNDU 最坑排第一）+ 今天 2 行 + 昨天 2 行。
+    // 合计 3 行（RELAY-B 最坑排第一）+ 今天 2 行 + 昨天 2 行。
     await expect(waste.locator('tbody tr')).toHaveCount(7)
-    await expect(waste.locator('tbody tr').first().locator('.stats-waste-relay-name')).toHaveText('YUNDU')
+    await expect(waste.locator('tbody tr').first().locator('.stats-waste-relay-name')).toHaveText('RELAY-B')
     await expect(waste.locator('tbody tr.is-total').nth(2).locator('.stats-waste-relay-name')).toHaveText(
       'CLI built-in config',
     )

@@ -228,7 +228,7 @@ const routeSessionStashKey = (provider: Provider, signature: string) =>
   `${routeSessionStashPrefix(provider)}${hashRoutingSignature(signature)}`
 const routeSessionStashModelKey = (key: string) => `${key}#model`
 
-// 症状：2026-12-03 用户把 Claude 中转站 duck→YUNDU→duck 来回切了一次，所有 Claude 卡（含几天没动的
+// 症状：2026-12-03 用户把 Claude 中转站 A→B→A 来回切了一次，所有 Claude 卡（含几天没动的
 //   空闲卡）会话号全被清空；重启后一张都接不回原会话，只能「请在一个新的会话里继续」摘要重开，
 //   中转站一抖又整批再重开（13:40–13:53 四轮）。
 // 根因：换中转站一律清会话（v0.16.7 起，防止把 A 家的原生上下文——尤其 Codex 加密推理——接到 B 家），

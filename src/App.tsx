@@ -11764,9 +11764,20 @@ function App() {
       </div>
   )
 
-  const renderProviderProfiles = () => (
-    <>
-    <div className="settings-group routing-group provider-failover-group">
+  const renderProviderFailoverSetting = () => (
+    <div className="settings-section provider-failover-setting">
+      <label className="settings-toggle" htmlFor="provider-failover-toggle">
+        <span>{panelText.failoverEnabledLabel}</span>
+        <input
+          id="provider-failover-toggle"
+          type="checkbox"
+          checked={appState.settings.providerFailoverEnabled}
+          onChange={(event) =>
+            applyAction({ type: 'updateSettings', patch: { providerFailoverEnabled: event.target.checked } })
+          }
+        />
+      </label>
+      {appState.settings.providerFailoverEnabled ? (
       <label className="settings-toggle" htmlFor="provider-failover-minutes">
         <span>{panelText.failoverMinutesLabel}</span>
         <input
@@ -11790,8 +11801,13 @@ function App() {
           }}
         />
       </label>
+      ) : null}
       <p className="settings-note">{panelText.failoverMinutesNote}</p>
     </div>
+  )
+
+  const renderProviderProfiles = () => (
+    <>
     {(['claude', 'codex', 'gemini'] as const).map((provider) => {
       const collection = appState.settings.providerProfiles[provider]
       const providerLabel = getProviderLabel(appState.settings.language, provider)
@@ -14205,6 +14221,8 @@ function App() {
                     <p className="settings-note">{panelText.switchDescription}</p>
                     <p className="settings-note">{panelText.switchStorageNote}</p>
                   </div>
+
+                  {renderProviderFailoverSetting()}
 
                   <div className="settings-section">
                     <div className="settings-section-title">{panelText.importTitle}</div>

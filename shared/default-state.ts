@@ -474,6 +474,7 @@ const normalizeProviderProfiles = (
           apiKey: normalizeText(profile?.apiKey),
           baseUrl: normalizeBaseUrl(profile?.baseUrl),
           ...(profile?.authMode === 'cli-login' ? { authMode: 'cli-login' as const } : {}),
+          ...(profile?.failover === true ? { failover: true } : {}),
         }))
       : []
 
@@ -698,6 +699,8 @@ export const createDefaultSettings = (language: AppLanguage = defaultAppLanguage
   memoryBudgetMinFreeGb: 8,
   memoryBudgetMinCommitGb: 8,
   memoryBudgetMaxCpuPercent: 90,
+  providerFailoverEnabled: true,
+  providerFailoverMinutes: 30,
   claudeMaxConcurrentSubagents: 50,
   defaultAdminAccess: false,
   pinNewSessionDefaults: false,
@@ -1010,6 +1013,13 @@ export const normalizeAppSettings = (settings?: Partial<AppSettings> | null): Ap
     ),
     memoryBudgetMaxCpuPercent: Math.round(
       clampScale(settings?.memoryBudgetMaxCpuPercent, 0, 100, defaults.memoryBudgetMaxCpuPercent),
+    ),
+    providerFailoverEnabled:
+      typeof settings?.providerFailoverEnabled === 'boolean'
+        ? settings.providerFailoverEnabled
+        : defaults.providerFailoverEnabled,
+    providerFailoverMinutes: Math.round(
+      clampScale(settings?.providerFailoverMinutes, 5, 240, defaults.providerFailoverMinutes),
     ),
     claudeMaxConcurrentSubagents: Math.round(
       clampScale(settings?.claudeMaxConcurrentSubagents, 1, 1000, defaults.claudeMaxConcurrentSubagents),

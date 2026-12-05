@@ -25,6 +25,13 @@ export const getPanelText = (language: AppState['settings']['language']) =>
         activateProfile: 'Use profile',
         activeProfile: 'Active',
         removeProfile: 'Remove',
+        failoverProfile: 'Backup',
+        failoverProfileTitle:
+          'When a session keeps failing on its current endpoint, it switches to the next backup on its own (this card only).',
+        failoverEnabledLabel: 'Auto-switch a failing session to a backup endpoint',
+        failoverMinutesLabel: 'Switch after failing for (minutes)',
+        failoverMinutesNote:
+          'The active profile plus every profile marked Backup form the switch list, in the order shown. A session that keeps failing for this long moves to the next one; other sessions and the global choice stay put.',
         dragProfile: 'Drag to reorder',
         noProfiles: 'No profiles yet.',
         noProfilesDescription: 'Add a profile to switch this provider to another API endpoint.',
@@ -190,6 +197,12 @@ export const getPanelText = (language: AppState['settings']['language']) =>
         activateProfile: '启用',
         activeProfile: '当前启用',
         removeProfile: '移除',
+        failoverProfile: '备用',
+        failoverProfileTitle: '某个会话在当前接口上一直连不上时，自动切到下一个备用接口（只切那一个会话）。',
+        failoverEnabledLabel: '会话一直连不上时自动切到备用接口',
+        failoverMinutesLabel: '连续失败多久后切换（分钟）',
+        failoverMinutesNote:
+          '启用项加上勾了「备用」的配置组成切换名单，按下面的排列顺序。某个会话重试这么久还不成功，就只把它切到下一个；其它会话和全局启用项不动。',
         dragProfile: '拖动排序',
         noProfiles: '暂无配置。',
         noProfilesDescription: '添加一个配置即可将此服务商切换到其他 API 地址。',

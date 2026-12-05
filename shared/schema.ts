@@ -451,6 +451,9 @@ export const providerProfileSchema = z.object({
   // 'cli-login'：用 CLI 自己登录的官方会员账号，忽略 apiKey/baseUrl，并压掉全局配置里的
   // 中转站凭据（docs/specs/cli-official-login-profile）。缺省即 API key，老数据零迁移。
   authMode: z.enum(['api-key', 'cli-login']).optional(),
+  // 备用接口：单个会话兜底续传超过 providerFailoverMinutes 仍失败时，只把这张卡切过去
+  // （docs/specs/provider-profile-failover）。缺省 false，老数据零迁移。
+  failover: z.boolean().optional(),
 })
 export type ProviderProfile = z.infer<typeof providerProfileSchema>
 
@@ -959,6 +962,9 @@ export const appSettingsSchema = z.object({
   memoryBudgetMinCommitGb: z.number().finite().min(0).max(256).default(8),
   // 整机 CPU 占用上限（%），0 = 不检查 CPU（2026-12-04 加，同一开关）。
   memoryBudgetMaxCpuPercent: z.number().finite().min(0).max(100).default(90),
+  // 单个会话连续兜底续传多少分钟仍失败就切到下一个备用接口（docs/specs/provider-profile-failover）。
+  providerFailoverEnabled: z.boolean().catch(true).default(true),
+  providerFailoverMinutes: z.number().int().min(5).max(240).catch(30).default(30),
   // Claude 父 agent 同时运行子 agent 的上限，注入 CLI 的 CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS（pitfall #518）。
   claudeMaxConcurrentSubagents: z.number().int().min(1).max(1000).catch(50).default(50),
   codexIsolatedHomeEnabled: z.boolean().default(true),
@@ -1285,6 +1291,8 @@ export const appStateSchema = z.object({
     memoryBudgetMinFreeGb: 8,
     memoryBudgetMinCommitGb: 8,
     memoryBudgetMaxCpuPercent: 90,
+    providerFailoverEnabled: true,
+    providerFailoverMinutes: 30,
     claudeMaxConcurrentSubagents: 50,
     codexIsolatedHomeEnabled: true,
     computerUseEnabled: false,

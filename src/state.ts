@@ -510,6 +510,8 @@ export type IdeAction =
           | 'memoryBudgetMinCommitGb'
           | 'memoryBudgetMaxCpuPercent'
           | 'claudeMaxConcurrentSubagents'
+          | 'providerFailoverEnabled'
+          | 'providerFailoverMinutes'
           | 'defaultAdminAccess'
           | 'pinNewSessionDefaults'
           | 'codexIsolatedHomeEnabled'

@@ -149,3 +149,41 @@ test('no profile section when the provider has only one usable profile', async (
   await expect(page.locator('.model-dropdown-menu')).toBeVisible()
   await expect(page.locator('.model-dropdown-section')).toHaveCount(0)
 })
+
+// docs/specs/provider-profile-failover：非启用项可勾「备用」，路由页顶部可改自动切换等待分钟数。
+test('routing settings mark a backup profile and set the failover wait', async ({ page }) => {
+  const api = await mockApis(page, seed())
+  await page.setViewportSize({ width: 1280, height: 1800 })
+  await page.goto(appUrl)
+  await page.getByRole('tab', { name: /路由|接口|Routing/ }).click()
+
+  const minutes = page.locator('#provider-failover-minutes')
+  await expect(minutes).toHaveValue('30')
+  await expect(page.locator('[data-provider-profile-failover="p-duck"]')).toHaveCount(0)
+  const backup = page.locator('[data-provider-profile-failover="p-yun"]')
+  await expect(backup).not.toBeChecked()
+  await backup.check()
+  await expect
+    .poll(() => api.current().settings.providerProfiles.codex.profiles.find((p) => p.id === 'p-yun')?.failover)
+    .toBe(true)
+  // 勾备用不动全局启用项。
+  expect(api.current().settings.providerProfiles.codex.activeProfileId).toBe('p-duck')
+
+  await minutes.fill('45')
+  await expect.poll(() => api.current().settings.providerFailoverMinutes).toBe(45)
+  await minutes.blur()
+
+  // 总开关：关掉后等待分钟数隐藏，开回来恢复。
+  const toggle = page.locator('#provider-failover-toggle')
+  await expect(toggle).toBeChecked()
+  await toggle.uncheck()
+  await expect.poll(() => api.current().settings.providerFailoverEnabled).toBe(false)
+  await expect(minutes).toHaveCount(0)
+  await toggle.check()
+  await expect.poll(() => api.current().settings.providerFailoverEnabled).toBe(true)
+  await expect(minutes).toHaveValue('45')
+
+  await expect(page.locator('#app-panel-routing .switch-panel')).toHaveScreenshot('routing-failover-dark.png', {
+    animations: 'disabled',
+  })
+})

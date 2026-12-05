@@ -996,6 +996,41 @@ test('switching the wake condition on a pending card re-schedules that batch', a
   await expect.poll(() => mock.readChatRequests()).toEqual([])
 })
 
+test('an empty draft cannot be sent to a card whose last turn already finished', async ({ page }) => {
+  // 已答完的卡收到空发送会被补成「Please continue.」，agent 当成用户批准擅自动手（2026-12-04）。
+  const mock = await installMockApis(page, {
+    initialCard: {
+      status: 'idle',
+      sessionId: 'session-finished',
+      sessionModel: 'gpt-5.5',
+      provider: 'codex',
+      model: 'gpt-5.5',
+      messages: [
+        { id: 'u-1', role: 'user', content: 'Build it', createdAt: new Date().toISOString() },
+        { id: 'a-1', role: 'assistant', content: 'Done. Want another one? Just say so.', createdAt: new Date().toISOString() },
+        {
+          id: 'd-1',
+          role: 'system',
+          content: '',
+          createdAt: new Date().toISOString(),
+          meta: { kind: 'run-duration', durationMs: '1200' },
+        },
+      ],
+    },
+  })
+  await page.goto(appUrl)
+
+  const sendButton = page.getByRole('button', { name: 'Send message' })
+  await expect(getActiveComposerTextarea(page)).toHaveValue('')
+  await expect(sendButton).toBeDisabled()
+  await getActiveComposerTextarea(page).press('Enter')
+  await page.waitForTimeout(300)
+  expect(mock.readChatRequests()).toEqual([])
+
+  await getActiveComposerTextarea(page).fill('One more please')
+  await expect(sendButton).toBeEnabled()
+})
+
 test('wake timer holds an empty continue-session action until wake', async ({ page }) => {
   const mock = await installMockApis(page, {
     wakeTimerEnabled: true,

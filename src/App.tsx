@@ -302,6 +302,7 @@ import {
   finishFailedTurnStart,
   canSendEmptyContinuation,
   shouldDropEmptyContinuationWhileStreaming,
+  shouldDropEmptySendToCompletedCard,
   shouldQueueSendToKeepSubagentsAlive,
   shouldTryMidTurnInject,
   shouldSyncOllamaStatus,
@@ -8294,6 +8295,21 @@ function App() {
       mode: options.mode,
       origin: sendOrigin,
     })) {
+      return
+    }
+    // 已答完的空闲卡不收空发送（会被补成「Please continue.」当成用户批准），见 app-helpers。
+    if (shouldDropEmptySendToCompletedCard({
+      messages: card.messages,
+      cardStatus: card.status,
+      hasContent: hasSendContent,
+      mode: options.mode,
+      origin: sendOrigin,
+      sendSource: options.sendSource,
+    })) {
+      console.info('[chat-empty-continue] dropped blank send to a completed card', {
+        cardId,
+        source: options.sendSource ?? sendOrigin,
+      })
       return
     }
 

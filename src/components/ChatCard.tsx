@@ -173,7 +173,7 @@ import {
   judgeUrgeWithOllama,
   loadCompactedCardHistory,
 } from '../api'
-import { canSendEmptyContinuation } from '../app-helpers'
+import { canSendEmptyContinuation, latestTurnCompletedNormally } from '../app-helpers'
 import { GitToolCard, type GitInfoSummary } from './GitToolCard'
 import type { GitAgentSessionHandle, GitAgentSessionRequest } from './git-operation-hub'
 import { MusicCard } from './MusicCard'
@@ -3471,7 +3471,10 @@ const ChatCardView = ({
   // An empty draft normally disables Send. On a chat card that already has a
   // conversation (AI finished or the run was interrupted), an empty send means
   // "continue from here", so allow it.
-  const canContinueEmpty = !isToolCard && canSendEmptyContinuation(card)
+  // 已答完的卡没有可继续的东西：空发送会被补成「Please continue.」当成用户批准（见 app-helpers
+  // shouldDropEmptySendToCompletedCard），这里把按钮也置灰，免得按了没反应。
+  const canContinueEmpty =
+    !isToolCard && canSendEmptyContinuation(card) && !(card.status === 'idle' && latestTurnCompletedNormally(card.messages))
   const sendDisabled =
     (!draftHasText && !hasPendingAttachments && !canContinueEmpty) ||
     (hasPendingAttachments && !providerCanSendImages) ||

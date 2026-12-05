@@ -308,6 +308,48 @@ export const canSendEmptyContinuation = (
   return hasResumableSession || hasHistory
 }
 
+// 最近一轮（最后一条用户消息之后）是不是正常答完：以 run-duration 收尾、且不是被截断。
+// Claude 的 run-duration 带 turnStopReason，非 end_turn（max_tokens / cancelled …）不算答完；
+// Codex / Gemini 不带，正常收尾一样算。被停止的轮次会有 run-stopped，不算。
+export const latestTurnCompletedNormally = (messages: ChatMessage[]): boolean => {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]
+    if (message.role === 'user') {
+      return false
+    }
+    const kind = message.meta?.kind
+    if (kind === 'run-stopped') {
+      return false
+    }
+    if (kind === 'run-duration') {
+      const stopReason = message.meta?.turnStopReason
+      return !stopReason || stopReason === 'end_turn'
+    }
+  }
+  return false
+}
+
+// 症状：已答完的空闲卡十几分钟后收到空发送，provider 层补一句「Please continue.」，
+//   agent 当成用户批准，擅自做了上轮说「要做的话说一声」的事（2026-12-04 会话 bc119f06、
+//   11-18 会话 5a1321e6 两例，来源查不出）。
+// 处理：答完的卡没有「接着干」的东西，空发送直接丢掉，不让 CLI 收到那句「Please continue.」。
+// 只放行用户点名的自动化：鞭策（纯继续档就是为答完后推一把）、计划唤醒释放 / 右键延后、
+//   看板拖回进行中。被停止、报错、截断的卡空发送仍是「从这里接着来」，不受影响。
+export const shouldDropEmptySendToCompletedCard = (input: {
+  messages: ChatMessage[]
+  cardStatus: ChatCard['status']
+  hasContent: boolean
+  mode?: 'auto' | 'defer' | 'interrupt'
+  origin?: SendMessageOrigin
+  sendSource?: string
+}): boolean =>
+  !input.hasContent &&
+  input.cardStatus === 'idle' &&
+  (input.mode ?? 'auto') === 'auto' &&
+  (input.origin ?? 'user') === 'user' &&
+  input.sendSource !== 'automation-board-continue' &&
+  latestTurnCompletedNormally(input.messages)
+
 // 症状：点「继续」后 0.5~4.6 秒又被停下，得再点一次。
 // 根因：sendDisabled 用的是渲染时刻的卡片状态，点击到 sendMessage 之间卡片可能已被自发
 //   轮次 / 鞭策 / 唤醒拉成 streaming；这条空发送走进 streaming 分支会被当成「打断并排队」，

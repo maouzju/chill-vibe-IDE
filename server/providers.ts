@@ -5212,9 +5212,11 @@ const launchClaudeKeepaliveRun = async (
     const child = acquired.child as ChildProcess
     managedChild.setActiveChild(child)
     if (acquired.keptForLiveAgents) {
+      // 句式以「设置这次没生效」开头：用户此刻真正在意的是设置为什么没跟上，
+      // 「沿用进程」只是原因。以前把原因写在前面，用户读到一大半才发现跟自己有关。
       sink.onLog(language === 'en'
-        ? 'Background agents are still running, so this message reuses the current Claude process. Changed settings apply after they finish.'
-        : '后台还有子 agent 在跑，这条消息沿用当前进程，没有重启；刚改的设置等它们跑完后生效。')
+        ? 'Your settings change doesn\'t apply yet — background agents are still running, and restarting would kill them, so this message reused the current process. It takes effect once they finish.'
+        : '刚改的设置这次还没生效——后台还有子 agent 在跑，重启进程会把它们一起清掉，所以这条消息沿用了当前进程；等它们跑完再发就会用上新设置。')
     }
     // 软中断只在这条 keepalive 路径成立：stdin 常驻可写才有控制通道。
     // 症状：点「继续」后 0.5~4.6 秒被停下，得再点一次（16 天 48 例，2026-09-30 统计）。

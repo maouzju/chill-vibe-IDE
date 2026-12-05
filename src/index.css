@@ -2860,6 +2860,21 @@ body.is-card-dragging .lane-drop-zone-top {
   justify-content: flex-start;
 }
 
+.provider-profile-failover {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.85rem;
+  color: var(--text-secondary, inherit);
+  cursor: pointer;
+  user-select: none;
+}
+
+.provider-profile-failover input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
 .setup-missing-shell {
   margin-top: 0.75rem;
 }
@@ -18934,6 +18949,99 @@ body.is-col-resizing .automation-board-lane-resize-handle::after {
   background: var(--panel-strong);
   box-shadow: var(--shadow-md);
   pointer-events: auto;
+  animation: confident-close-notice-in 320ms var(--ease) both;
+}
+
+.confident-close-notice.is-leaving {
+  animation: confident-close-notice-out 240ms ease-in both;
+  pointer-events: none;
+}
+
+@keyframes confident-close-notice-in {
+  from {
+    transform: translateX(1.25rem);
+    opacity: 0;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}
+
+@keyframes confident-close-notice-out {
+  from {
+    transform: none;
+    opacity: 1;
+  }
+  to {
+    transform: translateX(1.25rem);
+    opacity: 0;
+  }
+}
+
+/* 自信关闭的退场（src/confident-close-exit.ts）：内容轻轻下沉淡出，tab 同步收窄，播完才真正关掉。
+   用 data 属性挂动画：React 重渲染不会冲掉它。 */
+.pane-tab-panel[data-confident-closing] {
+  animation: confident-close-panel-out 520ms cubic-bezier(0.4, 0, 0.2, 1) forwards;
+  pointer-events: none;
+  transform-origin: 50% 40%;
+}
+
+.pane-tab[data-confident-closing] {
+  overflow: hidden;
+  animation: confident-close-tab-out 440ms cubic-bezier(0.4, 0, 0.2, 1) 80ms forwards;
+  pointer-events: none;
+}
+
+@keyframes confident-close-panel-out {
+  0% {
+    opacity: 1;
+    transform: none;
+    filter: none;
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(0.75rem) scale(0.975);
+    filter: blur(2px);
+  }
+}
+
+@keyframes confident-close-tab-out {
+  0% {
+    opacity: 1;
+    min-width: var(--confident-close-tab-width, 120px);
+    max-width: var(--confident-close-tab-width, 240px);
+  }
+  45% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 0;
+    min-width: 0;
+    max-width: 0;
+    padding-left: 0;
+    padding-right: 0;
+    margin-left: 0;
+    margin-right: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .confident-close-notice,
+  .confident-close-notice.is-leaving {
+    animation-duration: 1ms;
+  }
+
+  .pane-tab-panel[data-confident-closing],
+  .pane-tab[data-confident-closing] {
+    animation: confident-close-reduced-out 120ms linear forwards;
+  }
+
+  @keyframes confident-close-reduced-out {
+    to {
+      opacity: 0;
+    }
+  }
 }
 
 .confident-close-notice-copy {

@@ -1639,6 +1639,7 @@ const PaneViewView = ({
             <div
               key={tabId}
               className={`pane-tab-panel${isActive ? ' is-active' : ''}`}
+              data-pane-tab-panel-id={tabId}
               hidden={!isActive}
             >
               <PaneTabPanelUnmountProbe tabId={tabId} paneId={pane.id} isActive={isActive} />

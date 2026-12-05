@@ -6,6 +6,8 @@ import { AppButton } from './AppButton'
 // 鼠标停在通知上时暂停计时，移开后重新计满 4 秒——否则伸手去点「恢复」的路上它就没了。
 // 错过了也不要紧：关过的会话收进顶栏的数字徽标，点开能查看、恢复和清空。
 export const CONFIDENT_CLOSE_NOTICE_DURATION_MS = 4000
+// 到点或点「知道了」时先滑出再移除，不要一帧消失（2026-12-05 用户：关闭要有动画，不要突兀地没掉）。
+export const CONFIDENT_CLOSE_NOTICE_LEAVE_MS = 240
 
 type ConfidentCloseNoticeProps = {
   title: string
@@ -34,17 +36,27 @@ export function ConfidentCloseNotice({
     onDismissRef.current = onDismiss
   }, [onDismiss])
 
+  const [leaving, setLeaving] = useState(false)
+
   useEffect(() => {
-    if (hovered) {
+    if (hovered || leaving) {
       return
     }
-    const timer = window.setTimeout(() => onDismissRef.current(), CONFIDENT_CLOSE_NOTICE_DURATION_MS)
+    const timer = window.setTimeout(() => setLeaving(true), CONFIDENT_CLOSE_NOTICE_DURATION_MS)
     return () => window.clearTimeout(timer)
-  }, [hovered])
+  }, [hovered, leaving])
+
+  useEffect(() => {
+    if (!leaving) {
+      return
+    }
+    const timer = window.setTimeout(() => onDismissRef.current(), CONFIDENT_CLOSE_NOTICE_LEAVE_MS)
+    return () => window.clearTimeout(timer)
+  }, [leaving])
 
   return (
     <div
-      className="confident-close-notice"
+      className={`confident-close-notice${leaving ? ' is-leaving' : ''}`}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
       onFocus={() => setHovered(true)}
@@ -63,7 +75,7 @@ export function ConfidentCloseNotice({
             {restoreLabel}
           </AppButton>
         ) : null}
-        <AppButton type="button" onClick={onDismiss}>
+        <AppButton type="button" onClick={() => setLeaving(true)}>
           {dismissLabel}
         </AppButton>
       </div>

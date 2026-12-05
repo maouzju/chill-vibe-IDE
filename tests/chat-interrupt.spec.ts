@@ -1195,6 +1195,52 @@ for (const theme of ['dark', 'light'] as const) {
   })
 }
 
+// 2026-12-05 用户：自信关闭不能「突兀地没掉」——先播退场（内容淡出、tab 收窄），播完才真正关。
+const finishConfidentCloseTurn = async (page: Page, mock: Awaited<ReturnType<typeof installMockApis>>) => {
+  await getActiveComposerTextarea(page).fill('Fix the export button')
+  await page.getByRole('button', { name: 'Send message' }).click()
+  await expect.poll(() => mock.readRequests()).toEqual(['message:Fix the export button'])
+  await emitStreamEvent(page, 'stream-2', 'delta', {
+    content: 'Fixed and verified.\n\n<chill-vibe-confident-close>Export button works.</chill-vibe-confident-close>',
+  })
+  await emitStreamEvent(page, 'stream-2', 'done', {})
+}
+
+test('confident close plays an exit animation on the panel and tab before closing', async ({ page }) => {
+  const mock = await installMockApis(page, {
+    confidentCloseEnabled: true,
+    initialCard: { status: 'idle', provider: 'codex', model: 'gpt-5.5', messages: [] },
+  })
+  await page.goto(appUrl)
+  await finishConfidentCloseTurn(page, mock)
+
+  const panel = page.locator('[data-pane-tab-panel-id="card-1"][data-confident-closing]')
+  const tab = page.locator('[data-pane-tab-id="card-1"][data-confident-closing]')
+  await expect(panel).toHaveCount(1, { timeout: 10_000 })
+  await expect(tab).toHaveCount(1)
+  // 退场期间卡还在，没被提前关掉。
+  expect(mock.readState().columns[0]?.cards['card-1']).toBeTruthy()
+  await expect.poll(() => mock.readState().columns[0]?.cards['card-1']).toBeUndefined()
+  await expect(page.locator('.confident-close-notice')).toBeVisible()
+})
+
+test('confident close exit is cancelled when the user starts typing mid-animation', async ({ page }) => {
+  const mock = await installMockApis(page, {
+    confidentCloseEnabled: true,
+    initialCard: { status: 'idle', provider: 'codex', model: 'gpt-5.5', messages: [] },
+  })
+  await page.goto(appUrl)
+  await finishConfidentCloseTurn(page, mock)
+
+  const closingPanel = page.locator('[data-pane-tab-panel-id="card-1"][data-confident-closing]')
+  await expect(closingPanel).toHaveCount(1, { timeout: 10_000 })
+  await getActiveComposerTextarea(page).fill('one more thing', { force: true })
+  await expect(closingPanel).toHaveCount(0)
+  await page.waitForTimeout(800)
+  expect(mock.readState().columns[0]?.cards['card-1']).toBeTruthy()
+  await expect(page.locator('.confident-close-notice')).toHaveCount(0)
+})
+
 // 2026-12-02：通知停留 4 秒自动消失，随后收进顶栏数字徽标；点开能查看、恢复、清空。
 for (const theme of ['dark', 'light'] as const) {
   test(`confident close notice fades after 4s into a top-bar badge that lists, restores and clears (${theme})`, async ({ page }) => {

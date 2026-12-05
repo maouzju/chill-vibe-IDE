@@ -171,6 +171,7 @@ import type {
 } from '../shared/schema'
 import { isCliLoginProfile, isCliRoutingEnabledFor, setProviderRouting } from '../shared/schema'
 import { describeProfileRelayHealth, resolveTurnRelay } from '../shared/relay-health'
+import { isProviderFailoverDue, resolveCardFailoverTarget } from '../shared/provider-failover'
 import { useRelayHealthEntries } from './components/use-relay-health'
 import {
   closeWindow,
@@ -465,6 +466,7 @@ import { buildArchiveRecallSnapshot } from './archive-recall'
 import { getOnboardingText, getPanelText, getResilientProxyText, getTopTabText } from './app-panel-text'
 import { AppButton } from './components/AppButton'
 import { ConfidentCloseNotice } from './components/ConfidentCloseNotice'
+import { playConfidentCloseExit } from './confident-close-exit'
 import {
   appendConfidentCloseLog,
   loadConfidentCloseLog,
@@ -1404,9 +1406,20 @@ function App() {
   const scheduleFallbackRetry = useCallback(
     (columnId: string, cardId: string, streamId?: string) => {
       cancelFallbackRetry(cardId)
-      const failureCount = (fallbackRetryRef.current.get(cardId)?.failureCount ?? 0) + 1
-      const retryAt = Date.now() + getFallbackRetryDelayMs(failureCount)
-      const entry: { timer?: number; failureCount: number } = { failureCount }
+      const previous = fallbackRetryRef.current.get(cardId)
+      const failureCount = (previous?.failureCount ?? 0) + 1
+      const now = Date.now()
+      const firstFailedAt = previous?.firstFailedAt ?? now
+      let retryAt = now + getFallbackRetryDelayMs(failureCount)
+      // 备用接口自动切换（docs/specs/provider-profile-failover）：有可切目标时，退避别越过切换时刻，
+      // 到点由定时器先把这张卡切到下一个接口再续传。
+      const scheduledState = appStateRef.current
+      const scheduledCard = getColumnById(scheduledState.columns, columnId)?.cards[cardId]
+      if (scheduledCard && resolveCardFailoverTarget(scheduledState.settings, scheduledCard)) {
+        const failoverAt = firstFailedAt + scheduledState.settings.providerFailoverMinutes * 60_000
+        retryAt = Math.min(retryAt, Math.max(now + 1_500, failoverAt))
+      }
+      const entry: { timer?: number; failureCount: number; firstFailedAt: number } = { failureCount, firstFailedAt }
       entry.timer = window.setTimeout(() => {
         entry.timer = undefined
         const liveCard = getColumnById(appStateRef.current.columns, columnId)?.cards[cardId]
@@ -1416,6 +1429,14 @@ function App() {
         }
         if (liveCard.status === 'streaming') {
           return
+        }
+        if (
+          isProviderFailoverDue(entry.firstFailedAt, Date.now(), appStateRef.current.settings.providerFailoverMinutes) &&
+          applyProviderFailoverRef.current?.(columnId, cardId)
+        ) {
+          // 换了接口：失败计时和退避次数从零开始。
+          entry.failureCount = 0
+          entry.firstFailedAt = Date.now()
         }
         void manuallyRecoverStreamRef.current?.(columnId, cardId)
       }, retryAt - Date.now())
@@ -1514,7 +1535,9 @@ function App() {
   ) | null>(null)
   const manuallyRecoverStreamRef = useRef<((columnId: string, cardId: string) => Promise<boolean>) | null>(null)
   // 兜底重试（fallback-retry.ts）：每张卡一个待触发的定时器 + 已连续失败次数。
-  const fallbackRetryRef = useRef(new Map<string, { timer?: number; failureCount: number }>())
+  const fallbackRetryRef = useRef(new Map<string, { timer?: number; failureCount: number; firstFailedAt?: number }>())
+  // 到点把这张卡切到下一个备用接口；成功切换返回 true（定义在 applyActions 之后，经 ref 调用）。
+  const applyProviderFailoverRef = useRef<((columnId: string, cardId: string) => boolean) | null>(null)
   const routingImportInputRef = useRef<HTMLInputElement | null>(null)
   const onboardingAutoSetupStartedRef = useRef(false)
   const setupRunStatusRef = useRef<SetupStatus | null>(null)
@@ -2315,6 +2338,32 @@ function App() {
     },
     [persistImmediately, persistQueued],
   )
+
+  applyProviderFailoverRef.current = (columnId: string, cardId: string) => {
+    const state = appStateRef.current
+    const card = getColumnById(state.columns, columnId)?.cards[cardId]
+    const target = card ? resolveCardFailoverTarget(state.settings, card) : null
+    if (!card || !target) {
+      return false
+    }
+    const language = state.settings.language
+    const notice =
+      language === 'zh-CN'
+        ? `接口「${target.fromLabel}」连续 ${state.settings.providerFailoverMinutes} 分钟没连上，这个会话已自动切到「${target.toLabel}」（只改这张卡）。`
+        : `"${target.fromLabel}" kept failing for ${state.settings.providerFailoverMinutes} minutes; this session switched to "${target.toLabel}" (this card only).`
+    const actions: IdeAction[] = [
+      { type: 'setCardProviderProfile', columnId, cardId, profileId: target.profileId },
+      {
+        type: 'appendMessages',
+        columnId,
+        cardId,
+        messages: [createMessage('system', notice, { kind: 'log', provider: card.provider })],
+      },
+    ]
+    console.info(`[provider-failover] card ${cardId}: ${target.fromLabel} -> ${target.toLabel}`)
+    persistImmediately(applyActions(actions))
+    return true
+  }
 
   const persistAfterActions = useCallback(
     (actions: IdeAction[], nextState: AppState) => {
@@ -3260,7 +3309,7 @@ function App() {
     (
       provider: Provider,
       profileId: string,
-      patch: Partial<Pick<ProfileDraft, 'name' | 'baseUrl' | 'apiKey'>>,
+      patch: Partial<Pick<ProfileDraft, 'name' | 'baseUrl' | 'apiKey'>> & { failover?: boolean },
     ) => {
       const existing = appStateRef.current.settings.providerProfiles[provider].profiles.find(
         (profile) => profile.id === profileId,
@@ -9774,30 +9823,56 @@ function App() {
         return
       }
 
-      const knownEntryIds = new Set(state.sessionHistory.map((entry) => entry.id))
-      void closeTabRef.current(column.id, pane.id, cardId).then(() => {
-        const after = appStateRef.current
-        if (after.columns.some((entry) => Object.prototype.hasOwnProperty.call(entry.cards, cardId))) {
+      const exit = playConfidentCloseExit(cardId)
+      void exit.finished.then(() => {
+        // 退场动画这半秒里用户可能抢着打字或发了消息：按播完时的状态再判一次，不关就把卡原样还回来。
+        const latest = appStateRef.current
+        const latestColumn = latest.columns.find((entry) => Object.prototype.hasOwnProperty.call(entry.cards, cardId))
+        const latestCard = latestColumn?.cards[cardId]
+        const latestDraft =
+          Array.from(document.querySelectorAll<HTMLTextAreaElement>('textarea[data-composer-card-id]')).find(
+            (element) => element.dataset.composerCardId === cardId,
+          )?.value ?? latestCard?.draft ?? ''
+        const latestPane = latestColumn ? findPaneForTab(latestColumn.layout, cardId) : null
+        if (
+          !latestColumn ||
+          !latestCard ||
+          !latestPane ||
+          latestCard.status !== card.status ||
+          latestCard.messages.length !== card.messages.length ||
+          latestDraft.trim() !== '' ||
+          (queuedSendRequestsRef.current.get(cardId)?.length ?? 0) > 0
+        ) {
+          exit.cancel()
+          console.info(`[confident-close] kept card ${cardId} open: changed during exit animation`)
           return
         }
-        // 归档条目的 id 是关闭时新生成的：从关闭前后的差集里认，供通知上的「恢复」使用。
-        const archived = after.sessionHistory.find(
-          (entry) => !knownEntryIds.has(entry.id) && entry.workspacePath === column.workspacePath,
-        )
-        console.info(`[confident-close] closed card ${cardId}`)
-        const notice = {
-          id: createId(),
-          columnId: column.id,
-          workspacePath: column.workspacePath,
-          title: archived?.title ?? card.title,
-          summary: decision.summary,
-          entryId: archived?.id,
-          sessionId: archived?.sessionId ?? card.sessionId,
-        }
-        setConfidentCloseNotices((current) => [notice, ...current].slice(0, 5))
-        updateConfidentCloseLog((current) =>
-          appendConfidentCloseLog(current, { ...notice, closedAt: new Date().toISOString() }),
-        )
+
+        const knownEntryIds = new Set(latest.sessionHistory.map((entry) => entry.id))
+        return closeTabRef.current(latestColumn.id, latestPane.id, cardId).then(() => {
+          const after = appStateRef.current
+          if (after.columns.some((entry) => Object.prototype.hasOwnProperty.call(entry.cards, cardId))) {
+            return
+          }
+          // 归档条目的 id 是关闭时新生成的：从关闭前后的差集里认，供通知上的「恢复」使用。
+          const archived = after.sessionHistory.find(
+            (entry) => !knownEntryIds.has(entry.id) && entry.workspacePath === column.workspacePath,
+          )
+          console.info(`[confident-close] closed card ${cardId}`)
+          const notice = {
+            id: createId(),
+            columnId: column.id,
+            workspacePath: column.workspacePath,
+            title: archived?.title ?? card.title,
+            summary: decision.summary,
+            entryId: archived?.id,
+            sessionId: archived?.sessionId ?? card.sessionId,
+          }
+          setConfidentCloseNotices((current) => [notice, ...current].slice(0, 5))
+          updateConfidentCloseLog((current) =>
+            appendConfidentCloseLog(current, { ...notice, closedAt: new Date().toISOString() }),
+          )
+        })
       })
     }, wakeTimerCompletionStabilityMs + 400)
     confidentCloseTimersRef.current.set(cardId, timer)
@@ -11691,6 +11766,32 @@ function App() {
 
   const renderProviderProfiles = () => (
     <>
+    <div className="settings-group routing-group provider-failover-group">
+      <label className="settings-toggle" htmlFor="provider-failover-minutes">
+        <span>{panelText.failoverMinutesLabel}</span>
+        <input
+          id="provider-failover-minutes"
+          className="control settings-input settings-inline-number"
+          type="number"
+          inputMode="numeric"
+          min={5}
+          max={240}
+          step={5}
+          value={appState.settings.providerFailoverMinutes}
+          onChange={(event) => {
+            const next = Number(event.target.value)
+            if (event.target.value.trim() === '' || !Number.isFinite(next)) {
+              return
+            }
+            applyAction({
+              type: 'updateSettings',
+              patch: { providerFailoverMinutes: Math.round(Math.min(240, Math.max(5, next))) },
+            })
+          }}
+        />
+      </label>
+      <p className="settings-note">{panelText.failoverMinutesNote}</p>
+    </div>
     {(['claude', 'codex', 'gemini'] as const).map((provider) => {
       const collection = appState.settings.providerProfiles[provider]
       const providerLabel = getProviderLabel(appState.settings.language, provider)
@@ -11871,6 +11972,19 @@ function App() {
                     >
                       {active ? panelText.activeProfile : panelText.activateProfile}
                     </AppButton>
+                    {active ? null : (
+                      <label className="provider-profile-failover" title={panelText.failoverProfileTitle}>
+                        <input
+                          type="checkbox"
+                          data-provider-profile-failover={profile.id}
+                          checked={profile.failover === true}
+                          onChange={(event) =>
+                            updateProviderProfile(provider, profile.id, { failover: event.target.checked })
+                          }
+                        />
+                        <span>{panelText.failoverProfile}</span>
+                      </label>
+                    )}
                     <AppButton
                       type="button"
                       onClick={() =>

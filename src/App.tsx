@@ -11766,19 +11766,25 @@ function App() {
 
   const renderProviderFailoverSetting = () => (
     <div className="settings-section provider-failover-setting">
-      <label className="settings-toggle" htmlFor="provider-failover-toggle">
-        <span>{panelText.failoverEnabledLabel}</span>
-        <input
-          id="provider-failover-toggle"
-          type="checkbox"
-          checked={appState.settings.providerFailoverEnabled}
-          onChange={(event) =>
-            applyAction({ type: 'updateSettings', patch: { providerFailoverEnabled: event.target.checked } })
-          }
-        />
-      </label>
+      <div className="settings-toggle-row">
+        <div>
+          <label htmlFor="provider-failover-toggle">{panelText.failoverEnabledLabel}</label>
+        </div>
+        <label className="toggle-switch">
+          <input
+            id="provider-failover-toggle"
+            type="checkbox"
+            checked={appState.settings.providerFailoverEnabled}
+            onChange={(event) =>
+              applyAction({ type: 'updateSettings', patch: { providerFailoverEnabled: event.target.checked } })
+            }
+          />
+          <span className="toggle-switch-track" />
+          <span className="toggle-switch-knob" />
+        </label>
+      </div>
       {appState.settings.providerFailoverEnabled ? (
-      <label className="settings-toggle" htmlFor="provider-failover-minutes">
+      <label className="settings-toggle provider-failover-minutes-row" htmlFor="provider-failover-minutes">
         <span>{panelText.failoverMinutesLabel}</span>
         <input
           id="provider-failover-minutes"
@@ -11957,8 +11963,6 @@ function App() {
                       }
                     />
                   </label>
-
-                  <p className="settings-note">{panelText.baseUrlNote}</p>
                   </>
                   )}
 
@@ -14205,7 +14209,7 @@ function App() {
             </div>
 
             {routingSubTab === 'providers' ? (
-              <div className="routing-panel-columns">
+              <div className="routing-panel-columns is-providers">
                 <div className="settings-group routing-group routing-group-overview">
                   <h3 className="settings-group-title">{panelText.switchTitle}</h3>
 

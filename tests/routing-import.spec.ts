@@ -174,7 +174,7 @@ const createStateWithProfiles = () => {
   return state
 }
 
-test('keeps Claude and Codex in two columns on desktop and one column on narrow screens', async ({
+test('keeps Claude, Codex and Gemini in three columns on desktop and one column on narrow screens', async ({
   page,
 }) => {
   await mockBaseApis(page)
@@ -183,7 +183,7 @@ test('keeps Claude and Codex in two columns on desktop and one column on narrow 
   await openRoutingPanel(page)
 
   // 设置页「连接账号」也复用这些 provider 卡（隐藏着），所以要圈在接口页里数。
-  // 第三块是 Gemini：两列网格里落到第二行左列。
+  // 2026-12-05 起三家并排三列（用户：三种接口就排三列）。
   await expect(page.locator('#app-panel-routing .switch-provider-section')).toHaveCount(3)
 
   const desktopClaudeRect = await readProviderSectionRect(page, 0)
@@ -191,9 +191,9 @@ test('keeps Claude and Codex in two columns on desktop and one column on narrow 
   const desktopGeminiRect = await readProviderSectionRect(page, 2)
 
   expect(Math.abs(desktopClaudeRect.y - desktopCodexRect.y)).toBeLessThan(12)
-  expect(Math.abs(desktopClaudeRect.x - desktopCodexRect.x)).toBeGreaterThan(160)
-  expect(Math.abs(desktopGeminiRect.x - desktopClaudeRect.x)).toBeLessThan(12)
-  expect(desktopGeminiRect.y).toBeGreaterThan(desktopClaudeRect.y + desktopClaudeRect.height + 8)
+  expect(Math.abs(desktopGeminiRect.y - desktopClaudeRect.y)).toBeLessThan(12)
+  expect(desktopCodexRect.x).toBeGreaterThan(desktopClaudeRect.x + 160)
+  expect(desktopGeminiRect.x).toBeGreaterThan(desktopCodexRect.x + 160)
 
   await page.setViewportSize({ width: 640, height: 900 })
 
@@ -277,7 +277,8 @@ test('keeps provider profile name fields inline on desktop and stacked on narrow
       throw new Error('Expected the profile name field to be visible')
     }
 
-    expect(inputBox.x).toBeGreaterThan(labelBox.x + labelBox.width + 16)
+    // 三列紧凑布局里标签和输入框间距收到 0.5rem。
+    expect(inputBox.x).toBeGreaterThan(labelBox.x + labelBox.width + 4)
     expect(Math.abs(inputBox.y + inputBox.height / 2 - (labelBox.y + labelBox.height / 2))).toBeLessThan(18)
     expect(inputBox.width).toBeGreaterThan(labelBox.width * 2)
   }

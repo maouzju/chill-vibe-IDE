@@ -176,10 +176,11 @@ test('routing settings mark a backup profile and set the failover wait', async (
   // 总开关：关掉后等待分钟数隐藏，开回来恢复。
   const toggle = page.locator('#provider-failover-toggle')
   await expect(toggle).toBeChecked()
-  await toggle.uncheck()
+  const toggleSwitch = page.locator('label.toggle-switch:has(#provider-failover-toggle)')
+  await toggleSwitch.click()
   await expect.poll(() => api.current().settings.providerFailoverEnabled).toBe(false)
   await expect(minutes).toHaveCount(0)
-  await toggle.check()
+  await toggleSwitch.click()
   await expect.poll(() => api.current().settings.providerFailoverEnabled).toBe(true)
   await expect(minutes).toHaveValue('45')
 

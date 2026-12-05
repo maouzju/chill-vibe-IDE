@@ -18902,6 +18902,115 @@ body.is-col-resizing .automation-board-lane-resize-handle::after {
   margin: 0;
 }
 
+/* 接口页：Claude / Codex / Gemini 三家并排三列，配置卡收紧（2026-12-05 用户：每条配置占得太大）。
+   只作用于「接口配置」子页；「断线续传」子页仍是两列。 */
+#app-panel-routing .routing-panel-columns.is-providers {
+  --provider-profile-label-width: 3.7rem;
+  --provider-profile-inline-gap: 0.5rem;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+#app-panel-routing .is-providers > .switch-provider-group {
+  gap: 0;
+  padding: 0.75rem 0.8rem 0.8rem;
+}
+
+#app-panel-routing .is-providers .routing-provider-toggle-row {
+  margin: 0;
+}
+
+#app-panel-routing .is-providers .switch-provider-group-body {
+  gap: 0.5rem;
+  margin-top: 0.6rem;
+  padding-top: 0.65rem;
+}
+
+#app-panel-routing .is-providers .provider-profile-empty {
+  gap: 0.15rem;
+  padding: 0.45rem 0.6rem;
+}
+
+#app-panel-routing .is-providers .provider-profile-empty strong {
+  font-size: 0.8rem;
+}
+
+#app-panel-routing .is-providers .provider-profile-empty span {
+  font-size: 0.74rem;
+}
+
+#app-panel-routing .is-providers .provider-profile-card {
+  padding: 0.5rem 0.6rem 0.55rem;
+}
+
+#app-panel-routing .is-providers .provider-profile-drag-handle {
+  top: 0.55rem;
+  right: 0.4rem;
+}
+
+/* 名称行给右上角的拖动手柄让位，不再压在输入框上。 */
+#app-panel-routing .is-providers .provider-profile-drag-handle + .settings-field {
+  margin-right: 1.15rem;
+}
+
+#app-panel-routing .is-providers .provider-profile-card .settings-field span {
+  color: var(--ink-3);
+  font-size: 0.74rem;
+  font-weight: 600;
+}
+
+#app-panel-routing .is-providers .provider-profile-card .settings-field + .settings-field {
+  margin-top: 0.3rem;
+}
+
+#app-panel-routing .is-providers .provider-profile-card .settings-input {
+  min-height: 1.65rem;
+  padding: 0.16rem 0.45rem;
+  font-size: 0.78rem;
+}
+
+#app-panel-routing .is-providers .provider-profile-card .api-key-eye {
+  width: 1.4rem;
+  height: 1.4rem;
+}
+
+#app-panel-routing .is-providers .provider-profile-card .settings-note,
+#app-panel-routing .is-providers .provider-profile-health {
+  margin-top: 0.25rem;
+  font-size: 0.72rem;
+}
+
+#app-panel-routing .is-providers .provider-profile-card .settings-actions {
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-top: 0.4rem;
+}
+
+/* 「移除」靠右，和「启用 / 备用」拉开，免得误点。 */
+#app-panel-routing .is-providers .provider-profile-card:not(.is-draft) .provider-profile-actions > :last-child {
+  margin-left: auto;
+}
+
+#app-panel-routing .is-providers .provider-profile-failover {
+  font-size: 0.78rem;
+}
+
+/* 自动切换的分钟数行与上面的开关行同字号同粗细，读起来是一组。 */
+#app-panel-routing .provider-failover-minutes-row {
+  margin-top: 0.55rem;
+}
+
+#app-panel-routing .provider-failover-minutes-row > span {
+  font-size: inherit;
+  font-weight: 400;
+}
+
+@media (max-width: 900px) {
+  #app-panel-routing .routing-panel-columns.is-providers {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 /* agent 用 <chill-vibe-pending> 声明「未完成」时的状态条，复用延后消息条的骨架。 */
 .composer-agent-pending {
   border-color: var(--accent-line);

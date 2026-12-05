@@ -1086,7 +1086,8 @@ for (const theme of ['dark', 'light'] as const) {
 
     await page.getByRole('button', { name: /Weather|天气/ }).click()
     await expect(page.locator('[data-weather-card]')).toBeVisible()
-    await expect(page.locator('.pane-tab', { hasText: /Weather|天气/ })).toHaveCount(1)
+    // 工具窗口默认固定：tab 只剩图标，标题在 title 属性上。
+    await expect(page.locator('.pane-tab.is-active.is-pinned')).toHaveAttribute('title', /Weather|天气/)
   })
 
   test(`quick tool entries collapse to a single column in a narrow pane in ${theme} theme`, async ({ page }) => {

@@ -6,8 +6,9 @@ import { appUrl } from './playwright-app-url.ts'
 import { GIT_TOOL_MODEL, STICKYNOTE_TOOL_MODEL } from '../shared/models.ts'
 
 /**
- * tab 右键「固定到标签栏」：固定后只剩图标、没有关闭按钮，批量关闭也跳过它；
- * 再点一次「取消固定」恢复原样。
+ * tab 右键「固定到标签栏」：固定后只剩图标、没有关闭按钮，只能右键「关闭」，
+ * 批量关闭跳过它；再点一次「取消固定」恢复原样。
+ * 非会话窗口（Git、便签……）默认就是固定的；同窗格多开的便签带标题。
  */
 const chatCard = (id: string, title: string) => ({
   id,
@@ -42,11 +43,11 @@ const mockAppApis = async (page: Page) => {
         provider: 'codex' as const,
         workspacePath: 'd:\\Git\\chill-vibe',
         model: 'gpt-5.5',
-        cards: [chatCard('chat-1', 'First'), chatCard('chat-2', 'Second'), chatCard('chat-3', 'Third'), { ...chatCard('note-1', 'Note'), model: STICKYNOTE_TOOL_MODEL, stickyNote: 'hi' }, { ...chatCard('git-1', 'Git'), model: GIT_TOOL_MODEL }],
+        cards: [chatCard('chat-1', 'First'), chatCard('chat-2', 'Second'), chatCard('chat-3', 'Third'), { ...chatCard('note-1', 'Note'), model: STICKYNOTE_TOOL_MODEL, stickyNote: 'hi' }, { ...chatCard('git-1', 'Git'), model: GIT_TOOL_MODEL }, { ...chatCard('note-2', 'Note 2'), model: STICKYNOTE_TOOL_MODEL, stickyNote: 'second' }],
         layout: {
           type: 'pane' as const,
           id: 'col-1-pane',
-          tabs: ['chat-1', 'chat-2', 'chat-3', 'note-1', 'git-1'],
+          tabs: ['chat-1', 'chat-2', 'chat-3', 'note-1', 'git-1', 'note-2'],
           activeTabId: 'chat-2',
           tabHistory: ['chat-1', 'chat-3', 'chat-2'],
         },
@@ -118,12 +119,13 @@ test('pinning a tab collapses it to an icon without a close button and protects 
   if (process.env.PIN_SHOT) await page.locator('.pane-tab-bar').first().screenshot({ path: process.env.PIN_SHOT })
 
   await firstTab.click({ button: 'right' })
-  await expect(page.locator('.pane-tab-context-menu button', { hasText: /^Close$/ })).toBeDisabled()
+  await expect(page.locator('.pane-tab-context-menu button', { hasText: /^Close$/ })).toBeEnabled()
   await page.keyboard.press('Escape')
 
   await page.locator('.pane-tab[data-pane-tab-id="chat-3"]').click({ button: 'right' })
   await page.locator('.pane-tab-context-menu button', { hasText: 'Close Others' }).click()
-  await expect.poll(() => mock.readTabs()).toEqual(['chat-1', 'chat-3'])
+  // note-1、git-1 默认固定，批量关闭跳过；note-2 是多开的便签，不固定，被关掉。
+  await expect.poll(() => mock.readTabs()).toEqual(['chat-1', 'chat-3', 'note-1', 'git-1'])
 
   await firstTab.click({ button: 'right' })
   await page.locator('.pane-tab-context-menu button', { hasText: 'Unpin' }).click()
@@ -131,24 +133,33 @@ test('pinning a tab collapses it to an icon without a close button and protects 
   await expect(firstTab.locator('.pane-tab-close')).toHaveCount(1)
 })
 
-test('sticky-note and Git tabs can be pinned too, and stay pinned after a reload', async ({ page }) => {
+test('tool tabs are pinned by default, extra sticky notes keep a title, and right-click close still works', async ({ page }) => {
   const mock = await mockAppApis(page)
   await page.setViewportSize({ width: 1440, height: 960 })
   await page.goto(appUrl)
 
   for (const id of ['note-1', 'git-1']) {
     const tab = page.locator(`.pane-tab[data-pane-tab-id="${id}"]`)
-    await tab.click({ button: 'right' })
-    await page.locator('.pane-tab-context-menu button', { hasText: 'Pin Tab' }).click()
     await expect(tab).toHaveClass(/is-pinned/)
-    await expect.poll(() => mock.readCard(id)?.tabPinned).toBe(true)
-  }
-
-  await page.reload()
-  for (const id of ['note-1', 'git-1']) {
-    const tab = page.locator(`.pane-tab[data-pane-tab-id="${id}"]`)
-    await expect(tab).toHaveClass(/is-pinned/)
+    await expect(tab.locator('.pane-tab-label')).toHaveCount(0)
     await expect(tab.locator('.pane-tab-close')).toHaveCount(0)
   }
+  const secondNote = page.locator('.pane-tab[data-pane-tab-id="note-2"]')
+  await expect(secondNote).not.toHaveClass(/is-pinned/)
+  await expect(secondNote.locator('.pane-tab-label')).toHaveCount(1)
   if (process.env.PIN_SHOT) await page.locator('.pane-tab-bar').first().screenshot({ path: process.env.PIN_SHOT })
+
+  // 显式取消固定存成 false，重载后仍不固定。
+  const gitTab = page.locator('.pane-tab[data-pane-tab-id="git-1"]')
+  await gitTab.click({ button: 'right' })
+  await page.locator('.pane-tab-context-menu button', { hasText: 'Unpin' }).click()
+  await expect(gitTab.locator('.pane-tab-label')).toHaveCount(1)
+  await expect.poll(() => mock.readCard('git-1')?.tabPinned).toBe(false)
+  await page.reload()
+  await expect(page.locator('.pane-tab[data-pane-tab-id="git-1"]')).not.toHaveClass(/is-pinned/)
+
+  // 固定的便签靠右键「关闭」关掉。
+  await page.locator('.pane-tab[data-pane-tab-id="note-1"]').click({ button: 'right' })
+  await page.locator('.pane-tab-context-menu button', { hasText: /^Close$/ }).click()
+  await expect.poll(() => mock.readTabs()).not.toContain('note-1')
 })

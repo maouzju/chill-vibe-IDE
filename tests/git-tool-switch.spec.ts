@@ -1169,7 +1169,7 @@ test('inactive pane-mounted Git tabs defer status fetch until activated', async 
 
   await page.goto(appUrl)
 
-  await page.locator('.pane-tab.is-active').filter({ hasText: 'Git' }).waitFor()
+  await page.locator('.pane-tab.is-active[title="Git"]').waitFor()
   await page.locator('.git-tool-card').first().waitFor()
   await expect.poll(() => gitStatusRequests).toBe(1)
 
@@ -1313,8 +1313,8 @@ test('pane-mounted Git tab keeps its loaded state after being backgrounded and r
   await expect(page.locator('.pane-tab.is-active .pane-tab-label')).toHaveText('Chat')
 
   holdRefreshRequests = true
-  await page.locator('.pane-tab').filter({ hasText: 'Git' }).click()
-  await expect(page.locator('.pane-tab.is-active .pane-tab-label')).toHaveText('Git')
+  await page.locator('.pane-tab[title="Git"]').click()
+  await expect(page.locator('.pane-tab.is-active')).toHaveAttribute('title', 'Git')
 
   await expect(page.getByText('1 changed file')).toBeVisible()
   await expect(page.getByText('src/components/GitToolCard.tsx')).toBeVisible()
@@ -1426,13 +1426,13 @@ for (const theme of ['dark', 'light'] as const) {
     await selectModel(page, modelSelect, 'Git')
 
     await expect(page.locator('.git-tool-card')).toBeVisible()
-    await expect(page.locator('.pane-tab.is-active .pane-tab-label')).toHaveText('Git')
+    await expect(page.locator('.pane-tab.is-active')).toHaveAttribute('title', 'Git')
     await expect.poll(() => gitStatusRequests).toBeGreaterThan(0)
 
     await page.reload()
 
     await expect(page.locator('.git-tool-card')).toBeVisible()
-    await expect(page.locator('.pane-tab.is-active .pane-tab-label')).toHaveText('Git')
+    await expect(page.locator('.pane-tab.is-active')).toHaveAttribute('title', 'Git')
     await expect(page.getByText('feature/git-tool-switch')).toBeVisible({ timeout: 15000 })
     await expect(page.getByRole('button', { name: 'Analyze changes' })).toHaveCount(0)
     await expect(syncButton).toBeVisible()
@@ -1462,7 +1462,7 @@ for (const theme of ['dark', 'light'] as const) {
     await selectModel(page, modelSelect, 'Git')
 
     await expect(page.locator('.git-tool-card')).toBeVisible()
-    await expect(page.locator('.pane-tab.is-active .pane-tab-label')).toHaveText('Git')
+    await expect(page.locator('.pane-tab.is-active')).toHaveAttribute('title', 'Git')
     await expect(syncButton).toHaveCount(0)
     await expect(page.locator('.git-sync-counts')).toHaveCount(0)
     await expect(page.getByRole('button', { name: 'Analyze changes' })).toHaveCount(0)

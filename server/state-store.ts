@@ -1118,8 +1118,10 @@ const normalizePersistedCard = (
     spawnedByAgent: card.spawnedByAgent === true ? true : undefined,
     // 派发链接开的会话标记：同样是手抄白名单，漏掉它重启后主机又分不清哪些 tab 是对方开的。
     remoteDispatched: card.remoteDispatched === true ? true : undefined,
-    // tab 固定标记：手抄白名单，漏掉即重启取消固定。
-    tabPinned: card.tabPinned === true ? true : undefined,
+    // tab 固定标记：手抄白名单，漏掉即重启取消固定。三态：undefined 走默认
+    // （工具卡默认固定，见 src/components/pane-tab-pin.ts），false 是用户对工具卡
+    // 显式取消固定，剥成 undefined 就会重启后又被固定回去。
+    tabPinned: typeof card.tabPinned === 'boolean' ? card.tabPinned : undefined,
     // 模板血缘：项被拖出看板时盖在卡片上，拖回来时读回去还原 item.templateId。
     // 这个 return 是**手抄白名单**，漏掉它就等于每存一次盘剥一次血缘 —— 症状是
     // 重启后拖回看板的监工实例 templateId 变空串，触发器的防自触发守卫

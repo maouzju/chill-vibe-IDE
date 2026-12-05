@@ -47,6 +47,7 @@ import type {
 } from './automation-board-host'
 import { resolveTabAbsorbTarget } from './pane-tab-board-absorb'
 import { resolvePaneTabCloseTargets } from './pane-tab-close-targets'
+import { isPaneTabPinned, resolveTogglePinPatch } from './pane-tab-pin'
 import { decideDragStartViewSwap } from './pane-tab-drag-view'
 import { decideMisroutedTabPointerRescue, isPointerWithinRect } from './pane-tab-rescue'
 import { decideTabStripWheelScroll } from './pane-tab-wheel'
@@ -1082,7 +1083,7 @@ const PaneViewView = ({
     }
 
     // 固定的 tab 不响应中键关闭（没有关闭按钮就不该被误关）。
-    if (column.cards[tabId]?.tabPinned === true) {
+    if (isPaneTabPinned(tabId, pane.tabs, column.cards)) {
       return
     }
 
@@ -1200,7 +1201,7 @@ const PaneViewView = ({
           toTheRight: tabsAfterAll,
         } = resolvePaneTabCloseTargets(visibleStripTabIds, contextMenu.tabId)
         // 固定的 tab 不参与任何关闭（含批量关闭其他/左侧/右侧）。
-        const isPinnedTab = (id: string) => column.cards[id]?.tabPinned === true
+        const isPinnedTab = (id: string) => isPaneTabPinned(id, pane.tabs, column.cards)
         const contextTabPinned = isPinnedTab(contextMenu.tabId)
         const otherTabs = otherTabsAll.filter((id) => !isPinnedTab(id))
         const tabsBefore = tabsBeforeAll.filter((id) => !isPinnedTab(id))
@@ -1227,15 +1228,17 @@ const PaneViewView = ({
                 setContextMenu(null)
               }
             : null,
-          close: contextTabPinned
-            ? null
-            : () => {
-                onCloseTab(pane.id, contextMenu.tabId)
-                setContextMenu(null)
-              },
+          // 固定的 tab 没有关闭按钮、不响应中键，右键「关闭」就是它唯一的关法
+          // （用户 2026-12-05：工具窗口默认固定，平时右键关）。批量关闭仍跳过它。
+          close: () => {
+            onCloseTab(pane.id, contextMenu.tabId)
+            setContextMenu(null)
+          },
           pinned: contextTabPinned,
           togglePin: () => {
-            onPatchCard(contextMenu.tabId, { tabPinned: contextTabPinned ? undefined : true })
+            onPatchCard(contextMenu.tabId, {
+              tabPinned: resolveTogglePinPatch(contextMenu.tabId, pane.tabs, column.cards),
+            })
             setContextMenu(null)
           },
           closeOthers: otherTabs.length > 0
@@ -1368,13 +1371,14 @@ const PaneViewView = ({
               (card.status === 'idle' && isAgentDeclaredPending(card)) ||
               automationBoardHasActiveRun(getAutomationBoard(card), column.cards)
             const isBeforeActive = visibleStripTabIds[index + 1] === pane.activeTabId
+            const isTabPinned = isPaneTabPinned(tabId, pane.tabs, column.cards)
             const tabClassName = [
               'pane-tab',
               isActive ? 'is-active' : '',
               isStreaming ? 'is-streaming' : '',
               isBeforeActive ? 'is-before-active' : '',
               card.remoteDispatched === true ? 'is-remote-dispatched' : '',
-              card.tabPinned === true ? 'is-pinned' : '',
+              isTabPinned ? 'is-pinned' : '',
               tabDropHint?.tabId === tabId ? `drop-${tabDropHint.placement}` : '',
             ].filter(Boolean).join(' ')
 
@@ -1439,9 +1443,9 @@ const PaneViewView = ({
                 onDrop={handleTabDrop(tabId)}
               >
                 {getPaneTabIcon(card)}
-                {card.tabPinned === true ? null : <span className="pane-tab-label">{tabTitle}</span>}
+                {isTabPinned ? null : <span className="pane-tab-label">{tabTitle}</span>}
                 {card.unread && !isActive ? <span className="pane-tab-status is-unread" /> : null}
-                {card.tabPinned === true ? null : <span
+                {isTabPinned ? null : <span
                   className="pane-tab-close"
                   role="button"
                   tabIndex={0}

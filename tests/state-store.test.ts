@@ -360,6 +360,22 @@ describe('state-store persistence', () => {
       assert.equal(loaded.columns[0]?.cards[tool.id]?.tabPinned, true)
     }
   })
+  // 2026-12-05：工具卡默认固定，用户显式「取消固定」存的是 false。剥成 undefined
+  // 重启就又被固定回去。
+  it('loadState keeps an explicit unpin (false) on tool tabs', async () => {
+    const { GIT_TOOL_MODEL } = await import('../shared/models.ts')
+    const state = createDefaultState('D:/unpinned-tool-tab')
+    const column = state.columns[0]!
+    const pane = getFirstPane(column.layout)!
+    const tool = createCard('tool', undefined, 'codex', GIT_TOOL_MODEL)
+    column.cards[tool.id] = { ...tool, tabPinned: false }
+    pane.tabs.push(tool.id)
+    await writeFile(path.join(tmpDir, 'state.json'), JSON.stringify(state, null, 2), 'utf8')
+
+    const { loadState } = await import('../server/state-store.ts')
+    const loaded = await loadState()
+    assert.equal(loaded.columns[0]?.cards[tool.id]?.tabPinned, false)
+  })
   // 2026-11-11：Claude CLI 2.1.322 起 ultracode 是与档位正交的会话勾选项，卡片上
   // 存独立布尔。normalizePersistedCard 是手抄白名单，漏掉它重启即丢勾选。
   it('loadState keeps the per-card ultracode toggle', async () => {

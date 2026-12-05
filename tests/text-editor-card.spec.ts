@@ -428,10 +428,10 @@ test('tab switches keep unsaved edits, undo history, and cursor state', async ({
   await expect(monacoSurface).toContainText('const extra = 2')
 
   // Switch to the sibling tab — inactive pane tabs unmount the editor body.
-  await page.locator('.pane-tab', { hasText: 'scratch' }).click()
+  await page.locator('.pane-tab[title*="scratch"]').click()
   await expect(monacoSurface).toBeHidden()
 
-  await page.locator('.pane-tab', { hasText: 'Editor' }).click()
+  await page.locator('.pane-tab[title*="Editor"]').click()
   const remounted = page.locator('.text-editor-card .monaco-editor').first()
   await expect(remounted).toBeVisible()
 

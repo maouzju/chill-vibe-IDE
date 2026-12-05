@@ -252,7 +252,7 @@ test('empty-workspace Git and Brainstorm cards offer a clickable choose-folder b
   await gitChooseBtn.click()
   await expect(page.locator('.workspace-column[data-column-id="col-empty"] .workspace-path-input')).toBeFocused()
 
-  await page.locator('.pane-tab').filter({ hasText: '头脑风暴' }).click()
+  await page.locator('.pane-tab[title*="头脑风暴"]').click()
   const brainstormChooseBtn = page.locator('.brainstorm-status-row').getByRole('button', { name: '选择项目文件夹' })
   await expect(brainstormChooseBtn).toBeVisible()
   await brainstormChooseBtn.click()

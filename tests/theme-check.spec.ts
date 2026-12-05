@@ -8423,7 +8423,8 @@ for (const theme of ['dark', 'light'] as const) {
     const fileList = activePanePanel.locator('.git-dashboard-file-list').first()
     const actionBar = activePanePanel.locator('.git-dashboard-actions-bar').first()
 
-    await expect(paneView.locator('.pane-tab-bar')).toContainText('Git')
+    // 工具窗口默认固定，Git tab 只剩图标，标题在 title 属性上。
+    await expect(paneView.locator('.pane-tab-bar .pane-tab[title="Git"]')).toHaveCount(1)
     await expect(paneView.locator('.pane-tab-bar')).toContainText('123123')
     await expect(hiddenPanePanel).toHaveCount(1)
     await expect(gitToolCard).toBeVisible()
@@ -8978,7 +8979,7 @@ test('weather tool tabs move across workspaces and inherit the target workspace 
 
   const sourceColumn = page.locator('.workspace-column').first()
   const targetColumn = page.locator('.workspace-column').nth(1)
-  const sourceTab = sourceColumn.locator('.pane-tab', { hasText: 'Weather' })
+  const sourceTab = sourceColumn.locator('.pane-tab[title*="Weather"]')
   const targetTabBar = targetColumn.locator('.pane-tab-bar').first()
 
   await expect(sourceTab).toBeVisible()
@@ -9016,10 +9017,10 @@ test('weather tool tabs move across workspaces and inherit the target workspace 
   await targetTabBar.dispatchEvent('dragover', { dataTransfer, ...targetPointer })
   await targetTabBar.dispatchEvent('drop', { dataTransfer, ...targetPointer })
 
-  await expect(sourceColumn.locator('.pane-tab', { hasText: 'Weather' })).toHaveCount(0)
-  await expect(targetColumn.locator('.pane-tab', { hasText: 'Weather' })).toHaveCount(1)
+  await expect(sourceColumn.locator('.pane-tab[title*="Weather"]')).toHaveCount(0)
+  await expect(targetColumn.locator('.pane-tab[title*="Weather"]')).toHaveCount(1)
 
-  await targetColumn.locator('.pane-tab', { hasText: 'Weather' }).click()
+  await targetColumn.locator('.pane-tab[title*="Weather"]').click()
   await expect(targetColumn.locator('[data-weather-card]')).toBeVisible()
 
   await expect

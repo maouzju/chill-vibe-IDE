@@ -51,17 +51,20 @@ app-server `initialize` 后、线程启动前：
 
 新增可独立运行和单测的 `server/codex-destructive-command-guard.js`：
 
-- 从 stdin 读取 `PreToolUse` JSON；
-- 提取 `tool_name`、`tool_input.command`、`cwd`；
-- 对常见 shell / PowerShell / Python / Node / .NET / Git 破坏性模式做风险识别；
-- 提取删除目标，展开常见 home 环境变量并规范化绝对路径；
-- 对真实 home 及工作区外的 home 子树、工作区根/祖先、盘符根、`.git`、`CODEX_HOME`、Chill Vibe 数据目录做硬保护；
-- 对工作区外目标、未解析变量、命令替换、递归通配符、`.` / `..`、相对目标和无法确定目标的机器级递归删除做拒绝；当前 Hook 不暴露工具级 `workdir`，因此只有规范化后仍位于工作区子树内的绝对目标能通过；
+- 从 stdin 读取 `PreToolUse` / `BeforeTool` JSON；
+- 提取 `tool_name`、`tool_input.command`、`cwd`（以及工具级 `workdir`/`dir_path` 若存在）；
+- 先剥离 `cat`/`tee`/`apply_patch` 等纯数据写入命令的 heredoc 正文，再按引号感知切分子命令段（同时保留对 `$(...)`、反引号命令替换与 `bash -c` / `cmd /c` / `powershell -Command` / `-EncodedCommand` / `iex` 的递归展开）；
+- 精确识别递归删除标志（`Remove-Item`/`ri` 仅在带 `-Recurse` 时按递归删除处理；`rm` 不把 `-Force` / `-ErrorAction` 等含 `r` 的 PowerShell 参数误判为递归；正确消费 `-Confirm:$false` 和带值选项）；
+- 对 Node `rm`/`rmSync` 按词边界与真实参数列表校验 `recursive: true`，避免误伤 `warm()`、`confirm()` 或非递归单文件删除；
+- 顺序追踪同命令内的 `cd`/`Set-Location` 目录变化与字面量变量赋值（不覆盖 `$HOME`/`$USERPROFILE`），展开 home 与 temp 变量，并在 Windows 上将 MSYS2/Git Bash 盘符路径（如 `/d/Git/...`）规范化为 `D:\Git\...`；
+- 对真实 home 及工作区/临时目录外的 home 子树、工作区根/祖先、盘符根、`.git`、`CODEX_HOME`、Chill Vibe 数据目录做硬保护；
+- 允许工作区内明确子目录（绝对路径或经追踪 cwd 解析后的相对路径）、系统临时目录下的明确子目录，以及静态父目录已落入上述安全子目录内且不含 `..` 的局部通配符；对未解析变量、无法追踪的 `cd` 后相对删除、根级通配符、`.`/`..` 与越界目标仍拒绝；
+- Git 检查允许仅操作暂存区的 `git restore --staged .`、dry-run `git clean -n` 以及带明确安全路径列表的 `git clean -f -- <paths>`，继续阻止 `git reset --hard`、全仓 `git clean -f`、工作树 `git restore .` 与 `git checkout -- .`；
 - 对 `TemporaryDirectory` 与 bind mount 的已知危险组合直接拒绝；Linux 还读取 `/proc/self/mountinfo`，当递归目标本身或后代是活跃挂载点时拒绝，避免异常清理穿过真实挂载内容；
-- 安全时退出 `0`；拒绝时把人类可读原因写入 stderr 并退出 `2`，使用 Codex Hook 的正式阻断语义；
+- 安全时退出 `0`；拒绝时把人类可读原因写入 stderr 并退出 `2`，使用官方阻断语义；
 - 脚本自身解析异常也退出 `2`，尽量失败关闭。
 
-为减少误伤，明确使用绝对路径、位于工作区内部且不是根、祖先、`.git` 或通配符的普通目录允许删除。
+为减少误伤，所有规则均需使用真实历史会话命令回放验证，确保日常开发与清理操作不误报、真实高危破坏性操作继续稳定拦截。
 
 ## 6. Claude 运行准备
 

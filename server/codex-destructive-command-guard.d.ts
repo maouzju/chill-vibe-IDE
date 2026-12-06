@@ -18,6 +18,7 @@ export type CodexSafetyAssessmentOptions = {
   protectedHome?: string
   codexHome?: string
   appDataDir?: string
+  tempDirs?: string[]
   mountPoints?: string[]
   destructiveCommandProtectionEnabled?: boolean
   outsideWorkspaceWriteEnabled?: boolean

@@ -26,15 +26,18 @@
    - 明确它们不改变 Codex 的 Full Access / approval 或 Claude 的 permission mode；
    - 明确防护会阻止疑似机器级、工作区根级或不可恢复的数据删除；
    - 明确隔离主目录不是完整虚拟机，绝对路径或系统 API 仍需要命令防护兜底。
-3. “阻止 Agent 高风险删除命令”开启时，Chill Vibe 必须通过 Codex 和 Claude CLI 各自的 `PreToolUse` Hook 在执行前拦截，至少覆盖：
+3. “阻止 Agent 高风险删除命令”开启时，Chill Vibe 必须通过 Codex、Claude 和 Gemini CLI 各自的 `PreToolUse` / `BeforeTool` Hook 在执行前拦截，至少覆盖：
    - PowerShell 中给 `$home`（任意大小写）赋值后继续执行递归删除的事故模式；
-   - `rm -rf` / `Remove-Item -Recurse -Force` / `rmdir /s` / `del /s` 等递归删除；
-   - `shutil.rmtree`、Node `fs.rm(... recursive ...)`、.NET 递归目录删除等常见脚本形式；
-   - `git clean -f`、`git reset --hard`、工作区级 `git restore` 等可能直接丢失未提交数据的命令；
+   - 带递归标志的 `rm -rf` / `Remove-Item -Recurse` / `rmdir /s` / `del /s` 等递归删除（非递归单文件删除与 `-Force` / `-ErrorAction` 等非递归参数不得误判为递归删除）；
+   - `shutil.rmtree`、带 `recursive: true` 的 Node `fs.rm`/`fs.rmSync`、.NET 递归目录删除等常见脚本形式（仅扫描实际执行的脚本与命令，不误伤 `cat <<'EOF'` / `apply_patch <<'PATCH'` 等写入内容、引号内文案或 `warm()`/`confirm()` 等同名子串）；
+   - 全仓范围的 `git clean -f`、`git reset --hard`、覆盖工作树的 `git restore .` / `git checkout -- .` 等可能直接丢失未提交数据的命令（仅取消暂存的 `git restore --staged .` 以及带明确工作区内路径列表的 `git clean -f -- <paths>` 不得误拦）；
    - 把真实路径 bind-mount 到会自动递归清理的 `TemporaryDirectory` 等已知高风险组合；
    - 删除目标为用户主目录、盘符或文件系统根、工作区根或其祖先、`.git`、Codex 配置目录、Chill Vibe 数据目录；
-   - 删除目标位于工作区之外，或仍含未解析变量、递归通配符、`.` / `..`、相对路径及其他无法安全确定范围的表达式。
-4. 普通项目内的明确目标清理（例如使用规范化绝对路径删除工作区内的 `dist`、`node_modules`、单个临时目录）不能被无差别拦截。由于当前 Codex Hook 输入不包含 shell 工具单独指定的 `workdir`，递归删除的相对目标必须失败关闭并提示改用工作区内绝对路径。
+   - 删除目标位于工作区及系统临时目录之外，或仍含未解析变量、工作区/主目录/临时目录根级通配符、`.` / `..` 及无法安全确定范围的表达式。
+4. 普通项目内的明确目标清理不能被无差别拦截，包括：
+   - 工作区内子目录的绝对路径（含 Windows Git Bash/MSYS2 的 `/d/...` 盘符路径）或按当前目录与同命令 `cd`/`Set-Location` 链解析后仍在工作区子树内的相对路径（如 `rm -rf dist`、`rm -rf tmp/v2-wt`、`Remove-Item -LiteralPath '.\dist' -Recurse -Force`）；若前面存在无法解析的目录切换或解析后逃出工作区/命中根与 `.git`，仍须失败关闭；
+   - 系统临时目录（`os.tmpdir()`、`$env:TEMP`、`$TEMP`、`/tmp` 及 Windows `<盘符>:\Temp`）下的明确子目录（绝不允许删除临时目录根本身或覆盖受保护路径）；
+   - 同命令内可静态追踪的字面量变量赋值（不得覆盖 `$HOME`/`$USERPROFILE`）以及位于工作区或临时目录明确子目录内部的局部通配符（如 `tmp/shots/list*.json`，仍拦截 `*`、`./*`、工作区根级通配符和含 `..` 的模式）。
 5. 安全 Hook 必须由 Chill Vibe 注入，并在 `thread/start` / `thread/resume` 前确认已启用且已信任。不能使用会顺带信任项目或用户其他 Hook 的全局 bypass 参数。
    所有并行卡片必须共享稳定的 session-flags Hook 命令/hash；每次运行不同的工作区和受保护路径只能通过该 Codex 子进程独立环境传入，不能写进 Hook 命令或 launcher 文件名，否则 Codex 相同的 positional trust key 会在卡片间反复变成 `modified`。
 6. 如果本地 Codex CLI 不支持所需 Hook RPC、Hook 无法安装/信任或复查仍未生效，本次 Codex 运行必须以不可自动恢复的环境初始化错误失败关闭，并在卡片中给出可理解的提示；不能静默降级、自动重试或继续执行线程/命令。

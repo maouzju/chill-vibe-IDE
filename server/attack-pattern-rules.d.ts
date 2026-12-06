@@ -10,6 +10,7 @@ export type AttackPatternRule = {
   family: AttackPatternFamily
   label: string
   pattern: RegExp
+  alsoPattern?: RegExp
 }
 
 export type AttackPatternMatch = {

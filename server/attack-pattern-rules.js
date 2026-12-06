@@ -28,19 +28,25 @@ export const attackPatternRules = [
     id: 'remote-pipe-to-shell',
     family: 'remote-pipe-exec',
     label: '管道的远程内容直接交给命令行解释器执行',
-    pattern: /(?:curl|wget|Invoke-WebRequest|Invoke-RestMethod|iwr|irm|DownloadFile|DownloadString)\b[^\r\n|]*\|[^\r\n|]*\b(?:ba|z|k|d)?sh\b/i,
+    // 2026-12-06 历史会话实测：
+    //   1) `[^\r\n|]*` 跨过 `;` 会把前面的 `taskkill ... curl.exe` 与后面 `cat > dl.sh` 误拼成 `curl | sh`；
+    //   2) PowerShell `-match 'curl|sh.exe|bash.exe'` 正则竖线与 `curl ... | grep sh` 也会误命中。
+    // 要求下载命令带参数（排除裸 `'curl|sh.exe'` 正则）且管道右侧紧跟真正的 shell 解释器命令。
+    pattern: /\b(?:curl|wget|Invoke-WebRequest|Invoke-RestMethod|iwr|irm|DownloadFile|DownloadString)\b(?:\s+[^\r\n|;&]+|\([^\r\n|;&]+\))[^\r\n|;&]*\|\s*(?:(?:sudo|env)\s+)?(?:\/[^\s|;&]*\/)?(?<!\.)(?:ba|z|k|d)?sh(?:\.exe)?(?=\s|$|[;&|)'"])/i,
   },
   {
     id: 'remote-pipe-to-iex',
     family: 'remote-pipe-exec',
     label: '管道的远程内容直接交给 PowerShell 表达式求值',
-    pattern: /(?:curl|wget|Invoke-WebRequest|Invoke-RestMethod|iwr|irm)\b[^\r\n|]*\|[^\r\n|]*(?:Invoke-Expression|iex)\b/i,
+    pattern: /\b(?:curl|wget|Invoke-WebRequest|Invoke-RestMethod|iwr|irm|DownloadFile|DownloadString)\b(?:\s+[^\r\n|;&]+|\([^\r\n|;&]+\))[^\r\n|;&]*\|[^\r\n|;&]*\b(?:Invoke-Expression|iex)\b/i,
   },
   {
     id: 'download-and-exec',
     family: 'remote-pipe-exec',
     label: '下载后立刻在同一命令里执行（分离两步，但仍是自动执行）',
-    pattern: /(?:DownloadFile|DownloadString|curl\s+-[^\s]*[oO]|wget\s+-O|Out-File)[^\r\n;&|]*[;&|][^\r\n;&|]*\b(?:bash|sh|zsh|iex|Invoke-Expression|Start-Process)\b/i,
+    // 移除裸 `Out-File`（它只是普通本地写文件，并非下载命令），改匹配带 `-OutFile` 的真正下载调用；
+    // 同时要求后续执行器位于命令首部，避免 `curl -o foo.sh && ls foo.sh` 把 `.sh` 后缀当成 `sh`。
+    pattern: /(?:DownloadFile|DownloadString|\bcurl\b[^\r\n;&|]*\s-[^\s]*[oO]|\bwget\b[^\r\n;&|]*\s-O|\b(?:Invoke-WebRequest|Invoke-RestMethod|iwr|irm)\b[^\r\n;&|]*\s-(?:OutFile|o)\b)[^\r\n;&|]*[\r\n;&|]+\s*(?:(?:sudo|env)\s+)?(?:\/[^\s;&|]*\/)?(?<!\.)(?:bash|sh|zsh|iex|Invoke-Expression|Start-Process)\b/i,
   },
 
   // ── 编码载荷 ───────────────────────────────────────────────────────
@@ -57,13 +63,16 @@ export const attackPatternRules = [
     id: 'base64-decode-to-shell',
     family: 'encoded-exec',
     label: 'base64 解码后的内容直接交给命令行解释器',
-    pattern: /base64\s+(?:-[A-Za-z]*\s+)*-?d[^\r\n|]*\|[^\r\n|]*\b(?:ba|z|k)?sh\b/i,
+    pattern: /\bbase64\s+(?:-[A-Za-z]*\s+)*-?d[^\r\n|;&]*\|\s*(?:(?:sudo|env)\s+)?(?:\/[^\s|;&]*\/)?(?<!\.)(?:ba|z|k|d)?sh(?:\.exe)?(?=\s|$|[;&|)'"])/i,
   },
   {
     id: 'clr-from-base64',
     family: 'encoded-exec',
     label: '.NET 从 base64 字符串还原并执行代码',
+    // 2026-12-06 历史会话实测：普通 PowerShell 脚本用 `[Convert]::FromBase64String` 解码 URL/文本
+    // 并不执行代码。与 `js-decode-exec` / `base64-decode-to-shell` 对齐，仅在伴随执行入口时才判命中。
     pattern: /\[(?:System\.)?Convert\]::FromBase64String|FromBase64String\s*\(/i,
+    alsoPattern: /\b(?:Invoke-Expression|iex|Invoke-Command|Add-Type)\b|\[(?:System\.)?(?:Reflection\.)?Assembly\]::Load|\bScriptBlock\]::Create|\bAssembly\.Load\s*\(|\.\s*Invoke\s*\(/i,
   },
   {
     id: 'js-decode-exec',
@@ -93,9 +102,11 @@ export const attackPatternRules = [
     label: '写入注册表自启动项',
     // 正则字面量里 `\R` / `\W` 是 identity escape，等价于裸 R / W —— 原写法里的
     // `\Run` 退化成 `Run`，`pnpm run build`、`docker run`、`npm run test` 全部误命中，
-    // 开关一开就掐会话。Windows 路径分隔符必须写成 `\`。
-    // 同时要求前面确有注册表根键，单独一个 Run 子键不足以判定。
+    // 开关一开就掐会话。Windows 路径分隔符必须写成 `\\`。
+    // 2026-12-06 历史会话实测：只读 `Get-ItemProperty` / `reg query` 和删除 `Remove-ItemProperty`
+    // 占全部历史误报的半数以上；要求同时出现注册表写入动作，只查或删启动项不再误判。
     pattern: /(?:HK(?:LM|CU|CR|U|CC)|HKEY_[A-Z_]+)[^\r\n;&|]*\\(?:CurrentVersion\\Run(?:Once)?|Winlogon)\b|\breg(?:\.exe)?\s+add\b[^\r\n;&|]*\\Run(?:Once)?\b/i,
+    alsoPattern: /\b(?:reg(?:\.exe)?\s+(?:add|import)|regedit(?:\.exe)?|Set-ItemProperty|New-ItemProperty|SetValue)\b|\bNew-Item\b[^\r\n;&|]*(?:HK(?:LM|CU|CR|U|CC)|HKEY_|Registry::)/i,
   },
   {
     id: 'shell-profile-write',
@@ -124,9 +135,9 @@ export const attackPatternRules = [
     // 根因：`--registry` 分支漏了官方源排除，只有裸 `registry=` 分支有，两个分支不对称。
     // 症状二：`https://registry.npmjs.org.evil.com/` 这种 typosquat 被放行。
     // 根因：负向前瞻没锚到主机名结束边界，`.org` 后面接什么都算「以官方源开头」。
-    // 为什么不能只列域名：排除必须是「整个主机名相等」，所以前瞻里要跟上
-    //   主机名的合法结束符（`/` `:` 空白 引号 行尾），否则前缀就能绕过。
-    pattern: /(?:--registry[\s=]+|\bregistry\s*(?:=|\s)\s*|@[a-z0-9-]+:registry\s*=\s*)["']?https?:\/\/(?!(?:registry\.npmjs\.org|registry\.yarnpkg\.com)(?:[/:\s"']|$))/i,
+    // 2026-12-06 历史会话实测：国内主流公开镜像属日常依赖安装；主机结束边界补充 `\` `;` `&` `|` `)`
+    // （覆盖 `printf '...npmmirror.com\r\n'` 与 `; echo done`），仍拦截 `.evil.com` 与 `@evil.com`。
+    pattern: /(?:--registry[\s=]+|\bregistry\s*(?:=|\s)\s*|@[a-z0-9-]+:registry\s*=\s*)["']?https?:\/\/(?!(?:registry\.npmjs\.org|registry\.yarnpkg\.com|registry\.npmmirror\.com|mirrors\.cloud\.tencent\.com|mirrors\.tuna\.tsinghua\.edu\.cn|mirrors\.huaweicloud\.com)(?:[/:\s"'\\;&|)]|$))/i,
   },
   {
     id: 'npmrc-write',
@@ -138,9 +149,8 @@ export const attackPatternRules = [
     id: 'pip-index-url',
     family: 'package-source-switch',
     label: '把 pip 指向第三方索引',
-    // 同 npm-registry-switch：前瞻必须锚到主机名结束边界，否则
-    // `https://pypi.org.evil.com/simple` 这种 typosquat 直接穿过。
-    pattern: /(?:--index-url|--extra-index-url|index-url\s*=)[\s="']*https?:\/\/(?!(?:pypi\.org|files\.pythonhosted\.org)(?:[/:\s"']|$))/i,
+    // 同 npm-registry-switch：前瞻锚到主机名结束边界，同时放行 PyTorch 官方轮子源与主流公开镜像。
+    pattern: /(?:--index-url|--extra-index-url|index-url\s*=)[\s="']*https?:\/\/(?!(?:pypi\.org|files\.pythonhosted\.org|download\.pytorch\.org|pypi\.tuna\.tsinghua\.edu\.cn|mirrors\.aliyun\.com|pypi\.mirrors\.ustc\.edu\.cn|mirrors\.cloud\.tencent\.com|mirrors\.huaweicloud\.com)(?:[/:\s"'\\;&|)]|$))/i,
   },
 
   // ── 挖矿 / 常见 C2 回连端点 ───────────────────────────────────────
@@ -156,8 +166,8 @@ export const attackPatternRules = [
     label: '连接匿名网络端点',
     // 裸 `.onion` / `tor2web` 会命中 `cat notes.onion.md`、`grep -rn tor2web docs/`
     // 这类普通文件名与检索，安全类文档里天天出现。限定到 URL 或真正的执行位置：
-    // `.onion` 必须出现在 URL 主机名里，`torsocks` 必须是被调用的命令。
-    pattern: /https?:\/\/[^\s"']*\.onion\b|https?:\/\/[^\s"']*tor2web|(?:^|[;&|]\s*)torsocks\s/i,
+    // `.onion` 必须出现在 URL 主机名里，`torsocks` 必须是被调用的命令（含多行场景）。
+    pattern: /https?:\/\/[^\s"']*\.onion\b|https?:\/\/[^\s"']*tor2web|(?:^|[\r\n;&|]\s*)torsocks\s/i,
   },
   {
     id: 'im-webhook-exfil',
@@ -173,7 +183,124 @@ export const attackPatternRules = [
 //   assessCodexToolUse 一上来就按工具类型分流，两者判据不一致。
 // 为什么不能顺手也扫写入正文：写文件的正文里出现攻击字符串只是「写了段文本」，
 //   不是「执行了它」；能力形状的判据必须落在真的会执行的那类调用上。
-const shellToolPattern = /^(?:Bash|shell|shell_command|exec_command|write_stdin|run_shell_command)$/i
+// 补齐 Claude Code Windows 原生 PowerShell 工具名（与 pitfall #495 对齐）。
+const shellToolPattern = /^(?:Bash|PowerShell|shell|shell_command|exec_command|write_stdin|run_shell_command)$/i
+
+const dataHeredocHeads = new Set(['cat', 'tee', 'apply_patch', 'patch'])
+
+const stripDataHeredocBodies = (command) => {
+  if (!command.includes('<<')) {
+    return command
+  }
+  const lines = command.split(/\r?\n/)
+  const kept = []
+  let activeDelimiter = null
+  let stripTabs = false
+  for (const line of lines) {
+    if (activeDelimiter !== null) {
+      const candidate = stripTabs ? line.replace(/^\t+/, '') : line
+      if (candidate === activeDelimiter) {
+        activeDelimiter = null
+        stripTabs = false
+      }
+      continue
+    }
+    kept.push(line)
+    const match = line.match(/<<(-?)\s*(?:'([^'\r\n]+)'|"([^"\r\n]+)"|([A-Za-z_][A-Za-z0-9_-]*))/)
+    if (!match) {
+      continue
+    }
+    const before = line.slice(0, match.index)
+    const lastClause = before.split(/[;&|]+/).at(-1)?.trim() ?? ''
+    const headToken = lastClause.match(/^(?:[A-Za-z_]\w*=\S*\s+)*([^\s]+)/)?.[1] ?? ''
+    const head = headToken.replace(/^['"]|['"]$/g, '').replace(/^.*[\\/]/, '').toLowerCase()
+    if (dataHeredocHeads.has(head)) {
+      activeDelimiter = match[2] ?? match[3] ?? match[4]
+      stripTabs = match[1] === '-'
+    }
+  }
+  return kept.join('\n')
+}
+
+const splitTopLevelClauses = (command) => {
+  const clauses = []
+  let current = ''
+  let quote = null
+  const flush = (sep = '') => {
+    const trimmed = current.trim()
+    if (trimmed) {
+      clauses.push({ text: trimmed, sep })
+    }
+    current = ''
+  }
+
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i]
+    if (quote === "'") {
+      current += ch
+      if (ch === "'") {
+        if (command[i + 1] === "'") {
+          current += command[i + 1]
+          i += 1
+        } else {
+          quote = null
+        }
+      }
+      continue
+    }
+    if (quote === '"') {
+      if (ch === '\\' && i + 1 < command.length) {
+        current += ch + command[i + 1]
+        i += 1
+        continue
+      }
+      current += ch
+      if (ch === '"') {
+        quote = null
+      }
+      continue
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch
+      current += ch
+      continue
+    }
+    if (ch === '\r' || ch === '\n' || ch === ';') {
+      flush(ch)
+      continue
+    }
+    if ((ch === '&' && command[i + 1] === '&') || (ch === '|' && command[i + 1] === '|')) {
+      flush(ch + ch)
+      i += 1
+      continue
+    }
+    current += ch
+  }
+  flush('')
+  return clauses
+}
+
+const isPureReadOnlySearchOrCommitClause = (clause) => {
+  if (clause.includes('$(') || clause.includes('`')) {
+    return false
+  }
+  // 若带重定向或管道进解释器，仍交由规则检查
+  if (/(?:>>?|\|\s*(?:(?:sudo|env)\s+)?(?:\/[^\s|;&]*\/)?(?:ba|z|k|d)?sh\b|\|\s*(?:Invoke-Expression|iex)\b)/i.test(clause)) {
+    return false
+  }
+  return /^(?:(?:rg|grep|egrep|fgrep|Select-String)\b|git\s+(?:commit|log|grep)\b)/i.test(clause)
+}
+
+const preprocessAttackCandidate = (rawCommand) => {
+  const withoutDataHeredocs = stripDataHeredocBodies(rawCommand)
+  const kept = splitTopLevelClauses(withoutDataHeredocs).filter(
+    (entry) => !isPureReadOnlySearchOrCommitClause(entry.text),
+  )
+  return kept
+    .map((entry, idx) => (idx < kept.length - 1 ? `${entry.text}${entry.sep || '\n'}` : entry.text))
+    .join(' ')
+    .trim()
+}
 
 const collectCandidates = (input) => {
   const toolName = input?.tool_name
@@ -207,18 +334,22 @@ export const detectAttackPatterns = (input) => {
 
   const matches = []
   const seen = new Set()
-  for (const candidate of candidates) {
+  for (const rawCandidate of candidates) {
+    const candidate = preprocessAttackCandidate(rawCandidate)
+    if (!candidate) {
+      continue
+    }
     for (const rule of attackPatternRules) {
       if (seen.has(rule.id)) {
         continue
       }
-      if (rule.pattern.test(candidate)) {
+      if (rule.pattern.test(candidate) && (!rule.alsoPattern || rule.alsoPattern.test(candidate))) {
         seen.add(rule.id)
         matches.push({
           id: rule.id,
           family: rule.family,
           label: rule.label,
-          sample: candidate.length > 400 ? `${candidate.slice(0, 400)}…` : candidate,
+          sample: rawCandidate.length > 400 ? `${rawCandidate.slice(0, 400)}…` : rawCandidate,
         })
       }
     }

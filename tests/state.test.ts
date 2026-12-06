@@ -1408,10 +1408,13 @@ describe('ideReducer pane layout', () => {
     const idleCard = backOnDuck.columns[1]!.cards['card-3']
     assert.equal(idleCard?.sessionId, 'claude-idle-session-on-duck')
     assert.equal(idleCard?.sessionModel, 'claude-opus-4-7')
+    assert.equal(idleCard?.providerSessions['claude@sync-after'], undefined)
     assert.equal(backOnDuck.columns[0]!.cards['card-1']?.providerSessions.claude, 'claude-saved-on-duck')
     assert.equal(backOnDuck.columns[0]!.cards['card-1']?.sessionId, 'codex-session')
-    // 在 RELAY-B 上跑过的卡，旧的 duck 会话缺了后面几轮，不能还回去；RELAY-B 的会话也不能带回 duck。
-    assert.equal(backOnDuck.columns[1]!.cards['card-4']?.sessionId, undefined)
+    // 2026-12-05：在 RELAY-B 上跑过的卡，切回 duck 时仍恢复 duck 的原会话以保住前缀缓存；
+    // RELAY-B 的会话也会被寄存下来，供之后再切回 RELAY-B 时复用。
+    assert.equal(backOnDuck.columns[1]!.cards['card-4']?.sessionId, 'claude-busy-session-on-duck')
+    assert.equal(backOnDuck.columns[1]!.cards['card-4']?.sessionModel, 'claude-opus-4-7')
 
     // 再切回 RELAY-B：card-4 在 duck 上没动过，RELAY-B 那条新会话照样还回来。
     const onRelayBAgain = ideReducer(backOnDuck, {
@@ -1421,6 +1424,110 @@ describe('ideReducer pane layout', () => {
     })
     assert.equal(onRelayBAgain.columns[1]!.cards['card-4']?.sessionId, 'claude-new-session-on-relay-b')
     assert.equal(onRelayBAgain.columns[1]!.cards['card-3']?.sessionId, undefined)
+  })
+
+  it('keeps the original session and tracks the catch-up cursor after chatting on another profile and switching back', () => {
+    const state = createState()
+    state.settings.providerProfiles.claude = {
+      activeProfileId: 'duck',
+      profiles: [
+        { id: 'duck', name: 'Duck', baseUrl: 'https://duck.example.com', apiKey: 'sk-duck' },
+        { id: 'relay-b', name: 'Relay-B', baseUrl: 'https://relay-b.example.com', apiKey: 'sk-relay-b' },
+        { id: 'relay-c', name: 'Relay-C', baseUrl: 'https://relay-c.example.com', apiKey: 'sk-relay-c' },
+      ],
+    }
+    const msgA1 = { ...assistantMessage, id: 'msg-a1', role: 'user' as const, content: '在 A 聊的第一句', createdAt: '2026-12-05T01:00:00.000Z' }
+    const msgA2 = { ...assistantMessage, id: 'msg-a2', role: 'assistant' as const, content: 'A 的回复', createdAt: '2026-12-05T01:01:00.000Z' }
+    state.columns[1]!.cards['card-4'] = createCard({
+      id: 'card-4',
+      provider: 'claude',
+      model: 'claude-opus-4-7',
+      sessionId: 'sess-duck',
+      sessionModel: 'claude-opus-4-7',
+      messages: [msgA1, msgA2],
+    })
+
+    // A -> B
+    const onB = ideReducer(state, {
+      type: 'setCardProviderProfile',
+      columnId: 'column-2',
+      cardId: 'card-4',
+      profileId: 'relay-b',
+    })
+    assert.equal(onB.columns[1]!.cards['card-4']?.sessionId, undefined)
+
+    // 在 B 上发消息并产生新会话
+    const msgB1 = { ...assistantMessage, id: 'msg-b1', role: 'user' as const, content: '在 B 追问', createdAt: '2026-12-05T01:02:00.000Z' }
+    const msgB2 = { ...assistantMessage, id: 'msg-b2', role: 'assistant' as const, content: 'B 的回答', createdAt: '2026-12-05T01:03:00.000Z' }
+    const chattedOnB = ideReducer(
+      ideReducer(onB, {
+        type: 'appendMessages',
+        columnId: 'column-2',
+        cardId: 'card-4',
+        messages: [msgB1, msgB2],
+      }),
+      {
+        type: 'updateCard',
+        columnId: 'column-2',
+        cardId: 'card-4',
+        patch: { sessionId: 'sess-b', sessionModel: 'claude-opus-4-7' },
+      },
+    )
+
+    // B -> A：恢复 A 的原生会话，并记录同步游标为离开 A 时的 msg-a2
+    const backOnA = ideReducer(chattedOnB, {
+      type: 'setCardProviderProfile',
+      columnId: 'column-2',
+      cardId: 'card-4',
+      profileId: '',
+    })
+    const cardOnA = backOnA.columns[1]!.cards['card-4']!
+    assert.equal(cardOnA.sessionId, 'sess-duck')
+    assert.equal(cardOnA.sessionModel, 'claude-opus-4-7')
+    assert.equal(cardOnA.providerSessions['claude@sync-after'], 'msg-a2')
+    assert.equal(cardOnA.providerSessions['claude@sync-after-at'], '2026-12-05T01:01:00.000Z')
+
+    // A（未发消息）-> B：B 纯净恢复（离开 B 时就是 msg-b2），A 寄存时必须保留旧游标 msg-a2 而不是 msg-b2
+    const backOnB = ideReducer(backOnA, {
+      type: 'setCardProviderProfile',
+      columnId: 'column-2',
+      cardId: 'card-4',
+      profileId: 'relay-b',
+    })
+    const cardOnB = backOnB.columns[1]!.cards['card-4']!
+    assert.equal(cardOnB.sessionId, 'sess-b')
+    assert.equal(cardOnB.providerSessions['claude@sync-after'], undefined)
+
+    // B -> C 聊一轮 -> A：A 仍恢复 sess-duck 且游标依然停在 msg-a2（涵盖 B 和 C 的全部增量）
+    const onC = ideReducer(backOnB, {
+      type: 'setCardProviderProfile',
+      columnId: 'column-2',
+      cardId: 'card-4',
+      profileId: 'relay-c',
+    })
+    const msgC1 = { ...assistantMessage, id: 'msg-c1', role: 'user' as const, content: '在 C 追问', createdAt: '2026-12-05T01:04:00.000Z' }
+    const chattedOnC = ideReducer(
+      ideReducer(onC, {
+        type: 'appendMessages',
+        columnId: 'column-2',
+        cardId: 'card-4',
+        messages: [msgC1],
+      }),
+      {
+        type: 'updateCard',
+        columnId: 'column-2',
+        cardId: 'card-4',
+        patch: { sessionId: 'sess-c', sessionModel: 'claude-opus-4-7' },
+      },
+    )
+    const backOnAAgain = ideReducer(chattedOnC, {
+      type: 'setCardProviderProfile',
+      columnId: 'column-2',
+      cardId: 'card-4',
+      profileId: '',
+    })
+    assert.equal(backOnAAgain.columns[1]!.cards['card-4']?.sessionId, 'sess-duck')
+    assert.equal(backOnAAgain.columns[1]!.cards['card-4']?.providerSessions['claude@sync-after'], 'msg-a2')
   })
 
   // 2026-12-05 需求：个别会话单独切到另一个接口，其它会话继续跟随全局。
@@ -1521,6 +1628,60 @@ describe('ideReducer pane layout', () => {
     const restored = next.columns[0]!.cards[restoredPane.activeTabId]
     assert.equal(restored?.profileId, 'relay-b')
     assert.equal(restored?.sessionId, 'card9-on-relay-b')
+  })
+
+  it('keeps a card’s pinned profile when reopened via importExternalSession (UI history restore)', () => {
+    const state = createState()
+    const card = createCard({
+      id: 'card-9b',
+      provider: 'claude',
+      model: 'claude-opus-5-5',
+      sessionId: 'card9b-on-relay-b',
+      sessionModel: 'claude-opus-5-5',
+      messages: [assistantMessage],
+    })
+    card.profileId = 'relay-b'
+    const [archivedEntry] = archiveCardToHistory([], card, 'D:/repo/one', undefined, 'zh-CN')
+    assert.equal(archivedEntry?.profileId, 'relay-b')
+
+    const next = ideReducer(state, {
+      type: 'importExternalSession',
+      columnId: 'column-1',
+      entry: archivedEntry!,
+    })
+    const restoredPane = next.columns[0]!.layout as PaneNode
+    const restored = next.columns[0]!.cards[restoredPane.activeTabId]
+    assert.equal(restored?.profileId, 'relay-b')
+    assert.equal(restored?.model, 'claude-opus-5-5')
+    assert.equal(restored?.sessionId, 'card9b-on-relay-b')
+  })
+
+  it('keeps a card’s pinned profile when forking a conversation', () => {
+    const state = createState()
+    const sourceCard = state.columns[0]!.cards['card-1']!
+    sourceCard.provider = 'claude'
+    sourceCard.model = 'claude-opus-5-5'
+    sourceCard.sessionId = 'sess-source'
+    sourceCard.sessionModel = 'claude-opus-5-5'
+    sourceCard.profileId = 'relay-b'
+    sourceCard.messages = [
+      { id: 'u1', role: 'user', content: 'first prompt', createdAt: '2026-12-05T00:00:00.000Z' },
+      assistantMessage,
+    ]
+
+    const next = ideReducer(state, {
+      type: 'forkConversation',
+      columnId: 'column-1',
+      cardId: 'card-1',
+      messageId: 'u1',
+      forkedSessionId: 'sess-forked',
+    })
+    const pane = next.columns[0]!.layout as PaneNode
+    const forked = next.columns[0]!.cards[pane.activeTabId]
+    assert.notEqual(forked?.id, 'card-1')
+    assert.equal(forked?.profileId, 'relay-b')
+    assert.equal(forked?.model, 'claude-opus-5-5')
+    assert.equal(forked?.sessionId, 'sess-forked')
   })
 
   it('returns the original session when a card is pinned back to its original profile', () => {

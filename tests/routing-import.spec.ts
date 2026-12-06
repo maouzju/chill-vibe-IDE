@@ -433,6 +433,45 @@ test('CLI update form defaults to latest and can target a specific CLI version',
     })
   })
 
+  await page.route('**/api/cli-compat/status', async (route) => {
+    await route.fulfill({
+      json: {
+        entries: [
+          {
+            provider: 'claude',
+            compatibleVersion: '2.1.322',
+            minCompatibleVersion: '2.1.290',
+            installed: false,
+            active: false,
+            activeVersion: null,
+            systemVersion: '2.1.322',
+            task: null,
+          },
+          {
+            provider: 'codex',
+            compatibleVersion: '0.158.0',
+            minCompatibleVersion: '0.156.1',
+            installed: false,
+            active: false,
+            activeVersion: null,
+            systemVersion: '0.158.0',
+            task: null,
+          },
+          {
+            provider: 'gemini',
+            compatibleVersion: '0.72.0',
+            minCompatibleVersion: '0.24.0',
+            installed: false,
+            active: false,
+            activeVersion: null,
+            systemVersion: '0.24.5',
+            task: null,
+          },
+        ],
+      },
+    })
+  })
+
   await page.route('**/api/setup/run', async (route) => {
     setupRequest = JSON.parse(route.request().postData() || '{}')
     await route.fulfill({
@@ -470,6 +509,30 @@ test('CLI update form defaults to latest and can target a specific CLI version',
     cli: 'all',
     version: 'latest',
   })
+
+  setupRequest = null
+  await settingsPanel.locator('#cli-update-target').selectOption('gemini')
+  await settingsPanel.getByRole('button', { name: /更新到兼容版本|Install compatible/ }).click()
+
+  await expect.poll(() => setupRequest).toEqual({
+    mode: 'update-cli',
+    cli: 'gemini',
+    version: 'compatible',
+  })
+
+  setupRequest = null
+  await settingsPanel.locator('#cli-update-target').selectOption('all')
+  await settingsPanel.getByRole('button', { name: /更新到兼容版本|Install compatible/ }).click()
+
+  await expect.poll(() => setupRequest).toEqual({
+    mode: 'update-cli',
+    cli: 'all',
+    version: 'compatible',
+  })
+
+  await revealSettingsItem(page, 'cli-compat')
+  await expect(settingsPanel.locator('.cli-compat-row[data-provider="gemini"]')).toBeVisible()
+  await expect(settingsPanel.locator('.cli-compat-row[data-provider="gemini"]')).toContainText('Gemini CLI')
 })
 
 test('imports cc-switch profiles and shows a summary notice', async ({ page }) => {

@@ -996,8 +996,7 @@ test('switching the wake condition on a pending card re-schedules that batch', a
   await expect.poll(() => mock.readChatRequests()).toEqual([])
 })
 
-test('an empty draft cannot be sent to a card whose last turn already finished', async ({ page }) => {
-  // 已答完的卡收到空发送会被补成「Please continue.」，agent 当成用户批准擅自动手（2026-12-04）。
+test('an empty draft can still be sent to a card whose last turn already finished', async ({ page }) => {
   const mock = await installMockApis(page, {
     initialCard: {
       status: 'idle',
@@ -1022,13 +1021,10 @@ test('an empty draft cannot be sent to a card whose last turn already finished',
 
   const sendButton = page.getByRole('button', { name: 'Send message' })
   await expect(getActiveComposerTextarea(page)).toHaveValue('')
-  await expect(sendButton).toBeDisabled()
-  await getActiveComposerTextarea(page).press('Enter')
-  await page.waitForTimeout(300)
-  expect(mock.readChatRequests()).toEqual([])
-
-  await getActiveComposerTextarea(page).fill('One more please')
   await expect(sendButton).toBeEnabled()
+  await getActiveComposerTextarea(page).press('Enter')
+  await expect.poll(() => mock.readChatRequests().length).toBe(1)
+  expect(mock.readChatRequests()[0]?.prompt).toBe('')
 })
 
 test('wake timer holds an empty continue-session action until wake', async ({ page }) => {

@@ -51,6 +51,13 @@ import {
   isSameWorkspacePath,
   remapWorkspaceEntryPath,
 } from './workspace-entry-remap'
+import {
+  ROUTE_SYNC_FROM_START,
+  readRouteSessionSyncCursor,
+  routeSessionSyncAfterAtKey,
+  routeSessionSyncAfterKey,
+  withoutRouteSessionSyncCursor,
+} from './route-session-sync'
 import type {
   AppSettings,
   AppState,
@@ -228,15 +235,18 @@ const routeSessionStashPrefix = (provider: Provider) => `${provider}@route:`
 const routeSessionStashKey = (provider: Provider, signature: string) =>
   `${routeSessionStashPrefix(provider)}${hashRoutingSignature(signature)}`
 const routeSessionStashModelKey = (key: string) => `${key}#model`
+const routeSessionStashAfterKey = (key: string) => `${key}#after`
+const routeSessionStashAfterAtKey = (key: string) => `${key}#afterAt`
 
 // 症状：2026-12-03 用户把 Claude 中转站 A→B→A 来回切了一次，所有 Claude 卡（含几天没动的
-//   空闲卡）会话号全被清空；重启后一张都接不回原会话，只能「请在一个新的会话里继续」摘要重开，
-//   中转站一抖又整批再重开（13:40–13:53 四轮）。
-// 根因：换中转站一律清会话（v0.16.7 起，防止把 A 家的原生上下文——尤其 Codex 加密推理——接到 B 家），
-//   但切回 A 时 A 的原会话本来完全可用，也一起丢了。
-// 为什么这样修：切走时按「服务商 + 中转站指纹」把会话号寄存在卡的 providerSessions 里（复制 / 重置 /
-//   换列这些路径本来就会清空 providerSessions，寄存跟着失效，语义正好）；切回时只还给「在别家没跑出
-//   新会话」的卡——跑过的卡旧会话缺了后面几轮，还回去反而丢上下文，所以那时把它的旧寄存一并作废。
+//   空闲卡）会话号全被清空；2026-12-05 用户追问：在 B 发过消息后再切回 A，只要能接回 A 的
+//   原会话号，前面的前缀仍然一字不差，缓存照样能命中。
+// 根因：换中转站时不能把 A 的原生会话带给 B，但切回 A 时旧逻辑把「在 B 跑过新会话的卡」的 A
+//   寄存直接作废，导致只能新开会话 + 摘要重放，前缀断掉、缓存 100% 失效。
+// 为什么这样修：离开某路由时把会话号、模型与当时的消息位置（#after / #afterAt）一起寄存在
+//   card.providerSessions 里，不再清空别家的寄存；切回目标路由时恢复它的原生会话，若期间在
+//   别家新增了消息，则把游标写到 @sync-after，下一次发送时把期间增量附在用户消息前发给原会话
+//   （保住原前缀命中缓存）；期间没新增消息则纯净恢复。
 // 卡片自己的路由签名（docs/specs/per-card-provider-profile）：卡钉住了可用的 profile 就用那个 profile，
 // 否则跟随全局。钉住只管卡自己的服务商；寄存在 providerSessions 里的别家会话仍按全局算。
 const cardRoutingSignature = (settings: AppSettings, card: ChatCard, provider: Provider) => {
@@ -250,7 +260,7 @@ const cardRoutingSignature = (settings: AppSettings, card: ChatCard, provider: P
   return providerRoutingSignature(settings, provider)
 }
 
-// 单张卡换中转站：切走时寄存，切回时只还给「在别家没跑出新会话」的卡。签名没变原样返回。
+// 单张卡换中转站：切走时寄存会话与消息游标，切回时恢复原会话并在有新增消息时标记增量游标。签名没变原样返回。
 const swapCardRouteSession = (
   card: ChatCard,
   provider: Provider,
@@ -265,32 +275,54 @@ const swapCardRouteSession = (
   const currentSessionModel = ownsProvider ? card.sessionModel?.trim() || undefined : undefined
   const previousKey = routeSessionStashKey(provider, previousSignature)
   const nextKey = routeSessionStashKey(provider, nextSignature)
+  const existingSyncCursor = readRouteSessionSyncCursor(card.providerSessions, provider)
+  const lastMessage = card.messages[card.messages.length - 1]
 
-  const providerSessions = { ...card.providerSessions }
+  const providerSessions = withoutRouteSessionSyncCursor({ ...card.providerSessions }, provider)
   delete providerSessions[provider]
 
-  let restoredSessionId: string | undefined
-  let restoredSessionModel: string | undefined
   if (currentSessionId) {
-    // 卡在当前中转站上有会话：别家的旧寄存都过期了（缺了这之后的轮次），只留这一条。
-    for (const key of Object.keys(providerSessions)) {
-      if (key.startsWith(routeSessionStashPrefix(provider))) {
-        delete providerSessions[key]
-      }
-    }
     providerSessions[previousKey] = currentSessionId
     if (currentSessionModel) {
       providerSessions[routeSessionStashModelKey(previousKey)] = currentSessionModel
+    } else {
+      delete providerSessions[routeSessionStashModelKey(previousKey)]
     }
-  } else {
-    restoredSessionId = providerSessions[nextKey]?.trim() || undefined
-    restoredSessionModel = providerSessions[routeSessionStashModelKey(nextKey)]?.trim() || undefined
-    delete providerSessions[nextKey]
-    delete providerSessions[routeSessionStashModelKey(nextKey)]
+    // 若当前会话自己就还带着未发出的同步游标（例如 A→B(聊了)→A(未发)→B），离开时必须沿用旧游标，
+    // 否则 A 会误以为自己已经见过 B 聊过的那几轮。
+    const stashAfterId = existingSyncCursor?.afterMessageId ?? lastMessage?.id ?? ROUTE_SYNC_FROM_START
+    const stashAfterAt = existingSyncCursor ? existingSyncCursor.afterCreatedAt : lastMessage?.createdAt
+    providerSessions[routeSessionStashAfterKey(previousKey)] = stashAfterId
+    if (stashAfterAt) {
+      providerSessions[routeSessionStashAfterAtKey(previousKey)] = stashAfterAt
+    } else {
+      delete providerSessions[routeSessionStashAfterAtKey(previousKey)]
+    }
   }
 
-  if (!ownsProvider && restoredSessionId) {
-    providerSessions[provider] = restoredSessionId
+  const restoredSessionId = providerSessions[nextKey]?.trim() || undefined
+  const restoredSessionModel = providerSessions[routeSessionStashModelKey(nextKey)]?.trim() || undefined
+  const restoredAfter = providerSessions[routeSessionStashAfterKey(nextKey)]?.trim() || undefined
+  const restoredAfterAt = providerSessions[routeSessionStashAfterAtKey(nextKey)]?.trim() || undefined
+  delete providerSessions[nextKey]
+  delete providerSessions[routeSessionStashModelKey(nextKey)]
+  delete providerSessions[routeSessionStashAfterKey(nextKey)]
+  delete providerSessions[routeSessionStashAfterAtKey(nextKey)]
+
+  if (restoredSessionId) {
+    if (!ownsProvider) {
+      providerSessions[provider] = restoredSessionId
+    }
+    const needsCatchUp =
+      Boolean(restoredAfter) &&
+      card.messages.length > 0 &&
+      (restoredAfter === ROUTE_SYNC_FROM_START || lastMessage?.id !== restoredAfter)
+    if (needsCatchUp && restoredAfter) {
+      providerSessions[routeSessionSyncAfterKey(provider)] = restoredAfter
+      if (restoredAfterAt) {
+        providerSessions[routeSessionSyncAfterAtKey(provider)] = restoredAfterAt
+      }
+    }
   }
 
   const sessionId = ownsProvider ? restoredSessionId : card.sessionId
@@ -3681,11 +3713,13 @@ const ideReducerCore = (state: AppState, action: IdeAction): AppState => {
         title: action.entry.title,
         sessionId: action.entry.sessionId,
         sessionModel: action.entry.sessionModel,
+        contextTransfer: action.entry.contextTransfer,
         providerSessions: {},
         streamId: undefined,
         status: 'idle',
         provider: action.entry.provider,
         model: action.entry.model,
+        ...(action.entry.profileId ? { profileId: action.entry.profileId } : {}),
         reasoningEffort: getPreferredReasoningEffort(
           state.settings,
           action.entry.provider,
@@ -3759,6 +3793,7 @@ const ideReducerCore = (state: AppState, action: IdeAction): AppState => {
         status: 'idle',
         provider: sourceCard.provider,
         model: sourceCard.model,
+        ...(sourceCard.profileId ? { profileId: sourceCard.profileId } : {}),
         reasoningEffort: sourceCard.reasoningEffort,
         thinkingEnabled: sourceCard.thinkingEnabled,
         planMode: false,

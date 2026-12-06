@@ -31,18 +31,19 @@ test('ordinary auth / quota 403s and plain prose are not treated as a blocked se
   assert.equal(isRelaySessionBlockedMessage('建议你开启新会话再试一次'), false)
 })
 
-test('a blocked session is recoverable even though the CLI tags it as an auth (switch-config) failure', () => {
-  const recoverable = { recoverable: true, recoveryMode: 'resume-session' }
-  assert.deepEqual(classifyProviderStreamErrorRecovery({ sessionId: 's-1' }, aiResearchBlock), recoverable)
+test('a blocked session stays terminal so recovery never clears the original session', () => {
+  // 2026-12-05 用户明确要求「永远别丢原会话」：中转站 403 屏蔽时停在报错、保留原 sessionId，
+  // 方便用户切到别的线路继续原会话或主动 /new，不再自动清空并改用截断摘要重开。
+  assert.deepEqual(classifyProviderStreamErrorRecovery({ sessionId: 's-1' }, aiResearchBlock), {})
   assert.deepEqual(
     classifyProviderStreamErrorRecovery({ sessionId: 's-1' }, aiResearchBlock, 'switch-config'),
-    recoverable,
+    {},
   )
   assert.deepEqual(
     classifyProviderStreamErrorRecovery({ sessionId: 's-1' }, securityPolicyBlock, 'switch-config'),
-    recoverable,
+    {},
   )
-  // 真正的鉴权失败仍然不续传。
+  // 真正的鉴权失败同样不续传。
   assert.deepEqual(
     classifyProviderStreamErrorRecovery(
       { sessionId: 's-1' },
@@ -53,23 +54,23 @@ test('a blocked session is recoverable even though the CLI tags it as an auth (s
   )
 })
 
-test('recovering a relay-blocked session never forks or resumes it: it restarts from visible history', () => {
-  // 自动续传（无选项）、手动「重连」与兜底续传（清会话 + 原生检查点）都必须落到「清会话、不分叉」。
-  for (const options of [
-    undefined,
-    {},
-    { clearSessionId: true, preferNativeCheckpoint: true },
-    { preferNativeCheckpoint: true },
-  ]) {
-    assert.deepEqual(
-      resolveRelayBlockedSessionRecoveryOptions({
-        options,
-        sessionId: 'blocked-1',
-        blockedSessionId: 'blocked-1',
-      }),
-      { clearSessionId: true, preferNativeCheckpoint: false, freshSessionOnly: false },
-    )
-  }
+test('recovering a relay-blocked session does not force clearSessionId', () => {
+  assert.deepEqual(
+    resolveRelayBlockedSessionRecoveryOptions({
+      options: undefined,
+      sessionId: 'blocked-1',
+      blockedSessionId: 'blocked-1',
+    }),
+    { clearSessionId: false, preferNativeCheckpoint: false, freshSessionOnly: false },
+  )
+  assert.deepEqual(
+    resolveRelayBlockedSessionRecoveryOptions({
+      options: { preferNativeCheckpoint: true },
+      sessionId: 'blocked-1',
+      blockedSessionId: 'blocked-1',
+    }),
+    { clearSessionId: false, preferNativeCheckpoint: true, freshSessionOnly: false },
+  )
 })
 
 test('recovery options are untouched when the card has moved on to a different session', () => {

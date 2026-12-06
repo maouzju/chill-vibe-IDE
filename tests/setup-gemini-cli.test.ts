@@ -66,4 +66,51 @@ describe('gemini in environment setup', () => {
       }
     },
   )
+
+  it(
+    'update-cli -Cli all -Version compatible installs each CLI at its respective compatible version',
+    { skip: process.platform !== 'win32' },
+    () => {
+      const stubDir = mkdtempSync(path.join(tmpdir(), 'cv-setup-compat-all-'))
+      try {
+        writeFileSync(
+          path.join(stubDir, 'npm.cmd'),
+          '@echo off\r\necho npm-argv: %*\r\necho changed 1 package in 2s\r\nexit /b 0\r\n',
+          'utf8',
+        )
+        writeFileSync(path.join(stubDir, 'claude.cmd'), '@echo off\r\necho 2.1.322\r\nexit /b 0\r\n', 'utf8')
+        writeFileSync(path.join(stubDir, 'codex.cmd'), '@echo off\r\necho 0.158.0\r\nexit /b 0\r\n', 'utf8')
+        writeFileSync(path.join(stubDir, 'gemini.cmd'), '@echo off\r\necho 0.72.0\r\nexit /b 0\r\n', 'utf8')
+        const result = spawnSync(
+          'powershell.exe',
+          [
+            '-NoProfile',
+            '-ExecutionPolicy',
+            'Bypass',
+            '-File',
+            scriptPath,
+            '-Mode',
+            'update-cli',
+            '-Cli',
+            'all',
+            '-Version',
+            'compatible',
+            '-ClaudeVersion',
+            '2.1.322',
+            '-CodexVersion',
+            '0.158.0',
+            '-GeminiVersion',
+            '0.72.0',
+          ],
+          { encoding: 'utf8', env: { ...process.env, CHILL_VIBE_EXTRA_PATH: stubDir } },
+        )
+        assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`)
+        assert.match(result.stdout, /npm-argv: install -g @anthropic-ai\/claude-code@2\.1\.322/)
+        assert.match(result.stdout, /npm-argv: install -g @openai\/codex@0\.158\.0/)
+        assert.match(result.stdout, /npm-argv: install -g @google\/gemini-cli@0\.72\.0/)
+      } finally {
+        rmSync(stubDir, { recursive: true, force: true })
+      }
+    },
+  )
 })

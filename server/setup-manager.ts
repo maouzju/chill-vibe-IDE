@@ -4,6 +4,7 @@ import path from 'node:path'
 import readline from 'node:readline'
 import { fileURLToPath, URL } from 'node:url'
 
+import { compatibleCliVersions } from '../shared/cli-compat.js'
 import type { SetupLog, SetupRunRequest, SetupStatus } from '../shared/schema.js'
 
 const maxLogs = 400
@@ -90,8 +91,25 @@ export const buildSetupScriptArguments = (
   request?: SetupRunRequest,
 ) => {
   const normalized = normalizeSetupRunRequest(request)
+  const isCompatibleVersion =
+    normalized.mode === 'update-cli' && normalized.version.toLowerCase() === 'compatible'
 
-  return [
+  if (isCompatibleVersion && normalized.cli !== 'all') {
+    return [
+      '-ExecutionPolicy',
+      'Bypass',
+      '-File',
+      scriptPath,
+      '-Mode',
+      normalized.mode,
+      '-Cli',
+      normalized.cli,
+      '-Version',
+      compatibleCliVersions[normalized.cli].version,
+    ]
+  }
+
+  const args = [
     '-ExecutionPolicy',
     'Bypass',
     '-File',
@@ -101,8 +119,21 @@ export const buildSetupScriptArguments = (
     '-Cli',
     normalized.cli,
     '-Version',
-    normalized.version,
+    isCompatibleVersion ? 'compatible' : normalized.version,
   ]
+
+  if (isCompatibleVersion) {
+    args.push(
+      '-ClaudeVersion',
+      compatibleCliVersions.claude.version,
+      '-CodexVersion',
+      compatibleCliVersions.codex.version,
+      '-GeminiVersion',
+      compatibleCliVersions.gemini.version,
+    )
+  }
+
+  return args
 }
 
 export class SetupManager {

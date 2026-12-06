@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
-import { getSeededPromptCopy } from '../shared/chat-request-seeding-copy.ts'
+import { getRouteCatchUpPromptCopy, getSeededPromptCopy } from '../shared/chat-request-seeding-copy.ts'
 import {
   CLAUDE_EMPTY_CONTINUE_PROMPT,
   CLAUDE_IMAGE_PROMPT_PREFIX_MULTI,
@@ -94,5 +94,30 @@ describe('stripChillVibePromptShell', () => {
   it('ignores synthetic and meta rows by the caller contract', () => {
     // 以 < 开头的正文是 CLI / 工具注入的 XML，不是用户打的
     assert.equal(strip('<command-name>/compact</command-name>'), '')
+  })
+
+  it('keeps only the latest user message out of a route catch-up shell (both languages)', () => {
+    const catchUp = (language: 'zh-CN' | 'en', latestTurn: string) => {
+      const copy = getRouteCatchUpPromptCopy(language)
+      return [
+        copy.intro,
+        copy.context,
+        '',
+        copy.transcriptLabel,
+        '用户：在另一个接口问的\n\n助手：另一个接口答的',
+        '',
+        copy.latestMessageLabel,
+        latestTurn || copy.emptyLatestMessage,
+        '',
+        copy.replyInstruction,
+        copy.doNotMentionFork,
+        copy.workStyleNote,
+      ].join('\n')
+    }
+
+    assert.equal(strip(catchUp('zh-CN', '切回来了，接着改')), '切回来了，接着改')
+    assert.equal(strip(catchUp('en', 'back on the original relay')), 'back on the original relay')
+    assert.equal(strip(catchUp('zh-CN', '')), '')
+    assert.equal(strip(catchUp('en', '')), '')
   })
 })

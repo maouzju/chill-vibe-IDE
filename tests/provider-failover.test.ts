@@ -4,10 +4,13 @@ import { describe, it } from 'node:test'
 import { createDefaultState, normalizeAppSettings } from '../shared/default-state.ts'
 import type { AppSettings } from '../shared/schema.ts'
 import {
+  getProviderFailoverBackupRank,
   getProviderFailoverChain,
   isProviderFailoverDue,
   resolveCardFailoverTarget,
 } from '../shared/provider-failover.ts'
+import { ideReducer } from '../src/state.ts'
+import { shouldSyncRuntimeSettings } from '../src/hooks/persistence-queue.ts'
 
 const baseSettings = (): AppSettings => {
   const settings = createDefaultState().settings
@@ -52,6 +55,41 @@ describe('provider failover chain', () => {
     assert.equal(normalized.providerFailoverMinutes, 30)
     assert.equal(normalizeAppSettings({ ...baseSettings(), providerFailoverMinutes: 1 }).providerFailoverMinutes, 5)
     assert.equal(normalizeAppSettings({ ...baseSettings(), providerFailoverMinutes: 45 }).providerFailoverMinutes, 45)
+  })
+
+  it('numbers usable backups by their placement order and updates priority when reordered', () => {
+    const state = {
+      ...createDefaultState(),
+      settings: baseSettings(),
+    }
+
+    assert.equal(getProviderFailoverBackupRank(state.settings, 'claude', 'a'), null)
+    assert.equal(getProviderFailoverBackupRank(state.settings, 'claude', 'b'), 1)
+    assert.equal(getProviderFailoverBackupRank(state.settings, 'claude', 'nokey'), null)
+    assert.equal(getProviderFailoverBackupRank(state.settings, 'claude', 'c'), null)
+    assert.equal(getProviderFailoverBackupRank(state.settings, 'claude', 'official'), 2)
+
+    const reorderAction = {
+      type: 'reorderProviderProfile' as const,
+      provider: 'claude' as const,
+      profileId: 'official',
+      targetProfileId: 'b',
+      placement: 'before' as const,
+    }
+    assert.equal(shouldSyncRuntimeSettings(reorderAction), true)
+
+    const reordered = ideReducer(state, reorderAction)
+    assert.deepEqual(
+      getProviderFailoverChain(reordered.settings, 'claude').map((profile) => profile.id),
+      ['a', 'official', 'b'],
+    )
+    assert.equal(getProviderFailoverBackupRank(reordered.settings, 'claude', 'official'), 1)
+    assert.equal(getProviderFailoverBackupRank(reordered.settings, 'claude', 'b'), 2)
+    assert.deepEqual(resolveCardFailoverTarget(reordered.settings, card()), {
+      profileId: 'official',
+      fromLabel: 'A',
+      toLabel: '官方',
+    })
   })
 })
 

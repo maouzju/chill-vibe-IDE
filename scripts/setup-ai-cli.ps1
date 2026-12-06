@@ -5,7 +5,13 @@ param(
     [ValidateSet('all', 'claude', 'codex', 'gemini')]
     [string]$Cli = 'all',
 
-    [string]$Version = 'latest'
+    [string]$Version = 'latest',
+
+    [string]$ClaudeVersion = '',
+
+    [string]$CodexVersion = '',
+
+    [string]$GeminiVersion = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -287,10 +293,31 @@ function Install-NpmGlobal {
     Write-Step "$DisplayName installed: $(Get-CommandVersion -CommandName $CommandName)"
 }
 
+function Resolve-CliTargetVersion {
+    param(
+        [string]$Override,
+        [string]$Fallback,
+        [string]$DisplayName
+    )
+
+    if (-not [string]::IsNullOrWhiteSpace($Override)) {
+        return $Override.Trim()
+    }
+
+    if ($Fallback -ieq 'compatible') {
+        throw "Compatible version was not provided for $DisplayName."
+    }
+
+    return $Fallback
+}
+
 function Update-SelectedCli {
     param(
         [string]$SelectedCli,
-        [string]$TargetVersion
+        [string]$TargetVersion,
+        [string]$ClaudeTargetVersion = '',
+        [string]$CodexTargetVersion = '',
+        [string]$GeminiTargetVersion = ''
     )
 
     Refresh-Path
@@ -302,24 +329,27 @@ function Update-SelectedCli {
     Write-Step "Starting CLI update: target=$SelectedCli, version=$normalizedVersion."
 
     if ($SelectedCli -eq 'all' -or $SelectedCli -eq 'claude') {
-        Install-NpmGlobal -PackageName '@anthropic-ai/claude-code' -CommandName 'claude' -DisplayName 'Claude CLI' -PackageVersion $normalizedVersion -Force
+        $claudeVersionToInstall = Resolve-CliTargetVersion -Override $ClaudeTargetVersion -Fallback $normalizedVersion -DisplayName 'Claude CLI'
+        Install-NpmGlobal -PackageName '@anthropic-ai/claude-code' -CommandName 'claude' -DisplayName 'Claude CLI' -PackageVersion $claudeVersionToInstall -Force
     }
 
     if ($SelectedCli -eq 'all' -or $SelectedCli -eq 'codex') {
-        Install-NpmGlobal -PackageName '@openai/codex' -CommandName 'codex' -DisplayName 'Codex CLI' -PackageVersion $normalizedVersion -Force
+        $codexVersionToInstall = Resolve-CliTargetVersion -Override $CodexTargetVersion -Fallback $normalizedVersion -DisplayName 'Codex CLI'
+        Install-NpmGlobal -PackageName '@openai/codex' -CommandName 'codex' -DisplayName 'Codex CLI' -PackageVersion $codexVersionToInstall -Force
     }
 
     # Gemini is optional: 'all' only refreshes it when it is already installed, so a
     # routine "update everything" never drops an unwanted CLI onto the machine.
     if ($SelectedCli -eq 'gemini' -or ($SelectedCli -eq 'all' -and (Get-CommandSafe 'gemini'))) {
-        Install-NpmGlobal -PackageName '@google/gemini-cli' -CommandName 'gemini' -DisplayName 'Gemini CLI' -PackageVersion $normalizedVersion -Force
+        $geminiVersionToInstall = Resolve-CliTargetVersion -Override $GeminiTargetVersion -Fallback $normalizedVersion -DisplayName 'Gemini CLI'
+        Install-NpmGlobal -PackageName '@google/gemini-cli' -CommandName 'gemini' -DisplayName 'Gemini CLI' -PackageVersion $geminiVersionToInstall -Force
     }
 
     Write-Step 'CLI update completed successfully.'
 }
 
 if ($Mode -eq 'update-cli') {
-    Update-SelectedCli -SelectedCli $Cli -TargetVersion $Version
+    Update-SelectedCli -SelectedCli $Cli -TargetVersion $Version -ClaudeTargetVersion $ClaudeVersion -CodexTargetVersion $CodexVersion -GeminiTargetVersion $GeminiVersion
     return
 }
 

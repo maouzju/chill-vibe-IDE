@@ -50,15 +50,18 @@ const texts = {
 const providerLabels: Record<CliCompatEntry['provider'], string> = {
   claude: 'Claude Code',
   codex: 'Codex',
+  gemini: 'Gemini CLI',
 }
 
 export function CliCompatSettings({
   language,
   onStatusChange,
+  refreshSignal = 0,
 }: {
   language: AppLanguage
   /** 让宿主（设置页的环境健康卡）与这里看到同一份状态，避免两处各拉各的、灯和按钮打架。 */
   onStatusChange?: (status: CliCompatStatus) => void
+  refreshSignal?: number
 }) {
   const text = texts[language === 'zh-CN' ? 'zh-CN' : 'en']
   const [status, setStatusState] = useState<CliCompatStatus | null>(null)
@@ -87,7 +90,7 @@ export function CliCompatSettings({
     return () => {
       mountedRef.current = false
     }
-  }, [refresh])
+  }, [refresh, refreshSignal])
 
   // 下载是后台任务，进行中轮询到结束。
   const anyRunning = status?.entries.some((entry) => entry.task?.status === 'running') ?? false

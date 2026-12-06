@@ -12,7 +12,7 @@ import {
   resolveCompatCommand,
   writeActiveCompatVersion,
 } from '../server/cli-compat-manager.ts'
-import { compatibleCliVersions } from '../shared/cli-compat.ts'
+import { cliCompatRequestSchema, compatibleCliVersions } from '../shared/cli-compat.ts'
 
 const makeRoot = () => mkdtempSync(path.join(os.tmpdir(), 'cli-compat-'))
 const launches = async () => true
@@ -162,5 +162,33 @@ describe('cli compat manager', () => {
     assert.equal(await readCachedCliVersion(fakeCli, probe), '0.72.0')
     assert.equal(await readCachedCliVersion(fakeCli, probe), '0.72.0')
     assert.equal(probeCount, 2, 'a successful probe is cached; the failed one is not')
+  })
+
+  it('includes gemini in compat status, request validation, and active switching', async () => {
+    const root = makeRoot()
+    const pinned = compatibleCliVersions.gemini.version
+    const parsed = cliCompatRequestSchema.parse({ provider: 'gemini', active: true })
+    assert.equal(parsed.provider, 'gemini')
+
+    const bin = getCompatBinPath('gemini', pinned, root)
+    mkdirSync(path.dirname(bin), { recursive: true })
+    writeFileSync(bin, '')
+
+    const manager = new CliCompatManager(
+      async (provider) => (provider === 'gemini' ? 'gemini' : null),
+      async () => '0.24.5',
+      { root, probe: launches },
+    )
+    const before = await manager.getStatus()
+    const geminiEntry = before.entries.find((entry) => entry.provider === 'gemini')
+    assert.ok(geminiEntry, 'gemini must appear in CLI compatibility status entries')
+    assert.equal(geminiEntry.compatibleVersion, pinned)
+    assert.equal(geminiEntry.minCompatibleVersion, compatibleCliVersions.gemini.minVersion)
+    assert.equal(geminiEntry.installed, true)
+    assert.equal(geminiEntry.active, false)
+
+    const after = await manager.setActive('gemini', true)
+    assert.equal(after.entries.find((entry) => entry.provider === 'gemini')?.active, true)
+    assert.equal(await resolveCompatCommand('gemini', root, launches), bin)
   })
 })

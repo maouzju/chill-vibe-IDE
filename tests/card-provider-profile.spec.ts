@@ -124,7 +124,6 @@ test('a single card can pin another provider profile from the model menu', async
   // 全局启用项没动。
   expect(api.current().settings.providerProfiles.codex.activeProfileId).toBe('p-duck')
   await expect(page.locator('.card-shell, .chat-card').first()).toBeVisible()
-  await page.screenshot({ path: 'test-results/card-profile-pinned.png' })
 
   // 切回跟随全局：清掉钉住。
   await modelSelect.click()
@@ -187,4 +186,47 @@ test('routing settings mark a backup profile and set the failover wait', async (
   await expect(page.locator('#app-panel-routing .switch-panel')).toHaveScreenshot('routing-failover-dark.png', {
     animations: 'disabled',
   })
+})
+
+test('backup profiles show placement-order priority ranks and update when dragged to reorder', async ({ page }) => {
+  const api = await mockApis(
+    page,
+    createSeededState({
+      providerProfiles: {
+        codex: {
+          activeProfileId: 'p-duck',
+          profiles: [
+            { id: 'p-duck', name: 'Duck', apiKey: 'sk-duck', baseUrl: 'https://duck.example.com' },
+            { id: 'p-yun', name: 'Yun', apiKey: 'sk-yun', baseUrl: 'https://yun.example.com', failover: true },
+            { id: 'p-star', name: 'Star', apiKey: 'sk-star', baseUrl: 'https://star.example.com', failover: true },
+          ],
+        },
+        claude: { activeProfileId: '', profiles: [] },
+        gemini: { activeProfileId: '', profiles: [] },
+      } as unknown as AppSettings['providerProfiles'],
+    }),
+  )
+  await page.setViewportSize({ width: 1280, height: 1800 })
+  await page.goto(appUrl)
+  await page.getByRole('tab', { name: /路由|接口|Routing/ }).click()
+
+  const routingPanel = page.locator('#app-panel-routing')
+  const yunCard = routingPanel.locator('[data-provider-profile-card="p-yun"]')
+  const starCard = routingPanel.locator('[data-provider-profile-card="p-star"]')
+
+  await expect(yunCard.locator('.provider-profile-failover')).toContainText('备用 #1')
+  await expect(starCard.locator('.provider-profile-failover')).toContainText('备用 #2')
+
+  const starHandle = starCard.locator('.provider-profile-drag-handle')
+  const yunBox = await yunCard.boundingBox()
+  expect(yunBox).not.toBeNull()
+  await starHandle.dragTo(yunCard, {
+    targetPosition: { x: Math.round(yunBox!.width / 2), y: Math.max(4, Math.round(yunBox!.height * 0.2)) },
+  })
+
+  await expect
+    .poll(() => api.current().settings.providerProfiles.codex.profiles.map((p) => p.id))
+    .toEqual(['p-duck', 'p-star', 'p-yun'])
+  await expect(starCard.locator('.provider-profile-failover')).toContainText('备用 #1')
+  await expect(yunCard.locator('.provider-profile-failover')).toContainText('备用 #2')
 })

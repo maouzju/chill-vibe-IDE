@@ -157,6 +157,16 @@ export const shouldClearRecoveryStatusOnStreamIdle = (
 
 Reuse the existing local disconnect stats emitter for Codex `willRetry: true` notifications instead of `sink.onLog`. Do not mark raw retry errors as placeholder-only assistant content, because that would incorrectly bypass the configured retry budget. Share the emitter's per-run statistical deduplication with native placeholder diagnostics, but re-emit the control signal when real output has occurred since the previous reconnect. In `App.tsx`, a local disconnect stats event enters an idempotent `native-reconnecting` state before honoring `alreadyRecorded`. Native feedback has no attempt denominator; IDE-scheduled resume retains the configured attempt label. Real output uses the existing resumed transition, while `willRetry: false` keeps the final diagnostic path. Extend only the two observed fixed upstream phrases in the shared, session-guarded classifier.
 
+### 2026-12-05 never-drop-original-session invariant
+
+- `resolveRecoverySessionAction()` in `src/stream-recovery.ts` is the single gate inside `recoverLiveStream`:
+  - `forkedSessionId` present → `'use-forked'` (lossless native fork, 100% context preserved).
+  - Otherwise, if `hasResumableSessionId` is true → `'resume-existing'` (never clear `sessionId`, never fall back to `buildSeededChatPromptForCard`).
+  - Only when `hasResumableSessionId` is false (no original session exists yet) may recovery enter `'start-fresh'`.
+- `isSessionIndependentUpstreamFailure()` includes `stalled without emitting stream output`, and `resolveNextFailedResumeSessionAttempt()` keeps the attempt counter at `1` for any session-independent upstream failure regardless of `madeMeaningfulProgress`, preventing sustained upstream 503/timeouts from cloning large session files every 4 minutes.
+- `manuallyRecoverStream` and automatic `onError` recovery no longer pass `clearSessionId: true`. `resolveManualRecoveryPlan` keeps Gemini in `'resume-in-place'` whenever a session exists.
+- Relay 403 session-blocked errors (`isRelaySessionBlockedMessage`) return `{}` in `classifyProviderStreamErrorRecovery` and do not schedule fallback retries, leaving the original `sessionId` intact so switching relays preserves full context.
+
 ### Tier 1 (logic) — red-first
 
 Native retry notifications must preserve an existing IDE `reconnecting` state. Its attempt label describes an already scheduled IDE resume and is also the monotonic counter for placeholder-only retries; replacing it with `native-reconnecting` would reset the next visible attempt to 1. Only an initial native retry, or a new native disconnect after resumed output, enters the count-free state.

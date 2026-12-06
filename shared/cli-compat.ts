@@ -42,7 +42,7 @@ export const compareCliVersions = (left: string, right: string) => {
 export const isCliVersionInRange = (version: string | null | undefined, min: string, max: string) =>
   Boolean(version) && compareCliVersions(version!, min) >= 0 && compareCliVersions(version!, max) <= 0
 
-export const cliCompatProviderSchema = z.enum(['claude', 'codex'])
+export const cliCompatProviderSchema = z.enum(['claude', 'codex', 'gemini'])
 
 export const cliCompatEntrySchema = z.object({
   provider: cliCompatProviderSchema,

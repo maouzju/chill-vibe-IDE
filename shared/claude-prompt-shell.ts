@@ -1,4 +1,5 @@
 import {
+  getRouteCatchUpPromptCopy,
   getSeededPromptCopy,
   latestTurnAttachmentLinePattern,
   seededPromptLanguages,
@@ -78,26 +79,27 @@ const stripImagePrefix = (text: string) => {
  */
 const stripSeededShell = (text: string) => {
   for (const language of seededPromptLanguages) {
-    const copy = getSeededPromptCopy(language)
-    if (!text.startsWith(copy.intro)) {
-      continue
+    for (const copy of [getSeededPromptCopy(language), getRouteCatchUpPromptCopy(language)]) {
+      if (!text.startsWith(copy.intro)) {
+        continue
+      }
+      const labelMarker = `\n${copy.latestMessageLabel}\n`
+      const labelAt = text.indexOf(labelMarker)
+      if (labelAt < 0) {
+        return ''
+      }
+      const bodyStart = labelAt + labelMarker.length
+      const instructionAt = text.indexOf(`\n\n${copy.replyInstruction}`, bodyStart)
+      const body = (instructionAt < 0 ? text.slice(bodyStart) : text.slice(bodyStart, instructionAt)).trim()
+      if (body === copy.emptyLatestMessage) {
+        return ''
+      }
+      const lines = body.split('\n')
+      while (lines.length > 0 && latestTurnAttachmentLinePattern.test(lines[lines.length - 1]!.trim())) {
+        lines.pop()
+      }
+      return lines.join('\n').trim()
     }
-    const labelMarker = `\n${copy.latestMessageLabel}\n`
-    const labelAt = text.indexOf(labelMarker)
-    if (labelAt < 0) {
-      return ''
-    }
-    const bodyStart = labelAt + labelMarker.length
-    const instructionAt = text.indexOf(`\n\n${copy.replyInstruction}`, bodyStart)
-    const body = (instructionAt < 0 ? text.slice(bodyStart) : text.slice(bodyStart, instructionAt)).trim()
-    if (body === copy.emptyLatestMessage) {
-      return ''
-    }
-    const lines = body.split('\n')
-    while (lines.length > 0 && latestTurnAttachmentLinePattern.test(lines[lines.length - 1]!.trim())) {
-      lines.pop()
-    }
-    return lines.join('\n').trim()
   }
   return text
 }

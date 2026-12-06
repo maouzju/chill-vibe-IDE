@@ -159,12 +159,15 @@ const setCachedState = (state: AppState, dataDir = getAppDataDir(), diskStamp: s
   return state
 }
 
-const isUntouchedEmptyChatCard = (card: Pick<ChatCard, 'status' | 'messages' | 'draft' | 'sessionId' | 'streamId'>) =>
+const isUntouchedEmptyChatCard = (
+  card: Pick<ChatCard, 'status' | 'messages' | 'draft' | 'sessionId' | 'streamId' | 'profileId'>,
+) =>
   card.status === 'idle' &&
   card.messages.length === 0 &&
   !card.draft.trim() &&
   !card.sessionId &&
-  !card.streamId
+  !card.streamId &&
+  !card.profileId?.trim()
 
 const getStartupPreferredModel = (settings: AppState['settings'], provider: ChatCard['provider']) => {
   const rememberedModel =
@@ -1031,6 +1034,8 @@ const normalizePersistedCard = (
     ),
     provider,
     model: normalizedModel,
+    // 卡片单独钉住的供应商配置：手抄白名单，漏掉即重启后退回全局接口。
+    profileId: normalizeOptionalString(card.profileId),
     reasoningEffort: normalizeReasoningEffort(provider, typeof card.reasoningEffort === 'string' ? card.reasoningEffort : undefined),
     thinkingEnabled: typeof card.thinkingEnabled === 'boolean' ? card.thinkingEnabled : fallback.thinkingEnabled,
     planMode: typeof card.planMode === 'boolean' ? card.planMode : fallback.planMode,
@@ -1209,6 +1214,7 @@ const normalizePersistedSessionHistoryEntry = (
     contextTransfer: normalizeContextTransfer(entry.contextTransfer),
     provider,
     model: typeof entry.model === 'string' ? normalizeStoredModel(provider, entry.model) : getDefaultModel(provider),
+    profileId: normalizeOptionalString(entry.profileId),
     workspacePath,
     messages,
     messageCount,
@@ -2317,6 +2323,7 @@ const sanitizeStateResult = (raw: unknown): SanitizedStateResult => {
                     draft: card.draft,
                     sessionId: card.sessionId,
                     streamId: hasRecoverableStream ? card.streamId : undefined,
+                    profileId: card.profileId,
                   }) &&
                   startupPreferredModel !== normalizedModel &&
                   (normalizedModel === getDefaultModel(card.provider) ||

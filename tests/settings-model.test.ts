@@ -294,6 +294,56 @@ describe('deriveEnvironmentHealth', () => {
     })
     assert.equal(health.version.state, 'ok')
   })
+
+  it('keeps version ok when optional gemini is uninstalled, and offers compat fix when installed gemini is out of range', () => {
+    const missingGemini: CliCompatStatus = {
+      entries: [
+        ...compat().entries,
+        {
+          provider: 'gemini',
+          compatibleVersion: '0.72.0',
+          minCompatibleVersion: '0.24.0',
+          installed: false,
+          active: false,
+          activeVersion: null,
+          systemVersion: null,
+          task: null,
+        },
+      ],
+    }
+    const okHealth = deriveEnvironmentHealth({
+      onboardingStatus: onboarding(true, true),
+      providers: providers(true, true),
+      cliCompatStatus: missingGemini,
+      settings: createDefaultSettings(),
+    })
+    assert.equal(okHealth.version.state, 'ok')
+
+    const outdatedGemini: CliCompatStatus = {
+      entries: [
+        ...compat().entries,
+        {
+          provider: 'gemini',
+          compatibleVersion: '0.72.0',
+          minCompatibleVersion: '0.24.0',
+          installed: false,
+          active: false,
+          activeVersion: null,
+          systemVersion: '0.10.0',
+          task: null,
+        },
+      ],
+    }
+    const warnHealth = deriveEnvironmentHealth({
+      onboardingStatus: onboarding(true, true),
+      providers: providers(true, true),
+      cliCompatStatus: outdatedGemini,
+      settings: createDefaultSettings(),
+    })
+    assert.equal(warnHealth.version.state, 'warn')
+    assert.deepEqual(warnHealth.version.fix, { kind: 'install-compat', provider: 'gemini' })
+    assert.deepEqual(warnHealth.version.providers, ['gemini'])
+  })
 })
 
 describe('resolveOnboardingWizardStage', () => {

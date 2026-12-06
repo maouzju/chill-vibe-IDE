@@ -4,9 +4,10 @@
 
 在设置页「环境设置」区域里新增 CLI 更新小节。该小节包含：
 
-- CLI 范围选择：全部、Claude、Codex。
-- 版本输入框：占位为 `latest`，留空等价于 `latest`。
-- 主按钮：更新 CLI。
+- CLI 范围选择：全部 CLI、Claude、Codex、Gemini。
+- 版本输入框：占位为 `latest`，留空等价于 `latest`，也支持填 `compatible`。
+- 主按钮：更新 CLI（按输入框版本或 `latest` 更新）。
+- 兼容版本按钮：更新到兼容版本（单选 CLI 时展示对应推荐版本号，全选时各 CLI 分别安装自己的推荐兼容版本）。
 
 为了让环境已就绪时也能更新 CLI，设置页环境区域不再只在缺失工具时显示；缺失工具列表仍只在有缺失项时显示。
 
@@ -17,12 +18,19 @@
 ```ts
 setupRunRequest = {
   mode?: 'install-missing' | 'update-cli'
-  cli?: 'all' | 'claude' | 'codex'
-  version?: string
+  cli?: 'all' | 'claude' | 'codex' | 'gemini'
+  version?: string // 'latest' | 'compatible' | semver / dist-tag
 }
 ```
 
 `runEnvironmentSetup()` 接收该请求并透传到 Electron preload / main / backend / server endpoint。旧调用不传请求时等价于 `install-missing`，保证 onboarding 不受影响。
+
+## CLI 兼容版本（覆盖 Gemini）
+
+- `shared/cli-compat.ts` 的 `cliCompatProviderSchema` 扩展为 `claude | codex | gemini`。
+- `server/cli-compat-manager.ts` 的受管列表加入 `gemini`，复用现有的隔离安装目录、`active.json` 指针与启动探针逻辑。
+- `src/components/CliCompatSettings.tsx` 展示 Gemini 行，并在设置页更新 CLI 成功后同步刷新兼容状态。
+- 环境健康灯（`deriveEnvironmentHealth`）维持 Gemini 可选：未安装时不报警；已安装且不在 `[minVersion, version]` 区间内时提示可切换兼容版。
 
 ## 跨版本激活指针
 
@@ -35,16 +43,18 @@ setupRunRequest = {
 `scripts/setup-ai-cli.ps1` 新增参数：
 
 - `-Mode install-missing|update-cli`
-- `-Cli all|claude|codex`
+- `-Cli all|claude|codex|gemini`
 - `-Version latest`
+- `-ClaudeVersion ''` / `-CodexVersion ''` / `-GeminiVersion ''`（由 `server/setup-manager.ts` 在 `version === 'compatible'` 且 `cli === 'all'` 时注入，避免脚本里硬编码一份会漂移的版本号）
 
 `install-missing` 保持原行为：已有 CLI 直接跳过。
 
 `update-cli` 行为：
 
 - 校验 Node/npm 可用，不主动安装 Git/Node。
-- 对选中的 CLI 执行 `npm install -g <package>@<version>`。
+- 对选中的 CLI 执行 `npm install -g <package>@<version>`；若传了该 CLI 的专属版本参数则优先使用。
 - 版本为空或空白时归一为 `latest`。
+- 若 `version === 'compatible'` 但未提供对应 CLI 的版本号，显式报错，不把字面量 `compatible` 传给 npm。
 - 日志打印目标 CLI 和版本。
 
 ## 验证策略

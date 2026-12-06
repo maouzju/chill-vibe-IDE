@@ -22,6 +22,22 @@ export const getProviderFailoverChain = (settings: AppSettings, provider: Provid
   return chain.filter(isUsableProfile)
 }
 
+/** 某个非启用且可用的备用配置在当前摆放顺序里的优先级序号（1 起）；不在备用名单返回 null。 */
+export const getProviderFailoverBackupRank = (
+  settings: AppSettings,
+  provider: Provider,
+  profileId: string,
+): number | null => {
+  const collection = settings.providerProfiles[provider]
+  if (profileId === collection.activeProfileId) {
+    return null
+  }
+  const index = collection.profiles
+    .filter((profile) => profile.failover === true && profile.id !== collection.activeProfileId && isUsableProfile(profile))
+    .findIndex((profile) => profile.id === profileId)
+  return index >= 0 ? index + 1 : null
+}
+
 export type CardFailoverTarget = {
   /** 写给卡片的 profileId；'' = 回到「跟随全局」（目标正好是全局启用项）。 */
   profileId: string

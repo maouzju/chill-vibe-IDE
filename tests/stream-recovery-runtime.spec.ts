@@ -548,7 +548,7 @@ test('upstream hiccups separated by real tool progress keep resuming the same se
   await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.status).toBe('idle')
 })
 
-test('native checkpoint failure degrades to the seeded fresh-session recovery', async ({ page }) => {
+test('native checkpoint failure keeps the original session instead of clearing it to a seeded transcript', async ({ page }) => {
   const mock = await installMockDesktopBridge(page, { nativeFork: false })
   await page.goto(appUrl)
 
@@ -566,8 +566,34 @@ test('native checkpoint failure degrades to the seeded fresh-session recovery', 
 
   await expect.poll(() => mock.readRequests().length).toBe(2)
   expect(mock.readForkRequests()).toHaveLength(1)
-  expect(mock.readRequests()[1]?.sessionId).toBeUndefined()
-  expect(mock.readRequests()[1]?.prompt).toContain('Finish the current repair')
+  // 原生分叉失败时绝不清空原会话、不退回截断摘要重开：继续保留原 sessionId 原地续传。
+  expect(mock.readRequests()[1]?.sessionId).toBe('session-1')
+  expect(mock.readRequests()[1]?.prompt).toBe('')
+  expect(mock.readState().columns[0]?.cards['card-1']?.sessionId).toBe('session-1')
+})
+
+test('repeated pre-first-byte stalls keep resuming the original session without forking or clearing it', async ({ page }) => {
+  const mock = await installMockDesktopBridge(page, { claude: true, nativeFork: false })
+  await page.goto(appUrl)
+
+  await expect.poll(() => hasDesktopStreamSubscription(page, 'stream-1')).toBe(true)
+  for (const streamId of ['stream-1', 'stream-2', 'stream-3']) {
+    await emitDesktopStreamEvent(page, streamId, 'error', {
+      message: 'Claude stalled without emitting stream output.',
+      recoverable: true,
+      recoveryMode: 'resume-session',
+    })
+    const nextStreamId = `stream-${Number(streamId.split('-')[1]) + 1}`
+    await expect.poll(() => hasDesktopStreamSubscription(page, nextStreamId)).toBe(true)
+  }
+
+  expect(mock.readForkRequests()).toHaveLength(0)
+  expect(mock.readRequests().map((request) => request.sessionId)).toEqual(['session-1', 'session-1', 'session-1'])
+  expect(mock.readRequests().map((request) => request.prompt)).toEqual(['', '', ''])
+  expect(mock.readState().columns[0]?.cards['card-1']?.sessionId).toBe('session-1')
+
+  await emitDesktopStreamEvent(page, 'stream-4', 'done', {})
+  await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.status).toBe('idle')
 })
 
 test('manual stream recovery also prefers the native checkpoint path', async ({ page }) => {
@@ -784,8 +810,9 @@ test('transient-only reconnect errors do not exhaust the recovery budget', async
       transientOnly: true,
     })
 
+    // pitfall #511：连续第 7、8 次占位符重试分别退避 3s、6s，poll 需覆盖 6s 退避窗口。
     await expect
-      .poll(() => mock.readRequests().length)
+      .poll(() => mock.readRequests().length, { timeout: 10_000 })
       .toBe(attempt)
     await expect
       .poll(() => mock.readState().columns[0]?.cards['card-1']?.streamId)

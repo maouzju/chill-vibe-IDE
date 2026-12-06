@@ -1,5 +1,9 @@
 import { getChatMessageAttachments } from '../shared/chat-attachments.ts'
-import { getLatestTurnAttachmentLine, getSeededPromptCopy } from '../shared/chat-request-seeding-copy'
+import {
+  getLatestTurnAttachmentLine,
+  getRouteCatchUpPromptCopy,
+  getSeededPromptCopy,
+} from '../shared/chat-request-seeding-copy'
 import type {
   AppLanguage,
   CardStatus,
@@ -9,6 +13,7 @@ import type {
   Provider,
 } from '../shared/schema.ts'
 import { supportsArchiveRecall } from './archive-recall'
+import { readRouteSessionSyncCursor, sliceMessagesAfterRouteSync } from './route-session-sync'
 import { getCompactMessageWindow, isHiddenCompactBoundaryMessage } from './components/chat-card-compaction'
 import {
   parseStructuredAskUserMessage,
@@ -654,3 +659,184 @@ export const buildSeededChatPromptForCard = ({
     status: card.status,
     mode: resolveChatReplayMode(card, resumeSessionId),
   })
+
+const buildRouteCatchUpPromptBody = (
+  language: AppLanguage,
+  transcript: string,
+  latestTurn: string,
+) => {
+  const copy = getRouteCatchUpPromptCopy(language)
+  return [
+    copy.intro,
+    copy.context,
+    '',
+    copy.transcriptLabel,
+    transcript,
+    '',
+    copy.latestMessageLabel,
+    latestTurn || copy.emptyLatestMessage,
+    '',
+    copy.replyInstruction,
+    copy.doNotMentionFork,
+    copy.workStyleNote,
+  ].join('\n')
+}
+
+export const buildRouteCatchUpPrompt = ({
+  language,
+  prompt,
+  attachments,
+  messages,
+}: {
+  language: AppLanguage
+  prompt: string
+  attachments: ImageAttachment[]
+  messages: ChatMessage[]
+}) => {
+  const openingRequestIndex = messages.findIndex(
+    (message) => message.role === 'user' && isReplayableMessage(message),
+  )
+  const transcriptEntries = messages
+    .map((message, index) =>
+      formatReplayMessage(language, message, 'model-transfer', index === openingRequestIndex),
+    )
+    .filter((entry): entry is ReplayEntry => entry !== null && entry.text.length > 0)
+
+  if (transcriptEntries.length === 0) {
+    return prompt
+  }
+
+  const latestTurnParts: string[] = []
+  const latestPrompt = prompt.trim()
+  if (latestPrompt) {
+    latestTurnParts.push(latestPrompt)
+  }
+
+  const latestAttachmentLine = getAttachmentLine(language, attachments, 'latest-turn')
+  if (latestAttachmentLine) {
+    latestTurnParts.push(latestAttachmentLine)
+  }
+
+  const latestTurn = latestTurnParts.join('\n')
+  const emptyTranscriptPrompt = buildRouteCatchUpPromptBody(language, '', latestTurn)
+  const protectedTranscriptChars = transcriptEntries
+    .filter((entry) => entry.protected)
+    .reduce((total, entry) => total + entry.text.length + 2, 0)
+  const transcriptBudget = Math.max(
+    MODEL_TRANSFER_SEEDED_PROMPT_CHARS - emptyTranscriptPrompt.length,
+    protectedTranscriptChars,
+    0,
+  )
+  const transcript = buildBoundedTranscript(language, transcriptEntries, transcriptBudget)
+
+  return buildRouteCatchUpPromptBody(language, transcript, latestTurn)
+}
+
+export const collectRouteCatchUpAttachments = ({
+  messages,
+  attachments,
+}: {
+  messages: ChatMessage[]
+  attachments: ImageAttachment[]
+}) => {
+  const seen = new Set<string>()
+  const merged: ImageAttachment[] = []
+
+  const push = (attachment: ImageAttachment) => {
+    if (seen.has(attachment.id)) {
+      return
+    }
+    seen.add(attachment.id)
+    merged.push(attachment)
+  }
+
+  for (const message of messages) {
+    for (const attachment of getChatMessageAttachments(message)) {
+      push(attachment)
+    }
+  }
+
+  for (const attachment of attachments) {
+    push(attachment)
+  }
+
+  return merged
+}
+
+/**
+ * 统一决定本次发给 CLI 的 prompt 与附件：
+ * 1. 没有可续原生会话且卡上已有对话 → 全量 seeded 重放；
+ * 2. 有可续原生会话，但卡刚从别的接口切回来且期间有新对话 → 保留原 sessionId 命中前缀缓存，
+ *    只把期间新增轮次作为增量上下文附在当前用户消息前（`/compact` 等控制命令跳过）；
+ * 3. 其余情况原样透传。
+ */
+export const resolveChatRequestPayloadForCard = ({
+  card,
+  resumeSessionId,
+  language,
+  prompt,
+  attachments,
+  skipCatchUp = false,
+}: {
+  card: Pick<ChatCard, 'provider' | 'status' | 'messages' | 'contextTransfer' | 'providerSessions'>
+  resumeSessionId: string | undefined
+  language: AppLanguage
+  prompt: string
+  attachments: ImageAttachment[]
+  skipCatchUp?: boolean
+}): {
+  prompt: string
+  attachments: ImageAttachment[]
+  seedsTranscript: boolean
+  usedRouteCatchUp: boolean
+} => {
+  if (hasSeededChatTranscript({ sessionId: resumeSessionId, messages: card.messages })) {
+    return {
+      prompt: buildSeededChatPromptForCard({
+        card,
+        resumeSessionId,
+        language,
+        prompt,
+        attachments,
+      }),
+      attachments: collectSeededChatAttachments({
+        messages: card.messages,
+        attachments,
+        provider: card.provider,
+        status: card.status,
+      }),
+      seedsTranscript: true,
+      usedRouteCatchUp: false,
+    }
+  }
+
+  if (resumeSessionId && !skipCatchUp) {
+    const syncCursor = readRouteSessionSyncCursor(card.providerSessions, card.provider)
+    if (syncCursor) {
+      const deltaMessages = sliceMessagesAfterRouteSync(card.messages, syncCursor)
+      if (deltaMessages.some(isReplayableMessage)) {
+        return {
+          prompt: buildRouteCatchUpPrompt({
+            language,
+            prompt,
+            attachments,
+            messages: deltaMessages,
+          }),
+          attachments: collectRouteCatchUpAttachments({
+            messages: deltaMessages,
+            attachments,
+          }),
+          seedsTranscript: false,
+          usedRouteCatchUp: true,
+        }
+      }
+    }
+  }
+
+  return {
+    prompt,
+    attachments,
+    seedsTranscript: false,
+    usedRouteCatchUp: false,
+  }
+}

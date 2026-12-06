@@ -1,9 +1,10 @@
 # Design
 
 - 数据：`providerProfileSchema.failover?: boolean`（备用标记，缺省 false，老数据零迁移）；
-  `AppSettings.providerFailoverMinutes`（int 5–240，默认 30）。`normalizeProviderProfiles` 保留 `failover: true`。
+  `AppSettings.providerFailoverEnabled`（默认 true）与 `AppSettings.providerFailoverMinutes`（int 5–240，默认 30）。`normalizeProviderProfiles` 保留 `failover: true`。
 - 纯逻辑 `shared/provider-failover.ts`：
   - `getProviderFailoverChain(settings, provider)`：[启用项, ...按顺序勾了备用的]，去重，过滤不可用（无 key 且非官方登录）。
+  - `getProviderFailoverBackupRank(settings, provider, profileId)`：返回某个非启用且可用的备用配置在当前摆放顺序里的 1-based 优先级序号（不可用/未勾选/当前启用返回 `null`），UI 据此在「备用」旁直接显示 `#1 / #2`。
   - `resolveCardFailoverTarget(settings, card)`：按需求 5 判断能否切；当前接口 = 钉住的可用 profile ?? 启用项；
     返回名单中当前之后的下一个 `{ profileId, fromLabel, toLabel }`，目标是启用项时 `profileId = ''`。
   - `isProviderFailoverDue(firstFailedAt, now, minutes)`。

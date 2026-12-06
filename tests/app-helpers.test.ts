@@ -433,10 +433,9 @@ test('every failed turn-start exit in App.tsx goes through the shared settle ste
 // 症状：报错卡上输入 /status、或消息被收进待唤醒队列后，兜底续传被撤销清零，
 //   卡片永远停在 error，横幅却还显示「HH:MM 自动续传」。
 // 根因（2026-11-20 审查）：撤销放在 sendMessage 第一行，排在几条不起新回合的提前 return 之前。
-// 2026-11-26：手动「重连」和兜底续传曾无条件清会话；Gemini 没有无损分叉，等于每次重试都丢光上下文。
-// 这条只钉接线（判定本身在 tests/stream-recovery.test.ts）：必须先问 resolveManualRecoveryPlan，
-// 原地续传走不带选项的 recoverLiveStream，并且排在清会话那条之前。
-test('manual recovery asks for a plan before it clears the session', () => {
+// 2026-12-05：用户明确要求「永远别丢原会话」。手动重连 / 兜底续传与自动续传都不得再传 clearSessionId: true，
+// 且 recoverLiveStream 必须经 resolveRecoverySessionAction 守住「有可恢复原会话就绝不清空」不变量。
+test('manual and automatic stream recovery never pass clearSessionId and delegate to resolveRecoverySessionAction', () => {
   const appSource = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
   const start = appSource.indexOf('const manuallyRecoverStream = useCallback(')
   const end = appSource.indexOf('manuallyRecoverStreamRef.current = manuallyRecoverStream', start)
@@ -445,10 +444,20 @@ test('manual recovery asks for a plan before it clears the session', () => {
 
   const planAt = body.indexOf('resolveManualRecoveryPlan({')
   const inPlaceAt = body.indexOf('recoverLiveStreamRef.current?.(columnId, cardId)')
-  const clearAt = body.indexOf('clearSessionId: true')
+  const checkpointAt = body.indexOf('preferNativeCheckpoint: true')
   assert.ok(planAt >= 0, 'manual recovery should consult resolveManualRecoveryPlan')
   assert.ok(inPlaceAt > planAt, 'the in-place resume should follow the plan')
-  assert.ok(clearAt > inPlaceAt, 'clearing the session stays the fallback branch')
+  assert.ok(checkpointAt > inPlaceAt, 'native checkpoint stays the fallback branch')
+  assert.equal(body.includes('clearSessionId: true'), false, 'manual recovery must never request clearSessionId')
+
+  const recoverStart = appSource.indexOf('const recoverLiveStream = useCallback(async (')
+  const recoverEnd = appSource.indexOf('recoverLiveStreamRef.current = recoverLiveStream', recoverStart)
+  assert.ok(recoverStart >= 0 && recoverEnd > recoverStart, 'recoverLiveStream should still be found')
+  const recoverBody = appSource.slice(recoverStart, recoverEnd)
+  assert.ok(
+    recoverBody.includes('resolveRecoverySessionAction({'),
+    'recoverLiveStream must enforce session preservation through resolveRecoverySessionAction',
+  )
 })
 
 test('sendMessage only retires the fallback retry once it is really starting a new turn', () => {

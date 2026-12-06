@@ -8,6 +8,7 @@ import { providerSupportsLosslessSessionFork } from '../shared/provider-session-
 import {
   createStreamRecoveryRetryScheduler,
   resolveManualRecoveryPlan,
+  resolveRecoverySessionAction,
   isContextExcludedMessage,
   getRecoverableStreamRetryDelayMs,
   getRecoverableStreamRetryLimit,
@@ -90,6 +91,15 @@ test('previously-rejected Claude errors do not enter the delayed fallback retry 
       previouslyRejectedUpstream: true,
       lostStreamStopReason: false,
       sensitiveWordRejection: false,
+    }),
+    false,
+  )
+  assert.equal(
+    shouldScheduleFallbackRetryAfterStreamFailure({
+      previouslyRejectedUpstream: false,
+      lostStreamStopReason: false,
+      sensitiveWordRejection: false,
+      relaySessionBlocked: true,
     }),
     false,
   )
@@ -302,7 +312,7 @@ test('repeated ordinary stalled resume loops also fall back to a fresh session',
   )
 })
 
-test('upstream transport failures after real progress start a new failed-resume streak', () => {
+test('upstream transport failures and pre-first-byte stalls never accumulate into the checkpoint-fork loop', () => {
   const malformed =
     'API Error: API returned an empty or malformed response (HTTP 200) — check for a proxy or gateway intercepting the request.'
   assert.equal(
@@ -317,12 +327,29 @@ test('upstream transport failures after real progress start a new failed-resume 
     }),
     1,
   )
-  // No progress between failures: the tip may really be poisoned, keep the escape hatch.
+  // 2026-12-05：中转站持续 503 / 首字前 120s 看门狗超时时，madeMeaningfulProgress 同样是 false，
+  // 原会话压根没收到/没吐出任何东西，绝不能因此凑满 2 次去克隆或清空原会话。
   assert.equal(
     resolveNextFailedResumeSessionAttempt({ previousAttempt: 1, madeMeaningfulProgress: false, message: malformed }),
-    2,
+    1,
   )
-  // Stall-class failures can follow partial output on a poisoned Codex tip.
+  assert.equal(
+    resolveNextFailedResumeSessionAttempt({
+      previousAttempt: 1,
+      madeMeaningfulProgress: false,
+      message: 'Claude stalled without emitting stream output.',
+    }),
+    1,
+  )
+  assert.equal(
+    resolveNextFailedResumeSessionAttempt({
+      previousAttempt: 1,
+      madeMeaningfulProgress: false,
+      message: 'Codex stalled without emitting stream output.',
+    }),
+    1,
+  )
+  // Stall-after-output failures can follow partial output on a poisoned Codex tip and still trigger lossless checkpoint fork.
   assert.equal(
     resolveNextFailedResumeSessionAttempt({
       previousAttempt: 1,
@@ -330,6 +357,60 @@ test('upstream transport failures after real progress start a new failed-resume 
       message: 'Codex stalled after emitting stream output.',
     }),
     2,
+  )
+})
+
+test('stream recovery never clears an existing resumable session even when fork fails or clear is requested', () => {
+  // 无损分叉成功：使用分叉后的完整原生会话。
+  assert.equal(
+    resolveRecoverySessionAction({
+      hasResumableSessionId: true,
+      forkedSessionId: 'forked-1',
+      requestsSessionClear: true,
+      prefersNativeCheckpoint: true,
+      requestsFreshSessionOnly: false,
+    }),
+    'use-forked',
+  )
+
+  // 只要卡片还有可恢复的原会话，分叉失败或调用方请求清会话也必须保留原会话原地续传。
+  for (const flags of [
+    { requestsSessionClear: true, prefersNativeCheckpoint: true, requestsFreshSessionOnly: false },
+    { requestsSessionClear: true, prefersNativeCheckpoint: false, requestsFreshSessionOnly: false },
+    { requestsSessionClear: false, prefersNativeCheckpoint: true, requestsFreshSessionOnly: false },
+    { requestsSessionClear: false, prefersNativeCheckpoint: false, requestsFreshSessionOnly: true },
+    { requestsSessionClear: false, prefersNativeCheckpoint: false, requestsFreshSessionOnly: false },
+  ]) {
+    assert.equal(
+      resolveRecoverySessionAction({
+        hasResumableSessionId: true,
+        forkedSessionId: null,
+        ...flags,
+      }),
+      'resume-existing',
+    )
+  }
+
+  // 只有卡片本来就没有可恢复的原会话（例如首轮尚未建立会话就断流）才允许 start-fresh 重发。
+  assert.equal(
+    resolveRecoverySessionAction({
+      hasResumableSessionId: false,
+      forkedSessionId: null,
+      requestsSessionClear: false,
+      prefersNativeCheckpoint: true,
+      requestsFreshSessionOnly: false,
+    }),
+    'start-fresh',
+  )
+  assert.equal(
+    resolveRecoverySessionAction({
+      hasResumableSessionId: false,
+      forkedSessionId: null,
+      requestsSessionClear: true,
+      prefersNativeCheckpoint: false,
+      requestsFreshSessionOnly: false,
+    }),
+    'start-fresh',
   )
 })
 
@@ -689,7 +770,7 @@ test('manual and fallback recovery keep a Gemini session instead of restarting i
   )
 })
 
-test('a Gemini session that died again without any output is abandoned for a fresh one', () => {
+test('a Gemini session that died again without any output still stays in place instead of being dropped', () => {
   assert.equal(
     resolveManualRecoveryPlan({
       provider: 'gemini',
@@ -697,9 +778,8 @@ test('a Gemini session that died again without any output is abandoned for a fre
       previousInPlaceResumeSessionId: 'session-1',
       madeMeaningfulProgress: false,
     }),
-    'checkpoint-or-fresh',
+    'resume-in-place',
   )
-  // 卡已经换了会话：那次失败记在旧会话头上，新会话照样先原地续。
   assert.equal(
     resolveManualRecoveryPlan({
       provider: 'gemini',

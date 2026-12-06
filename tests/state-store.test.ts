@@ -3226,4 +3226,69 @@ describe('state-store persistence', () => {
     assert.doesNotMatch(content, /new-content/)
   })
 
+  it('preserves per-card and archived sessionHistory profileId across save and reload', async () => {
+    const { saveState, loadState, loadStateForRenderer, loadSessionHistoryEntry } = await import('../server/state-store.ts')
+    const state = createDefaultState('D:/profile-persist')
+    const card = getFirstCard(state)
+    assert.ok(card)
+    card.profileId = 'relay-alt'
+    state.sessionHistory = [
+      {
+        id: 'pinned-history-entry',
+        title: 'Pinned Route Chat',
+        sessionId: 'sess-pinned',
+        provider: 'claude',
+        model: 'claude-sonnet-5-5',
+        profileId: 'relay-alt',
+        workspacePath: 'D:/profile-persist',
+        archivedAt: '2026-12-05T00:00:00.000Z',
+        messages: [
+          {
+            id: 'msg-1',
+            role: 'user',
+            content: 'Keep my pinned route after restart.',
+            createdAt: '2026-12-05T00:00:00.000Z',
+          },
+        ],
+      },
+    ]
+
+    await saveState(state)
+
+    const startup = await loadStateForRenderer()
+    const startupCard = getFirstCard(startup.state)
+    assert.equal(startupCard?.profileId, 'relay-alt')
+    assert.equal(startup.state.sessionHistory[0]?.profileId, 'relay-alt')
+
+    const restoredEntry = await loadSessionHistoryEntry({ entryId: 'pinned-history-entry' })
+    assert.equal(restoredEntry.entry.profileId, 'relay-alt')
+
+    const full = await loadState()
+    const fullCard = getFirstCard(full)
+    assert.equal(fullCard?.profileId, 'relay-alt')
+    assert.equal(full.sessionHistory[0]?.profileId, 'relay-alt')
+  })
+
+  it('does not reset an empty card model when it has a pinned profileId', async () => {
+    const { saveState, loadStateForRenderer } = await import('../server/state-store.ts')
+    const state = createDefaultState('D:/profile-empty-card')
+    state.settings.requestModels.claude = 'claude-sonnet-5-5'
+    state.settings.lastModel = { provider: 'claude', model: 'claude-sonnet-5-5' }
+    const card = getFirstCard(state)
+    assert.ok(card)
+    card.provider = 'claude'
+    card.model = 'claude-opus-5-5'
+    card.profileId = 'relay-alt'
+    card.title = ''
+    card.draft = ''
+    card.messages = []
+
+    await saveState(state)
+
+    const startup = await loadStateForRenderer()
+    const startupCard = getFirstCard(startup.state)
+    assert.equal(startupCard?.model, 'claude-opus-5-5')
+    assert.equal(startupCard?.profileId, 'relay-alt')
+  })
+
 })

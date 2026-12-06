@@ -100,6 +100,7 @@ import {
   getRecoverableStreamErrorSessionId,
   resolveNextFailedResumeSessionAttempt,
   resolveManualRecoveryPlan,
+  resolveRecoverySessionAction,
   resolveRelayBlockedSessionRecoveryOptions,
   resolveFreshSessionRecoveryTurn,
   isClaudePreviouslyRejectedUpstreamError,
@@ -171,7 +172,11 @@ import type {
 } from '../shared/schema'
 import { isCliLoginProfile, isCliRoutingEnabledFor, setProviderRouting } from '../shared/schema'
 import { describeProfileRelayHealth, resolveTurnRelay } from '../shared/relay-health'
-import { isProviderFailoverDue, resolveCardFailoverTarget } from '../shared/provider-failover'
+import {
+  getProviderFailoverBackupRank,
+  isProviderFailoverDue,
+  resolveCardFailoverTarget,
+} from '../shared/provider-failover'
 import { useRelayHealthEntries } from './components/use-relay-health'
 import {
   closeWindow,
@@ -303,7 +308,6 @@ import {
   finishFailedTurnStart,
   canSendEmptyContinuation,
   shouldDropEmptyContinuationWhileStreaming,
-  shouldDropEmptySendToCompletedCard,
   shouldQueueSendToKeepSubagentsAlive,
   shouldTryMidTurnInject,
   shouldSyncOllamaStatus,
@@ -345,6 +349,7 @@ import {
   applyContextUsageEvent,
   applyServerTurnWaste,
   forgetContextUsage,
+  hasStreamResponded,
   consumeStreamResponded,
   noteStreamResponded,
   noteTurnWaste,
@@ -461,7 +466,12 @@ import {
   publishTextEditorSettings,
   registerTextEditorSettingsPatchHandler,
 } from './components/text-editor-settings'
-import { buildSeededChatPromptForCard, collectSeededChatAttachments, hasSeededChatTranscript } from './chat-request-seeding'
+import {
+  buildSeededChatPromptForCard,
+  collectSeededChatAttachments,
+  resolveChatRequestPayloadForCard,
+} from './chat-request-seeding'
+import { withoutRouteSessionSyncCursor } from './route-session-sync'
 import { buildArchiveRecallSnapshot } from './archive-recall'
 import { getOnboardingText, getPanelText, getResilientProxyText, getTopTabText } from './app-panel-text'
 import { AppButton } from './components/AppButton'
@@ -498,7 +508,7 @@ import {
   type HealthFix,
 } from './components/settings/settings-model'
 import { getSettingsPanelText } from './components/settings/settings-text'
-import type { CliCompatStatus } from '../shared/cli-compat'
+import { compatibleCliVersions, type CliCompatStatus } from '../shared/cli-compat'
 import { findChildCards, getSubagentNavigationActions } from './components/subagent-cross-column-navigation'
 import {
   CloseIcon,
@@ -916,6 +926,7 @@ function App() {
     () => ({ provider: 'claude', ...emptyProfileDraft() }),
   )
   const [cliCompatStatus, setCliCompatStatus] = useState<CliCompatStatus | null>(null)
+  const [cliCompatRefreshSignal, setCliCompatRefreshSignal] = useState(0)
   const [healthFixPending, setHealthFixPending] = useState(false)
   const [settingsFocusRequest, setSettingsFocusRequest] = useState<{ id: string; token: number } | null>(null)
   const [profileDrafts, setProfileDrafts] = useState<Record<Provider, ProfileDraft>>({
@@ -6611,6 +6622,19 @@ function App() {
               })
             : false
           const actions: IdeAction[] = []
+          const latestUserMessageOnDone = liveCard
+            ? [...liveCard.messages].reverse().find((message) => message.role === 'user')
+            : undefined
+          const isCompactRunOnDone =
+            isAutoCompactRun ||
+            Boolean(latestUserMessageOnDone && isCompactBoundaryMessage(latestUserMessageOnDone, card.provider))
+          const cleanedProviderSessions =
+            liveCard && !isCompactRunOnDone && (donePlan.kind !== 'stopped' || hasStreamResponded(card.id))
+              ? withoutRouteSessionSyncCursor(liveCard.providerSessions, card.provider)
+              : undefined
+          const clearsRouteSyncCursor = Boolean(
+            liveCard && cleanedProviderSessions && cleanedProviderSessions !== liveCard.providerSessions,
+          )
 
           if (donePlan.kind === 'stopped') {
             actions.push({
@@ -6625,6 +6649,14 @@ function App() {
                   ? createStoppedRunMessage(appStateRef.current.settings.language, stoppedRunReason)
                   : undefined,
             })
+            if (clearsRouteSyncCursor && cleanedProviderSessions) {
+              actions.push({
+                type: 'updateCard',
+                columnId,
+                cardId: card.id,
+                patch: { providerSessions: cleanedProviderSessions },
+              })
+            }
             // 被打断的卡不会走稳定完成广播（那条只挂在正常终态上），可它这一轮
             // 确确实实结束了。不在这里放行，等它的人就只能干等到兜底超时 ——
             // 最讽刺的组合是超管在等 B、用户看不下去把 B 停了，超管从此醒不过来。
@@ -6647,6 +6679,9 @@ function App() {
                   : undefined,
                 completionGlow: false,
                 sessionModel: card.model,
+                ...(clearsRouteSyncCursor && cleanedProviderSessions
+                  ? { providerSessions: cleanedProviderSessions }
+                  : {}),
               },
             })
           } else {
@@ -6664,6 +6699,9 @@ function App() {
                 // 这一轮没再声明未完成：连续自查到此为止。
                 agentPendingCheckIns: undefined,
                 sessionModel: card.model,
+                ...(clearsRouteSyncCursor && cleanedProviderSessions
+                  ? { providerSessions: cleanedProviderSessions }
+                  : {}),
               },
             })
             if (isAutoCompactRun && (queuedSendRequestsRef.current.get(card.id)?.length ?? 0) === 0) {
@@ -6961,15 +6999,8 @@ function App() {
                   const hasLiveSessionId =
                     typeof liveCard.sessionId === 'string' &&
                     liveCard.sessionId.trim().length > 0
-                  // 会话被中转站屏蔽：原生分叉带着同一段历史照样 403，只能用可见历史重开
-                  // （recoverLiveStream 里还有同一条兜底，管手动「重连」和兜底续传）。
-                  if (relaySessionBlocked) {
-                    freshClaudeRecoveryAttemptRef.current.add(card.id)
-                    resumeSessionLoopCountRef.current.delete(card.id)
-                    void recoverLiveStreamRef.current?.(columnId, card.id, { clearSessionId: true })
-                    return
-                  }
-                  // 中转站的拒绝不等于整段聊天历史有毒；恢复时保留原生会话上下文，只回滚当前未完成回合。
+                  // 中转站的拒绝不等于整段聊天历史有毒；恢复时只尝试原生无损分叉回滚当前未完成回合，
+                  // 分叉拿不到切点时绝不清空原会话（2026-12-05：永远别丢原会话）。
                   if (
                     isClaudePreviouslyRejectedUpstreamError(message) &&
                     shouldRecoverPreviouslyRejectedWithNativeCheckpoint({
@@ -6980,7 +7011,6 @@ function App() {
                     freshClaudeRecoveryAttemptRef.current.add(card.id)
                     resumeSessionLoopCountRef.current.delete(card.id)
                     void recoverLiveStreamRef.current?.(columnId, card.id, {
-                      clearSessionId: true,
                       preferNativeCheckpoint: true,
                     })
                     return
@@ -6996,7 +7026,6 @@ function App() {
                   ) {
                     resumeSessionLoopCountRef.current.delete(card.id)
                     void recoverLiveStreamRef.current?.(columnId, card.id, {
-                      clearSessionId: true,
                       preferNativeCheckpoint: true,
                     })
                     return
@@ -7204,6 +7233,7 @@ function App() {
             previouslyRejectedUpstream,
             lostStreamStopReason: Boolean(lostStreamStopReason),
             sensitiveWordRejection: isSensitiveWordRejection(message),
+            relaySessionBlocked,
           })) {
             markRecoveryFailed(card.id, card.streamId)
           } else {
@@ -8078,6 +8108,10 @@ function App() {
     if (setupStatus?.state === 'success') {
       void syncProviderStatuses()
       void loadOnboarding().catch(() => undefined)
+      void fetchCliCompatStatus()
+        .then((status) => setCliCompatStatus(status))
+        .catch(() => undefined)
+      setCliCompatRefreshSignal((current) => current + 1)
     }
   }, [loadOnboarding, setupStatus?.state, syncProviderStatuses])
 
@@ -8346,21 +8380,6 @@ function App() {
     })) {
       return
     }
-    // 已答完的空闲卡不收空发送（会被补成「Please continue.」当成用户批准），见 app-helpers。
-    if (shouldDropEmptySendToCompletedCard({
-      messages: card.messages,
-      cardStatus: card.status,
-      hasContent: hasSendContent,
-      mode: options.mode,
-      origin: sendOrigin,
-      sendSource: options.sendSource,
-    })) {
-      console.info('[chat-empty-continue] dropped blank send to a completed card', {
-        cardId,
-        source: options.sendSource ?? sendOrigin,
-      })
-      return
-    }
 
     // 用户亲自发了新消息就是接手了，兜底重试撤销并清零。
     // 必须放在上面几条提前 return（本地斜杠命令、收进待唤醒队列、丢弃空继续）之后：那几条不起
@@ -8609,24 +8628,17 @@ function App() {
             createMessage('user', prompt, attachImagesToMessageMeta(attachments)),
           )
     const language = appStateRef.current.settings.language
-    const seedsTranscript = shouldStartFreshForModelChange || hasSeededChatTranscript(card)
-    const seededRequestPrompt = seedsTranscript
-      ? buildSeededChatPromptForCard({
-          card,
-          resumeSessionId,
-          language,
-          prompt,
-          attachments,
-        })
-      : prompt
-    const seededRequestAttachments = seedsTranscript
-      ? collectSeededChatAttachments({
-          messages: card.messages,
-          attachments,
-          provider: card.provider,
-          status: card.status,
-        })
-      : attachments
+    const resolvedRequestPayload = resolveChatRequestPayloadForCard({
+      card,
+      resumeSessionId,
+      language,
+      prompt,
+      attachments,
+      skipCatchUp: isAutoCompactSend || isManualCodexCompactRequest,
+    })
+    const seedsTranscript = shouldStartFreshForModelChange || resolvedRequestPayload.seedsTranscript
+    const seededRequestPrompt = resolvedRequestPayload.prompt
+    const seededRequestAttachments = resolvedRequestPayload.attachments
 
     if (isProviderStatusExplicitlyUnavailable(providerStatus)) {
       dispatchCliMissing(card.provider, 'send')
@@ -9288,8 +9300,15 @@ function App() {
       }
     }
 
-    const shouldClearSessionId =
-      !forkedSessionId && (requestsSessionClear || prefersNativeCheckpoint || requestsFreshSessionOnly)
+    const resumableSessionId = getResumeSessionIdForModel(card, resolvedModel)
+    const recoverySessionAction = resolveRecoverySessionAction({
+      hasResumableSessionId: Boolean(resumableSessionId),
+      forkedSessionId,
+      requestsSessionClear,
+      prefersNativeCheckpoint,
+      requestsFreshSessionOnly,
+    })
+    const shouldClearSessionId = recoverySessionAction === 'start-fresh'
 
     // Fact-check against the provider's native on-disk transcript before
     // resuming: a flaky relay can eat or corrupt the terminal event after the
@@ -9715,7 +9734,6 @@ function App() {
       inPlaceResumeRecoveryRef.current.delete(cardId)
 
       return recoverLiveStreamRef.current?.(columnId, cardId, {
-        clearSessionId: true,
         preferNativeCheckpoint: true,
       }) ?? false
     },
@@ -10419,7 +10437,7 @@ function App() {
     }
   }, [loadOnboarding, syncProviderStatuses, text.unexpectedError])
 
-  const handleUpdateCli = useCallback(async () => {
+  const handleUpdateCli = useCallback(async (overrideVersion?: string) => {
     setSettingsNotice(null)
     setSetupStatusPending(true)
 
@@ -10428,7 +10446,7 @@ function App() {
         await runEnvironmentSetup({
           mode: 'update-cli',
           cli: cliUpdateTarget,
-          version: cliUpdateVersion.trim() || 'latest',
+          version: (overrideVersion ?? cliUpdateVersion).trim() || 'latest',
         }),
       )
     } catch (error) {
@@ -11853,10 +11871,14 @@ function App() {
 
             {collection.profiles.map((profile) => {
               const active = collection.activeProfileId === profile.id
+              const failoverRank = active
+                ? null
+                : getProviderFailoverBackupRank(appState.settings, provider, profile.id)
 
               return (
                 <div
                   key={profile.id}
+                  data-provider-profile-card={profile.id}
                   className={`provider-profile-card${active ? ' is-active' : ''}${
                     profileDrag?.provider === provider && profileDrag.profileId === profile.id
                       ? ' is-dragging'
@@ -11878,12 +11900,19 @@ function App() {
                   onDrop={(event) => {
                     if (!profileDrag || profileDrag.provider !== provider) return
                     event.preventDefault()
+                    const rect = event.currentTarget.getBoundingClientRect()
+                    const placement =
+                      rect.height > 0 && event.clientY > 0
+                        ? event.clientY < rect.top + rect.height / 2
+                          ? 'before'
+                          : 'after'
+                        : profileDrag.placement
                     applyAction({
                       type: 'reorderProviderProfile',
                       provider,
                       profileId: profileDrag.profileId,
                       targetProfileId: profile.id,
-                      placement: profileDrag.placement,
+                      placement,
                     })
                     setProfileDrag(null)
                   }}
@@ -11993,7 +12022,11 @@ function App() {
                       {active ? panelText.activeProfile : panelText.activateProfile}
                     </AppButton>
                     {active ? null : (
-                      <label className="provider-profile-failover" title={panelText.failoverProfileTitle}>
+                      <label
+                        className="provider-profile-failover"
+                        data-provider-profile-failover-rank={failoverRank ?? undefined}
+                        title={panelText.failoverProfileTitle}
+                      >
                         <input
                           type="checkbox"
                           data-provider-profile-failover={profile.id}
@@ -12002,7 +12035,9 @@ function App() {
                             updateProviderProfile(provider, profile.id, { failover: event.target.checked })
                           }
                         />
-                        <span>{panelText.failoverProfile}</span>
+                        <span>
+                          {failoverRank ? panelText.failoverProfileRanked(failoverRank) : panelText.failoverProfile}
+                        </span>
                       </label>
                     )}
                     <AppButton
@@ -12289,7 +12324,13 @@ function App() {
     },
     {
       id: 'cli-compat',
-      node: <CliCompatSettings language={appState.settings.language} onStatusChange={setCliCompatStatus} />,
+      node: (
+        <CliCompatSettings
+          language={appState.settings.language}
+          onStatusChange={setCliCompatStatus}
+          refreshSignal={cliCompatRefreshSignal}
+        />
+      ),
     },
     {
       id: 'models',
@@ -13903,6 +13944,20 @@ function App() {
               onClick={() => void handleUpdateCli()}
             >
               {panelText.cliUpdateButton}
+            </AppButton>
+            <AppButton
+              type="button"
+              disabled={setupStatusPending || setupStatus?.state === 'running'}
+              title={
+                cliUpdateTarget === 'all'
+                  ? `Claude v${compatibleCliVersions.claude.version} · Codex v${compatibleCliVersions.codex.version} · Gemini v${compatibleCliVersions.gemini.version}`
+                  : `v${compatibleCliVersions[cliUpdateTarget].version}`
+              }
+              onClick={() => void handleUpdateCli('compatible')}
+            >
+              {cliUpdateTarget === 'all'
+                ? panelText.cliUpdateCompatibleButton
+                : `${panelText.cliUpdateCompatibleButton} (v${compatibleCliVersions[cliUpdateTarget].version})`}
             </AppButton>
           </div>
         </div>

@@ -205,14 +205,12 @@ export const classifyProviderStreamErrorRecovery = (
     return {}
   }
 
-  // 中转站把这一个会话屏蔽了（见 shared/relay-session-blocked.ts）。CLI 给 403 加的
-  // "Failed to authenticate." 前缀会让它带上 switch-config 提示，所以必须排在提示判断之前。
-  // 这里只标成可恢复；前端认出这条报错后改用可见历史重开，不会真的 --resume 被屏蔽的会话。
+  // 2026-12-05 变更（用户明确要求「永远别丢原会话」）：
+  // 中转站 403 屏蔽该会话时，原地 --resume 必 403，而唯一自动绕过手段是清空原会话重开，
+  // 会永久毁掉原本几十万 token 的上下文；停在报错并保留原 sessionId，让用户换另一家线路
+  // 继续原会话或自行 /new。
   if (isRelaySessionBlockedMessage(message)) {
-    return {
-      recoverable: true,
-      recoveryMode: 'resume-session',
-    }
+    return {}
   }
 
   const switchConfigRecoverable = isRecoverableSwitchConfigError(normalizedMessage)

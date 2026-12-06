@@ -31,46 +31,60 @@ export const shouldRecoverPreviouslyRejectedWithNativeCheckpoint = ({
   hasSessionId: boolean
 }) => provider === 'claude' && hasSessionId
 
-// 中转站屏蔽了这张卡当前的会话（shared/relay-session-blocked.ts）：屏蔽按对话内容算，
-// 原生分叉（新会话号、同一段历史）照样 403，所以这张卡之后的每一种恢复——自动续传、手动「重连」、
-// 兜底续传——只要还指着被屏蔽的那个会话，都必须改成「清会话、用可见历史重开」。
-// 卡已经换到别的会话（或本来就没有会话）时原样放行。
+// 2026-12-05 变更（用户明确要求「永远别丢原会话」）：
+// 以前中转站 403 屏蔽该会话时会把所有恢复选项覆写成 clearSessionId: true 强行用截断摘要重开；
+// 现保持原选项不动，绝不替用户清空原 sessionId（用户切到另一家线路可无损续原会话，或主动 /new）。
 export const resolveRelayBlockedSessionRecoveryOptions = ({
   options,
-  sessionId,
-  blockedSessionId,
 }: {
   options: { clearSessionId?: boolean; preferNativeCheckpoint?: boolean; freshSessionOnly?: boolean } | undefined
   sessionId: string | undefined
   blockedSessionId: string | undefined
-}) => {
-  const requested = {
-    clearSessionId: options?.clearSessionId === true,
-    preferNativeCheckpoint: options?.preferNativeCheckpoint === true,
-    freshSessionOnly: options?.freshSessionOnly === true,
+}) => ({
+  clearSessionId: options?.clearSessionId === true,
+  preferNativeCheckpoint: options?.preferNativeCheckpoint === true,
+  freshSessionOnly: options?.freshSessionOnly === true,
+})
+
+// 症状（2026-12-05）：第三方中转站持续 503/超时/限流时，自动续传连撞 2 次看门狗或兜底重试进手动重连，
+//   原生分叉找不到切点后就落进 clearSessionId，把几十万 token 的完整原生会话清空，换成 6000 字截断摘要
+//   （单卡刷出 28～67 次「会话清空后带摘要重开」），原本读过的文件、工具结果和推理全部永久丢失。
+// 决策：流恢复路径永远不得清空已有的可恢复原生会话：
+//   - 无损分叉成功（forkedSessionId 非空）→ 切到分叉会话（100% 保留完整原生上下文，只回滚当前未完成回合）；
+//   - 只要还持有可恢复的原 sessionId，其余情况一律原地 --resume，绝不清空退化成截断摘要；
+//   - 只有卡片本来就没有可恢复的原 sessionId（例如首轮尚未建立会话就断流）才走 start-fresh 重发。
+// 被否决：只豁免 503/超时而在其他报错时继续清空——用户明确要求任何恢复路径都永远别丢原会话。
+export const resolveRecoverySessionAction = ({
+  hasResumableSessionId,
+  forkedSessionId,
+  requestsSessionClear,
+  prefersNativeCheckpoint,
+  requestsFreshSessionOnly,
+}: {
+  hasResumableSessionId: boolean
+  forkedSessionId: string | null
+  requestsSessionClear: boolean
+  prefersNativeCheckpoint: boolean
+  requestsFreshSessionOnly: boolean
+}): 'use-forked' | 'resume-existing' | 'start-fresh' => {
+  if (forkedSessionId) {
+    return 'use-forked'
   }
-  const current = sessionId?.trim()
-  if (!current || current !== blockedSessionId?.trim()) {
-    return requested
+  if (hasResumableSessionId) {
+    return 'resume-existing'
   }
-  return { clearSessionId: true, preferNativeCheckpoint: false, freshSessionOnly: false }
+  if (requestsSessionClear || prefersNativeCheckpoint || requestsFreshSessionOnly) {
+    return 'start-fresh'
+  }
+  return 'resume-existing'
 }
 
-// 症状：Gemini 卡每次兜底续传 / 手动「重连」后把同一批文件重读一遍，像失忆。
-// 根因：2026-11-26 实证——这条路一律「原生分叉，分不了就清会话用可见历史重开」，而 Gemini 没有
-//   无损分叉（shared/provider-session-fork.ts），于是 9 次重试开了 9 个新会话；重开用的可见历史里
-//   只有「跑过哪些命令」，没有文件内容。同日实测：对被上游掐断的会话 `gemini --resume`，模型
-//   0 次工具调用就答对了之前读到的文件内容。
-// 决策：没有无损分叉的 provider 先原地续传；同一个会话原地续传后一点输出都没有就再断，才判它
-//   坏了、退回清会话重开（否则坏会话会被兜底续传无限续下去）。
-// 被否决：把工具输出塞进可见历史——存档里的输出早已压成摘要，重放预算也装不下。
-// Gemini 虽已支持消息分叉的原生会话手术，但手动重连/兜底续传仍优先原地 --resume 同一会话
-// （避免在第一轮或断流边界因找不到截断点而意外退回 seeded 回放）。
+// 2026-11-26 / 2026-12-05：Gemini 手动重连和兜底续传始终优先原地 --resume 同一会话，
+// 不再在连续无产出后放弃原会话；Claude / Codex 有无损分叉时尝试无损分叉，分叉失败时同样由
+// resolveRecoverySessionAction 兜底保留原会话原地续传，绝不清空。
 export const resolveManualRecoveryPlan = ({
   provider,
   resumeSessionId,
-  previousInPlaceResumeSessionId,
-  madeMeaningfulProgress,
 }: {
   provider: Provider
   resumeSessionId: string | undefined
@@ -81,9 +95,6 @@ export const resolveManualRecoveryPlan = ({
   if (!sessionId || (provider !== 'gemini' && providerSupportsLosslessSessionFork(provider))) {
     return 'checkpoint-or-fresh'
   }
-  if (previousInPlaceResumeSessionId?.trim() === sessionId && !madeMeaningfulProgress) {
-    return 'checkpoint-or-fresh'
-  }
   return 'resume-in-place'
 }
 
@@ -91,11 +102,17 @@ export const shouldScheduleFallbackRetryAfterStreamFailure = ({
   previouslyRejectedUpstream,
   lostStreamStopReason,
   sensitiveWordRejection,
+  relaySessionBlocked = false,
 }: {
   previouslyRejectedUpstream: boolean
   lostStreamStopReason: boolean
   sensitiveWordRejection: boolean
-}) => !previouslyRejectedUpstream && !lostStreamStopReason && !sensitiveWordRejection
+  relaySessionBlocked?: boolean
+}) =>
+  !previouslyRejectedUpstream &&
+  !lostStreamStopReason &&
+  !sensitiveWordRejection &&
+  !relaySessionBlocked
 
 export const resolveStreamRecoveryMode = (
   error: Pick<StreamErrorEvent, 'recoverable' | 'recoveryMode'>,
@@ -387,9 +404,10 @@ export const resolveStreamRecoveryCheckpointTurn = ({
   }
 }
 
-// 中转/网关层的瞬时故障：HTTP 层就坏了（HTML 错误页、5xx、429、建连失败、断 socket），
-// 与会话内容无关。停滞看门狗、Reconnecting 占位这类**不在**这里——那些可能是 Codex
-// 毒化的会话尖端，吐完半截输出照样死。
+// 中转/网关层的瞬时故障与首字前看门狗超时：HTTP 层就坏了（HTML 错误页、5xx、429、建连失败、
+// 断 socket）或压根没收到过任何输出（如上游持续 503 让代理重试超过 120s），与会话内容无关。
+// 吐出过输出后的停滞（stalled after emitting stream output）与 Reconnecting 占位不在此列——
+// 那些可能是毒化的会话尖端，允许尝试无损分叉回滚当前回合。
 const sessionIndependentUpstreamFailurePatterns = [
   'empty or malformed response',
   'last_content_type=none',
@@ -407,6 +425,7 @@ const sessionIndependentUpstreamFailurePatterns = [
   'econnrefused',
   'socket connection was closed',
   'connection closed mid-response',
+  'stalled without emitting stream output',
 ] as const
 
 export const isSessionIndependentUpstreamFailure = (message: string) => {
@@ -414,22 +433,20 @@ export const isSessionIndependentUpstreamFailure = (message: string) => {
   return sessionIndependentUpstreamFailurePatterns.some((pattern) => normalized.includes(pattern))
 }
 
-// 症状：长任务里中转偶发吐 HTML 空 200，续上后跑了一堆命令又抽一次，卡片就回滚到本轮
-//   用户消息重发（fork 失败时更糟：seeded 冷启动），模型说「之前的摸底记录被截断了」。
-// 根因：2026-09-29 截图 + 回归钉死。失败续传计数只在整轮 done 时清零，两次互不相干的
-//   中转抽风（中间有真实工具进展）也凑满 maxResumeSessionLoopAttempts=2 触发逃生舱。
-// 被否决：不在任意进展后清零——Codex 毒化尖端会先吐半截输出再停滞（stream-recovery-feedback
-//   design），那样会无限续传；只对与会话无关的传输类故障、且确有进展时重开计数。
+// 症状（2026-09-29 / 2026-12-05）：中转持续 503 / 429 / 吐空 200 / 首字前 120s 看门狗超时时，
+//   连续两次失败（即使中间毫无产出）会凑满 maxResumeSessionLoopAttempts=2 触发逃生舱，
+//   反复克隆原生会话文件甚至退回截断摘要。
+// 决策：只要报错本身属于与会话内容无关的上游传输故障 / 首字前停滞，计数始终停在 1，
+//   保持原地 --resume 同一原生会话与前缀缓存；只有吐过输出后的停滞或非传输类失败才累加并尝试无损分叉。
 export const resolveNextFailedResumeSessionAttempt = ({
   previousAttempt,
-  madeMeaningfulProgress,
   message,
 }: {
   previousAttempt: number
   madeMeaningfulProgress: boolean
   message: string
 }) =>
-  madeMeaningfulProgress && isSessionIndependentUpstreamFailure(message) ? 1 : previousAttempt + 1
+  isSessionIndependentUpstreamFailure(message) ? 1 : previousAttempt + 1
 
 export const shouldFallbackToFreshSessionAfterResumeLoop = ({
   recoverable,

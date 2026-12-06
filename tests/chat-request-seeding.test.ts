@@ -10,7 +10,9 @@ import {
   collectSeededChatAttachments,
   hasSeededChatTranscript,
   resolveChatReplayMode,
+  resolveChatRequestPayloadForCard,
 } from '../src/chat-request-seeding.ts'
+import { ROUTE_SYNC_FROM_START } from '../src/route-session-sync.ts'
 
 const timestamp = '2026-04-11T10:00:00.000Z'
 
@@ -900,6 +902,122 @@ describe('chat request seeding', () => {
     assert.match(plainPrompt, /ORIGINAL TASK: keep the daily report stable\./)
     assert.match(recoveryPrompt, /noisy output 1 x{900}/)
     assert.doesNotMatch(plainPrompt, /noisy output 1 x{900}/)
+  })
+
+  it('appends only delta turns and attachments when resuming a restored route session with a sync cursor', () => {
+    const messages: ChatMessage[] = [
+      {
+        ...createMessage('msg-a1', 'user', 'Earlier turn on Relay A', attachImagesToMessageMeta([imageAttachment])),
+        createdAt: '2026-12-05T01:00:00.000Z',
+      },
+      {
+        ...createMessage('msg-a2', 'assistant', 'Reply from Relay A'),
+        createdAt: '2026-12-05T01:01:00.000Z',
+      },
+      {
+        ...createMessage('msg-b1', 'user', 'Follow-up turn on Relay B', attachImagesToMessageMeta([secondImageAttachment])),
+        createdAt: '2026-12-05T01:02:00.000Z',
+      },
+      {
+        ...createMessage('msg-b2', 'assistant', 'Reply from Relay B'),
+        createdAt: '2026-12-05T01:03:00.000Z',
+      },
+    ]
+
+    const result = resolveChatRequestPayloadForCard({
+      card: {
+        provider: 'claude',
+        status: 'idle',
+        messages,
+        providerSessions: {
+          'claude@sync-after': 'msg-a2',
+          'claude@sync-after-at': '2026-12-05T01:01:00.000Z',
+        },
+      },
+      resumeSessionId: 'sess-relay-a',
+      language: 'en',
+      prompt: 'Now finish the remaining step.',
+      attachments: [],
+    })
+
+    assert.equal(result.seedsTranscript, false)
+    assert.equal(result.usedRouteCatchUp, true)
+    assert.doesNotMatch(result.prompt, /Earlier turn on Relay A/)
+    assert.doesNotMatch(result.prompt, /Reply from Relay A/)
+    assert.match(result.prompt, /Follow-up turn on Relay B/)
+    assert.match(result.prompt, /Reply from Relay B/)
+    assert.match(result.prompt, /Now finish the remaining step\./)
+    assert.deepEqual(
+      result.attachments.map((item) => item.id),
+      [secondImageAttachment.id],
+    )
+
+    // `/compact` 等控制请求跳过增量包装，保持原样透传
+    const compactResult = resolveChatRequestPayloadForCard({
+      card: {
+        provider: 'claude',
+        status: 'idle',
+        messages,
+        providerSessions: { 'claude@sync-after': 'msg-a2' },
+      },
+      resumeSessionId: 'sess-relay-a',
+      language: 'en',
+      prompt: '/compact',
+      attachments: [],
+      skipCatchUp: true,
+    })
+    assert.equal(compactResult.usedRouteCatchUp, false)
+    assert.equal(compactResult.prompt, '/compact')
+  })
+
+  it('falls back to afterCreatedAt when the sync anchor message was trimmed out, and supports start sentinel', () => {
+    const trimmedWindow: ChatMessage[] = [
+      {
+        ...createMessage('msg-old', 'user', 'Before switch'),
+        createdAt: '2026-12-05T01:00:30.000Z',
+      },
+      {
+        ...createMessage('msg-b1', 'user', 'Delta turn after switch'),
+        createdAt: '2026-12-05T01:02:00.000Z',
+      },
+    ]
+
+    const byTimestamp = resolveChatRequestPayloadForCard({
+      card: {
+        provider: 'claude',
+        status: 'idle',
+        messages: trimmedWindow,
+        providerSessions: {
+          'claude@sync-after': 'msg-trimmed-away',
+          'claude@sync-after-at': '2026-12-05T01:01:00.000Z',
+        },
+      },
+      resumeSessionId: 'sess-relay-a',
+      language: 'zh-CN',
+      prompt: '继续',
+      attachments: [],
+    })
+    assert.equal(byTimestamp.usedRouteCatchUp, true)
+    assert.doesNotMatch(byTimestamp.prompt, /Before switch/)
+    assert.match(byTimestamp.prompt, /Delta turn after switch/)
+
+    const fromStart = resolveChatRequestPayloadForCard({
+      card: {
+        provider: 'claude',
+        status: 'idle',
+        messages: trimmedWindow,
+        providerSessions: {
+          'claude@sync-after': ROUTE_SYNC_FROM_START,
+        },
+      },
+      resumeSessionId: 'sess-relay-a',
+      language: 'zh-CN',
+      prompt: '继续',
+      attachments: [],
+    })
+    assert.equal(fromStart.usedRouteCatchUp, true)
+    assert.match(fromStart.prompt, /Before switch/)
+    assert.match(fromStart.prompt, /Delta turn after switch/)
   })
 
 })

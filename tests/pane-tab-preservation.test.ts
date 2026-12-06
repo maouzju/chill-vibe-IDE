@@ -119,7 +119,7 @@ describe('PaneView tab state preservation', () => {
       'active tab should keep a dedicated pane panel instead of display:contents',
     )
 
-    const hiddenPanelCount = (markup.match(/class="pane-tab-panel" hidden=""/g) ?? []).length
+    const hiddenPanelCount = (markup.match(/class="pane-tab-panel"[^>]* hidden=""/g) ?? []).length
     assert.equal(hiddenPanelCount, 2, 'inactive tab panels should stay mounted but hidden')
     assert.doesNotMatch(markup, /display:\s*contents/, 'pane panels should preserve a layout box')
   })

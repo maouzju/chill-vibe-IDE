@@ -48,14 +48,11 @@ test-results
 !.codex/skills/cli-compat-playbook/SKILL.md
 !.codex/skills/cli-compat-playbook/references/
 !.codex/skills/cli-compat-playbook/references/*.md
-# .claude 归本机：个人配置、锁、工作树默认全部不入库。
-# 共享的 Claude skill 必须逐项白名单放行（新增时在这里补两行），
-# 避免个人 skill、聊天产物或本机路径被顺手提交。
-.claude/settings.json
-.claude/settings.local.json
+# .claude 归本机：默认整个目录不入库，避免会话产物、个人 agents/commands、
+# 锁、工作树或本机路径被顺手提交。共享的 Claude skill 逐项白名单放行。
+.claude/*
+!.claude/skills/
 .claude/skills/*
 !.claude/skills/stuck-pane-triage/
 !.claude/skills/stuck-pane-triage/SKILL.md
-.claude/scheduled_tasks.lock
-.claude/worktrees/
 *.tsbuildinfo

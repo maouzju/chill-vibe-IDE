@@ -44,6 +44,10 @@ test-results
 !.codex/skills/release-pipeline/SKILL.md
 !.codex/skills/release-pipeline/agents/
 !.codex/skills/release-pipeline/agents/openai.yaml
+!.codex/skills/cli-compat-playbook/
+!.codex/skills/cli-compat-playbook/SKILL.md
+!.codex/skills/cli-compat-playbook/references/
+!.codex/skills/cli-compat-playbook/references/*.md
 .claude/settings.json
 .claude/skills/
 .claude/scheduled_tasks.lock

@@ -6329,6 +6329,13 @@ a.message-file-reference-link:focus-visible {
   padding: 0.35em 0.7em;
   border: 1px solid var(--line-strong);
   text-align: left;
+  /* 症状：窄卡片里的表格把短中文列压成 1 个字宽、整列逐字竖排。
+     根因：table-layout:auto 按最小内容宽度分配；长路径是一整条不可断词，
+     而中文列的最小宽度只有 1 个字，路径列把宽度吃光（2026-12-07 截图实证）。
+     所以给每列留出可读下限，并让长串参与折行；否决了整表 nowrap+横滚，
+     那样 3 列以上在窄卡里要左右滑才能看全。 */
+  min-width: 6em;
+  overflow-wrap: anywhere;
 }
 .message-content th {
   background: var(--accent-soft);

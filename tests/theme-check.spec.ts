@@ -10282,3 +10282,47 @@ test('remote add-tab command creates the session under the server-assigned card 
   await expect(tabs).toHaveCount(before + 1)
   await expect.poll(() => savedCardIds.some((ids) => ids.includes('dispatch-card-1'))).toBe(true)
 })
+
+// 窄卡片里的 markdown 表格：长路径列会把「按最小内容宽度分配」的短中文列挤成单字竖排。
+// 断言每列至少约 4 个汉字宽（4em 下的 56px 门槛），防止一列被压成一条竖线。
+test('markdown table keeps every column wide enough to read in narrow cards', async ({ page }) => {
+  const state = createMockState()
+  state.settings.fontScale = 1
+  const now = '2026-12-07T10:00:00.000Z'
+  const tableMarkdown = [
+    '| 位置 | 原文 | 判断 |',
+    '| --- | --- | --- |',
+    '| D:\\Git\\other-repo\\.claude\\skills\\level-ideas\\SKILL.md:30 | 整机并发不超过 8 路 | 需要改 |',
+    '| D:\\Git\\other-repo\\.claude\\skills\\balance-audit\\references\\guide.md:54 | 一次最多 8 路，一路 1.5 G，开 24 路把 64 G 吃光过 | 数值不同 |',
+    '| D:\\Git\\other-repo\\.claude\\skills\\level-ideas\\SKILL.md 等多份 | 整机并发不超过 8 路 | 待定 |',
+  ].join('\n')
+
+  state.columns[0]!.cards[0]!.messages = [
+    {
+      id: 'table-probe-1',
+      role: 'assistant',
+      content:
+        '要不要也改：项目级技能文件里还有几处写着 8 路，都是各自的并发上限，属于要单独判断的数值，不擅自推广：\n\n' +
+        tableMarkdown,
+      createdAt: now,
+    },
+  ]
+
+  await mockAppApis(page, { state })
+  await page.setViewportSize({ width: 440, height: 900 })
+  await page.goto(appUrl)
+
+  const table = page.locator('.message-content table').first()
+  await expect(table).toBeVisible()
+  const columnWidths = await table.evaluate((element) => {
+    const firstRow = element.querySelector('tr')
+    return firstRow
+      ? [...firstRow.children].map((cell) => cell.getBoundingClientRect().width)
+      : []
+  })
+  expect(columnWidths.length).toBe(3)
+  for (const width of columnWidths) {
+    expect(width).toBeGreaterThanOrEqual(56)
+  }
+  await expect(table).toHaveScreenshot('chat-markdown-table-columns.png', { animations: 'disabled' })
+})

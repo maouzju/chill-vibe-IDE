@@ -10,6 +10,7 @@
 ## 批次识别（server/claude-agent-status.ts）
 
 - 与 `ClaudeBatchHold` 同口径：主流 assistant 里的 `Agent` / `Task` tool_use，`input.run_in_background !== true` 即前台。CLI 的 stream-json 一条消息按内容块分多次发 assistant 事件，所以按 `message.id` 归组（没有 id 时退回按事件归组）。
+- CLI 2.1.322 起并行派发的 Agent 是 async 启动（tool_result 立刻回「Async agent launched successfully.」并带 agentId，父 agent 不等结果、继续下一条消息再派）。新消息开始一批时，把上一批里**还没回来**的成员（条目缺失也算没回来）带进新批次，已回来的旧成员丢掉；不这样分母就只剩最新那条消息，和面板在跑数对不上（2026-12-07 用户截图：8 路在跑写 0/5）。不能改成按回合无限累计（已回来的旧成员会一直占分母）。
 - 批次成员按 tool_use_id 记；成员「已回来」= `toolUseIds` 找得到的条目已不在运行中。还没 `task_started` 的成员算没回来。
 - 快照只带最新一个仍有成员没回来、且 `total ≥ 2` 的批次；全部回来就丢掉（进程常驻，不能攒）。
 - 转后台：成员的 `task_updated {patch:{is_backgrounded:true}}`（真 CLI 2.1.322 实测，`%TEMP%/claude-detach-hold-*/events.jsonl`：插话后三条成员各收到一条）→ `detached = true`。Chill Vibe 不设 `CLAUDE_AUTO_BACKGROUND_TASKS`，前台批次成员被转后台只有插话这一条路。

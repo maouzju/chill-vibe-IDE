@@ -1423,6 +1423,44 @@ test('background dispatches and a lone foreground agent do not show batch progre
   assert.equal(tracker.snapshot().batch, undefined)
 })
 
+test('a later dispatch keeps still-running members from the earlier message in the batch total', () => {
+  // 症状（2026-12-07 用户截图）：8 路子 agent 在跑，标题却写「已回来 0/5」。
+  // 根因：CLI 2.1.322 起并行派发的 Agent 是 async 启动（tool_result 立刻回「Async agent launched」），
+  //   父 agent 不等子 agent 结束就开下一条消息再派一批；批次只留最新一条消息，分母比面板里在跑的少。
+  const tracker = createClaudeAgentStatusTracker({ language: 'zh-CN' })
+  tracker.handleEvent(agentDispatch('msg_first', [{ id: 'toolu_a' }, { id: 'toolu_b' }, { id: 'toolu_c' }]))
+  for (const [task, tool] of [['a1', 'toolu_a'], ['a2', 'toolu_b'], ['a3', 'toolu_c']] as const) {
+    tracker.handleEvent({ type: 'system', subtype: 'task_started', task_id: task, tool_use_id: tool, description: task, subagent_type: 'general-purpose', task_type: 'local_agent' })
+  }
+  assert.deepEqual(tracker.snapshot().batch, { total: 3, returned: 0 })
+
+  tracker.handleEvent(agentDispatch('msg_second', [{ id: 'toolu_d' }, { id: 'toolu_e' }]))
+  for (const [task, tool] of [['a4', 'toolu_d'], ['a5', 'toolu_e']] as const) {
+    tracker.handleEvent({ type: 'system', subtype: 'task_started', task_id: task, tool_use_id: tool, description: task, subagent_type: 'general-purpose', task_type: 'local_agent' })
+  }
+  assert.equal(tracker.snapshot().agents.length, 5)
+  assert.deepEqual(tracker.snapshot().batch, { total: 5, returned: 0 }, '分母必须和面板里在跑的数量一致')
+
+  tracker.handleEvent({ type: 'system', subtype: 'task_notification', task_id: 'a1', tool_use_id: 'toolu_a', status: 'completed' })
+  assert.deepEqual(tracker.snapshot().batch, { total: 5, returned: 1 })
+  assert.equal(tracker.snapshot().agents.length, 4)
+})
+
+test('a later dispatch does not resurrect already-finished batch members in the total', () => {
+  const tracker = createClaudeAgentStatusTracker({ language: 'zh-CN' })
+  tracker.handleEvent(agentDispatch('msg_first', [{ id: 'toolu_a' }, { id: 'toolu_b' }]))
+  for (const [task, tool] of [['a1', 'toolu_a'], ['a2', 'toolu_b']] as const) {
+    tracker.handleEvent({ type: 'system', subtype: 'task_started', task_id: task, tool_use_id: tool, description: task, subagent_type: 'general-purpose', task_type: 'local_agent' })
+  }
+  tracker.handleEvent({ type: 'system', subtype: 'task_notification', task_id: 'a1', tool_use_id: 'toolu_a', status: 'completed' })
+  tracker.handleEvent(agentDispatch('msg_second', [{ id: 'toolu_c' }, { id: 'toolu_d' }]))
+  for (const [task, tool] of [['a3', 'toolu_c'], ['a4', 'toolu_d']] as const) {
+    tracker.handleEvent({ type: 'system', subtype: 'task_started', task_id: task, tool_use_id: tool, description: task, subagent_type: 'general-purpose', task_type: 'local_agent' })
+  }
+  assert.equal(tracker.snapshot().agents.length, 3)
+  assert.deepEqual(tracker.snapshot().batch, { total: 3, returned: 0 }, '已回来的旧成员不能再算进分母')
+})
+
 test('a new foreground batch replaces a finished one and unstarted members count as not returned', () => {
   const tracker = createClaudeAgentStatusTracker()
   tracker.handleEvent(agentDispatch('msg_1', [{ id: 't1' }, { id: 't2' }]))

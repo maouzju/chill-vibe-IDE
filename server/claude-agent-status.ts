@@ -681,7 +681,19 @@ export const createClaudeAgentStatusTracker = ({
       const id = readString(block, 'id')
       if (id && readRecord(block, 'input')?.run_in_background !== true) {
         const sameMessage = batch !== undefined && messageId !== undefined && batch.messageId === messageId
-        if (!sameMessage) batch = { messageId, toolUseIds: [], detached: false }
+        if (!sameMessage) {
+          // 症状（2026-12-07 用户截图）：8 路子 agent 在跑，标题却写「已回来 0/5」。
+          // 根因：CLI 2.1.322 起并行派发的 Agent 是 async 启动（tool_result 立刻回「Async agent launched」），
+          //   父 agent 不等这批结束就发下一条消息再派一批；这里按消息重置批次，分母只算最新那条消息，
+          //   面板里还在跑的旧批次成员被漏掉。
+          // 为什么不能换写法：不能按回合无限累计——已回来的旧成员会一直占着分母；
+          //   只把「还没回来」的旧成员带进新批次，分母才恒等于面板在跑数 + 本批已回来数。
+          const stillRunning = (batch?.toolUseIds ?? []).filter((memberId) => {
+            const member = batchMemberAgent(memberId)
+            return member === undefined || isRunningStatus(member.status)
+          })
+          batch = { messageId, toolUseIds: stillRunning, detached: batch?.detached ?? false }
+        }
         if (!batch!.toolUseIds.includes(id)) {
           batch!.toolUseIds.push(id)
           changed = true

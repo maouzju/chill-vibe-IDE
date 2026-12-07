@@ -108,10 +108,16 @@ export const mergeGeminiOverlayIntoUserSettings = (
 
   // tools
   if (isRecord(derivedSystem.tools) || isRecord(userSettings.tools)) {
-    merged.tools = {
-      ...(isRecord(userSettings.tools) ? userSettings.tools : {}),
-      ...(isRecord(derivedSystem.tools) ? derivedSystem.tools : {}),
+    const userTools = isRecord(userSettings.tools) ? userSettings.tools : {}
+    const derivedTools = isRecord(derivedSystem.tools) ? derivedSystem.tools : {}
+    const nextTools: Record<string, unknown> = {
+      ...userTools,
+      ...derivedTools,
     }
+    if (userTools.exclude !== undefined || derivedTools.exclude !== undefined) {
+      nextTools.exclude = mergeUniqueStrings(userTools.exclude, derivedTools.exclude)
+    }
+    merged.tools = nextTools
   }
 
   // experimental

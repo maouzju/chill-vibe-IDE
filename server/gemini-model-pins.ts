@@ -77,13 +77,43 @@ export const mergeGeminiThinkingOverride = (
 
 // 叠在当前生效的 system 设置之上（安全钩子层或用户原有 system 设置），派生文件按内容哈希命名：
 // 同一份底层设置 + 同一型号 + 同一档位复用同一个文件，数量只随组合数增长。
+export const mergeGeminiExcludedTools = (
+  settings: Record<string, unknown>,
+  excludeTools: readonly string[],
+) => {
+  const normalized = [...new Set(excludeTools.map((tool) => tool.trim()).filter(Boolean))]
+  if (normalized.length === 0) {
+    return settings
+  }
+
+  const tools = isRecord(settings.tools) ? settings.tools : {}
+  const existing = Array.isArray(tools.exclude)
+    ? tools.exclude.filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0)
+    : []
+  const merged = [...new Set([...existing, ...normalized])]
+
+  return {
+    ...settings,
+    tools: {
+      ...tools,
+      exclude: merged,
+    },
+  }
+}
+
 export const applyGeminiModelSettings = async (
   env: NodeJS.ProcessEnv,
   model: string | undefined,
-  options: { pinInternalModels: boolean; thinkingConfig?: GeminiThinkingConfig },
+  options: {
+    pinInternalModels: boolean
+    thinkingConfig?: GeminiThinkingConfig
+    excludeTools?: readonly string[]
+  },
 ) => {
   const pinnedModel = model?.trim()
-  if (!pinnedModel || (!options.pinInternalModels && !options.thinkingConfig)) {
+  const excludeTools = options.excludeTools?.map((tool) => tool.trim()).filter(Boolean) ?? []
+  const hasModelOverride = Boolean(pinnedModel) && (options.pinInternalModels || Boolean(options.thinkingConfig))
+  if (!hasModelOverride && excludeTools.length === 0) {
     return
   }
   const currentSettingsPath = resolveGeminiSystemSettingsPath(env)
@@ -103,8 +133,9 @@ export const applyGeminiModelSettings = async (
   }
 
   let derived: Record<string, unknown> = current
-  if (options.pinInternalModels) derived = mergeGeminiInternalModelPins(derived, pinnedModel)
-  if (options.thinkingConfig) derived = mergeGeminiThinkingOverride(derived, pinnedModel, options.thinkingConfig)
+  if (pinnedModel && options.pinInternalModels) derived = mergeGeminiInternalModelPins(derived, pinnedModel)
+  if (pinnedModel && options.thinkingConfig) derived = mergeGeminiThinkingOverride(derived, pinnedModel, options.thinkingConfig)
+  if (excludeTools.length > 0) derived = mergeGeminiExcludedTools(derived, excludeTools)
   const content = `${JSON.stringify(derived, null, 2)}\n`
   const digest = crypto.createHash('sha256').update(content).digest('hex').slice(0, 16)
   const dir = path.join(getAppDataDir(), 'gemini-model-pins')

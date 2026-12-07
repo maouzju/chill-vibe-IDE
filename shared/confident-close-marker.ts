@@ -65,6 +65,7 @@ type ConfidentCloseCard = Pick<
   | 'repeatLoopActive'
   | 'pmTaskCardId'
   | 'pmOwnerCardId'
+  | 'tabPinned'
   | 'remoteDispatched'
 >
 
@@ -77,6 +78,7 @@ export type ConfidentCloseBlockReason =
   | 'user-input-pending'
   | 'awaited'
   | 'automation'
+  | 'pinned'
   | 'remote-dispatched'
 
 /**
@@ -106,6 +108,10 @@ export const resolveConfidentClose = ({
   }
   if (card.status !== 'idle' || card.streamId !== undefined || card.backgroundWorkPending === true) {
     return { close: false, reason: 'not-settled' }
+  }
+  // 用户把它固定到标签栏是明确的「留着」意图，确认关闭不能替用户关掉。
+  if (card.tabPinned === true) {
+    return { close: false, reason: 'pinned' }
   }
 
   const marker = parseConfidentCloseMarker(finalText)

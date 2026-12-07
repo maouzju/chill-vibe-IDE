@@ -237,7 +237,7 @@ test('keeps routing surfaces readable in dark and light themes', async ({ page }
 
   await page.getByRole('tab', { name: routingTabPattern }).click()
   await expect(page.locator('#app-panel-routing')).toBeVisible()
-  await expect(routingSubTabs).toHaveCount(2)
+  await expect(routingSubTabs).toHaveCount(3) // 3 = Providers / Auto-retry / Smart compare
   await providersSubTab.click()
 
   const lightEmptyBackground = await readComputedRgb(page, '.provider-profile-empty', 'background-color')

@@ -479,11 +479,17 @@ const getGeminiWindowsShellInstruction = () =>
 const getConfidentCloseInstructions = (request: Pick<ChatRequest, 'language' | 'confidentCloseEnabled'>) =>
   request.confidentCloseEnabled === true ? [buildConfidentCloseInstruction(normalizeLanguage(request.language))] : []
 
+const getDisableSubagentsInstruction = (language: AppLanguage) =>
+  language === 'en'
+    ? 'Do not spawn subagents, delegate to child agents, or run workflows. Complete the task directly in this single turn.'
+    : '禁止派发任何子 Agent、委托子任务或启动工作流；请直接在当前回合独立完成并输出结果。'
+
 export const buildGeminiSystemPrompt = (
-  request: Pick<ChatRequest, 'systemPrompt' | 'language' | 'confidentCloseEnabled'>,
+  request: Pick<ChatRequest, 'systemPrompt' | 'language' | 'confidentCloseEnabled' | 'disableSubagents'>,
 ) =>
   [
     request.systemPrompt.trim(),
+    ...(request.disableSubagents === true ? [getDisableSubagentsInstruction(request.language)] : []),
     buildAgentPendingInstruction(normalizeLanguage(request.language)),
     ...getConfidentCloseInstructions(request),
     getWindowsShellSafetyInstruction(),
@@ -2332,7 +2338,9 @@ export const buildCodexAppServerBaseInstructions = (request: ChatRequest) =>
   [
     buildProviderSystemPrompt(request.language, request.systemPrompt),
     getCodexAskUserQuestionInstruction(request.language),
-    getCodexSubagentModelInstruction(request.language),
+    ...(request.disableSubagents === true
+      ? [getDisableSubagentsInstruction(request.language)]
+      : [getCodexSubagentModelInstruction(request.language)]),
     buildAgentPendingInstruction(normalizeLanguage(request.language)),
     ...getConfidentCloseInstructions(request),
     getWindowsShellSafetyInstruction(),
@@ -2583,7 +2591,9 @@ const launchCodexAppServerRun = async (
 
   const child = await spawnProvider(
     'codex',
-    buildCodexAppServerArgs(safetyRuntime.args),
+    buildCodexAppServerArgs(safetyRuntime.args, {
+      disableSubagents: request.disableSubagents === true,
+    }),
     request.workspacePath,
     sink,
     language,
@@ -4655,9 +4665,16 @@ const launchGeminiRun = async (
   // 中转站只开了卡上选的型号；CLI 的压缩/循环检测等内部调用写死 gemini-2.5-*，要钉到同一型号
   // （server/gemini-model-pins.ts，pitfall #497）。钉不上不拦发送，最多退回旧行为。
   // 卡上的思考档位也叠在同一份派生设置里（CLI 没有档位参数）；「自动」不覆盖。
+  const geminiExcludedTools = request.disableSubagents === true
+    ? [
+        ...GEMINI_SUBAGENT_EXCLUDED_TOOLS,
+        ...(request.readOnly === true ? GEMINI_READ_ONLY_EXCLUDED_TOOLS : []),
+      ]
+    : undefined
   await applyGeminiModelSettings(safetyRuntime.env, request.model, {
     pinInternalModels: Boolean(safetyRuntime.env.GOOGLE_GEMINI_BASE_URL?.trim()),
     thinkingConfig: toGeminiThinkingConfig(request.model, request.reasoningEffort),
+    ...(geminiExcludedTools ? { excludeTools: geminiExcludedTools } : {}),
   }).catch((error: unknown) => {
     console.warn(`[gemini-model-pins] skipped: ${error instanceof Error ? error.message : String(error)}`)
   })
@@ -5421,8 +5438,33 @@ export const createClaudeUnsolicitedTurnAttachment = (options: {
 
 export type RunningCliProcess = ChildProcess
 
-export const buildCodexAppServerArgs = (runtimeArgs: string[] = []) => [
+const CODEX_DISABLE_SUBAGENTS_ARGS = [
+  '-c',
+  'features.multi_agent=false',
+  '-c',
+  'features.multi_agent_v2=false',
+] as const
+
+const GEMINI_SUBAGENT_EXCLUDED_TOOLS = [
+  'delegate_to_agent',
+  'invoke_agent',
+  'codebase_investigator',
+  'cli_help',
+  'generalist',
+] as const
+
+const GEMINI_READ_ONLY_EXCLUDED_TOOLS = [
+  'run_shell_command',
+  'write_file',
+  'replace',
+] as const
+
+export const buildCodexAppServerArgs = (
+  runtimeArgs: string[] = [],
+  options?: { disableSubagents?: boolean },
+) => [
   ...runtimeArgs,
+  ...(options?.disableSubagents === true ? CODEX_DISABLE_SUBAGENTS_ARGS : []),
   // `stdio://` is already the Codex app-server default transport. Avoid passing
   // `--listen stdio://` so older local CLI builds that do not recognize the flag
   // can still launch successfully.
@@ -5449,7 +5491,9 @@ export const buildCodexArgs = (request: ChatRequest, attachmentPaths: string[]) 
   const systemPrompt = [
     buildProviderSystemPrompt(request.language, getRequestBaseSystemPrompt(request)),
     getCodexAskUserQuestionInstruction(request.language),
-    getCodexSubagentModelInstruction(request.language),
+    ...(request.disableSubagents === true
+      ? [getDisableSubagentsInstruction(request.language)]
+      : [getCodexSubagentModelInstruction(request.language)]),
     buildAgentPendingInstruction(normalizeLanguage(request.language)),
     ...getConfidentCloseInstructions(request),
     getWindowsShellSafetyInstruction(),
@@ -5457,6 +5501,10 @@ export const buildCodexArgs = (request: ChatRequest, attachmentPaths: string[]) 
 
   if (request.model) {
     args.push('--model', request.model)
+  }
+
+  if (request.disableSubagents === true) {
+    args.push(...CODEX_DISABLE_SUBAGENTS_ARGS)
   }
 
   for (const attachmentPath of attachmentPaths) {
@@ -5696,6 +5744,7 @@ const resolveClaudeAdditionalDirectories = (options?: {
 }
 
 const CLAUDE_READ_ONLY_DENIED_TOOLS = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Bash', 'PowerShell']
+const CLAUDE_SUBAGENT_DENIED_TOOLS = ['Agent', 'Task', 'Workflow', 'TaskOutput', 'TaskStop', 'SendMessage']
 
 export const buildClaudeArgs = (
   request: ChatRequest,
@@ -5739,7 +5788,8 @@ export const buildClaudeArgs = (
     request.reasoningEffort,
     thinkingDisabled,
   )
-  const ultracodeActive = isClaudeUltracodeActive(request)
+  const disableSubagents = request.disableSubagents === true
+  const ultracodeActive = disableSubagents ? false : isClaudeUltracodeActive(request)
   // Symptom (October 6, 2026): Sonnet 5.5 through relay-c stayed terse at a high effort tier.
   // Root cause: Claude CLI inherited alwaysThinkingEnabled from ~/.claude/settings.json;
   // false there disables adaptive thinking even when the card has thinkingEnabled=true.
@@ -5750,6 +5800,12 @@ export const buildClaudeArgs = (
   //   Bash / Write / Edit 时照样写出文件；deny 优先于 allow，补上才真正只读。
   // 不用 plan——plan 会走 ExitPlanMode 审批卡，Git 卡拿不到回答正文。
   const readOnly = !request.planMode && request.readOnly === true
+  const deniedTools = [
+    ...new Set([
+      ...(readOnly ? CLAUDE_READ_ONLY_DENIED_TOOLS : []),
+      ...(disableSubagents ? CLAUDE_SUBAGENT_DENIED_TOOLS : []),
+    ]),
+  ]
   const permissionMode = request.planMode
     ? 'plan'
     : readOnly
@@ -5797,9 +5853,13 @@ export const buildClaudeArgs = (
   const systemPrompt = [
     buildProviderSystemPrompt(request.language, getRequestBaseSystemPrompt(request)),
     getClaudeAskUserQuestionInstruction(request.language),
-    getClaudeSubagentModelInstruction(request.language),
-    getClaudeSubagentBatchReturnInstruction(request.language),
-    getClaudeBackgroundCheckInInstruction(request.language),
+    ...(disableSubagents
+      ? [getDisableSubagentsInstruction(request.language)]
+      : [
+          getClaudeSubagentModelInstruction(request.language),
+          getClaudeSubagentBatchReturnInstruction(request.language),
+          getClaudeBackgroundCheckInInstruction(request.language),
+        ]),
     buildAgentPendingInstruction(normalizeLanguage(request.language)),
     ...getConfidentCloseInstructions(request),
     getWindowsShellSafetyInstruction(),
@@ -5920,7 +5980,7 @@ export const buildClaudeArgs = (
         : {}),
       permissions: {
         defaultMode: permissionMode,
-        ...(readOnly ? { deny: CLAUDE_READ_ONLY_DENIED_TOOLS } : {}),
+        ...(deniedTools.length > 0 ? { deny: deniedTools } : {}),
         ...(additionalDirectories.length > 0
           ? {
               additionalDirectories,

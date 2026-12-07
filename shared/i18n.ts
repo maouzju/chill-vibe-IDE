@@ -3,6 +3,8 @@ import type { AppLanguage, ChatMessage, Provider, SlashCommandSource } from './s
 export const defaultAppLanguage: AppLanguage = 'zh-CN'
 
 type LocaleText = {
+  paneTabPin: string
+  paneTabUnpin: string
   loadingEyebrow: string
   loadingTitle: string
   loadingDescription: string
@@ -666,6 +668,8 @@ type LocaleText = {
 
 const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
   'zh-CN': {
+    paneTabPin: '固定到标签栏',
+    paneTabUnpin: '取消固定',
     loadingEyebrow: 'Chill Vibe',
     loadingTitle: '正在连接本地工作区服务',
     loadingDescription: '正在恢复看板，并检查本地 CLI 是否可用。',
@@ -1402,6 +1406,8 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
     streamRecoveryManualResume: '手动续传',
   },
   en: {
+    paneTabPin: 'Pin Tab',
+    paneTabUnpin: 'Unpin',
     loadingEyebrow: 'Chill Vibe',
     loadingTitle: 'Connecting to the local workspace service',
     loadingDescription: 'Restoring your board and checking whether the local CLIs are available.',

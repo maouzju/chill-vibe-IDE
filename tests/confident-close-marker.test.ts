@@ -88,6 +88,10 @@ describe('resolveConfidentClose', () => {
     assert.deepEqual(resolveConfidentClose(input()), { close: true, summary: '修了 X，测试通过' })
   })
 
+  it('never auto-closes a card the user pinned to the tab bar, even with a valid marker', () => {
+    assert.equal(reasonOf({ card: settled({ tabPinned: true }) }), 'pinned')
+  })
+
   it('never closes when the setting is off or the marker is missing', () => {
     assert.equal(reasonOf({ enabled: false }), 'disabled')
     assert.equal(reasonOf({ finalText: '修好了。\n\n已解决' }), 'no-marker')

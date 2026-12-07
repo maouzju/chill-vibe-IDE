@@ -74,6 +74,7 @@ import {
   type ModelOption,
 } from '../shared/models'
 import { isImageFilePath } from './components/image-file-routing'
+import { SmartComparePanel } from './components/SmartComparePanel'
 import {
   mergeImportedProviderProfiles,
   summarizeImportedProfiles,
@@ -887,7 +888,7 @@ function App() {
   const [interruptedSessionActionPending, setInterruptedSessionActionPending] = useState(false)
   const [interruptedSessionActionError, setInterruptedSessionActionError] = useState<string | null>(null)
   const [switchNotice, setSwitchNotice] = useState<string | null>(null)
-  const [routingSubTab, setRoutingSubTab] = useState<'providers' | 'proxy'>('providers')
+  const [routingSubTab, setRoutingSubTab] = useState<'providers' | 'proxy' | 'compare'>('providers')
   const [visibleApiKeys, setVisibleApiKeys] = useState<Set<string>>(() => new Set())
   const [profileDrag, setProfileDrag] = useState<{
     provider: Provider
@@ -9870,6 +9871,8 @@ function App() {
         return closeTabRef.current(latestColumn.id, latestPane.id, cardId).then(() => {
           const after = appStateRef.current
           if (after.columns.some((entry) => Object.prototype.hasOwnProperty.call(entry.cards, cardId))) {
+            // 没真关掉（卡还在）：撤掉退场标记，否则 tab 和面板会永久停在淡出态。
+            exit.cancel()
             return
           }
           // 归档条目的 id 是关闭时新生成的：从关闭前后的差集里认，供通知上的「恢复」使用。
@@ -14261,6 +14264,13 @@ function App() {
               >
                 {resilientProxyText.tabProxy}
               </button>
+              <button
+                type="button"
+                className={`routing-sub-tab${routingSubTab === 'compare' ? ' is-active' : ''}`}
+                onClick={() => setRoutingSubTab('compare')}
+              >
+                {resilientProxyText.tabCompare}
+              </button>
             </div>
 
             {routingSubTab === 'providers' ? (
@@ -14292,7 +14302,7 @@ function App() {
                 {renderProviderProfiles()}
 
               </div>
-            ) : (
+            ) : routingSubTab === 'proxy' ? (
               <div className="routing-panel-columns">
                 <div className="settings-group routing-group routing-group-overview">
                   <h3 className="settings-group-title">{resilientProxyText.tabProxy}</h3>
@@ -14306,7 +14316,15 @@ function App() {
                   {renderProxyStats()}
                 </div>
               </div>
-            )}
+            ) : null}
+
+            <SmartComparePanel
+              hidden={routingSubTab !== 'compare'}
+              language={appState.settings.language}
+              settings={appState.settings}
+              workspacePath={appState.columns[0]?.workspacePath || '.'}
+              onOpenProvidersTab={() => setRoutingSubTab('providers')}
+            />
           </section>
         </section>
 

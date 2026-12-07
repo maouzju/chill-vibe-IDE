@@ -1552,6 +1552,9 @@ export const chatRequestSchema = z.object({
   // Gemini 无头 default 审批（自动排除 shell/编辑/写文件）。2026-10-17 Git 卡可走 Claude/Gemini 后，
   // 只给 Codex 的 sandboxMode 守不住别的 CLI。optional：服务端只认 === true。
   readOnly: z.boolean().optional(),
+  // 禁止派发子 Agent（接口页「智能对比」等单模型评测场景，docs/specs/routing-smart-compare）。
+  // 三家 CLI 均在工具/特性与系统提示两层落实。optional：服务端只认 === true。
+  disableSubagents: z.boolean().optional(),
   approvalPolicy: codexApprovalPolicySchema.optional(),
   networkAccessEnabled: z.boolean().optional(),
   agentOutsideWorkspaceWriteEnabled: z.boolean().default(true),

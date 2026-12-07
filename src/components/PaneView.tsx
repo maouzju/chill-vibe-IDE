@@ -1754,9 +1754,7 @@ const PaneViewView = ({
           style={{ left: contextMenu.x, top: contextMenu.y }}
         >
           <button type="button" onClick={contextMenuActions.togglePin}>
-            {contextMenuActions.pinned
-              ? (language === 'zh-CN' ? '\u53d6\u6d88\u56fa\u5b9a' : 'Unpin')
-              : (language === 'zh-CN' ? '\u56fa\u5b9a\u5230\u6807\u7b7e\u680f' : 'Pin Tab')}
+            {contextMenuActions.pinned ? text.paneTabUnpin : text.paneTabPin}
           </button>
           <hr className="pane-tab-context-divider" />
           <button

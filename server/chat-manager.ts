@@ -901,16 +901,19 @@ export class ChatManager {
   }
 
   private async startProvider(stream: StreamRecord, request: ChatRequest) {
+    const skipWorkspaceDiff = request.readOnly === true && request.disableSubagents === true
     let workspaceSnapshot = null
 
-    try {
-      // 这条跑在**每次发消息之前**。超时必须是安静降级（没有基线 = 这轮少一张兜底
-      // 改动卡），绝不能让一个慢 git status 把发送整个卡住。
-      workspaceSnapshot = await this.workspaceSnapshotter(request.workspacePath, {
-        timeoutMs: this.workspaceSnapshotTimeoutMs,
-      })
-    } catch {
-      workspaceSnapshot = null
+    if (!skipWorkspaceDiff) {
+      try {
+        // 这条跑在**每次发消息之前**。超时必须是安静降级（没有基线 = 这轮少一张兜底
+        // 改动卡），绝不能让一个慢 git status 把发送整个卡住。
+        workspaceSnapshot = await this.workspaceSnapshotter(request.workspacePath, {
+          timeoutMs: this.workspaceSnapshotTimeoutMs,
+        })
+      } catch {
+        workspaceSnapshot = null
+      }
     }
 
     // 症状：发出消息后在快照阶段点停止，已取消的 prompt 仍被写进常驻 Claude 进程的原生转录，
@@ -955,6 +958,7 @@ export class ChatManager {
             'done',
             payload ?? {},
             pendingUsage,
+            skipWorkspaceDiff,
           )
         }
       },
@@ -976,6 +980,8 @@ export class ChatManager {
             stream.latestSessionId ?? request.sessionId,
             request.language,
           ),
+          undefined,
+          skipWorkspaceDiff,
         )
       },
     }, { claudeSessionPool: this.claudePool })
@@ -1053,6 +1059,7 @@ export class ChatManager {
     event: T,
     data: StreamEventMap[T],
     pendingUsage?: Promise<void>,
+    skipWorkspaceDiff = false,
   ) {
     if (stream.terminal) {
       return
@@ -1073,10 +1080,12 @@ export class ChatManager {
       // 硬超时必须套在 diff **自己**身上，而不是让等待方另起一个定时器去竞速它。
       // 前者只有一个决策点（拿到结果 / 放弃），后者会产生"diff 完成了但结果被扔掉"
       // 的中间态——那正是上一版丢 edits 改动卡的根因。
-      const diff = await withHardTimeout(
-        (signal) => this.workspaceDiffer(snapshot, workspacePath, touchedPaths, { signal }),
-        this.workspaceDiffTimeoutMs,
-      )
+      const diff = skipWorkspaceDiff
+        ? null
+        : await withHardTimeout(
+            (signal) => this.workspaceDiffer(snapshot, workspacePath, touchedPaths, { signal }),
+            this.workspaceDiffTimeoutMs,
+          )
 
       // 终态守卫必须在 await **之后**再查一次：函数入口那次检查早已过期。
       // 只看 terminal（不看 stopRequested）是有意的——被 stop 推迟的流此时仍非

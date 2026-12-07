@@ -762,6 +762,9 @@ export class ChatManager {
 
     const attachment = createClaudeUnsolicitedTurnAttachment({
       entry,
+      // 自发轮次的插话同样可能跨 result 边界（pitfall #525）：只认这一轮自己的插话标记。
+      hasUnconsumedInjectedMessage: () => turnSerial !== null &&
+        (this.claudePool?.hasUnconsumedInject(entry.key, entry.child, turnSerial) ?? false),
       sink: {
         onSession: (sessionId) => {
           record.latestSessionId = normalizeSessionId(sessionId) ?? record.latestSessionId

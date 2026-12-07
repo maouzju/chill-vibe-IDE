@@ -78,6 +78,9 @@ type PoolEntry = {
   // 统一回收等待中插话：转后台 + Stop 钩子拖住收尾（pitfall #517，见 claude-batch-hold.ts）。
   batchHold: ClaudeBatchHold
   batchHoldHeartbeat: ReturnType<typeof setInterval> | undefined
+  // 已写进 stdin、模型还没开口回应的插话（pitfall #525）。CLI 可能先把当前回合收尾（result）
+  //   再为这条插话起新回合；解析器靠它把那条 result 当回合边界而不是终态，卡片不会提前变 idle。
+  injectedPending: boolean
   lastStdoutAt: number
 }
 
@@ -108,6 +111,30 @@ const DEFAULT_BACKGROUND_IDLE_TIMEOUT_MS = 4 * 60 * 60_000
 // can emit task bookkeeping for hours; keep the tail rather than growing without
 // bound.
 const MAX_BUFFERED_IDLE_LINES = 2_000
+
+// 主模型是否真的开口（顶层 message_start 或 assistant 落盘行）。只服务「插话是否已被看到」这一个
+// 标记，所以先按子串粗筛再解析，省掉每条热路径行的 JSON.parse。
+const isClaudeOwnTurnOutputLine = (line: string) => {
+  if (!line.includes('"message_start"') && !line.includes('"type":"assistant"')) {
+    return false
+  }
+  try {
+    const event = JSON.parse(line) as {
+      type?: unknown
+      parent_tool_use_id?: unknown
+      event?: { type?: unknown }
+    }
+    if (typeof event?.parent_tool_use_id === 'string' && event.parent_tool_use_id.trim()) {
+      return false
+    }
+    return (
+      event?.type === 'assistant' ||
+      (event?.type === 'stream_event' && event?.event?.type === 'message_start')
+    )
+  } catch {
+    return false
+  }
+}
 
 // 中断收尾的兜底上限。
 // 症状：第一版取 2s，端到端实测（2026-08-09）直接误杀了一个健康进程——
@@ -360,6 +387,7 @@ export class ClaudeSessionPool {
       stderrReader: null,
       batchHold: new ClaudeBatchHold(getClaudeBatchHoldPath(options.key)),
       batchHoldHeartbeat: undefined,
+      injectedPending: false,
       lastStdoutAt: Date.now(),
     }
 
@@ -383,6 +411,7 @@ export class ClaudeSessionPool {
     entry.bufferedStdout = []
     entry.bufferedStderr = []
     entry.interruptRequested = false
+    entry.injectedPending = false
     this.clearInterruptDrainTimer(entry)
     this.clearIdleTimer(entry)
     return true
@@ -409,6 +438,7 @@ export class ClaudeSessionPool {
     entry.pendingUnsolicited = false
     entry.bufferedStdout = []
     entry.bufferedStderr = []
+    entry.injectedPending = false
     // 中断的收尾已经走完正常通道到达这里，兜底 kill 必须随之解除，
     // 否则它会在几秒后杀掉一个已经健康回到 idle 的进程。
     entry.interruptRequested = false
@@ -483,6 +513,8 @@ export class ClaudeSessionPool {
     // 迟到的 delta 由 host 侧的 terminal 守卫拦掉（stream 早已 finalize），
     // 这里再截一道只会让 parser 悬空。
     entry.interruptRequested = true
+    // 停止之后不再等插话的新回合：这一轮马上收尾。
+    entry.injectedPending = false
     // 停止要真能停：拖住中的 Stop 钩子不撤，回合永远收不了尾（pitfall #517）。
     entry.batchHold.clear()
     this.syncBatchHoldHeartbeat(entry)
@@ -520,8 +552,27 @@ export class ClaudeSessionPool {
     } catch {
       return false
     }
+    // 插话已进 stdin，但模型可能还没看到它：CLI 会先把当前回合收尾（result）再为新回合处理它。
+    // 解析器据此把那条 result 当回合边界，直到主模型真的开口（见 hasUnconsumedInject）。
+    entry.injectedPending = true
     this.releaseForegroundBatch(entry)
     return true
+  }
+
+  // 这条插话是否还没被模型开口回应。正常 result 到达时用它决定「这是回合收尾还是回合边界」。
+  hasUnconsumedInject(
+    key: string,
+    expectedChild?: ClaudeSessionPoolChild,
+    expectedTurnSerial?: number,
+  ) {
+    const entry = this.entries.get(key)
+    if (!entry || (expectedChild && entry.child !== expectedChild) || entry.closed) {
+      return false
+    }
+    if (expectedTurnSerial !== undefined && entry.turnSerial !== expectedTurnSerial) {
+      return false
+    }
+    return entry.injectedPending
   }
 
   // 统一回收等待中插话（pitfall #517）：父 agent 正前台等一批子 agent 时，user 帧要等整批返回才轮到模型。
@@ -726,6 +777,10 @@ export class ClaudeSessionPool {
     entry.observer?.onLine(line)
     entry.batchHold.handleLine(line)
     this.syncBatchHoldHeartbeat(entry)
+    // 插话已被模型看到：顶层 message_start / assistant 才是主模型开口（子链行已在上面截掉）。
+    if (entry.injectedPending && isClaudeOwnTurnOutputLine(line)) {
+      entry.injectedPending = false
+    }
     if (entry.state === 'turn-active' && entry.attachment) {
       entry.attachment.onLine(line)
       return

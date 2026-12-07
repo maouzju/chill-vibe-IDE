@@ -3902,6 +3902,9 @@ export const createClaudeTurnParser = (hooks: {
   onSessionId?: (sessionId: string) => void
   readCompletionBoundary?: () => ClaudeCompletionBoundary
   onCompletionBoundary?: (boundary: ClaudeCompletionBoundary) => void
+  // 插话写进 stdin 之后、模型还没开口回应时为 true。正常 result 到达时用它区分「回合收尾」
+  // 与「CLI 先收尾再为这条插话起新回合」——后者不能当终态，见下方 result 分支。
+  hasUnconsumedInjectedMessage?: () => boolean
 }): ClaudeTurnParser => {
   const { request, sink, language } = hooks
   const parseClaudeStructuredOutput = createClaudeStructuredOutputParser(language, {
@@ -4368,6 +4371,25 @@ export const createClaudeTurnParser = (hooks: {
             ...(latestClaudeContextUsed !== undefined ? { used: latestClaudeContextUsed } : {}),
             size: contextWindow,
           })
+        }
+
+        // 症状（2026-12-07 用户）：「给有很多子节点的会话发消息，可能会立即停下，还得再点下发送」。
+        // 根因：统一回收拖住中插话 → Stop 钩子放行一次 → CLI 先把当前回合收尾（result），再为排队中
+        //   的插话起新回合（真 CLI 探针 probe-claude-batch-detach-hold：result 后紧跟
+        //   system/init + status:requesting）。这里把那条 result 当终态 → 卡立刻 idle；新回合的模型
+        //   首字要几十秒（中转站），用户看到的就是「停下了」，只能再点一次发送。
+        // 为什么不能等 force 新流补上：模型首 token 之前 CLI 不向 stdout 吐任何东西，池子没法 attach
+        //   自发回合；唯一能续上的是这条流本身（池子也保持 turn-active，后续输出继续进同一个 parser）。
+        if (!event.is_error && hooks.hasUnconsumedInjectedMessage?.()) {
+          closeClaudeOpenTextBlock()
+          // 按「新回合」复位解析状态，但绝不 markFinished / onDone / onSettled。
+          sawClaudeTopLevelMessageStart = false
+          sawMeaningfulAssistantText = false
+          sawStructuredActivity = false
+          claudeCurrentMessageTextItemIds.clear()
+          askUserDeltaStripper = createClaudeAskUserDeltaStripper()
+          typedToolChatterFilter = createClaudeTypedToolChatterFilter()
+          return
         }
 
         closeClaudeOpenTextBlock()
@@ -5272,6 +5294,9 @@ const launchClaudeKeepaliveRun = async (
         pool.endTurn(cardId, child)
       },
       onSessionId: (sessionId) => pool.updateSessionId(cardId, sessionId, child),
+      // 插话跨回合边界：CLI 先把当前回合收尾再为新回合处理插话时，那条 result 不能当终态（pitfall #525）。
+      // 只认当前进程与当前轮次（与 interruptHook 同口径），换进程后的旧标记不生效。
+      hasUnconsumedInjectedMessage: () => pool.hasUnconsumedInject(cardId, child, turnSerial),
       readCompletionBoundary: () => readClaudeCompletionBoundary(completionBoundaryPath),
       onCompletionBoundary: (boundary) => {
         turnCompletionBoundary = boundary
@@ -5376,6 +5401,7 @@ export const createClaudeUnsolicitedTurnAttachment = (options: {
   killChild: () => void
   onSettled: () => void
   onCompletionBoundary?: (boundary: ClaudeCompletionBoundary) => void
+  hasUnconsumedInjectedMessage?: () => boolean
 }): ClaudeTurnAttachment => {
   const language = normalizeLanguage(
     typeof options.entry.meta.language === 'string'
@@ -5417,6 +5443,7 @@ export const createClaudeUnsolicitedTurnAttachment = (options: {
     killChild: options.killChild,
     onSettled: options.onSettled,
     onCompletionBoundary: options.onCompletionBoundary,
+    hasUnconsumedInjectedMessage: options.hasUnconsumedInjectedMessage,
     readCompletionBoundary: completionBoundaryPath
       ? () => readClaudeCompletionBoundary(completionBoundaryPath)
       : undefined,

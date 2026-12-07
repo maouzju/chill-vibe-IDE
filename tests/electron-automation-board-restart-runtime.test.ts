@@ -161,7 +161,10 @@ test('a board built through the UI survives an app restart', async () => {
     await page.locator('.pane-tab-bar').first().dblclick()
     await page.waitForSelector('.chat-empty-tool-grid', { timeout: 20000 })
 
-    await page.locator('.pane-tab').filter({ hasText: '自动化看板' }).first().click()
+    //    看板这类非会话 tab 自 2026-12-05 起默认固定：只剩图标、没有可见标题，
+    //    所以按 title 属性定位，不能按文字找。
+    const boardTab = page.locator('.pane-tab[title*="自动化看板"]').first()
+    await boardTab.click()
     await page.waitForSelector('.automation-board', { timeout: 20000 })
     assert.equal(
       await page.locator('.automation-board-lane-compose textarea').first().inputValue(),
@@ -171,14 +174,13 @@ test('a board built through the UI survives an app restart', async () => {
 
     // 6. FR13：关掉看板 tab —— 这一步过去会零痕迹带走整块编排，把项卡变成
     //    看不见也删不掉的孤儿。现在编排要留在工作区上。
-    await page.locator('.pane-tab').filter({ hasNotText: '自动化看板' }).first().click()
+    await page.locator('.pane-tab:not([title*="自动化看板"])').first().click()
     await page.waitForSelector('.chat-empty-tool-grid', { timeout: 20000 })
 
-    await page
-      .locator('.pane-tab')
-      .filter({ hasText: '自动化看板' })
-      .first()
-      .click({ button: 'middle' })
+    // 固定的 tab 拒绝中键关闭（用户明确要求），先走右键菜单取消固定。
+    await boardTab.click({ button: 'right' })
+    await page.locator('.pane-tab-context-menu').getByRole('button', { name: '取消固定' }).click()
+    await boardTab.click({ button: 'middle' })
     await page.waitForSelector('.automation-board', { state: 'detached', timeout: 20000 })
 
     const closeDeadline = Date.now() + 25000

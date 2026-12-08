@@ -6,6 +6,7 @@ import {
   getFallbackRetryDelayMs,
   isDuplicateTrailingErrorMessage,
   isFallbackRetryEnabled,
+  shouldFireScheduledFallbackRetry,
   stripConsecutiveDuplicateErrorMessages,
 } from '../src/fallback-retry'
 import { ideReducer } from '../src/state'
@@ -36,6 +37,17 @@ test('auto-retry after failure is configurable and defaults to on', () => {
   assert.equal(isFallbackRetryEnabled({ fallbackRetryEnabled: false }), false)
   // 老存档没有这个字段：保持历史行为（自动重试）。
   assert.equal(isFallbackRetryEnabled({}), true)
+})
+
+test('a scheduled fallback retry is dropped if the switch was turned off before it fired', () => {
+  // 排期时开着、到点时还开着 → 执行。
+  assert.equal(shouldFireScheduledFallbackRetry({ fallbackRetryEnabled: true }, 'error'), true)
+  // 老存档无字段 → 默认开着。
+  assert.equal(shouldFireScheduledFallbackRetry({}, 'error'), true)
+  // 排期之后用户关掉了「失败后自动重试」→ 到点不能再续传，回到手动续传。
+  assert.equal(shouldFireScheduledFallbackRetry({ fallbackRetryEnabled: false }, 'error'), false)
+  // 卡片已经自己跑起来了 → 定时器不该插手。
+  assert.equal(shouldFireScheduledFallbackRetry({ fallbackRetryEnabled: true }, 'streaming'), false)
 })
 
 test('a repeated error separated only by run-duration/empty bubbles counts as a duplicate', () => {

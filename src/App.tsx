@@ -131,7 +131,7 @@ import {
   shouldClearRecoveryStatusOnStreamIdle,
   type CardRecoveryStatus,
 } from './stream-recovery-feedback'
-import { getFallbackRetryDelayMs, isFallbackRetryEnabled } from './fallback-retry'
+import { getFallbackRetryDelayMs, isFallbackRetryEnabled, shouldFireScheduledFallbackRetry } from './fallback-retry'
 import { isRelaySessionBlockedMessage } from '../shared/relay-session-blocked'
 import { isSensitiveWordRejection } from '../shared/sensitive-word-rejection'
 import {
@@ -1446,6 +1446,12 @@ function App() {
           return
         }
         if (liveCard.status === 'streaming') {
+          return
+        }
+        if (!shouldFireScheduledFallbackRetry(appStateRef.current.settings, liveCard.status)) {
+          // 排期之后用户关掉了「失败后自动重试」：放弃这次自动续传，回到「重连失败 · 手动续传」。
+          fallbackRetryRef.current.delete(cardId)
+          markRecoveryFailed(cardId, streamId)
           return
         }
         if (

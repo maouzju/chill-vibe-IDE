@@ -14,6 +14,15 @@ export const getFallbackRetryDelayMs = (failureCount: number) =>
 export const isFallbackRetryEnabled = (settings: { fallbackRetryEnabled?: boolean }) =>
   settings.fallbackRetryEnabled !== false
 
+/**
+ * 兜底续传的定时器到点时再确认一次是否该执行。
+ * 开关可能在这次续传「排期之后」被关掉，或卡片自己已经跑起来了；两种情况都不能再动手。
+ */
+export const shouldFireScheduledFallbackRetry = (
+  settings: { fallbackRetryEnabled?: boolean },
+  cardStatus: string | undefined,
+) => isFallbackRetryEnabled(settings) && cardStatus !== 'streaming'
+
 // 报错有两种形态：不带 meta.kind 的普通 system 消息，以及 CLI 直接写成 assistant 气泡的
 // 「API Error: …」（2026-10-16 state.json 实测 16 段连续重复，多数是后者）。run-duration 等
 // 同一轮内的同文报错不论中间隔着什么都算重复（见下方 isDuplicateAfter）。

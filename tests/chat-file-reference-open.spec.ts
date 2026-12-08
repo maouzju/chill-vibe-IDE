@@ -363,7 +363,16 @@ test('right-clicking a markdown file link offers showing its location', async ({
 
   const menu = page.locator('.file-path-context-menu')
   await expect(menu).toBeVisible()
-  await expect(menu.locator('button')).toHaveText(['Open File', 'Show File Location', 'Copy Path'])
+  await expect(menu.locator('button')).toHaveText([
+    'Open with Default App',
+    'Open File',
+    'Show File Location',
+    'Copy Path',
+  ])
+  await expect(menu).toHaveScreenshot('file-path-menu-default-app.png', {
+    animations: 'disabled',
+    maxDiffPixels: 100,
+  })
 })
 
 // A link pointing at a directory has no editor route, and it used to fall out of

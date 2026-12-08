@@ -109,6 +109,43 @@ test('drops the in-editor open entry when the card cannot open files', () => {
   assert.deepEqual(actions.map((action) => action.key), ['reveal', 'copy-path'])
 })
 
+// 2026-12-08 用户要求：html 这类文件右键要能直接用系统默认应用打开。
+test('offers opening documents and media with the default app', () => {
+  const zh = buildFilePathContextMenuActions({
+    language: 'zh-CN',
+    canOpenInEditor: true,
+    defaultOpen: true,
+  })
+
+  assert.deepEqual(zh.map((action) => action.key), ['open-default', 'open', 'reveal', 'copy-path'])
+  assert.equal(zh[0]?.label, '用默认应用打开')
+
+  const en = buildFilePathContextMenuActions({
+    language: 'en',
+    canOpenInEditor: true,
+    defaultOpen: true,
+  })
+  assert.equal(en[0]?.label, 'Open with Default App')
+
+  // 可执行脚本走「直接运行」，不该同时出现误导性的「用默认应用打开」。
+  const runnable = buildFilePathContextMenuActions({
+    language: 'zh-CN',
+    canOpenInEditor: true,
+    defaultOpen: true,
+    runnable: true,
+  })
+  assert.deepEqual(runnable.map((action) => action.key), ['run', 'open', 'reveal', 'copy-path'])
+
+  // 目录 / 无扩展名的 reveal-only 目标没有默认应用可打开。
+  const revealOnly = buildFilePathContextMenuActions({
+    language: 'zh-CN',
+    canOpenInEditor: true,
+    defaultOpen: true,
+    revealOnly: true,
+  })
+  assert.deepEqual(revealOnly.map((action) => action.key), ['reveal', 'copy-path'])
+})
+
 test('drops the in-editor open entry for a reveal-only target', () => {
   const actions = buildFilePathContextMenuActions({
     language: 'zh-CN',

@@ -16,6 +16,7 @@ import { FilePathContextMenu } from './FilePathContextMenu'
 import {
   buildFilePathContextMenuActions,
   buildImageContextMenuActions,
+  isExecutingDefaultOpenPath,
   isRunnableFilePath,
   clampFilePathContextMenuPosition,
   resolveFilePathContextMenuCopyValue,
@@ -125,6 +126,11 @@ export const useFilePathContextMenu = ({
             canOpenInEditor: Boolean(onOpenFile),
             revealOnly: menuState?.target?.revealOnly === true,
             runnable: menuState?.target ? isRunnableFilePath(menuState.target.openPath) : false,
+            // html/pdf/mp3 这类交给系统默认应用；会被 start 直接执行的脚本类不给这一项
+            // （本菜单没有运行确认框，不能让人以为只是"打开"却把脚本跑了）。
+            defaultOpen: menuState?.target
+              ? !isExecutingDefaultOpenPath(menuState.target.openPath)
+              : false,
           }),
     [language, onOpenFile, menuState],
   )
@@ -147,6 +153,12 @@ export const useFilePathContextMenu = ({
       }
 
       if (key === 'run') {
+        void runLocalFile(target.openPath, workspacePath).catch(() => undefined)
+        return
+      }
+
+      if (key === 'open-default') {
+        // 和「直接运行」共用 start 通道；这里只会出现在非脚本文件上（见上面 defaultOpen 判定）。
         void runLocalFile(target.openPath, workspacePath).catch(() => undefined)
         return
       }

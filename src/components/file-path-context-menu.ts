@@ -16,7 +16,7 @@ export type FilePathContextMenuTarget = {
   revealOnly?: true
 }
 
-export type FilePathContextMenuActionKey = 'run' | 'open' | 'reveal' | 'copy-path'
+export type FilePathContextMenuActionKey = 'run' | 'open-default' | 'open' | 'reveal' | 'copy-path'
 
 const RUNNABLE_FILE_EXTENSIONS = new Set(['bat', 'cmd', 'com', 'exe', 'lnk', 'msi', 'vbs'])
 
@@ -77,12 +77,14 @@ export const getFilePathContextMenuLabels = (language: AppLanguage) =>
   language === 'en'
     ? {
         run: 'Run',
+        openDefault: 'Open with Default App',
         open: 'Open File',
         reveal: 'Show File Location',
         copyPath: 'Copy Path',
       }
     : {
         run: '直接运行',
+        openDefault: '用默认应用打开',
         open: '打开文件',
         reveal: '打开文件位置',
         copyPath: '复制路径',
@@ -93,17 +95,25 @@ export const buildFilePathContextMenuActions = ({
   canOpenInEditor,
   revealOnly = false,
   runnable = false,
+  defaultOpen = false,
 }: {
   language: AppLanguage
   canOpenInEditor: boolean
   revealOnly?: boolean
   runnable?: boolean
+  // 文档/媒体这类不该塞进代码编辑器的文件（html/pdf/mp3…）交给系统默认应用。
+  // 调用方负责排除会被 start 直接执行的脚本类，这个菜单不做二次确认。
+  defaultOpen?: boolean
 }): FilePathContextMenuAction[] => {
   const labels = getFilePathContextMenuLabels(language)
   const actions: FilePathContextMenuAction[] = []
 
   if (runnable && !revealOnly) {
     actions.push({ key: 'run', label: labels.run })
+  }
+
+  if (defaultOpen && !revealOnly && !runnable) {
+    actions.push({ key: 'open-default', label: labels.openDefault })
   }
 
   if (canOpenInEditor && !revealOnly) {

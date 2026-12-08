@@ -1,4 +1,4 @@
-import { STICKYNOTE_TOOL_MODEL, isToolCardModel } from '../../shared/models'
+import { IMAGEEDITOR_TOOL_MODEL, STICKYNOTE_TOOL_MODEL, TEXTEDITOR_TOOL_MODEL, isToolCardModel } from '../../shared/models'
 
 type PinCard = { model?: string | null; tabPinned?: boolean }
 
@@ -18,6 +18,12 @@ export const getDefaultPaneTabPinned = (
 ): boolean => {
   const card = cards[tabId]
   if (!card || !isToolCardModel(card.model)) {
+    return false
+  }
+
+  // 文件编辑器 tab（文本/图片）是用户点开的具体文件，需要看标题、能点 × 关掉，
+  // 不能默认固定成只剩图标且没有关闭按钮的样子（2026-12-08：点开文本文件像被锁在 tab 里）。
+  if (card.model === TEXTEDITOR_TOOL_MODEL || card.model === IMAGEEDITOR_TOOL_MODEL) {
     return false
   }
 

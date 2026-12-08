@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
-import { GIT_TOOL_MODEL, STICKYNOTE_TOOL_MODEL } from '../shared/models.ts'
+import { GIT_TOOL_MODEL, IMAGEEDITOR_TOOL_MODEL, STICKYNOTE_TOOL_MODEL, TEXTEDITOR_TOOL_MODEL } from '../shared/models.ts'
 import { isPaneTabPinned, resolveTogglePinPatch } from '../src/components/pane-tab-pin.ts'
 
 const cards = {
@@ -16,6 +16,12 @@ describe('isPaneTabPinned — 工具窗口默认固定', () => {
   it('pins tool cards by default and leaves chat sessions titled', () => {
     assert.equal(isPaneTabPinned('chat', tabs, cards), false)
     assert.equal(isPaneTabPinned('git', tabs, cards), true)
+  })
+
+  it('file editors (text/image) are not pinned by default so they keep title and close button', () => {
+    const c = { t: { model: TEXTEDITOR_TOOL_MODEL }, i: { model: IMAGEEDITOR_TOOL_MODEL } }
+    assert.equal(isPaneTabPinned('t', ['t', 'i'], c), false)
+    assert.equal(isPaneTabPinned('i', ['t', 'i'], c), false)
   })
 
   it('only the first sticky note in a pane is pinned; extra notes keep their title', () => {

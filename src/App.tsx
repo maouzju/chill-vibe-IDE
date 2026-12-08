@@ -131,7 +131,7 @@ import {
   shouldClearRecoveryStatusOnStreamIdle,
   type CardRecoveryStatus,
 } from './stream-recovery-feedback'
-import { getFallbackRetryDelayMs } from './fallback-retry'
+import { getFallbackRetryDelayMs, isFallbackRetryEnabled } from './fallback-retry'
 import { isRelaySessionBlockedMessage } from '../shared/relay-session-blocked'
 import { isSensitiveWordRejection } from '../shared/sensitive-word-rejection'
 import {
@@ -1417,6 +1417,12 @@ function App() {
   }, [])
   const scheduleFallbackRetry = useCallback(
     (columnId: string, cardId: string, streamId?: string) => {
+      // 「失败后自动重试」关掉时不再排期：卡片直接停在「重连失败 · 手动续传」，
+      // 由用户决定什么时候再试。默认开启（老存档缺这个字段也走开启）。
+      if (!isFallbackRetryEnabled(appStateRef.current.settings)) {
+        markRecoveryFailed(cardId, streamId)
+        return
+      }
       cancelFallbackRetry(cardId)
       const previous = fallbackRetryRef.current.get(cardId)
       const failureCount = (previous?.failureCount ?? 0) + 1
@@ -1460,7 +1466,7 @@ function App() {
         autoRetryAttempt: failureCount,
       }))
     },
-    [cancelFallbackRetry, clearRecoveryResumedTimer, updateRecoveryStatus],
+    [cancelFallbackRetry, clearRecoveryResumedTimer, markRecoveryFailed, updateRecoveryStatus],
   )
   useEffect(() => {
     const retries = fallbackRetryRef.current
@@ -12161,6 +12167,27 @@ function App() {
             <span className="toggle-switch-knob" />
           </label>
         </div>
+      </div>
+
+      <div className="settings-section">
+        <div className="settings-toggle-row">
+          <label>{resilientProxyText.fallbackRetryLabel}</label>
+          <label className="toggle-switch">
+            <input
+              type="checkbox"
+              checked={appState.settings.fallbackRetryEnabled}
+              onChange={(event) =>
+                applyAction({
+                  type: 'updateSettings',
+                  patch: { fallbackRetryEnabled: event.target.checked },
+                })
+              }
+            />
+            <span className="toggle-switch-track" />
+            <span className="toggle-switch-knob" />
+          </label>
+        </div>
+        <p className="settings-note">{resilientProxyText.fallbackRetryNote}</p>
       </div>
 
       <div className="settings-section">

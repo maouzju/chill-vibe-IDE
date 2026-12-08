@@ -10,6 +10,10 @@ const fallbackRetryMaxMs = 30 * 60_000
 export const getFallbackRetryDelayMs = (failureCount: number) =>
   Math.min(fallbackRetryMaxMs, fallbackRetryStepMs * Math.max(1, Math.floor(failureCount)))
 
+/** 设置里的「失败后自动重试」开关；未配置（旧存档）按默认开启处理。 */
+export const isFallbackRetryEnabled = (settings: { fallbackRetryEnabled?: boolean }) =>
+  settings.fallbackRetryEnabled !== false
+
 // 报错有两种形态：不带 meta.kind 的普通 system 消息，以及 CLI 直接写成 assistant 气泡的
 // 「API Error: …」（2026-10-16 state.json 实测 16 段连续重复，多数是后者）。run-duration 等
 // 同一轮内的同文报错不论中间隔着什么都算重复（见下方 isDuplicateAfter）。

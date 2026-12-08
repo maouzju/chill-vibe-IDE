@@ -135,6 +135,9 @@ export const getPanelText = (language: AppState['settings']['language']) =>
         routingTabProxy: 'Auto-retry',
         routingTabCompare: 'Smart compare',
         proxyStatus: 'Status',
+        fallbackRetryLabel: 'Auto-retry after failure',
+        fallbackRetryNote:
+          'After a stream or connection finally fails, retry automatically with 5–30 min backoff until it succeeds. When off, the card stops at "Reconnect failed" and waits for you to resume manually. On by default.',
         proxyStallTimeout: 'Stall timeout',
         proxyStallTimeoutNote: 'Max silence between stream chunks before retrying.',
         proxyFirstByteTimeout: 'First-byte timeout',
@@ -307,6 +310,9 @@ export const getPanelText = (language: AppState['settings']['language']) =>
         routingTabProxy: '断线续传',
         routingTabCompare: '智能对比',
         proxyStatus: '启用',
+        fallbackRetryLabel: '失败后自动重试',
+        fallbackRetryNote:
+          '流或连接彻底失败后，按 5～30 分钟退避自动续传，直到成功。关掉后卡片停在「重连失败」，由你手动续传。默认开启。',
         proxyStallTimeout: '停顿超时',
         proxyStallTimeoutNote: '两个数据块之间的最大等待时间。',
         proxyFirstByteTimeout: '首字节超时',
@@ -380,6 +386,8 @@ export const getResilientProxyText = (panelText: PanelText) => ({
   tabProxy: panelText.routingTabProxy,
   tabCompare: panelText.routingTabCompare,
   status: panelText.proxyStatus,
+  fallbackRetryLabel: panelText.fallbackRetryLabel,
+  fallbackRetryNote: panelText.fallbackRetryNote,
   stallTimeout: panelText.proxyStallTimeout,
   stallTimeoutNote: panelText.proxyStallTimeoutNote,
   firstByteTimeout: panelText.proxyFirstByteTimeout,

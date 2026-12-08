@@ -874,6 +874,9 @@ export const appSettingsSchema = z.object({
   fontScale: z.number().finite().default(1),
   lineHeightScale: z.number().finite().default(1),
   resilientProxyEnabled: z.boolean().default(true),
+  // 兜底自动重试（src/fallback-retry.ts）：流/连接彻底失败后按 5～30 分钟退避自动续传。
+  // 默认开；关掉后卡片直接停在「重连失败」等用户手动续传。
+  fallbackRetryEnabled: z.boolean().default(true),
   cliRoutingEnabled: z.boolean().default(true),
   // 逐服务商关掉接口路由（2026-11-20 用户要求接口能单独启用，原来只有一个全开/全关总开关）。
   cliRoutingDisabledProviders: z.array(providerSchema).default([]),
@@ -1227,6 +1230,7 @@ export const appStateSchema = z.object({
     fontScale: 1,
     lineHeightScale: 1,
     resilientProxyEnabled: true,
+    fallbackRetryEnabled: true,
     cliRoutingEnabled: true,
     cliRoutingDisabledProviders: [],
     resilientProxyStallTimeoutSec: 60,

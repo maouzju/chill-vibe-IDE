@@ -641,6 +641,7 @@ export const createDefaultSettings = (language: AppLanguage = defaultAppLanguage
   fontScale: 1,
   lineHeightScale: 1,
   resilientProxyEnabled: true,
+  fallbackRetryEnabled: true,
   cliRoutingEnabled: true,
   cliRoutingDisabledProviders: [],
   resilientProxyStallTimeoutSec: 60,
@@ -799,6 +800,10 @@ export const normalizeAppSettings = (settings?: Partial<AppSettings> | null): Ap
       typeof settings?.resilientProxyEnabled === 'boolean'
         ? settings.resilientProxyEnabled
         : defaults.resilientProxyEnabled,
+    fallbackRetryEnabled:
+      typeof settings?.fallbackRetryEnabled === 'boolean'
+        ? settings.fallbackRetryEnabled
+        : defaults.fallbackRetryEnabled,
     cliRoutingEnabled:
       typeof settings?.cliRoutingEnabled === 'boolean'
         ? settings.cliRoutingEnabled

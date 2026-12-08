@@ -487,6 +487,7 @@ export type IdeAction =
           | 'fontScale'
           | 'lineHeightScale'
           | 'resilientProxyEnabled'
+          | 'fallbackRetryEnabled'
           | 'cliRoutingEnabled'
           | 'cliRoutingDisabledProviders'
           | 'resilientProxyStallTimeoutSec'

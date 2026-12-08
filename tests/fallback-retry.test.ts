@@ -5,6 +5,7 @@ import type { ChatMessage } from '../shared/schema'
 import {
   getFallbackRetryDelayMs,
   isDuplicateTrailingErrorMessage,
+  isFallbackRetryEnabled,
   stripConsecutiveDuplicateErrorMessages,
 } from '../src/fallback-retry'
 import { ideReducer } from '../src/state'
@@ -28,6 +29,13 @@ test('fallback retry starts at 5 minutes, grows by 5 per failed retry, caps at 3
     [5, 10, 15, 20, 25, 30, 30, 30],
   )
   assert.equal(getFallbackRetryDelayMs(0), 5 * minute)
+})
+
+test('auto-retry after failure is configurable and defaults to on', () => {
+  assert.equal(isFallbackRetryEnabled({ fallbackRetryEnabled: true }), true)
+  assert.equal(isFallbackRetryEnabled({ fallbackRetryEnabled: false }), false)
+  // 老存档没有这个字段：保持历史行为（自动重试）。
+  assert.equal(isFallbackRetryEnabled({}), true)
 })
 
 test('a repeated error separated only by run-duration/empty bubbles counts as a duplicate', () => {

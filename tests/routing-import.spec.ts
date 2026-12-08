@@ -222,6 +222,15 @@ test('keeps routing surfaces readable in dark and light themes', async ({ page }
   await expect(draftAddButtons.nth(2)).toBeDisabled()
 
   await proxySubTab.click()
+  // 「失败后自动重试」默认开启；关掉后应当只影响这张卡的兜底续传，不回弹。
+  const fallbackRetryRow = page.locator('#app-panel-routing .settings-toggle-row').filter({
+    has: page.getByText('失败后自动重试'),
+  })
+  const fallbackRetryToggle = fallbackRetryRow.locator('input[type="checkbox"]')
+  await expect(fallbackRetryToggle).toBeChecked()
+  await fallbackRetryRow.locator('label.toggle-switch').click()
+  await expect(fallbackRetryToggle).not.toBeChecked()
+
   const darkActiveToggleBackground = await readComputedRgb(
     page,
     '.proxy-stats-filter .theme-chip.is-active',

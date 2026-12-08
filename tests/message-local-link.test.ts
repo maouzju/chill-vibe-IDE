@@ -199,6 +199,30 @@ test('reveals local directories through the system file manager on Windows', asy
   assert.deepEqual(openedPaths, [])
 })
 
+// 2026-12-08 ADE 口径：正文文本文件引用左键只吞掉默认跳转，不开编辑器 tab；
+// 打开文件走右键菜单（data-open-file-path 已带好目标）。
+test('swallows text file reference clicks without opening an editor tab', async () => {
+  const openedFiles: Array<{ openPath: string; line?: number }> = []
+  let prevented = 0
+
+  const handled = await handleMessageLinkClick(
+    {
+      preventDefault: () => {
+        prevented += 1
+      },
+    },
+    'src/state.ts#L42',
+    'D:/Git/chill-vibe',
+    (openPath, options) => {
+      openedFiles.push({ openPath, line: options?.line })
+    },
+  )
+
+  assert.equal(handled, true)
+  assert.equal(prevented, 1)
+  assert.deepEqual(openedFiles, [])
+})
+
 test('routes local message link clicks through the Electron bridge', async () => {
   const opened: Array<{ href: string; workspacePath?: string }> = []
   let prevented = 0

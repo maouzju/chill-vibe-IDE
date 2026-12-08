@@ -205,10 +205,12 @@ export type MessageLinkAction =
   | { kind: 'reveal'; href: string }
   | { kind: 'external'; href: string }
   | { kind: 'preview-image'; openPath: string }
-  | { kind: 'open-editor'; openPath: string; line: number | undefined }
+  // 文本文件引用：左键只认作普通文字（2026-12-08 起不再开编辑器 tab，ADE 不是 IDE）。
+  // 目标路径仍带出去，供右键菜单「打开文件」和「打开文件位置」使用。
+  | { kind: 'file-reference'; openPath: string; line: number | undefined }
 
-// Ordering matters: the Alt escape hatch has to win before the editor/preview branch, or
-// "just show me the folder" becomes unreachable once a workspace is configured.
+// Ordering matters: the Alt escape hatch has to win before the file-reference/preview branch,
+// or "just show me the folder" becomes unreachable once a workspace is configured.
 export const resolveMessageLinkAction = ({
   href,
   workspacePath,
@@ -238,7 +240,7 @@ export const resolveMessageLinkAction = ({
         }
 
         if (canOpenInEditor) {
-          return { kind: 'open-editor', openPath: target.openPath, line: target.line }
+          return { kind: 'file-reference', openPath: target.openPath, line: target.line }
         }
       }
     }

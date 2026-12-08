@@ -31,12 +31,15 @@ const renderDetails = (
   )
 }
 
-test('a Read tool file path renders as an open-in-editor button carrying the read offset', () => {
+// 2026-12-08 ADE 口径：工具卡文件行左键不再开 tab，渲染成带 data 的普通行内代码，
+// 打开文件走右键菜单。
+test('a Read tool file path renders as tagged plain code carrying the read offset', () => {
   const html = renderDetails('Read', { file_path: 'src/state.ts', offset: '1800', limit: '120' })
 
   assert.ok(html.includes('data-open-file-path="src/state.ts"'), html)
   assert.ok(html.includes('data-open-file-line="1800"'), html)
-  assert.ok(html.includes('message-file-reference'), html)
+  assert.ok(!html.includes('message-file-reference'), html)
+  assert.ok(!html.includes('<button'), html)
 })
 
 test('non-file tool details stay plain code with no button', () => {

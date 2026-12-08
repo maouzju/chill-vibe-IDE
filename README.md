@@ -1,4 +1,4 @@
-# Chill Vibe IDE
+# Chill Vibe ADE
 
 [English](#english) | [简体中文](#zh-cn)
 
@@ -6,7 +6,8 @@
 
 ## English
 
-Chill Vibe is a desktop app for running many AI coding agents across many projects in one window.
+Chill Vibe is an **ADE — an Agent Development Environment**, not an IDE. You are not here to hand-edit files; you are here to run AI coding agents.
+It is a desktop app for running many AI coding agents across many projects in one window.
 It drives the `codex`, `claude`, and `gemini` CLIs you already have installed, lays every project out as a column and every task as a chat card, and keeps long-running agents working while you are away.
 
 It replaces the habit of opening five Cursor or VS Code windows and Alt-Tabbing between them.
@@ -165,7 +166,8 @@ More: [SECURITY.md](./SECURITY.md), [PRIVACY.md](./PRIVACY.md)
 
 ## 简体中文
 
-Chill Vibe 是一个桌面应用，用来在一个窗口里同时跑多个项目的多个 AI 编程 Agent。
+Chill Vibe 是一个 **ADE（Agent Development Environment，Agent 开发环境）**，不是 IDE。它不是让你手改代码的，是让你指挥 AI 编程 Agent 干活的。
+它是一个桌面应用，用来在一个窗口里同时跑多个项目的多个 AI 编程 Agent。
 它直接驱动你本机装好的 `codex`、`claude`、`gemini` CLI：一个项目一列，一个任务一张聊天卡，长任务在你离开电脑时也能接着跑。
 
 它要替掉的做法是：开五个 Cursor 或 VS Code 窗口，然后 Alt-Tab 来回切。

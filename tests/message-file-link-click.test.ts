@@ -9,10 +9,12 @@ import {
 
 const WORKSPACE = 'D:/Git/chill-vibe'
 
-test('opens workspace files in the built-in editor when a handler is available', () => {
+// 2026-12-08 用户要求：我们是 ADE，不是 IDE。正文里的文本文件引用左键不再打开
+// 编辑器 tab（左键常误触），改成纯展示 + 右键菜单里「打开文件」。
+test('tags workspace file links without opening an editor tab on left click', () => {
   assert.deepEqual(
     resolveMessageLinkAction({ href: 'src/state.ts', workspacePath: WORKSPACE, canOpenInEditor: true }),
-    { kind: 'open-editor', openPath: 'src/state.ts', line: undefined },
+    { kind: 'file-reference', openPath: 'src/state.ts', line: undefined },
   )
   assert.deepEqual(
     resolveMessageLinkAction({
@@ -20,7 +22,7 @@ test('opens workspace files in the built-in editor when a handler is available',
       workspacePath: WORKSPACE,
       canOpenInEditor: true,
     }),
-    { kind: 'open-editor', openPath: 'src/state.ts', line: 42 },
+    { kind: 'file-reference', openPath: 'src/state.ts', line: 42 },
   )
 })
 

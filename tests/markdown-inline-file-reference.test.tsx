@@ -23,12 +23,15 @@ const renderWithEditorHost = (content: string, workspacePath: string | undefined
 const openTargets = (html: string) =>
   Array.from(html.matchAll(/data-open-file-path="([^"]*)"/g)).map((match) => match[1])
 
-test('inline code that names a workspace file becomes an open-in-editor button', () => {
+// 2026-12-08 ADE 口径：正文文件引用不再渲染成会开 tab 的按钮，左键只是文字，
+// 目标路径仍带在元素上供右键菜单使用。
+test('inline code that names a workspace file becomes a tagged plain code span', () => {
   const html = renderWithEditorHost('真正的 4-5 秒在 `src/state.ts` 里')
 
   assert.deepEqual(openTargets(html), ['src/state.ts'])
-  assert.ok(html.includes('message-file-reference'), html)
-  assert.ok(html.includes('<button'), html)
+  assert.ok(!html.includes('message-file-reference'), html)
+  assert.ok(!html.includes('<button'), html)
+  assert.ok(html.includes('<code data-open-file-path="src/state.ts">'), html)
 })
 
 test('inline code that is just an identifier stays plain code', () => {

@@ -13,6 +13,7 @@ import type {
   StructuredToolMessage,
 } from './chat-card-parsing'
 import { buildCommandPreview, cleanCommandDisplay, buildToolGroupSummary, getStructuredLabels, summarizeCommandDisplay, useFileReferenceOpener } from './chat-card-rendering'
+import { isMessageImageReferencePath } from './message-file-reference'
 import { resolveReportedModelLabel } from '../../shared/models'
 import { resolveOpenableFilePath } from './structured-file-paths'
 import { SubagentDetailAnchor } from './SubagentDetailTooltip'
@@ -395,22 +396,35 @@ export const StructuredToolDetailRow = ({
     <div className="structured-tool-detail-row">
       <span className="structured-tool-detail-label">{label}</span>
       {openPath && onOpenFile ? (
-        <code className="structured-tool-detail-value message-file-reference" title={value}>
-          <button
-            type="button"
+        isMessageImageReferencePath(openPath) ? (
+          <code className="structured-tool-detail-value message-file-reference" title={value}>
+            <button
+              type="button"
+              data-open-file-path={openPath}
+              data-open-file-line={openLine}
+              aria-label={labels.openFile(openPath)}
+              onClick={(event) => {
+                // The row's ancestor toggles the details panel; opening a file must
+                // not collapse the panel out from under the click.
+                event.stopPropagation()
+                openFileReference(openPath, { line: openLine }, event.currentTarget)
+              }}
+            >
+              {value}
+            </button>
+          </code>
+        ) : (
+          // 文本文件引用左键不再开 tab（2026-12-08 ADE 口径），右键菜单打开；
+          // 这里仍带 data-open-file-path，让右键菜单能找到目标。
+          <code
+            className="structured-tool-detail-value"
+            title={value}
             data-open-file-path={openPath}
             data-open-file-line={openLine}
-            aria-label={labels.openFile(openPath)}
-            onClick={(event) => {
-              // The row's ancestor toggles the details panel; opening a file must
-              // not collapse the panel out from under the click.
-              event.stopPropagation()
-              openFileReference(openPath, { line: openLine }, event.currentTarget)
-            }}
           >
             {value}
-          </button>
-        </code>
+          </code>
+        )
       ) : (
         <code className="structured-tool-detail-value" title={value}>{value}</code>
       )}
@@ -873,7 +887,7 @@ export const StructuredEditsCard = ({
 
           return (
             <article key={`${file.path}:${file.kind}`} className="structured-edits-file">
-              {openPath ? (
+              {openPath && isMessageImageReferencePath(openPath) ? (
                 <button
                   type="button"
                   className="structured-edits-summary structured-edits-summary-button"
@@ -885,7 +899,12 @@ export const StructuredEditsCard = ({
                   {summaryContent}
                 </button>
               ) : (
-                <div className="structured-edits-summary">
+                // 文本文件行左键不再开 tab（2026-12-08 ADE 口径）；右键菜单照常能打开。
+                <div
+                  className="structured-edits-summary"
+                  title={file.path}
+                  data-open-file-path={openPath ?? undefined}
+                >
                   {summaryContent}
                 </div>
               )}
@@ -1460,7 +1479,7 @@ export const ChangesSummaryCard = ({
             </>
           )
 
-          return openPath ? (
+          return openPath && isMessageImageReferencePath(openPath) ? (
             <button
               key={file.path}
               type="button"
@@ -1473,7 +1492,13 @@ export const ChangesSummaryCard = ({
               {fileContent}
             </button>
           ) : (
-            <div key={file.path} className="changes-summary-file">
+            // 文本文件行左键不再开 tab（2026-12-08 ADE 口径）；右键菜单照常能打开。
+            <div
+              key={file.path}
+              className="changes-summary-file"
+              title={file.path}
+              data-open-file-path={openPath ?? undefined}
+            >
               {fileContent}
             </div>
           )

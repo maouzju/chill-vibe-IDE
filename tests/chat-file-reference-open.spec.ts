@@ -157,17 +157,23 @@ const installChatWithFileReference = async (
   })
 }
 
-test('clicking a file path in an assistant reply opens the built-in editor at that line', async ({ page }) => {
+test('right-clicking a file path in an assistant reply opens the built-in editor at that line', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 820 })
   await installChatWithFileReference(page)
   await page.goto(appUrl)
 
-  const reference = page.locator('.message-file-reference button')
+  // 2026-12-08 ADE 口径：正文文件引用左键只是文字，不再开编辑器 tab。
+  const reference = page.locator('.message-content code[data-open-file-path="src/sample.ts"]')
   await expect(reference).toHaveCount(1)
-  await expect(reference).toHaveAttribute('data-open-file-path', 'src/sample.ts')
   await expect(reference).toHaveAttribute('data-open-file-line', '12')
 
   await reference.click()
+  await expect(page.locator('.text-editor-card')).toHaveCount(0)
+
+  await reference.click({ button: 'right' })
+  const menu = page.locator('.file-path-context-menu')
+  await expect(menu).toBeVisible()
+  await menu.locator('button', { hasText: 'Open File' }).click()
 
   const editorCard = page.locator('.text-editor-card').first()
   await expect(editorCard).toBeVisible()
@@ -290,7 +296,7 @@ test('clicking an image path or image link in an assistant reply opens the light
 })
 
 // Tool activities are folded into a collapsed StructuredToolGroupCard, so the
-// real path is: expand the group -> expand the tool card -> click the file.
+// real path is: expand the group -> expand the tool card -> right-click the row.
 test('the file path a tool card reports is openable at the line the agent read', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 820 })
   await installChatWithFileReference(page)
@@ -302,11 +308,13 @@ test('the file path a tool card reports is openable at the line the agent read',
   const toolCard = group.locator('.structured-tool-card').first()
   await toolCard.locator('.structured-command-inline-row').click()
 
-  const toolFileButton = toolCard.locator('.structured-tool-detail-value button')
-  await expect(toolFileButton).toHaveAttribute('data-open-file-path', 'src/sample.ts')
-  await expect(toolFileButton).toHaveAttribute('data-open-file-line', '20')
+  const toolFileRow = toolCard.locator('.structured-tool-detail-value[data-open-file-path="src/sample.ts"]')
+  await expect(toolFileRow).toHaveAttribute('data-open-file-line', '20')
 
-  await toolFileButton.click()
+  await toolFileRow.click({ button: 'right' })
+  const menu = page.locator('.file-path-context-menu')
+  await expect(menu).toBeVisible()
+  await menu.locator('button', { hasText: 'Open File' }).click()
 
   const editorCard = page.locator('.text-editor-card').first()
   await expect(editorCard).toBeVisible()
@@ -333,15 +341,14 @@ test('an image path a tool card reports opens the lightbox instead of a new tab'
   await expect(page.locator('.image-editor-card')).toHaveCount(0)
 })
 
-test('alt-click keeps the reveal-in-explorer escape hatch instead of opening the editor', async ({ page }) => {
+test('alt-click no longer has an inline file reference to act on', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 820 })
   await installChatWithFileReference(page)
   await page.goto(appUrl)
 
-  await page.locator('.message-file-reference button').click({ modifiers: ['Alt'] })
-
-  // The reveal call goes through the desktop bridge, which the mock does not
-  // implement — the point of the assertion is that the editor tab is NOT opened.
+  // 文本文件引用已经是普通行内代码，没有按钮可点；左键 / Alt 键都不该开编辑器 tab。
+  await expect(page.locator('.message-content code[data-open-file-path="src/sample.ts"]')).toHaveCount(1)
+  await page.locator('.message-content code[data-open-file-path="src/sample.ts"]').click({ modifiers: ['Alt'] })
   await expect(page.locator('.text-editor-card')).toHaveCount(0)
 })
 
@@ -380,7 +387,10 @@ test('a path the model invented says so instead of dumping a raw ENOENT', async 
   await installChatWithFileReference(page, 'dark', { fileMissing: true })
   await page.goto(appUrl)
 
-  await page.locator('.message-file-reference button').click()
+  const reference = page.locator('.message-content code[data-open-file-path="src/sample.ts"]')
+  await expect(reference).toHaveCount(1)
+  await reference.click({ button: 'right' })
+  await page.locator('.file-path-context-menu').locator('button', { hasText: 'Open File' }).click()
 
   const editorCard = page.locator('.text-editor-card').first()
   await expect(editorCard).toContainText('This file does not exist in the workspace.')
@@ -392,18 +402,17 @@ test('inline code that is not a path stays unclickable', async ({ page }) => {
   await installChatWithFileReference(page)
   await page.goto(appUrl)
 
-  await expect(page.locator('.message-file-reference button')).toHaveCount(1)
+  // 文件引用现在是普通行内代码，本身没有按钮；非路径的行内代码更不能变成点击目标。
+  await expect(page.locator('.message-content code[data-open-file-path="src/sample.ts"]')).toHaveCount(1)
+  await expect(page.locator('.message-content code button')).toHaveCount(0)
   await expect(page.locator('.message-content code', { hasText: 'writeFileSync' })).toHaveCount(1)
-  await expect(
-    page.locator('.message-file-reference button', { hasText: 'writeFileSync' }),
-  ).toHaveCount(0)
 })
 
-// Tool cards inside a collapsed group render outside .message-content, so a
-// .message-content-scoped button style silently leaves them with the browser's
-// default grey chrome. Snapshot them separately — the click tests pass either way.
+// Tool cards inside a collapsed group render outside .message-content. File rows
+// are plain detail text now (2026-12-08 ADE 口径), so only the rest state is
+// snapshotted — there is no clickable/hover affordance left to capture.
 for (const theme of ['dark', 'light'] as const) {
-  test(`a tool card file button matches the surrounding detail text in ${theme} theme`, async ({
+  test(`a tool card file row matches the surrounding detail text in ${theme} theme`, async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1280, height: 820 })
@@ -423,18 +432,11 @@ for (const theme of ['dark', 'light'] as const) {
       caret: 'hide',
       maxDiffPixels: 200,
     })
-
-    await details.locator('button').hover()
-    await expect(details).toHaveScreenshot(`tool-card-file-hover-${theme}.png`, {
-      animations: 'disabled',
-      caret: 'hide',
-      maxDiffPixels: 200,
-    })
   })
 }
 
 for (const theme of ['dark', 'light'] as const) {
-  test(`clickable file references stay quiet at rest and light up on hover in ${theme} theme`, async ({
+  test(`file references stay plain text instead of clickable chrome in ${theme} theme`, async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1280, height: 820 })
@@ -447,13 +449,6 @@ for (const theme of ['dark', 'light'] as const) {
       .first()
     await expect(bubble).toBeVisible()
     await expect(bubble).toHaveScreenshot(`chat-file-reference-rest-${theme}.png`, {
-      animations: 'disabled',
-      caret: 'hide',
-      maxDiffPixels: 200,
-    })
-
-    await page.locator('.message-file-reference button').hover()
-    await expect(bubble).toHaveScreenshot(`chat-file-reference-hover-${theme}.png`, {
       animations: 'disabled',
       caret: 'hide',
       maxDiffPixels: 200,

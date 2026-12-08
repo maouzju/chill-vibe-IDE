@@ -86,7 +86,9 @@ test('Electron runtime: clicking a file path in chat opens the real file at that
   try {
     const page = await app.firstWindow()
 
-    const reference = page.locator('.message-file-reference button')
+    // 2026-12-08 ADE 口径：正文文件引用是普通行内代码，左键不开 tab，
+    // 打开文件走右键菜单。
+    const reference = page.locator('.message-content code[data-open-file-path="src/sample.ts"]')
     await reference.waitFor({ state: 'visible', timeout: 30000 })
     assert.equal(
       await reference.getAttribute('data-open-file-path'),
@@ -95,10 +97,16 @@ test('Electron runtime: clicking a file path in chat opens the real file at that
     )
     assert.equal(await reference.getAttribute('data-open-file-line'), '12')
 
-    // `writeFileSync` sits in the same sentence and must stay plain code.
-    assert.equal(await page.locator('.message-file-reference button').count(), 1)
+    // `writeFileSync` sits in the same sentence and must stay plain, unclickable code.
+    assert.equal(await page.locator('.message-file-reference button').count(), 0)
 
     await reference.click()
+    assert.equal(await page.locator('.text-editor-card').count(), 0, 'left click must not open a tab')
+
+    await reference.click({ button: 'right' })
+    await page
+      .locator('.file-path-context-menu button', { hasText: 'Open File' })
+      .click()
 
     await page.waitForSelector('.text-editor-card .monaco-editor .view-lines', { timeout: 30000 })
     await page.waitForTimeout(1500)

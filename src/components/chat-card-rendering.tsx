@@ -1063,9 +1063,9 @@ export const handleMessageLinkClick = async (
     return true
   }
 
-  if (action.kind === 'open-editor') {
+  // 文本文件引用：只吞掉默认跳转，不开编辑器 tab；打开走右键菜单。
+  if (action.kind === 'file-reference') {
     event.preventDefault()
-    openFile?.(action.openPath, { line: action.line })
     return true
   }
 
@@ -1209,24 +1209,30 @@ const createMarkdownComponents = (workspacePath?: string) => {
       canPreviewImage: Boolean(fileOpener?.previewImage),
     })
     const openableTarget =
-      editorAction.kind === 'open-editor' || editorAction.kind === 'preview-image'
+      editorAction.kind === 'file-reference' || editorAction.kind === 'preview-image'
         ? editorAction
         : null
-    const openableLine = editorAction.kind === 'open-editor' ? editorAction.line : undefined
+    const openableLine = editorAction.kind === 'file-reference' ? editorAction.line : undefined
     // A local link that has no editor route (directory, extension-less file, no
     // file-open host) still gets tagged so the transcript's right-click menu can
     // find it — otherwise "show file location" is unreachable for exactly the
     // links whose only useful action is showing the file location.
     const revealTarget = !openableTarget && isLocalLink ? href?.trim() : undefined
 
+    // 文本文件引用去掉 href：左键、Ctrl+中键、拖拽都不会把窗口导航到本地路径，
+    // 鼠标也不会显示成可点的链接。要打开就在右键菜单里点「打开文件」。
+    const textFileReference = openableTarget?.kind === 'file-reference'
+
     return (
       <a
         {...rest}
-        href={href}
+        href={textFileReference ? undefined : href}
         className={
-          openableTarget
+          openableTarget?.kind === 'preview-image'
             ? withFileReferenceClass(rest.className, 'message-file-reference-link')
-            : rest.className
+            : textFileReference
+              ? withFileReferenceClass(rest.className, 'message-file-reference-text')
+              : rest.className
         }
         data-open-file-path={openableTarget?.openPath ?? revealTarget}
         data-open-file-line={openableLine}
@@ -1270,6 +1276,20 @@ const createMarkdownComponents = (workspacePath?: string) => {
       return <code {...rest}>{children}</code>
     }
 
+    // 文本文件引用：渲染成普通行内代码，左键不再是打开 tab 的按钮（ADE 口径，
+    // 2026-12-08）。data-open-file-path 留着，右键菜单照常能打开。
+    if (!isMessageImageReferencePath(target.openPath)) {
+      return (
+        <code
+          {...rest}
+          data-open-file-path={target.openPath}
+          data-open-file-line={target.line}
+        >
+          {children}
+        </code>
+      )
+    }
+
     const labels = getStructuredLabels(fileOpener.language)
 
     return (
@@ -1285,7 +1305,7 @@ const createMarkdownComponents = (workspacePath?: string) => {
               return
             }
 
-            if (fileOpener.previewImage && isMessageImageReferencePath(target.openPath)) {
+            if (fileOpener.previewImage) {
               openImageReferenceInLightbox(
                 event.currentTarget,
                 target.openPath,

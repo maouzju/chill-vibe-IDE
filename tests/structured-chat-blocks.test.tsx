@@ -841,27 +841,29 @@ test('renders streaming ask-user cards inside the normal chat shell', () => {
   assert.match(markup, /Which approach should I take\?/)
 })
 
-test('renders open-file buttons for structured edited files when file opening is available', () => {
+// 2026-12-08 ADE 口径：文件行左键不再开 tab，改成普通行 + data-open-file-path
+// 交给右键菜单；按钮样式与 aria-label 一并消失。
+test('renders right-clickable file rows for structured edited files when file opening is available', () => {
   const markup = renderCard(createEditedFilesCard(), {
     onOpenFile: () => undefined,
   })
 
-  assert.match(markup, /structured-edits-summary-button/)
+  assert.match(markup, /structured-edits-summary/)
+  assert.doesNotMatch(markup, /structured-edits-summary-button/)
   assert.match(markup, /data-open-file-path="shared\/schema\.ts"/)
-  assert.match(markup, /aria-label="Open shared\/schema\.ts"/)
 })
 
-test('renders open-file buttons for absolute changes-summary paths inside the workspace', () => {
+test('renders right-clickable rows for absolute changes-summary paths inside the workspace', () => {
   const markup = renderCard(createChangesSummaryCard(), {
     onOpenFile: () => undefined,
   })
 
-  assert.match(markup, /changes-summary-file-button/)
+  assert.match(markup, /changes-summary-file/)
+  assert.doesNotMatch(markup, /changes-summary-file-button/)
   assert.match(markup, /data-open-file-path="docs\/release-notes\.md"/)
-  assert.match(markup, /aria-label="Open D:\/Git\/chill-vibe\/docs\/release-notes\.md"/)
 })
 
-test('renders open-file buttons for changes-summary paths outside the workspace', () => {
+test('renders right-clickable rows for changes-summary paths outside the workspace', () => {
   const card = createChangesSummaryCard()
   card.messages[0]!.meta!.structuredData = JSON.stringify([
     {
@@ -875,7 +877,7 @@ test('renders open-file buttons for changes-summary paths outside the workspace'
     onOpenFile: () => undefined,
   })
 
-  assert.match(markup, /changes-summary-file-button/)
+  assert.doesNotMatch(markup, /changes-summary-file-button/)
   assert.match(markup, /data-open-file-path="C:\/Users\/demo\/\.claude\/projects\/demo\/MEMORY\.md"/)
 })
 

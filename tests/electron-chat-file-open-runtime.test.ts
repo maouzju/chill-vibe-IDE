@@ -104,9 +104,9 @@ test('Electron runtime: clicking a file path in chat opens the real file at that
     assert.equal(await page.locator('.text-editor-card').count(), 0, 'left click must not open a tab')
 
     await reference.click({ button: 'right' })
-    // 夹具是 zh-CN，菜单渲染「打开文件」；用语言无关的选择器，避免英文文案匹配不到。
+    // 夹具是 zh-CN，菜单渲染「打开文件」；锚定整段文案，避免同时匹配「打开文件位置」。
     await page
-      .locator('.file-path-context-menu button', { hasText: /打开文件|Open File/ })
+      .locator('.file-path-context-menu button', { hasText: /^(打开文件|Open File)$/ })
       .click()
 
     await page.waitForSelector('.text-editor-card .monaco-editor .view-lines', { timeout: 30000 })

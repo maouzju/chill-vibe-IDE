@@ -15,3 +15,7 @@
 11. [x] 升级 `shared/cli-compat.ts` 的 `gemini.version` 至 `0.72.0`（保留 `minVersion: '0.24.0'`）
 12. [x] 0.24.5 + 0.72.0 双版本真机验证 + 全套相关单测 + `pnpm test:quality` + `pnpm electron:build`
 
+## 2026-12-09 上下文占用实时上报
+13. [x] 测试先行 + 实现：`.jsonl` 尾部扩窗快读（64KiB 起、4 倍扩窗、遇 `$rewindTo`/`$set.messages` 回退全量）+ `createGeminiSessionUsageReader` stat 缓存 + `createGeminiLiveUsageTracker` 在 `onDelta`/`onActivity` 节流实时上报，`onDone`/`onError` 收尾补读（`onError` 仅本轮有输出时补读）
+14. [x] 守卫：`tests/gemini-provider.test.ts`（live tracker / error-path flush）、`tests/chat-manager-stop-race.test.ts`；`pnpm test:quality`
+

@@ -368,7 +368,10 @@ const formatTomlString = (value: string) => `"${value.replace(/\\/g, '\\\\').rep
 
 const normalizeLookupPath = (entry: string) => resolvePath(entry).replace(/[\\/]+$/, '').toLowerCase()
 
-const zhProviderLanguageInstruction = '请始终使用简体中文进行思考和回复。所有推理过程和输出内容都必须使用简体中文。'
+// 症状：2026-12 起 Claude 频繁报 safeguards flagged [reasoning_extraction]。
+// 根因：旧句「使用简体中文进行思考…所有推理过程都必须…」直接对模型思考下命令，每轮都带，撞审查器。
+// 只约束回复语言，不再提思考/推理；守卫见 tests/provider-system-prompt.test.ts。
+const zhProviderLanguageInstruction = '请始终使用简体中文回复。'
 
 export const buildProviderSystemPrompt = (
   language: AppLanguage,

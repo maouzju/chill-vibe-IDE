@@ -56,6 +56,8 @@ test('provider system prompt prepends the zh-CN language instruction', () => {
   assert.match(prompt, /简体中文/)
   assert.match(prompt, /已解决/)
   assert.match(prompt, /尚未解决：/)
+  // 对模型思考/推理下命令会触发 Anthropic 的 reasoning_extraction 审查误判（2026-12）。
+  assert.doesNotMatch(prompt.slice(0, 60), /思考|推理/)
 })
 
 test('codex GPT-6 Astra thinking-off uses low instead of unsupported none', () => {

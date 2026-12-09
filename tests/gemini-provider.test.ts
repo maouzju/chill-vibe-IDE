@@ -21,6 +21,7 @@ import {
   createGeminiStreamParser,
   isGeminiStaleResumedSession,
   resolveGeminiProjectTempDir,
+  resolveGeminiReadableDirectories,
   stageGeminiAttachmentPaths,
 } from '../server/gemini-runtime.ts'
 import { extractGeminiSessionContextUsage, GEMINI_CLI_TOKEN_LIMIT } from '../server/gemini-session-usage.ts'
@@ -107,6 +108,32 @@ describe('gemini runtime', () => {
       '--approval-mode',
       'yolo',
     ])
+  })
+
+  // 症状（2026-12-09）：Gemini 卡去查 server.log 与 Claude 转录时说「当前环境无法访问你的本地代码库与会话日志」。
+  // 根因：Gemini CLI 的 read_file 只放行 workspace 与项目临时目录（Path not in workspace），这两个目录都在工作区外；
+  //   以前靠 shell 绕过，模型这次只用 read_file 就直接放弃。做法：把应用日志目录与 Claude 转录目录一并放行
+  //   （gemini-cli 0.72.0 实测 --include-directories 对 read_file 生效，0.24.5 无头模式不生效）。
+  it('includes app log and Claude transcript directories so read_file can reach them', () => {
+    const dirs = resolveGeminiReadableDirectories({
+      dataDir: 'C:/Users/demo/AppData/Roaming/chill-vibe-ide/data',
+      claudeProjectsDirs: ['C:/Users/demo/.claude/projects', 'D:/alt/.claude/projects'],
+      isDirectory: (candidate) => !candidate.includes('/alt/'),
+    })
+    assert.deepEqual(dirs, [
+      path.join('C:/Users/demo/AppData/Roaming/chill-vibe-ide/data', 'logs'),
+      'C:/Users/demo/.claude/projects',
+    ])
+
+    const args = buildGeminiArgs(baseRequest, [], dirs)
+    const index = args.indexOf('--include-directories')
+    assert.ok(index >= 0)
+    assert.equal(
+      args[index + 1],
+      'C:/Users/demo/AppData/Roaming/chill-vibe-ide/data/logs,C:/Users/demo/.claude/projects',
+    )
+    // 与附件目录、skill 目录同一条参数，不能重复出现
+    assert.equal(args.filter((arg) => arg === '--include-directories').length, 1)
   })
 
   // 无头模式下 default 审批会把 shell / 编辑 / 写文件工具整个排除（gemini-cli config.js

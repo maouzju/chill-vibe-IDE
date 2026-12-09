@@ -1,7 +1,11 @@
 import { createHash } from 'node:crypto'
+import { statSync } from 'node:fs'
 import { copyFile, mkdir, readFile, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+
+import { getAppDataDir } from './app-paths.js'
+import { getClaudeProjectsDirs } from './external-history.js'
 
 import {
   CLAUDE_EMPTY_CONTINUE_PROMPT,
@@ -150,6 +154,32 @@ export const stageGeminiAttachmentPaths = async (
       }
     }),
   )
+}
+
+// 症状（2026-12-09）：Gemini 卡查 server.log / ~/.claude 转录时回「当前环境无法访问你的本地代码库与会话日志」。
+// 根因：gemini-cli 的 read_file 只放行工作区与项目临时目录（错误原文 `Path not in workspace ...`），
+//   这两类文件都在工作区外；以前靠 run_shell_command 绕过，模型这次只用了 read_file 就直接放弃。
+// 做法：把应用日志目录与 Claude 转录目录一起塞进 `--include-directories`（0.72.0 实测对 read_file 生效）。
+// 被否决：放行整个数据目录——state.json 里有 providerProfiles.apiKey；只放日志子目录，够用且不泄露密钥。
+export const resolveGeminiReadableDirectories = (
+  options: {
+    dataDir?: string
+    claudeProjectsDirs?: string[]
+    isDirectory?: (candidate: string) => boolean
+  } = {},
+): string[] => {
+  const dataDir = options.dataDir ?? getAppDataDir()
+  const claudeProjectsDirs = options.claudeProjectsDirs ?? getClaudeProjectsDirs()
+  const isDirectory =
+    options.isDirectory ??
+    ((candidate: string) => {
+      try {
+        return statSync(candidate).isDirectory()
+      } catch {
+        return false
+      }
+    })
+  return [...new Set([path.join(dataDir, 'logs'), ...claudeProjectsDirs])].filter(isDirectory)
 }
 
 export const buildGeminiArgs = (

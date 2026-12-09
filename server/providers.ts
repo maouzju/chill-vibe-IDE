@@ -138,6 +138,7 @@ import {
   classifyGeminiErrorRecovery,
   createGeminiStreamParser,
   isGeminiStaleResumedSession,
+  resolveGeminiReadableDirectories,
   stageGeminiAttachmentPaths,
 } from './gemini-runtime.js'
 import { buildAgentPendingInstruction } from '../shared/agent-pending-marker.js'
@@ -4749,7 +4750,13 @@ const launchGeminiRun = async (
 
     const child = await spawnProvider(
       currentRequest.provider,
-      [...runtime.args, ...buildGeminiArgs(currentRequest, effectiveAttachmentPaths, externalSkillDirectories)],
+      [
+        ...runtime.args,
+        ...buildGeminiArgs(currentRequest, effectiveAttachmentPaths, [
+          ...externalSkillDirectories,
+          ...resolveGeminiReadableDirectories(),
+        ]),
+      ],
       currentRequest.workspacePath,
       sink,
       language,

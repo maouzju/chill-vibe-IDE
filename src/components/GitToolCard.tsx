@@ -132,7 +132,11 @@ export const GitToolCard = ({
 
   // 已改动文件行复用聊天转录那套右键菜单（打开文件 / 打开文件位置 / 复制路径），
   // 靠 data-open-file-path 标记识别目标，不再为 git 卡片单独铺一条回调链路。
-  const { handleContextMenu: handleFilePathContextMenu, menu: filePathContextMenu } =
+  const {
+    handleContextMenu: handleFilePathContextMenu,
+    handleClick: handleFilePathClick,
+    menu: filePathContextMenu,
+  } =
     useFilePathContextMenu({ language, workspacePath, onOpenFile })
 
   // 进行中的 git 操作（AI 分析、策略执行、同步、快速提交）全部住在 gitOperationHub 里，
@@ -971,6 +975,7 @@ export const GitToolCard = ({
             data-virtualized={isFileListVirtualized ? 'true' : 'false'}
             onScroll={isFileListVirtualized ? syncFileListMetrics : undefined}
             onContextMenu={handleFilePathContextMenu}
+            onClick={handleFilePathClick}
           >
             {virtualizedFileListWindow ? (
               <>

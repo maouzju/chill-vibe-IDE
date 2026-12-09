@@ -6274,6 +6274,32 @@ a.message-file-reference-link:focus-visible {
   color: var(--accent-2);
 }
 
+/* 文本文件引用（左键 / 右键都弹「打开文件 / 打开文件位置 / 复制路径」菜单，ADE 口径）。
+   不是 button 也不是带 href 的链接，所以要自己给「可点」的暗示：静止时只有一条很淡的
+   虚线下划线（行内引用），悬停变强调色 + 手型光标。块级行（改动列表 / 汇总 / git 文件）
+   静止时保持原样，悬停才出底色，避免整屏都是链接外观。 */
+code[data-open-file-path],
+a[data-open-file-path]:not([href]),
+.git-dashboard-file-item[data-open-file-path] {
+  text-decoration-line: underline;
+  text-decoration-style: dotted;
+  text-decoration-thickness: 1px;
+  text-decoration-color: color-mix(in srgb, currentColor 35%, transparent);
+  text-underline-offset: 3px;
+}
+[data-open-file-path]:not(button):not([href]) {
+  cursor: pointer;
+}
+[data-open-file-path]:not(button):not([href]):hover {
+  color: var(--accent-2);
+  text-decoration-color: currentColor;
+}
+div.structured-edits-summary[data-open-file-path]:hover,
+div.changes-summary-file[data-open-file-path]:hover {
+  background: var(--accent-soft);
+  border-radius: 6px;
+}
+
 /* Code blocks */
 .message-content pre {
   margin: 0.35em 0;

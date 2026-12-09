@@ -1063,7 +1063,11 @@ const ChatTranscript = memo(
     // 直接跳到资源管理器。走 message-list 上的一次事件委托而不是给每个卡片单独接一份
     // 菜单状态：那些行早就统一打了 data-open-file-path，重复接线只会让每张气泡多背一份
     // portal 和监听器，在多路流式时白烧帧预算。
-    const { handleContextMenu: handleFilePathContextMenu, menu: filePathContextMenu } =
+    const {
+      handleContextMenu: handleFilePathContextMenu,
+      handleClick: handleFilePathClick,
+      menu: filePathContextMenu,
+    } =
       useFilePathContextMenu({ language, workspacePath, onOpenFile })
     const renderableEntryRefs = useRef(new Map<string, HTMLElement>())
     const renderableMessagesRef = useRef(renderableMessages)
@@ -1396,6 +1400,7 @@ const ChatTranscript = memo(
             className={`message-list${cardStatus === 'streaming' ? ' is-streaming' : ''}${showsQuickToolGrid || showsWakeTimerStatus ? ' is-empty-state' : ''}`}
             onScroll={isActive ? handleScroll : undefined}
             onContextMenu={handleFilePathContextMenu}
+            onClick={handleFilePathClick}
           >
             {compactionBannerCopy ? (
               <article className="message message-system">

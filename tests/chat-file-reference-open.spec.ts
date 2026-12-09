@@ -162,16 +162,21 @@ test('right-clicking a file path in an assistant reply opens the built-in editor
   await installChatWithFileReference(page)
   await page.goto(appUrl)
 
-  // 2026-12-08 ADE 口径：正文文件引用左键只是文字，不再开编辑器 tab。
+  // 2026-12-08 ADE 口径：正文文件引用左键不直接开编辑器 tab；
+  // 2026-12-09 起左键 / 右键都弹同一个菜单，要打开得在菜单里点「打开文件」。
   const reference = page.locator('.message-content code[data-open-file-path="src/sample.ts"]')
   await expect(reference).toHaveCount(1)
   await expect(reference).toHaveAttribute('data-open-file-line', '12')
+  await expect(reference).toHaveCSS('cursor', 'pointer')
 
+  const menu = page.locator('.file-path-context-menu')
   await reference.click()
+  await expect(menu).toBeVisible()
   await expect(page.locator('.text-editor-card')).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(menu).toHaveCount(0)
 
   await reference.click({ button: 'right' })
-  const menu = page.locator('.file-path-context-menu')
   await expect(menu).toBeVisible()
   await menu.locator('button', { hasText: 'Open File' }).click()
 
@@ -346,10 +351,11 @@ test('alt-click no longer has an inline file reference to act on', async ({ page
   await installChatWithFileReference(page)
   await page.goto(appUrl)
 
-  // 文本文件引用已经是普通行内代码，没有按钮可点；左键 / Alt 键都不该开编辑器 tab。
+  // 文本文件引用是普通行内代码，没有按钮可点；Alt 键不会开编辑器 tab，也不弹菜单。
   await expect(page.locator('.message-content code[data-open-file-path="src/sample.ts"]')).toHaveCount(1)
   await page.locator('.message-content code[data-open-file-path="src/sample.ts"]').click({ modifiers: ['Alt'] })
   await expect(page.locator('.text-editor-card')).toHaveCount(0)
+  await expect(page.locator('.file-path-context-menu')).toHaveCount(0)
 })
 
 test('right-clicking a markdown file link offers showing its location', async ({ page }) => {

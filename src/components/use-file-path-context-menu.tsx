@@ -117,6 +117,36 @@ export const useFilePathContextMenu = ({
     setPosition({ left: event.clientX, top: event.clientY })
   }, [])
 
+  // 左键点文本文件引用也弹同一个菜单（用户 2026-12-09：看着像能点的东西，点了就该有反应）。
+  // 只接管「纯文本」引用：图片引用是 button / 带 href 的 a，左键仍走灯箱；
+  // 拖选文字、带修饰键、点在按钮/链接/输入框里的一律放过，免得吞掉正常交互。
+  const handleClick = useCallback((event: ReactMouseEvent<HTMLElement>) => {
+    if (event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
+      return
+    }
+
+    const node = event.target as Element | null
+
+    if (node?.closest?.('button, a[href], input, textarea, select, img')) {
+      return
+    }
+
+    if (typeof window !== 'undefined' && window.getSelection()?.toString()) {
+      return
+    }
+
+    const target = resolveFilePathContextMenuTarget(node)
+
+    if (!target) {
+      return
+    }
+
+    event.preventDefault()
+    event.stopPropagation()
+    setMenuState({ target, imageSrc: null, x: event.clientX, y: event.clientY })
+    setPosition({ left: event.clientX, top: event.clientY })
+  }, [])
+
   const actions = useMemo<Array<{ key: FilePathContextMenuActionKey | 'copy-image'; label: string }>>(
     () =>
       menuState?.imageSrc
@@ -192,5 +222,5 @@ export const useFilePathContextMenu = ({
         )
       : null
 
-  return { handleContextMenu, menu }
+  return { handleContextMenu, handleClick, menu }
 }

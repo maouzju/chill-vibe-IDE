@@ -652,6 +652,24 @@ export class ChatManager {
       return { stopped: true, interrupted: stream.softInterrupted, settlingWithinMs: workspaceDiffHardTimeoutMs }
     }
 
+    // 症状（2026-12-09 审计 P2-1）：Gemini 回合被停止时，最后一条 CLI 已写入的 tokens 补读不出，
+    //   卡片回到空闲后占用圈仍是空/上一轮值。根因：provider 的 onDone/onError 补读都被
+    //   stopRequested 挡掉，这次又同步落终态。
+    // 做法：终态前等一次 provider 的补读钩子（仅在本轮确有输出时返回 promise，无输出停止不受影响），
+    //   超时即放弃（读不到最多这一轮没有占用圈），与 finalizeWithWorkspaceEdits 的 pendingUsage 同口径。
+    const flushContextUsage = (
+      stream.child as (ChildProcess & { flushContextUsage?: () => Promise<void> | undefined }) | undefined
+    )?.flushContextUsage?.()
+    if (flushContextUsage) {
+      void Promise.race([
+        flushContextUsage.catch(() => undefined),
+        new Promise<void>((resolve) => setTimeout(resolve, pendingUsageWaitMs).unref?.()),
+      ]).finally(() => {
+        this.finalize(stream, 'done', { stopped: true, interrupted: stream.softInterrupted })
+      })
+      return { stopped: true, interrupted: stream.softInterrupted, settlingWithinMs: pendingUsageWaitMs }
+    }
+
     this.finalize(stream, 'done', { stopped: true, interrupted: stream.softInterrupted })
     return { stopped: true, interrupted: stream.softInterrupted, settlingWithinMs: 0 }
   }

@@ -4790,6 +4790,14 @@ const launchGeminiRun = async (
       readUsage: createGeminiSessionUsageReader(safetyRuntime.env),
       onContextUsage: sink.onContextUsage,
     })
+    // 停止路径：chat-manager 在没有收尾 diff 时同步落终态，provider 的 onDone/onError 补读
+    // 会被 stopRequested 挡掉，最后一次占用永远丢（审计 P2-1）。把补读钩子挂到 child 上，
+    // 让 stop() 在终态之前等一次（仅在本轮确有输出时返回值，无输出停止不受影响）。
+    ;(
+      managedChild.handle as ChildProcess & {
+        flushContextUsage?: () => Promise<void> | undefined
+      }
+    ).flushContextUsage = () => usageTracker.flushForError()
     const geminiSink: StreamSink = {
       ...sink,
       onSession: (sessionId) => {

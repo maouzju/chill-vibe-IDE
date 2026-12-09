@@ -158,7 +158,11 @@ const readGeminiJsonlFileContextUsage = async (
       return extractGeminiJsonlSessionContextUsage(full, sessionId)
     }
     if (!isRecord(headerRecord) || headerRecord.sessionId !== sessionId) {
-      return undefined
+      // 首行 sessionId 对不上时不要直接判空：其它解析失败分支都回退全量，
+      // 而全量解析认的是「最后一条带 sessionId 的记录」，比只看首行更宽松。
+      // 同一份文件跨过 64KiB 边界后语义不能翻转（审计 #2）。
+      const full = await readFile(filePath, 'utf8')
+      return extractGeminiJsonlSessionContextUsage(full, sessionId)
     }
 
     let windowBytes = JSONL_INITIAL_TAIL_BYTES

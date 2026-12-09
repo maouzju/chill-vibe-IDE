@@ -640,3 +640,66 @@ test('Gemini context usage on error lands before the terminal error envelope', a
   assert.deepEqual(events[usageIndex]!.data, { used: 77_000, size: 1_048_576 })
 })
 
+// 症状（2026-12-09 审计 P2-1）：用户在流式途中点停止，最后一次写入的 tokens 永远不显示。
+// 根因：没有收尾 diff 时 stop() 同步落终态，provider 的 onDone/onError 补读被 stopRequested 挡掉。
+// 修法：child 暴露 flushContextUsage，stop() 在终态前等它（有上限），让补读先于 done 落地。
+test('stop defers the terminal done until the provider flushes the final context usage', async (t) => {
+  const workspacePath = await mkdtemp(path.join(os.tmpdir(), 'chill-vibe-stop-flush-usage-'))
+  t.after(async () => {
+    await rm(workspacePath, { recursive: true, force: true })
+  })
+
+  let launched = false
+  const manager = new ChatManager({
+    workspaceSnapshotter: async () => null,
+    workspaceDiffer: async () => ({ files: [] }),
+    providerLauncher: async (_request, sink) => {
+      launched = true
+      return {
+        kill: () => true,
+        flushContextUsage: async () => {
+          await Promise.resolve()
+          sink.onContextUsage?.({ used: 123_456, size: 1_048_576 })
+        },
+      } as unknown as ChildProcess
+    },
+  })
+  t.after(() => manager.closeAll())
+
+  const request = {
+    streamId: 'gemini-stop-flush-usage',
+    cardId: 'card-gemini-stop-flush-usage',
+    provider: 'gemini',
+    prompt: 'test',
+    workspacePath,
+    attachments: [],
+    model: 'gemini-4-neon',
+    reasoningEffort: 'auto',
+    thinkingEnabled: true,
+    planMode: false,
+    language: 'zh-CN',
+    systemPrompt: '',
+    modelPromptRules: [],
+    crossProviderSkillReuseEnabled: true,
+  } satisfies ChatRequest
+
+  const events: StreamEnvelope[] = []
+  manager.createStream(request)
+  manager.subscribe('gemini-stop-flush-usage', (payload) => {
+    events.push(payload)
+  })
+
+  await waitFor(() => launched, 'provider launcher should run')
+  await new Promise((resolve) => setTimeout(resolve, 20))
+
+  const result = manager.stop('gemini-stop-flush-usage')
+  assert.equal(result.stopped, true)
+  assert.ok(result.settlingWithinMs > 0, 'stop must defer the terminal so the flush can land first')
+
+  await waitFor(() => events.some((item) => item.event === 'done'), 'the stream should settle')
+  const doneIndex = events.findIndex((item) => item.event === 'done')
+  const usageIndex = events.findIndex((item) => item.event === 'context_usage')
+  assert.ok(usageIndex >= 0 && usageIndex < doneIndex, `flushed usage must land before done (usage=${usageIndex}, done=${doneIndex})`)
+  assert.deepEqual(events[usageIndex]!.data, { used: 123_456, size: 1_048_576 })
+})
+

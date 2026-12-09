@@ -602,12 +602,16 @@ describe('gemini session context usage', () => {
       const filePath = path.join(chatsDir, 'session-2026-12-09T01-00-87654321.jsonl')
       // Build > 150 KiB so the file exceeds the initial tail window and exercises expanding/tail reads.
       const bigBlob = 'x'.repeat(80 * 1024)
+      // u3 把最新的 gemini 记录 g2 推到距 EOF 远超初始 64KiB 尾窗的位置，
+      // 这样读取必须真正经过 windowBytes *= 4 的扩窗分支（审计：旧布局 g2 落在首窗、扩窗从没跑过）。
+      const tailBlob = 'y'.repeat(120 * 1024)
       const lines = [
         JSON.stringify({ sessionId, projectHash: 'abc', startTime: '2026-12-09T01:00:00.000Z' }),
         JSON.stringify({ id: 'u1', type: 'user', content: 'start' }),
         JSON.stringify({ id: 'g1', type: 'gemini', content: bigBlob, tokens: { input: 10_000, output: 200 } }),
         JSON.stringify({ id: 'u2', type: 'user', content: bigBlob }),
         JSON.stringify({ id: 'g2', type: 'gemini', content: 'latest reply', tokens: { input: 88_000, output: 1_500 } }),
+        JSON.stringify({ id: 'u3', type: 'user', content: tailBlob }),
         JSON.stringify({ $set: { lastUpdated: '2026-12-09T01:05:00.000Z' } }),
       ]
       await writeFile(filePath, `${lines.join('\n')}\n`, 'utf8')
@@ -621,6 +625,33 @@ describe('gemini session context usage', () => {
       await writeFile(filePath, `${rewound.join('\n')}\n`, 'utf8')
       assert.deepEqual(await readGeminiSessionContextUsage(sessionId, { GEMINI_CLI_HOME: root }), {
         used: 10_200,
+        size: GEMINI_CLI_TOKEN_LIMIT,
+      })
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('falls back to a full parse when a >64KiB .jsonl has no sessionId on its first line', async () => {
+    const { readGeminiSessionContextUsage } = await import('../server/gemini-session-usage.ts')
+    const root = await mkdtemp(path.join(os.tmpdir(), 'chill-vibe-gemini-jsonl-header-mismatch-'))
+    try {
+      const chatsDir = path.join(root, '.gemini', 'tmp', 'my-slug', 'chats')
+      const { mkdir } = await import('node:fs/promises')
+      await mkdir(chatsDir, { recursive: true })
+      const sessionId = 'mmaaaa11-aaaa-bbbb-cccc-000000000004'
+      const filePath = path.join(chatsDir, 'session-2026-12-09T03-00-mmaaaa11.jsonl')
+      const bigBlob = 'z'.repeat(90 * 1024)
+      const lines = [
+        // 首行没有 sessionId（只按记录会话号归属的部分实现会误判空文件）。
+        JSON.stringify({ id: 'u0', type: 'user', content: bigBlob }),
+        // sessionId 出现在后续记录里，全量解析据此确认归属。
+        JSON.stringify({ sessionId, projectHash: 'abc' }),
+        JSON.stringify({ id: 'g1', type: 'gemini', content: 'hi', tokens: { input: 5_000, output: 10 } }),
+      ]
+      await writeFile(filePath, `${lines.join('\n')}\n`, 'utf8')
+      assert.deepEqual(await readGeminiSessionContextUsage(sessionId, { GEMINI_CLI_HOME: root }), {
+        used: 5_010,
         size: GEMINI_CLI_TOKEN_LIMIT,
       })
     } finally {

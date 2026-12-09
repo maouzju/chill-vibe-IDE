@@ -1,4 +1,5 @@
 import type { ChatRequest, StreamActivity, StreamErrorEvent, StreamErrorHint } from '../shared/schema.js'
+import { isModelSafeguardRefusal } from '../shared/model-safeguard-refusal.js'
 import { isPreviouslyRejectedUpstreamMessage } from '../shared/previously-rejected-upstream.js'
 import { isRelaySessionBlockedMessage } from '../shared/relay-session-blocked.js'
 import { isSensitiveWordRejection } from '../shared/sensitive-word-rejection.js'
@@ -150,7 +151,9 @@ export const isClaudePoisonedHistoryError = (message: string) => {
     normalizedMessage.includes('each thinking block must contain thinking') ||
     isPreviouslyRejectedUpstreamMessage(message) ||
     // 常驻进程还握着被屏蔽的那段对话，留着它下一条消息照样 403。
-    isRelaySessionBlockedMessage(message)
+    isRelaySessionBlockedMessage(message) ||
+    // 模型安全审查拒答后，常驻进程仍握着拒答状态，先释放进程避免复用；不丢原会话历史。
+    isModelSafeguardRefusal(message)
   )
 }
 
@@ -209,7 +212,7 @@ export const classifyProviderStreamErrorRecovery = (
   // 中转站 403 屏蔽该会话时，原地 --resume 必 403，而唯一自动绕过手段是清空原会话重开，
   // 会永久毁掉原本几十万 token 的上下文；停在报错并保留原 sessionId，让用户换另一家线路
   // 继续原会话或自行 /new。
-  if (isRelaySessionBlockedMessage(message)) {
+  if (isRelaySessionBlockedMessage(message) || isModelSafeguardRefusal(message)) {
     return {}
   }
 

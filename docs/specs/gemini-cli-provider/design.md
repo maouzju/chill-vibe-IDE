@@ -80,7 +80,10 @@ provider 标签 `Gemini`；模型选择器按 provider 分组自动出现。
 - **内置内部模型改道表补全（`server/gemini-model-pins.ts`）**：补齐 0.72.0 `DEFAULT_MODEL_CONFIGS` 新增的内置型号（`gemini-3.1-pro-preview`、`gemini-3.1-pro-preview-customtools`、`gemini-3.1-flash-lite-preview`、`gemini-3.1-flash-lite`、`gemini-3.5-flash-lite`、`gemini-3.5-flash`、`gemini-3.8-flash`、`flash-lite`），避免中转站场景下压缩/循环检测/路由分类器回退到未开通的内置型号。
 - **项目目录 slug 与 `.jsonl` 会话格式双兼容**：
   - 0.72.0 把 `~/.gemini/tmp/<sha256>` 迁成了 `~/.gemini/projects.json` 映射的 slug 目录，且新建/续聊的会话文件从整份 `.json` 改为追加写 `.jsonl`（每行一条 metadata / message / `$set` / `$patch` / `$rewindTo`）。
-  - **上下文占用（`server/gemini-session-usage.ts`）**：同时匹配 `session-*-<id8>.json` 与 `.jsonl`，新增 `extractGeminiJsonlSessionContextUsage`（按 id 归并覆盖、支持 `$rewindTo`），读取最后一条 `gemini` 消息的 tokens。
+  - **上下文占用（`server/gemini-session-usage.ts`）**：同时匹配 `session-*-<id8>.json` 与 `.jsonl`，新增 `extractGeminiJsonlSessionContextUsage`（按 id 归并覆盖、支持 `$rewindTo`），读取最后一条 `gemini` 消息的 tokens；2026-12-09 进一步升级为：
+    - 大文件 `.jsonl` 首行校验 `sessionId` + 尾部扩窗倒扫（64KiB 起，遇 `$rewindTo`/`$set.messages` 自动回退全量解析），避免 30–50MB 会话全量解析拖慢收尾或超时；
+    - 单回合路径与 `stat(mtimeMs, size)` 缓存（`createGeminiSessionUsageReader`）配合流式节流追踪器（`createGeminiLiveUsageTracker`），在 `onDelta`/`onActivity` 期间实时上报 `context_usage`（解决长回合首轮/跨 provider 切换后全程无上下文 UI、及被停止后无占用的问题）；
+    - `onError` 与 `onDone` 一样在 `chat-manager` 收尾窗口内等待 `pendingUsage` 补读一次（`onError` 仅在本轮确实产生过流式输出时补读，避免首字前失败把旧回合占用误记为计费输出）。
   - **用量账本（`server/gemini-usage-ledger.ts` + `server/all-usage.ts`）**：同时扫描 `session-*.json`（原流式状态机）和 `session-*.jsonl`（新增逐行累加器，按 message id 去重防同一消息写两次重复记账，支持 `$rewindTo`），项目归属优先查 `~/.gemini/projects.json` 和目录内 `.project_root` 标记，再回落原 sha256 反算。
   - **无损分叉（`server/session-fork.ts`）**：`findGeminiSessionFile` 同时认 `.json` 和 `.jsonl`；`planGeminiSessionFork` 对 `.jsonl` 先归并还原当前消息列表，再按同一 forkPoint 截断，生成新的 `.jsonl`（首行 metadata + 保留的消息行）。
   - **粘贴图片暂存（`server/gemini-runtime.ts`）**：`resolveGeminiProjectTempDir` 优先查 `~/.gemini/projects.json` 对应的 slug 目录（0.72.0），查不到回落 sha256 目录（0.24.5）；同时 0.72.0 无头模式已消费 `--include-directories`，两边都能稳定读图。

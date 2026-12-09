@@ -116,13 +116,13 @@ describe('gemini runtime', () => {
   //   （gemini-cli 0.72.0 实测 --include-directories 对 read_file 生效，0.24.5 无头模式不生效）。
   it('includes app log and Claude transcript directories so read_file can reach them', () => {
     const dirs = resolveGeminiReadableDirectories({
-      dataDir: 'C:/Users/demo/AppData/Roaming/chill-vibe-ide/data',
-      claudeProjectsDirs: ['C:/Users/demo/.claude/projects', 'D:/alt/.claude/projects'],
-      isDirectory: (candidate) => !candidate.includes('/alt/'),
+      dataDir: 'appdata/data',
+      claudeProjectsDirs: ['home/.claude/projects', 'alt/.claude/projects'],
+      isDirectory: (candidate) => !candidate.includes('alt/') && !candidate.includes('alt\\'),
     })
     assert.deepEqual(dirs, [
-      path.join('C:/Users/demo/AppData/Roaming/chill-vibe-ide/data', 'logs'),
-      'C:/Users/demo/.claude/projects',
+      path.join('appdata/data', 'logs'),
+      'home/.claude/projects',
     ])
 
     const args = buildGeminiArgs(baseRequest, [], dirs)
@@ -130,7 +130,7 @@ describe('gemini runtime', () => {
     assert.ok(index >= 0)
     assert.equal(
       args[index + 1],
-      'C:/Users/demo/AppData/Roaming/chill-vibe-ide/data/logs,C:/Users/demo/.claude/projects',
+      'appdata/data/logs,home/.claude/projects',
     )
     // 与附件目录、skill 目录同一条参数，不能重复出现
     assert.equal(args.filter((arg) => arg === '--include-directories').length, 1)
@@ -586,6 +586,113 @@ describe('gemini session context usage', () => {
       await writeFile(path.join(chatsDir, 'session-2026-12-03T01-00-12345678.jsonl'), `${lines.join('\n')}\n`, 'utf8')
       const usage = await readGeminiSessionContextUsage(sessionId, { GEMINI_CLI_HOME: root })
       assert.deepEqual(usage, { used: 5520, size: GEMINI_CLI_TOKEN_LIMIT })
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('tail-reads large .jsonl session files accurately and respects $rewindTo', async () => {
+    const { readGeminiSessionContextUsage } = await import('../server/gemini-session-usage.ts')
+    const root = await mkdtemp(path.join(os.tmpdir(), 'chill-vibe-gemini-large-jsonl-'))
+    try {
+      const chatsDir = path.join(root, '.gemini', 'tmp', 'my-slug', 'chats')
+      const { mkdir } = await import('node:fs/promises')
+      await mkdir(chatsDir, { recursive: true })
+      const sessionId = '87654321-aaaa-bbbb-cccc-000000000002'
+      const filePath = path.join(chatsDir, 'session-2026-12-09T01-00-87654321.jsonl')
+      // Build > 150 KiB so the file exceeds the initial tail window and exercises expanding/tail reads.
+      const bigBlob = 'x'.repeat(80 * 1024)
+      const lines = [
+        JSON.stringify({ sessionId, projectHash: 'abc', startTime: '2026-12-09T01:00:00.000Z' }),
+        JSON.stringify({ id: 'u1', type: 'user', content: 'start' }),
+        JSON.stringify({ id: 'g1', type: 'gemini', content: bigBlob, tokens: { input: 10_000, output: 200 } }),
+        JSON.stringify({ id: 'u2', type: 'user', content: bigBlob }),
+        JSON.stringify({ id: 'g2', type: 'gemini', content: 'latest reply', tokens: { input: 88_000, output: 1_500 } }),
+        JSON.stringify({ $set: { lastUpdated: '2026-12-09T01:05:00.000Z' } }),
+      ]
+      await writeFile(filePath, `${lines.join('\n')}\n`, 'utf8')
+      assert.deepEqual(await readGeminiSessionContextUsage(sessionId, { GEMINI_CLI_HOME: root }), {
+        used: 89_500,
+        size: GEMINI_CLI_TOKEN_LIMIT,
+      })
+
+      // Appending $rewindTo g2 must revert the effective usage back to g1 even on a large file.
+      const rewound = [...lines, JSON.stringify({ $rewindTo: 'g2' })]
+      await writeFile(filePath, `${rewound.join('\n')}\n`, 'utf8')
+      assert.deepEqual(await readGeminiSessionContextUsage(sessionId, { GEMINI_CLI_HOME: root }), {
+        used: 10_200,
+        size: GEMINI_CLI_TOKEN_LIMIT,
+      })
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('emits live mid-turn context usage updates and tracks error-path flushing safely', async () => {
+    const {
+      createGeminiLiveUsageTracker,
+      createGeminiSessionUsageReader,
+    } = await import('../server/gemini-session-usage.ts')
+    const root = await mkdtemp(path.join(os.tmpdir(), 'chill-vibe-gemini-live-usage-'))
+    try {
+      const chatsDir = path.join(root, '.gemini', 'tmp', 'my-slug', 'chats')
+      const { mkdir } = await import('node:fs/promises')
+      await mkdir(chatsDir, { recursive: true })
+      const sessionId = 'abcdef99-aaaa-bbbb-cccc-000000000003'
+      const filePath = path.join(chatsDir, 'session-2026-12-09T02-00-abcdef99.jsonl')
+
+      const emitted: Array<{ used?: number; size?: number }> = []
+      const readUsage = createGeminiSessionUsageReader({ GEMINI_CLI_HOME: root })
+      const tracker = createGeminiLiveUsageTracker({
+        getSessionId: () => sessionId,
+        readUsage,
+        onContextUsage: (event) => emitted.push(event),
+        debounceMs: 15,
+        minIntervalMs: 30,
+        retryDelayMs: 15,
+      })
+
+      // Step 1 writes tokens to disk during an active turn (before onDone).
+      const step1 = [
+        JSON.stringify({ sessionId, projectHash: 'abc', startTime: '2026-12-09T02:00:00.000Z' }),
+        JSON.stringify({ id: 'u1', type: 'user', content: 'hi' }),
+        JSON.stringify({ id: 'g1', type: 'gemini', content: 'step1', tokens: { input: 12_000, output: 300 } }),
+      ]
+      await writeFile(filePath, `${step1.join('\n')}\n`, 'utf8')
+      tracker.poke()
+      await new Promise((resolve) => setTimeout(resolve, 80))
+      assert.deepEqual(emitted, [{ used: 12_300, size: GEMINI_CLI_TOKEN_LIMIT }])
+
+      // Another poke with no file change must not emit a duplicate event.
+      tracker.poke()
+      await new Promise((resolve) => setTimeout(resolve, 60))
+      assert.equal(emitted.length, 1)
+
+      // Step 2 appends new tokens, then the turn fails with an error before onDone.
+      const step2 = [
+        ...step1,
+        JSON.stringify({ id: 'g2', type: 'gemini', content: 'step2', tokens: { input: 24_000, output: 600 } }),
+      ]
+      await writeFile(filePath, `${step2.join('\n')}\n`, 'utf8')
+      await tracker.flushForError()
+      assert.deepEqual(emitted, [
+        { used: 12_300, size: GEMINI_CLI_TOKEN_LIMIT },
+        { used: 24_600, size: GEMINI_CLI_TOKEN_LIMIT },
+      ])
+
+      // A resumed turn that errors BEFORE any output (no poke) must NOT emit stale previous-turn usage
+      // (preserves pitfall #534: zero-output failures must not mark the turn as billed).
+      const staleEmitted: Array<{ used?: number; size?: number }> = []
+      const preOutputTracker = createGeminiLiveUsageTracker({
+        getSessionId: () => sessionId,
+        readUsage: createGeminiSessionUsageReader({ GEMINI_CLI_HOME: root }),
+        onContextUsage: (event) => staleEmitted.push(event),
+        debounceMs: 15,
+        minIntervalMs: 30,
+        retryDelayMs: 15,
+      })
+      await preOutputTracker.flushForError()
+      assert.deepEqual(staleEmitted, [])
     } finally {
       await rm(root, { recursive: true, force: true })
     }

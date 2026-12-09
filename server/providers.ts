@@ -162,7 +162,10 @@ import {
 import { applyGeminiMcpServers } from './gemini-mcp-servers.js'
 import { applyGeminiModelSettings, pinGeminiInternalModels } from './gemini-model-pins.js'
 import { geminiSseProxyPool } from './gemini-sse-proxy.js'
-import { createGeminiDoneHandler, readGeminiSessionContextUsage } from './gemini-session-usage.js'
+import {
+  createGeminiLiveUsageTracker,
+  createGeminiSessionUsageReader,
+} from './gemini-session-usage.js'
 import { resilientProxyPool, subscribeResilientProxyRetries } from './resilient-proxy.js'
 import { createArchiveRecallRuntimeOverrides, getCodexArchiveRecallInstruction } from './archive-recall.js'
 import { createWorkspaceAdminRuntime } from './automation-board-session.js'
@@ -258,6 +261,7 @@ type StreamSink = {
     message: string,
     hint?: StreamErrorHint,
     recovery?: Pick<StreamErrorEvent, 'recoverable' | 'recoveryMode' | 'transientOnly'>,
+    pendingUsage?: Promise<void>,
   ) => void
 }
 
@@ -4778,26 +4782,42 @@ const launchGeminiRun = async (
     }
 
     managedChild.setActiveChild(child)
-    // 回合结束时从 CLI 会话文件补一条上下文占用（server/gemini-session-usage.ts）；
-    // 与收尾 diff 并行读、不挡 done，读不到或晚到最多这一轮不显示占用圈。
+    // 流式进行中按输出/工具活动节流从尾部快读 CLI 会话文件实时上报占用，
+    // 回合结束（onDone / onError）再补读一次并交给 chat-manager 在收尾窗口里等待（server/gemini-session-usage.ts）。
     let geminiSessionId = currentRequest.sessionId?.trim() ?? ''
+    const usageTracker = createGeminiLiveUsageTracker({
+      getSessionId: () => geminiSessionId,
+      readUsage: createGeminiSessionUsageReader(safetyRuntime.env),
+      onContextUsage: sink.onContextUsage,
+    })
     const geminiSink: StreamSink = {
       ...sink,
       onSession: (sessionId) => {
         geminiSessionId = sessionId.trim() || geminiSessionId
         sink.onSession(sessionId)
       },
-      onError: (message, hint, recovery) =>
-        sink.onError(message, hint, recovery ?? classifyGeminiErrorRecovery(geminiSessionId, message)),
-      onDone: createGeminiDoneHandler({
-        getSessionId: () => geminiSessionId,
-        readUsage: (sessionId) => readGeminiSessionContextUsage(sessionId, safetyRuntime.env),
-        onContextUsage: sink.onContextUsage,
-        onDone: (payload, pendingUsage) => {
-          void conventionSync?.remember(geminiSessionId)
-          sink.onDone(payload, pendingUsage)
-        },
-      }),
+      onDelta: (content, itemId) => {
+        usageTracker.poke()
+        sink.onDelta(content, itemId)
+      },
+      onActivity: (activity) => {
+        usageTracker.poke()
+        sink.onActivity(activity)
+      },
+      onError: (message, hint, recovery) => {
+        const pendingUsage = usageTracker.flushForError()
+        sink.onError(
+          message,
+          hint,
+          recovery ?? classifyGeminiErrorRecovery(geminiSessionId, message),
+          pendingUsage,
+        )
+      },
+      onDone: (payload) => {
+        const pendingUsage = usageTracker.flushForDone()
+        void conventionSync?.remember(geminiSessionId)
+        sink.onDone(payload, pendingUsage)
+      },
     }
     const parser = createGeminiStreamParser(geminiSink, {
       language,
@@ -4819,6 +4839,7 @@ const launchGeminiRun = async (
       managedChild.setActiveChild(null)
 
       if (parser.settled()) {
+        usageTracker.dispose()
         return
       }
 
@@ -4831,6 +4852,7 @@ const launchGeminiRun = async (
         isGeminiStaleResumedSession(parser.getDiagnostics())
       ) {
         staleSessionFallbackAttempted = true
+        usageTracker.dispose()
         parser.cancel()
         sink.onLog(formatGeminiStaleSessionRecoveryNotice(language))
         currentRequest = { ...currentRequest, sessionId: undefined }
@@ -4839,9 +4861,11 @@ const launchGeminiRun = async (
       }
 
       parser.handleProcessClosed(code)
+      usageTracker.dispose()
     })
     child.on('error', (error) => {
       if (parser.settled()) {
+        usageTracker.dispose()
         managedChild.setActiveChild(null)
         return
       }
@@ -4850,6 +4874,7 @@ const launchGeminiRun = async (
       stderrLines.close()
       managedChild.setActiveChild(null)
       parser.handleSpawnError(error)
+      usageTracker.dispose()
     })
 
     // prompt 走 stdin：绕开 Windows .cmd 垫片的命令行长度与引号转义。

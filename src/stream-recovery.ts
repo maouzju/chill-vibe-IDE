@@ -103,16 +103,19 @@ export const shouldScheduleFallbackRetryAfterStreamFailure = ({
   lostStreamStopReason,
   sensitiveWordRejection,
   relaySessionBlocked = false,
+  modelSafeguardRefusal = false,
 }: {
   previouslyRejectedUpstream: boolean
   lostStreamStopReason: boolean
   sensitiveWordRejection: boolean
   relaySessionBlocked?: boolean
+  modelSafeguardRefusal?: boolean
 }) =>
   !previouslyRejectedUpstream &&
   !lostStreamStopReason &&
   !sensitiveWordRejection &&
-  !relaySessionBlocked
+  !relaySessionBlocked &&
+  !modelSafeguardRefusal
 
 export const resolveStreamRecoveryMode = (
   error: Pick<StreamErrorEvent, 'recoverable' | 'recoveryMode'>,

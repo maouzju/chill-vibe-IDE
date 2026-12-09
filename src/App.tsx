@@ -132,6 +132,7 @@ import {
   type CardRecoveryStatus,
 } from './stream-recovery-feedback'
 import { getFallbackRetryDelayMs, isFallbackRetryEnabled, shouldFireScheduledFallbackRetry } from './fallback-retry'
+import { isModelSafeguardRefusal } from '../shared/model-safeguard-refusal'
 import { isRelaySessionBlockedMessage } from '../shared/relay-session-blocked'
 import { isSensitiveWordRejection } from '../shared/sensitive-word-rejection'
 import {
@@ -7247,6 +7248,7 @@ function App() {
             lostStreamStopReason: Boolean(lostStreamStopReason),
             sensitiveWordRejection: isSensitiveWordRejection(message),
             relaySessionBlocked,
+            modelSafeguardRefusal: isModelSafeguardRefusal(message),
           })) {
             markRecoveryFailed(card.id, card.streamId)
           } else {

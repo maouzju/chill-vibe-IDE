@@ -573,3 +573,70 @@ test('Gemini context usage that is slower than the workspace diff still lands be
   const usageIndex = events.findIndex((item) => item.event === 'context_usage')
   assert.ok(usageIndex >= 0 && usageIndex < doneIndex, `slow usage read must land before done (usage=${usageIndex}, done=${doneIndex})`)
 })
+
+// 症状（2026-12-09）：Gemini 回合中途报错或被停止时上下文 UI 消失（正常完成 150 次 0 缺失，停止/报错 30 次全部缺失）。
+// 根因：之前只在 onDone 才读会话文件，onError 未传 pendingUsage，流式进行中也从不更新。
+test('Gemini context usage on error lands before the terminal error envelope', async (t) => {
+  const workspacePath = await mkdtemp(path.join(os.tmpdir(), 'chill-vibe-gemini-usage-error-'))
+  t.after(async () => {
+    await rm(workspacePath, { recursive: true, force: true })
+  })
+
+  const { createGeminiLiveUsageTracker } = await import('../server/gemini-session-usage.ts')
+
+  const manager = new ChatManager({
+    workspaceSnapshotter: async () => ({}) as never,
+    workspaceDiffer: async () => ({ files: [] }),
+    providerLauncher: async (_request, sink) => {
+      const tracker = createGeminiLiveUsageTracker({
+        getSessionId: () => 'abcdef12-9999',
+        readUsage: async () => {
+          await new Promise((resolve) => setTimeout(resolve, 60))
+          return { used: 77_000, size: 1_048_576 }
+        },
+        onContextUsage: sink.onContextUsage,
+        debounceMs: 500,
+        minIntervalMs: 500,
+      })
+      // Simulate real mid-turn output followed by an API error before live timer fires.
+      tracker.poke()
+      sink.onDelta('partial output')
+      const pendingUsage = tracker.flushForError()
+      sink.onError('[API Error: 503 overloaded]', undefined, undefined, pendingUsage)
+      return { kill: () => true } as unknown as ChildProcess
+    },
+  })
+  t.after(() => manager.closeAll())
+
+  const request = {
+    streamId: 'gemini-usage-on-error',
+    cardId: 'card-gemini-usage-on-error',
+    provider: 'gemini',
+    prompt: 'test',
+    workspacePath,
+    attachments: [],
+    model: 'gemini-4-neon',
+    reasoningEffort: 'auto',
+    thinkingEnabled: true,
+    planMode: false,
+    language: 'zh-CN',
+    systemPrompt: '',
+    modelPromptRules: [],
+    crossProviderSkillReuseEnabled: true,
+  } satisfies ChatRequest
+
+  const events: StreamEnvelope[] = []
+  manager.createStream(request)
+  manager.subscribe('gemini-usage-on-error', (payload) => {
+    events.push(payload)
+  })
+
+  await waitFor(() => events.some((item) => item.event === 'error'), 'the stream should settle with error')
+  await new Promise((resolve) => setTimeout(resolve, 40))
+
+  const errorIndex = events.findIndex((item) => item.event === 'error')
+  const usageIndex = events.findIndex((item) => item.event === 'context_usage')
+  assert.ok(usageIndex >= 0 && usageIndex < errorIndex, `usage read on error must land before error (usage=${usageIndex}, error=${errorIndex})`)
+  assert.deepEqual(events[usageIndex]!.data, { used: 77_000, size: 1_048_576 })
+})
+

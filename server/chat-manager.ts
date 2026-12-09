@@ -965,7 +965,7 @@ export class ChatManager {
           )
         }
       },
-      onError: (message, hint, recovery) => {
+      onError: (message, hint, recovery, pendingUsage) => {
         if (stream.stopRequested) {
           return
         }
@@ -983,7 +983,7 @@ export class ChatManager {
             stream.latestSessionId ?? request.sessionId,
             request.language,
           ),
-          undefined,
+          pendingUsage,
           skipWorkspaceDiff,
         )
       },

@@ -1021,3 +1021,45 @@ describe('chat request seeding', () => {
   })
 
 })
+
+describe('lost native session replay (2026-12-10)', () => {
+  it('uses the model-transfer budget so a dead session does not shrink the transcript to 6k chars', () => {
+    // 现场：Gemini 卡点「继续」时卡上的会话号在 CLI 那边没有文件，兜底开了空会话，
+    // 整段历史丢失。探测到会话已失效后必须按大预算重放，不能退回 fallback 的 6000 字符。
+    const longTail = 'x'.repeat(20_000)
+    const messages: ChatMessage[] = [
+      createMessage('m1', 'user', 'Opening requirement: keep the respawn logic in one place'),
+      createMessage('m2', 'assistant', longTail),
+      createMessage('m3', 'user', 'and make the border case pass'),
+    ]
+
+    const card = {
+      provider: providerSchema.parse('gemini'),
+      status: 'idle' as const,
+      messages,
+      providerSessions: {},
+    }
+
+    const lost = resolveChatRequestPayloadForCard({
+      card,
+      resumeSessionId: undefined,
+      language: 'zh-CN',
+      prompt: '继续',
+      attachments: [],
+      lostNativeSession: true,
+    })
+    const plain = resolveChatRequestPayloadForCard({
+      card,
+      resumeSessionId: undefined,
+      language: 'zh-CN',
+      prompt: '继续',
+      attachments: [],
+    })
+
+    assert.equal(lost.seedsTranscript, true)
+    assert.match(lost.prompt, /Opening requirement/)
+    // 大预算下 2 万字符的助手回合仍在；fallback 的 6000 字符预算会把它整条挤掉。
+    assert.ok(lost.prompt.length > plain.prompt.length)
+    assert.match(plain.prompt, /Opening requirement/)
+  })
+})

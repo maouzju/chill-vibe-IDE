@@ -777,6 +777,7 @@ export const resolveChatRequestPayloadForCard = ({
   prompt,
   attachments,
   skipCatchUp = false,
+  lostNativeSession = false,
 }: {
   card: Pick<ChatCard, 'provider' | 'status' | 'messages' | 'contextTransfer' | 'providerSessions'>
   resumeSessionId: string | undefined
@@ -784,6 +785,9 @@ export const resolveChatRequestPayloadForCard = ({
   prompt: string
   attachments: ImageAttachment[]
   skipCatchUp?: boolean
+  // 卡上的原生会话已经确定没了（探测到文件不存在）：这不是普通的「新会话」，而是要把
+  // 整段历史补回来，所以按换模型那一档的大预算重放，而不是 fallback 的 6000 字符。
+  lostNativeSession?: boolean
 }): {
   prompt: string
   attachments: ImageAttachment[]
@@ -792,12 +796,14 @@ export const resolveChatRequestPayloadForCard = ({
 } => {
   if (hasSeededChatTranscript({ sessionId: resumeSessionId, messages: card.messages })) {
     return {
-      prompt: buildSeededChatPromptForCard({
-        card,
-        resumeSessionId,
+      prompt: buildSeededChatPrompt({
         language,
         prompt,
         attachments,
+        messages: card.messages,
+        provider: card.provider,
+        status: card.status,
+        mode: lostNativeSession ? 'model-transfer' : resolveChatReplayMode(card, resumeSessionId),
       }),
       attachments: collectSeededChatAttachments({
         messages: card.messages,

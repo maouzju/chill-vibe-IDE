@@ -52,6 +52,7 @@ import { importCcSwitchProfiles } from './cc-switch-import.js'
 import { listExternalSessions, loadExternalSession } from './external-history.js'
 import { getAllUsage } from './all-usage.js'
 import { forkProviderSession } from './session-fork.js'
+import { checkNativeSessionExists } from './native-session-exists.js'
 import {
   getNativeTurnCompletion,
 } from './native-turn-completion.js'
@@ -149,6 +150,30 @@ app.use((request, response, next) => {
 app.get('/api/state', async (_request, response) => {
   const { state } = await loadStateForRenderer()
   response.json(state)
+})
+
+// 发消息前的原生会话存活探测（见 server/native-session-exists.ts）。
+// 症状：卡上挂的会话号在 CLI 那边根本没有文件（上一轮 2 秒就被停掉、还没落盘），
+// 续传必然落到「自动开新会话」兜底，只把空 prompt 换成「请继续。」发过去，上下文整段丢失。
+// 这里只回答「扫得到 / 扫不到 / 判断不了」，由渲染端决定要不要放弃续传改走全量重放。
+app.get('/api/provider-session/exists', async (request, response) => {
+  const { provider, sessionId } = request.query
+  if (typeof sessionId !== 'string' || sessionId.trim().length === 0) {
+    response.status(400).json({ message: 'sessionId is required.' })
+    return
+  }
+  if (provider !== 'claude' && provider !== 'codex' && provider !== 'gemini') {
+    response.status(400).json({ message: 'provider must be claude, codex or gemini.' })
+    return
+  }
+
+  try {
+    const exists = await checkNativeSessionExists({ provider, sessionId })
+    response.json({ exists: exists ?? null })
+  } catch {
+    // 探测本身失败不阻塞发送：宁可照原样续传，也不要把一条还能用的会话强行重放。
+    response.json({ exists: null })
+  }
 })
 
 app.get('/api/session-history/:entryId', async (request, response) => {

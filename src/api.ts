@@ -552,6 +552,21 @@ export const listExternalHistory = async (
 }
 
 /** 桌面走 IPC、浏览器走 fetch（docs/specs/claude-usage-ledger FR-6）。 */
+// 发消息前的原生会话存活探测（服务端实现见 server/native-session-exists.ts）。
+// 返回 null = 判断不了（照原样续传）；false = CLI 那边确实没有这条会话的文件。
+export const fetchNativeSessionExists = async (request: {
+  provider: 'claude' | 'codex' | 'gemini'
+  sessionId: string
+}): Promise<boolean | null> => {
+  const query = new URLSearchParams({ provider: request.provider, sessionId: request.sessionId })
+  const response = await fetch(`/api/provider-session/exists?${query.toString()}`)
+  if (!response.ok) {
+    throw new Error('Failed to check native session')
+  }
+  const payload = (await response.json()) as { exists?: boolean | null }
+  return typeof payload.exists === 'boolean' ? payload.exists : null
+}
+
 export const fetchClaudeUsage = async (request: ClaudeUsageRequest): Promise<ClaudeUsageResponse> => {
   const parsed = claudeUsageRequestSchema.parse(request)
   const desktop = getDesktopApi()

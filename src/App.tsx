@@ -254,6 +254,7 @@ import {
   judgeUrgeWithOllama,
   loadCompactedCardHistory,
   discoverModels,
+  fetchNativeSessionExists,
   type RemoteMonitorStartResponse,
 } from './api'
 import { findDiscoveredNewModels, type DiscoveredModel, type ProviderModelDiscovery } from '../shared/model-discovery'
@@ -8318,7 +8319,30 @@ function App() {
       card.model || appStateRef.current.settings.requestModels[card.provider],
     )
     const resolvedReasoningEffort = normalizeReasoningEffort(card.provider, card.reasoningEffort)
-    const resumeSessionId = getResumeSessionIdForModel(card, resolvedModel)
+    let resumeSessionId = getResumeSessionIdForModel(card, resolvedModel)
+    // 症状（2026-12-10 现场）：Gemini 卡点「继续」后模型说没承接到上文，用户一轮需求白丢。
+    // 根因：上一轮只跑了 2 秒就被停掉（`[chat-stop] ageMs=1987`），CLI 还没把会话写盘，
+    //   但卡片已经认领了这个会话号；下一次 `--resume 死号` 报会话不存在，providers 的兜底
+    //   会开一个空会话、却只把「请继续。」发过去，历史留在原地。
+    // 做法：带会话号发送前先探一次原生会话文件；确定不存在就放弃续传，让 seeding 全量重放。
+    let lostNativeSession = false
+    if (resumeSessionId && card.messages.length > 0) {
+      const nativeSessionExists = await fetchNativeSessionExists({
+        provider: card.provider,
+        sessionId: resumeSessionId,
+      }).catch(() => null)
+      if (nativeSessionExists === false) {
+        resumeSessionId = undefined
+        lostNativeSession = true
+        const clearDeadSessionAction: IdeAction = {
+          type: 'updateCard',
+          columnId,
+          cardId,
+          patch: { sessionId: undefined, sessionModel: undefined },
+        }
+        persistAfterAction(clearDeadSessionAction.type, applyAction(clearDeadSessionAction))
+      }
+    }
     const shouldStartFreshForModelChange = Boolean(card.sessionId?.trim()) && !resumeSessionId
     const parsedSlashCommand = parseSlashCommandInput(prompt)
 
@@ -8650,6 +8674,7 @@ function App() {
       prompt,
       attachments,
       skipCatchUp: isAutoCompactSend || isManualCodexCompactRequest,
+      lostNativeSession,
     })
     const seedsTranscript = shouldStartFreshForModelChange || resolvedRequestPayload.seedsTranscript
     const seededRequestPrompt = resolvedRequestPayload.prompt

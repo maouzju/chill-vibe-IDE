@@ -551,7 +551,6 @@ export const listExternalHistory = async (
   return readDesktop(() => fn(parsed), externalHistoryListResponseSchema)
 }
 
-/** 桌面走 IPC、浏览器走 fetch（docs/specs/claude-usage-ledger FR-6）。 */
 // 发消息前的原生会话存活探测（服务端实现见 server/native-session-exists.ts）。
 // 返回 null = 判断不了（照原样续传）；false = CLI 那边确实没有这条会话的文件。
 export const fetchNativeSessionExists = async (request: {
@@ -567,6 +566,7 @@ export const fetchNativeSessionExists = async (request: {
   return typeof payload.exists === 'boolean' ? payload.exists : null
 }
 
+/** 桌面走 IPC、浏览器走 fetch（docs/specs/claude-usage-ledger FR-6）。 */
 export const fetchClaudeUsage = async (request: ClaudeUsageRequest): Promise<ClaudeUsageResponse> => {
   const parsed = claudeUsageRequestSchema.parse(request)
   const desktop = getDesktopApi()

@@ -473,6 +473,7 @@ import {
   buildSeededChatPromptForCard,
   collectSeededChatAttachments,
   resolveChatRequestPayloadForCard,
+  shouldProbeNativeSessionExists,
 } from './chat-request-seeding'
 import { withoutRouteSessionSyncCursor } from './route-session-sync'
 import { buildArchiveRecallSnapshot } from './archive-recall'
@@ -8325,13 +8326,23 @@ function App() {
     //   但卡片已经认领了这个会话号；下一次 `--resume 死号` 报会话不存在，providers 的兜底
     //   会开一个空会话、却只把「请继续。」发过去，历史留在原地。
     // 做法：带会话号发送前先探一次原生会话文件；确定不存在就放弃续传，让 seeding 全量重放。
+    // 流式期间不探：那正是会话号已认领、文件还没落盘的窗口，扫不到只会误清仍存活的会话号。
     let lostNativeSession = false
-    if (resumeSessionId && card.messages.length > 0) {
+    if (
+      shouldProbeNativeSessionExists({
+        resumeSessionId,
+        messageCount: card.messages.length,
+        streaming: card.status === 'streaming',
+      })
+    ) {
+      const probedSessionId = resumeSessionId
       const nativeSessionExists = await fetchNativeSessionExists({
         provider: card.provider,
-        sessionId: resumeSessionId,
+        sessionId: resumeSessionId!,
       }).catch(() => null)
-      if (nativeSessionExists === false) {
+      // 探测是异步的：回来时卡上的会话号可能刚被重连/恢复写成新号，只有仍是同一个才敢清。
+      const liveSessionId = getColumn(columnId)?.cards[cardId]?.sessionId
+      if (nativeSessionExists === false && liveSessionId === probedSessionId) {
         resumeSessionId = undefined
         lostNativeSession = true
         const clearDeadSessionAction: IdeAction = {

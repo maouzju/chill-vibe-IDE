@@ -620,6 +620,19 @@ export const buildSeededChatPrompt = ({
   return buildSeededPromptBody(language, transcript, latestTurn)
 }
 
+// 发请求前要不要探测「卡上挂的原生会话号在 CLI 那边真的有文件」。
+// 流式期间（本回合还在输出）一律不探：那正是会话号已经认领、文件还没落盘的窗口，
+// 探测必然扫不到，只会把一条仍然存活的会话号清掉（Gemini init 后 1-3 秒尤其明显）。
+export const shouldProbeNativeSessionExists = ({
+  resumeSessionId,
+  messageCount,
+  streaming,
+}: {
+  resumeSessionId: string | undefined
+  messageCount: number
+  streaming: boolean
+}): boolean => Boolean(resumeSessionId?.trim()) && messageCount > 0 && !streaming
+
 // 换模型之后、新会话的第一次重放用哪一档预算。
 //
 // 症状：长会话换模型后，模型像没看过开场需求，要求用户重述任务（Codex→Claude、

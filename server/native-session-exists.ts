@@ -45,6 +45,19 @@ const resolveGeminiTmpDirs = (env: NodeJS.ProcessEnv): string[] => {
   return homes.map((homeDir) => path.join(homeDir, '.gemini', 'tmp'))
 }
 
+// 与 server/provider-skills.ts 同口径：claude 的配置家目录可由 CLAUDE_CONFIG_DIR / CLAUDE_HOME 指定，
+// 设了之后 claude 会把整个配置目录（含 projects/）搬过去。若还只看 ~/.claude/projects，
+// 这类用户的每条会话都会被误判成「不存在」，于是每条消息都退化成 6k 全量重放。
+const resolveClaudeProjectsDirs = (env: NodeJS.ProcessEnv): string[] => {
+  const configured = [env.CLAUDE_CONFIG_DIR, env.CLAUDE_HOME]
+    .map((value) => value?.trim())
+    .filter((value): value is string => Boolean(value))
+  if (configured.length > 0) {
+    return configured.map((dir) => path.join(path.resolve(dir), 'projects'))
+  }
+  return resolveHomeDirs(env).map((homeDir) => path.join(homeDir, '.claude', 'projects'))
+}
+
 const listDirNames = async (dir: string): Promise<string[] | null> => {
   try {
     return await readdir(dir)
@@ -89,8 +102,7 @@ const claudeSessionExists = async (
   const fileName = `${sessionId}.jsonl`
   let scannedRoots = 0
 
-  for (const homeDir of resolveHomeDirs(env)) {
-    const projectsDir = path.join(homeDir, '.claude', 'projects')
+  for (const projectsDir of resolveClaudeProjectsDirs(env)) {
     const projects = await listDirNames(projectsDir)
     if (!projects) continue
     scannedRoots += 1

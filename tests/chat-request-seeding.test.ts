@@ -11,6 +11,7 @@ import {
   hasSeededChatTranscript,
   resolveChatReplayMode,
   resolveChatRequestPayloadForCard,
+  shouldProbeNativeSessionExists,
 } from '../src/chat-request-seeding.ts'
 import { ROUTE_SYNC_FROM_START } from '../src/route-session-sync.ts'
 
@@ -66,6 +67,28 @@ describe('chat request seeding', () => {
         sessionId: undefined,
         messages: [createMessage('sys-1', 'system', 'Local CLI unavailable.')],
       }),
+      false,
+    )
+  })
+
+  it('never probes the native session while the card is still streaming', () => {
+    // 2026-12-11：Gemini 在 init 里先认领会话号、会话文件晚 1-3 秒才落盘。若本回合还在流式
+    // 输出时又发一条（插话 / 延后发送），探测会扫不到文件并清掉仍然存活的会话号，
+    // 之后队列 dispatch 只能按 6000 字符全量重放。流式期间一律不探测。
+    assert.equal(
+      shouldProbeNativeSessionExists({ resumeSessionId: 'sess-123', messageCount: 3, streaming: false }),
+      true,
+    )
+    assert.equal(
+      shouldProbeNativeSessionExists({ resumeSessionId: 'sess-123', messageCount: 3, streaming: true }),
+      false,
+    )
+    assert.equal(
+      shouldProbeNativeSessionExists({ resumeSessionId: undefined, messageCount: 3, streaming: false }),
+      false,
+    )
+    assert.equal(
+      shouldProbeNativeSessionExists({ resumeSessionId: 'sess-123', messageCount: 0, streaming: false }),
       false,
     )
   })

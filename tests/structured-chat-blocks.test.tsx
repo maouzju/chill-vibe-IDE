@@ -552,6 +552,35 @@ test('renders structured Claude tool blocks', () => {
   assert.match(markup, /Read App\.tsx \(lines 471-520\)/)
 })
 
+test('does not append a second line range when the server summary already carries one', () => {
+  // 2026-12-11：服务端摘要改成 `Read x, lines N-M` / `读取 x 第 N-M 行` 之后，前端
+  // buildToolSummary 的旧判重串（全角括号 / `(lines `）匹配不上，会把行号再拼一遍，
+  // 而且前端按 1-based、服务端按 0-based，两遍数字还差 1。
+  for (const summary of ['Read App.tsx, lines 472-521', '读取 App.tsx 第 472-521 行']) {
+    const card = createClaudeToolCard()
+    card.messages[0].meta = {
+      kind: 'tool',
+      provider: 'claude',
+      structuredData: JSON.stringify({
+        itemId: 'toolu_read',
+        status: 'completed',
+        toolName: 'Read',
+        summary,
+        toolInput: {
+          file_path: 'src/App.tsx',
+          offset: '471',
+          limit: '50',
+        },
+      }),
+    }
+
+    const markup = renderCard(card)
+
+    assert.ok(markup.includes(summary), markup)
+    assert.ok(!markup.includes('471-520'), markup)
+  }
+})
+
 test('does not render fork actions for structured tool groups', () => {
   const markup = renderCard(createClaudeToolCard(), {
     onForkConversation: () => undefined,

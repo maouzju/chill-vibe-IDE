@@ -356,7 +356,15 @@ const buildToolSummary = (
     return summary
   }
 
-  if (trimmedSummary.includes('(lines ') || trimmedSummary.includes('\uFF08\u7B2C ')) {
+  // \u6458\u8981\u91CC\u5DF2\u7ECF\u6709\u884C\u6BB5\u5C31\u4E0D\u518D\u8FFD\u52A0\u3002\u65E7\u683C\u5F0F\u5E26\u62EC\u53F7\uFF08`(lines ` / `\uFF08\u7B2C `\uFF09\uFF0C
+  // \u65B0\u670D\u52A1\u7AEF\u683C\u5F0F\u662F `Read x, lines N-M` / `\u8BFB\u53D6 x \u7B2C N-M \u884C`\uFF0C\u4E09\u79CD\u90FD\u8981\u8BA4\uFF0C
+  // \u5426\u5219\u4F1A\u628A\u884C\u53F7\u62FC\u4E24\u904D\uFF0C\u800C\u4E14\u524D\u7AEF\u6309 1-based\u3001\u670D\u52A1\u7AEF\u6309 0-based\uFF0C\u4E24\u904D\u6570\u5B57\u8FD8\u5DEE 1\u3002
+  if (
+    trimmedSummary.includes('(lines ') ||
+    trimmedSummary.includes('\uFF08\u7B2C ') ||
+    /, lines \d/.test(trimmedSummary) ||
+    /\u7B2C \d+(?:-\d+)? \u884C/.test(trimmedSummary)
+  ) {
     return summary
   }
 

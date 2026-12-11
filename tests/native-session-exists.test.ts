@@ -101,8 +101,40 @@ test('claude: session transcript file decides, unknown provider is inconclusive'
   }
 })
 
-test('a too-short id is never treated as a session', async () => {
-  const home = await makeHome('chill-vibe-native-session-short-')
+test('claude: CLAUDE_CONFIG_DIR overrides the default home transcript root', async () => {
+  const home = await makeHome('chill-vibe-native-session-home-')
+  const configDir = await makeHome('chill-vibe-native-session-cfg-')
+  try {
+    // 用户设了 CLAUDE_CONFIG_DIR 后，claude 会把整个配置目录（含 projects/）搬过去；
+    // 默认家目录的 projects/ 仍在但已经没有新会话，不能再用它判断存活。
+    const defaultProjects = path.join(home, '.claude', 'projects', 'D--Git-default')
+    await mkdir(defaultProjects, { recursive: true })
+    const staleId = 'deadbeef-1111-4222-8333-444444444444'
+    await writeFile(path.join(defaultProjects, `${staleId}.jsonl`), '')
+
+    const liveId = 'c0ffee00-1111-4222-8333-444444444444'
+    const configuredProjects = path.join(configDir, 'projects', 'D--Git-configured')
+    await mkdir(configuredProjects, { recursive: true })
+    await writeFile(path.join(configuredProjects, `${liveId}.jsonl`), '')
+
+    const env = { CHILL_VIBE_EXTERNAL_HISTORY_HOME: home, CLAUDE_CONFIG_DIR: configDir }
+
+    assert.equal(
+      await checkNativeSessionExists({ provider: 'claude', sessionId: liveId, env }),
+      true,
+    )
+    // 只存在于默认家目录的会话，在设置了 config dir 之后不算数。
+    assert.equal(
+      await checkNativeSessionExists({ provider: 'claude', sessionId: staleId, env }),
+      false,
+    )
+  } finally {
+    await rm(home, { recursive: true, force: true })
+    await rm(configDir, { recursive: true, force: true })
+  }
+})
+
+test('a too-short id is never treated as a session', async () => {  const home = await makeHome('chill-vibe-native-session-short-')
   try {
     const chats = path.join(home, '.gemini', 'tmp', 'jingang', 'chats')
     await mkdir(chats, { recursive: true })

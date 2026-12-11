@@ -157,7 +157,7 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
     width: max-content; max-width: 86%; margin-left: auto; padding: 7px 11px; white-space: pre-wrap;
     border-radius: 12px 12px 4px 12px; background: rgba(126,157,240,0.12); border: 1px solid var(--line-strong);
   }
-  .msg.sys { color: var(--muted); font-size: 13px; }
+  .msg.sys { color: var(--muted); font-size: 13px; white-space: pre-wrap; }
   .msg.pending { opacity: 0.6; }
   .history-loading { color: var(--muted); font-size: 13px; text-align: center; padding: 12px 0; }
   /* 工具组对齐电脑端：一条低对比度的摘要行（文字在前、箭头贴右、不显示条数），不套卡片。 */
@@ -542,13 +542,48 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
     return node
   }
 
-  // 电脑端命令卡的类别标签（"git 命令" / "终端命令"），服务端编译范围不含 src，这里照写字面量。
+  // 电脑端命令卡的类别标签（"Git 命令" / "读取文件" / "终端命令"），服务端编译范围不含 src，
+  // 这里照搬 src/components/chat-card-rendering.tsx 的 summarizeCommandDisplay：
+  // 先剥 PowerShell 的编码前导（[Console]::OutputEncoding = ...;），再取首个 token 的 basename 归类。
+  // 之前只做 basename 且按空白/斜杠乱切，/usr/bin/git status 变成「终端命令」、前导变成 50 条同款标签。
+  var SHELL_PREAMBLE_RE = /^\\s*(?:\\[console\\]::(?:output|input)encoding\\s*=|\\$outputencoding\\s*=|chcp\\s+\\d+)[^;\\n]*(?:;|\\n|&&|$)\\s*/i
+  function stripShellPreamble(command) {
+    var rest = String(command || '').trim()
+    for (var i = 0; i < 6; i += 1) {
+      var next = rest.replace(SHELL_PREAMBLE_RE, '')
+      if (next === rest) { break }
+      rest = next
+    }
+    return rest
+  }
+  function readLeadingCommandToken(command) {
+    var match = String(command || '').trim().match(/^"([^"]+)"|'([^']+)'|([^\\s]+)/)
+    if (!match) { return '' }
+    return match[1] || match[2] || match[3] || ''
+  }
+  function normalizeCommandToken(token) {
+    var base = token.split(/[\\\\/]/).pop() || ''
+    return base.replace(/\\.(exe|cmd|bat|ps1)$/i, '').toLowerCase()
+  }
+  function formatCommandName(token) {
+    return token.replace(/(^|[-_])([a-z])/g, function (m, boundary, letter) { return boundary + letter.toUpperCase() })
+  }
+  function hasCommandInvocation(command, tokenPattern) {
+    var boundary = '(?:^|[\\\\s;|&(){}\\\\[\\\\]=])'
+    return new RegExp(boundary + '(?:' + tokenPattern + ')(?=$|[\\\\s;|&(){}\\\\[\\\\]=])', 'i').test(command)
+  }
   function commandKindLabel(command) {
-    var first = String(command || '').trim().split(/[\\s/\\\\]+/)[0] || ''
-    if (!first) { return '终端命令' }
-    var base = first.replace(/\\.(exe|cmd|bat|ps1|sh)$/i, '')
+    var cleaned = stripShellPreamble(String(command || ''))
+    var isRipgrepFileSearch = /(?:^|\\s)--files(?:\\s|$)/.test(cleaned)
+    if (hasCommandInvocation(cleaned, 'git(?:\\.exe)?')) { return 'Git 命令' }
+    if (hasCommandInvocation(cleaned, 'get-content|cat|type')) { return '读取文件' }
+    if (hasCommandInvocation(cleaned, 'get-childitem|ls|dir')) { return '查看文件列表' }
+    if (hasCommandInvocation(cleaned, 'grep|findstr|select-string')) { return '搜索文本' }
+    if (hasCommandInvocation(cleaned, 'rg(?:\\.exe)?')) { return isRipgrepFileSearch ? '搜索文件' : '搜索文本' }
+    if (hasCommandInvocation(cleaned, 'pnpm|npm|yarn|bun')) { return '包管理命令' }
+    var base = normalizeCommandToken(readLeadingCommandToken(cleaned))
     if (!base) { return '终端命令' }
-    return base + ' 命令'
+    return formatCommandName(base) + ' 命令'
   }
 
   // 思考块的折叠摘要：与电脑端一致只露一行，展开才看全文。
@@ -598,8 +633,20 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
     return /^\\s*\\|[\\s:|-]+\\|?\\s*$/.test(line)
   }
 
+  // 单条超长正文（中转站把整页网页塞进一条消息时可达几十万字）不再逐段跑 Markdown 正则：
+  // 流式期间每个增量都全量重建，正则成本会随长度线性放大，手机端持续掉帧。
+  var MARKDOWN_RENDER_MAX = 200000
   function renderMarkdown(node, text) {
-    var lines = String(text || '').replace(/\\r\\n?/g, '\\n').split('\\n')
+    var raw = String(text || '')
+    if (raw.length > MARKDOWN_RENDER_MAX) {
+      var plainPre = document.createElement('pre')
+      var plainCode = document.createElement('code')
+      plainCode.textContent = raw
+      plainPre.appendChild(plainCode)
+      node.appendChild(plainPre)
+      return
+    }
+    var lines = raw.replace(/\\r\\n?/g, '\\n').split('\\n')
     var i = 0
     while (i < lines.length) {
       var line = lines[i]

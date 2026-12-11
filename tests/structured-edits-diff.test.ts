@@ -54,3 +54,17 @@ test('synthetic patch still renders whole-file writes as pure additions', () => 
 test('synthetic patch returns nothing when old and new content match', () => {
   assert.equal(buildSyntheticPatch('x\ny', 'x\ny'), '')
 })
+
+// 症状：内容里本来就有以 `--` / `++` 开头的行（CSS 变量、diff 文档），补丁里它们会变成
+// `---foo` / `+++foo`，旧实现按「文件头」跳过，导致改动行数少算。
+test('changed lines that begin with -- or ++ still count', () => {
+  const patch = ['@@ -1,2 +1,2 @@', ' keep', '---old-css-var', '+++new-css-var'].join('\n')
+
+  assert.deepEqual(countStructuredPatchLines(patch), { addedLines: 1, removedLines: 1 })
+})
+
+test('real file headers before the first hunk are still skipped', () => {
+  const patch = ['--- a/file.ts', '+++ b/file.ts', '@@ -1,1 +1,1 @@', '-a', '+b'].join('\n')
+
+  assert.deepEqual(countStructuredPatchLines(patch), { addedLines: 1, removedLines: 1 })
+})

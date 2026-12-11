@@ -56,10 +56,19 @@ const patchLooksLikeUnifiedDiff = (patch: string) => {
   return hasOldHeader && hasNewHeader
 }
 
-export const countStructuredPatchLines = (patch: string) =>
-  patch.split(/\r?\n/).reduce(
+// 文件头 `--- a/x` / `+++ b/x` 只出现在第一个 hunk 之前；进入 hunk 后，
+// `---foo` / `+++foo` 是内容本身以 `--` / `++` 开头的改动行，必须照常计数。
+export const countStructuredPatchLines = (patch: string) => {
+  let seenHunk = false
+
+  return patch.split(/\r?\n/).reduce(
     (summary, line) => {
-      if (line.startsWith('+++') || line.startsWith('---')) {
+      if (!seenHunk && (line.startsWith('--- ') || line.startsWith('+++ '))) {
+        return summary
+      }
+
+      if (line.startsWith('@@')) {
+        seenHunk = true
         return summary
       }
 
@@ -73,6 +82,7 @@ export const countStructuredPatchLines = (patch: string) =>
     },
     { addedLines: 0, removedLines: 0 },
   )
+}
 
 // 症状（2026-12-11 用户截图）：Gemini 只改一行材料数字，改动卡片把整段上百行都标成删除 + 新增。
 // 根因：旧实现不做行级比对，old_string 原样全标 '-'、new_string 原样全标 '+'。Claude 的 Edit 通常只传

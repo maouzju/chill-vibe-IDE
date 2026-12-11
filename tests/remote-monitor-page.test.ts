@@ -1581,6 +1581,46 @@ test('提问卡已经答过（主机或别处答的）：选项锁住并标出�
   page.assertNoPageErrors()
 })
 
+// 2026-12-11：远端页命令类别标签要对齐电脑端的 summarizeCommandDisplay——先剥 PowerShell
+// 编码前导、按 basename 归类，而不是把 `[Console]::OutputEncoding` 或 `/usr/bin/git` 当命令名。
+test('命令活动按电脑端规则归类：Git 命令 / 读取文件 / 包管理命令，并剥掉编码前导', async () => {
+  const page = await bootMonitorPage()
+  const commandActivity = (itemId: string, command: string) => ({
+    itemId,
+    kind: 'command',
+    status: 'completed',
+    command,
+  })
+  page.server.history = [
+    { id: 'claude:s-1:item:c1', role: 'assistant', content: '', itemId: 'c1', activity: commandActivity('c1', 'git status') },
+    { id: 'claude:s-1:item:c2', role: 'assistant', content: '', itemId: 'c2', activity: commandActivity('c2', '[Console]::OutputEncoding = [Text.Encoding]::UTF8; cat foo') },
+    { id: 'claude:s-1:item:c3', role: 'assistant', content: '', itemId: 'c3', activity: commandActivity('c3', 'pnpm test') },
+    { id: 'claude:s-1:item:c4', role: 'assistant', content: '', itemId: 'c4', activity: commandActivity('c4', '/usr/bin/git log --oneline') },
+  ]
+  page.server.revision = '4:c4'
+  await page.settle()
+  await page.openCard(CARD_TITLE)
+
+  const labels = page.paneEl('.pane-body').querySelectorAll('.cmd-label').map((element) => element.textContent)
+  assert.deepEqual(labels, ['Git 命令', '读取文件', '包管理命令', 'Git 命令'])
+  page.assertNoPageErrors()
+})
+
+// 中转站把整页网页塞进一条消息时，单条正文可达几十万字；逐段 Markdown 正则会让流式
+// 每个增量都重跑全文。超长正文退化成单个 <pre>，内容不丢。
+test('超长助手正文退化为单个代码块渲染，内容不丢', async () => {
+  const page = await bootMonitorPage()
+  const longText = 'x'.repeat(200_001)
+  page.server.history = [{ id: 'a1', role: 'assistant', content: longText, itemId: 'a1' }]
+  page.server.revision = '1:a1'
+  await page.settle()
+  await page.openCard(CARD_TITLE)
+
+  assert.equal(page.countInDetail(longText), 1)
+  assert.ok(page.paneEl('.pane-body').querySelectorAll('pre').length >= 1, '超长正文应退化成 <pre>')
+  page.assertNoPageErrors()
+})
+
 // 2026-12-04 用户：「局域网那个远程，模型和思考度应该默认上次用过的那个」。
 test('新建会话默认用这台设备上次用过的模型和档位；刷新页面后还记得', async () => {
   const storage = new Map<string, string>()

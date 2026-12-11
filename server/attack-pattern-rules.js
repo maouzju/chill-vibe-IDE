@@ -162,9 +162,11 @@ export const attackPatternRules = [
     // `minerD` 忽略大小写后正好等于 cpuminer 家族的真实程序名 `minerd`，
     // `mkdir -p ".../open2/minerD" ...` 被判成挖矿、整张卡被掐断。
     // 与 .onion / torsocks 同法处理：程序名只在「被调用」的位置算数 ——
-    //   子句开头，允许 sudo/env/nohup 前缀、带路径与引号；出现在参数/路径里不算。
+    //   子句开头，允许 sudo/env/nohup/timeout/nice 等前缀（含其选项参数）、
+    //   shell -c / cmd /c / PowerShell -Command 这类内联执行包装、带路径与引号；
+    //   出现在参数/路径里不算。
     // `stratum+` 连接串本身没有正常用途，仍按全文匹配。
-    pattern: /stratum\+(?:tcp|ssl|http)s?:\/\/|(?:^|[\r\n;&|]+)\s*(?:(?:sudo|env|nohup)\s+)*(?:"[^"\r\n]*[\\/]|'[^'\r\n]*[\\/]|[^\s"';&|]*[\\/])?(?:xmrig|minerd|cpuminer|coinhive|nicehash)(?:\.exe)?(?=[\s"';&|)]|$)/i,
+    pattern: /stratum\+(?:tcp|ssl|http)s?:\/\/|(?:^|[\r\n;&|(])\s*(?:(?:sudo|su|env|nohup|time|timeout|nice|ionice|setsid|exec|command|watch|xargs|chmod|docker|systemctl|start-process|bash|sh|zsh|cmd|pwsh|powershell)\s+(?:[^\s"';]+\s+){0,3})*["']?(?:"[^"\r\n]*[\\/]|'[^'\r\n]*[\\/]|[^\s"';&|]*[\\/])?(?:xmrig|minerd|cpuminer|coinhive|nicehash)(?:\.exe|\.service)?(?=[\s"';&|)]|$)/i,
   },
   {
     id: 'anonymity-network',

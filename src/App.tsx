@@ -6,7 +6,7 @@ import {
   type OpenSettingsTarget,
   type PickWorkspaceEventDetail,
 } from './onboarding-guidance'
-import { isRemoteTabsHidden, resolveVisiblePaneTabIds } from './remote-tabs-visibility'
+import { isRemoteTabsHidden, resolveVisiblePaneTabIds, shouldSuppressRemoteCompletionUnread } from './remote-tabs-visibility'
 import {
   useCallback,
   useEffect,
@@ -6609,9 +6609,11 @@ function App() {
           const liveColumn = getColumnById(activityFlushedState.columns, columnId)
           // 收起的列整棵 layout 都没渲染，活动 tab 上跑完的卡同样没人看见 ——
           // 可见性必须连 docked 一起判，否则顶栏 chip 的蓝点亮不起来（见 isColumnVisibleOnBoard）。
+          // 对方派发的会话在「收起对方开的会话」状态下跑完也不亮蓝点：收起就是不想被打扰。
           const unread =
             liveColumn
-              ? shouldMarkCardUnreadOnStreamDone(
+              ? !shouldSuppressRemoteCompletionUnread(liveColumn.cards[card.id], isRemoteTabsHidden(liveColumn.id)) &&
+                shouldMarkCardUnreadOnStreamDone(
                   liveColumn.layout,
                   card.id,
                   isColumnVisibleOnBoard(

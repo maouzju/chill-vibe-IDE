@@ -5,6 +5,7 @@ import { resolvePaneTabCloseTargets } from '../src/components/pane-tab-close-tar
 import {
   countRemoteCards,
   isLayoutNodeAllRemote,
+  shouldSuppressRemoteCompletionUnread,
   isRemoteTabsHidden,
   resolveActiveTabFallbacks,
   resolveVisiblePaneTabIds,
@@ -81,4 +82,16 @@ test('normalizes visible split flex ratios so hiding a remote split leaves no em
   assert.deepEqual(resolveVisibleSplitFlexes([0.25, 0.5, 0.25], [false, true, false]), [0.5, 0, 0.5])
   // Nothing hidden: original ratios preserved.
   assert.deepEqual(resolveVisibleSplitFlexes([0.58, 0.42], [false, false]), [0.58, 0.42])
+})
+
+test('finished card opened via dispatch link leaves no unread dot while remote tabs are collapsed', () => {
+  const cardMap = cards as Record<string, { remoteDispatched?: boolean } | undefined>
+  // 收起的列里跑完的对方会话：不亮蓝点，展开也不补亮（完成的那一刻就已经被用户主动挪出视线）。
+  assert.equal(shouldSuppressRemoteCompletionUnread(cardMap.b, true), true)
+  // 没收起：照常亮，提醒对方那边有结果了。
+  assert.equal(shouldSuppressRemoteCompletionUnread(cardMap.b, false), false)
+  // 自己开的会话不受这个开关影响。
+  assert.equal(shouldSuppressRemoteCompletionUnread(cardMap.a, true), false)
+  // 卡已经没了（被关掉 / 没找到）也按“不归这个开关管”处理。
+  assert.equal(shouldSuppressRemoteCompletionUnread(undefined, true), false)
 })

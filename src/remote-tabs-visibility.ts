@@ -115,6 +115,16 @@ export const countRemoteCards = (cards: Cards) =>
   Object.values(cards).filter((card) => card.remoteDispatched === true).length
 
 /**
+ * 对方派发的会话在「收起对方开的会话」状态下跑完：不标未读蓝点。
+ * 收起本来就是把它们挪出视线，跑完又让顶栏 / 列头亮蓝点等于把注意力拽回来；
+ * 自己开的会话、没收起的列都照常提醒。
+ */
+export const shouldSuppressRemoteCompletionUnread = (
+  card: { remoteDispatched?: boolean } | undefined,
+  remoteTabsHidden: boolean,
+) => remoteTabsHidden && card?.remoteDispatched === true
+
+/**
  * 收起部分分栏后重算剩余可见分栏的 flex 权重：
  * CSS Flexbox 规范里若所有可见子项的 flex-grow 之和小于 1（比如 0.58 + 0.42 藏掉 0.42 后只剩 0.58），
  * 剩余项只会吃掉 58% 空间，右边会空出一大片（2026-12-03 双主题截图实测复现）。

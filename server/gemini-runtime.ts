@@ -468,24 +468,11 @@ const parseGeminiTodos = (params: Record<string, unknown>): StreamTodoItem[] | n
 //   终态报错会被兜底续传接着跑，又进同一个循环；成功改过文件后重读是正当的，所以计数清零。
 export const GEMINI_REPEATED_TOOL_CALL_LIMIT = 12
 
-// read_file 摘要在末尾补「第 N-M 行」：分段读大文件时每行都只写文件名，看着像在反复读同一个文件。
-const withReadLineRange = (
-  language: AppLanguage,
-  toolName: string,
-  params: Record<string, unknown>,
-  summary: string,
-) => {
-  const range = toolName === 'read_file' ? geminiLineRange(params) : undefined
-  if (!range) return summary
-  const label = range.end !== undefined ? `${range.start}-${range.end}` : `${range.start}`
-  return language === 'en' ? `${summary}, lines ${label}` : `${summary} 第 ${label} 行`
-}
-
+// 行段提示由 summarizeClaudeToolUse 统一补（start_line/end_line 已在 toClaudeToolInput 里换成 offset/limit）。
 const describeLoopedCall = (language: AppLanguage, toolName: string, params: Record<string, unknown>) => {
   const alias = geminiToolAliases[toolName]
   if (!alias) return describeToolCall(toolName, params)
-  const summary = summarizeClaudeToolUse(language, alias, toClaudeToolInput(toolName, params))
-  return withReadLineRange(language, toolName, params, summary)
+  return summarizeClaudeToolUse(language, alias, toClaudeToolInput(toolName, params))
 }
 
 const formatLoopGuardMessage = (language: AppLanguage, call: string, count: number) =>
@@ -716,7 +703,7 @@ export const createGeminiStreamParser = (
             kind: 'tool',
             status: 'completed',
             toolName: alias,
-            summary: withReadLineRange(language, toolName, params, summarizeClaudeToolUse(language, alias, input)),
+            summary: summarizeClaudeToolUse(language, alias, input),
             ...(toolInput ? { toolInput } : {}),
           })
           return

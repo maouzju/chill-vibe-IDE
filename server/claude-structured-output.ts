@@ -57,13 +57,22 @@ export const summarizeClaudeToolUse = (
   switch (toolName) {
     case 'Read': {
       const filePath = readString(input, 'file_path')
-      return language === 'en'
-        ? filePath
-          ? `Read ${basename(filePath)}`
-          : 'Read file'
-        : filePath
-          ? `读取 ${basename(filePath)}`
-          : '读取文件'
+      // 分段读同一个大文件时，只写文件名会让一串 Read 看起来像在反复读同一个东西（2026-12-11 用户截图），
+      // 有 offset/limit 就把行段一起写出来。
+      const offset = typeof input.offset === 'number' ? input.offset : undefined
+      const limit = typeof input.limit === 'number' ? input.limit : undefined
+      const range =
+        offset !== undefined
+          ? limit !== undefined && limit > 0
+            ? `${offset + 1}-${offset + limit}`
+            : `${offset + 1}`
+          : undefined
+      if (language === 'en') {
+        if (!filePath) return 'Read file'
+        return range ? `Read ${basename(filePath)}, lines ${range}` : `Read ${basename(filePath)}`
+      }
+      if (!filePath) return '读取文件'
+      return range ? `读取 ${basename(filePath)} 第 ${range} 行` : `读取 ${basename(filePath)}`
     }
     case 'Glob': {
       const pattern = readString(input, 'pattern')

@@ -136,23 +136,51 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
   .attach-chip img { width: 100%; height: 100%; object-fit: cover; display: block; }
   .attach-chip.is-uploading img { opacity: 0.4; }
   .attach-remove { position: absolute; top: 2px; right: 2px; width: 18px; height: 18px; padding: 0; border: none; border-radius: 50%; background: rgba(0,0,0,0.7); color: #fff; font-size: 12px; line-height: 18px; }
-  .msg { background: var(--panel-soft); border: 1px solid var(--line); border-radius: 10px; padding: 9px 12px; margin-bottom: 8px; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; }
-  .msg.live { border-color: var(--run); }
-  .msg.user { border-left: 3px solid var(--accent); background: rgba(126,157,240,0.08); }
+  /* 转录格式对齐电脑端：助手正文不套气泡、按 Markdown 渲染，只有用户消息是右对齐的浅色气泡。 */
+  .msg { margin-bottom: 8px; white-space: normal; word-break: break-word; overflow-wrap: anywhere; color: var(--text); font-size: 14px; line-height: 1.55; }
+  .msg p { margin: 0 0 8px; }
+  .msg p:last-child { margin-bottom: 0; }
+  .msg .md-h { margin: 12px 0 5px; font-weight: 600; color: var(--text); line-height: 1.35; }
+  .msg .md-h1 { font-size: 17px; }
+  .msg .md-h2 { font-size: 16px; }
+  .msg .md-h3, .msg .md-h4, .msg .md-h5, .msg .md-h6 { font-size: 15px; }
+  .msg ul, .msg ol { margin: 0 0 8px; padding-left: 1.35em; }
+  .msg li { margin: 2px 0; }
+  .msg pre { overflow-x: auto; background: #0a0d12; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin: 0 0 8px; }
+  .msg pre code { background: transparent; padding: 0; white-space: pre; font-size: 12px; line-height: 1.5; }
+  .msg code { font-family: ui-monospace, Consolas, monospace; background: rgba(126,157,240,0.1); border-radius: 4px; padding: 1px 4px; font-size: 12.5px; }
+  .msg a { color: var(--accent); }
+  .md-img-note { color: var(--ink-4); font-size: 12.5px; }
+  .msg table { border-collapse: collapse; margin: 0 0 8px; font-size: 12.5px; }
+  .msg th, .msg td { border: 1px solid var(--line); padding: 4px 8px; text-align: left; vertical-align: top; }
+  .msg.user {
+    width: max-content; max-width: 86%; margin-left: auto; padding: 7px 11px; white-space: pre-wrap;
+    border-radius: 12px 12px 4px 12px; background: rgba(126,157,240,0.12); border: 1px solid var(--line-strong);
+  }
   .msg.sys { color: var(--muted); font-size: 13px; }
   .msg.pending { opacity: 0.6; }
   .history-loading { color: var(--muted); font-size: 13px; text-align: center; padding: 12px 0; }
-  details.tool-group { border-left: 3px solid var(--line-strong); background: var(--panel-soft); border-radius: 6px; margin-bottom: 8px; }
-  details.tool-group > summary { list-style: none; cursor: pointer; padding: 7px 10px; font-size: 13px; color: var(--muted); display: flex; align-items: center; gap: 8px; }
+  /* 工具组对齐电脑端：一条低对比度的摘要行（文字在前、箭头贴右、不显示条数），不套卡片。 */
+  details.tool-group { border: none; background: transparent; margin-bottom: 2px; }
+  details.tool-group > summary { list-style: none; cursor: pointer; padding: 4px 2px; font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
   details.tool-group > summary::-webkit-details-marker { display: none; }
-  .tool-group-chevron { flex: none; font-size: 10px; transition: transform .15s; }
+  .tool-group-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tool-group-chevron { flex: none; margin-left: auto; font-size: 9px; color: var(--ink-4); transition: transform .15s; }
   details.tool-group[open] > summary .tool-group-chevron { transform: rotate(90deg); }
-  .tool-group-count { flex: none; margin-left: auto; font-size: 11px; border: 1px solid var(--line-strong); border-radius: 999px; padding: 1px 8px; }
-  .tool-group-body { padding: 0 8px 8px; }
-  .tool-group-body .act { margin-bottom: 6px; }
-  .act { border-left: 3px solid var(--accent); background: var(--panel-soft); border-radius: 6px; padding: 7px 10px; margin-bottom: 8px; font-size: 13px; color: var(--muted); word-break: break-word; }
-  .act.edits { border-left-color: var(--ok); }
-  .act.ask { border-left-color: var(--run); color: var(--text); }
+  .tool-group-body { padding: 0 0 6px 10px; border-left: 1px solid var(--line); margin-left: 3px; }
+  .tool-group-body .act { margin-bottom: 4px; }
+  /* 活动行同样走紧凑低对比度样式；改动卡才保留卡片底。 */
+  .act { padding: 2px 2px; margin-bottom: 6px; font-size: 12.5px; color: var(--muted); word-break: break-word; }
+  .act.edits { background: var(--panel-soft); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+  .act.edits .changes-head, .act.edits > div:first-child { margin-bottom: 2px; color: var(--text); }
+  .act.ask { color: var(--text); }
+  .act.command .cmd-label, .act.tool .cmd-label { font-weight: 600; color: var(--ink-2); margin-right: 6px; }
+  .act.command .cmd-text { font-family: ui-monospace, Consolas, monospace; color: var(--ink-3); white-space: pre-wrap; word-break: break-all; }
+  .act.reasoning > summary { list-style: none; cursor: pointer; display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+  .act.reasoning > summary::-webkit-details-marker { display: none; }
+  .reasoning-label { flex: none; color: var(--ink-4); font-size: 11px; }
+  .reasoning-preview { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-4); font-size: 12px; }
+  .reasoning-body { white-space: pre-wrap; color: var(--ink-3); font-size: 12.5px; padding: 6px 0 2px; }
   .ask-question { margin: 2px 0 6px; }
   .ask-options { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
   .ask-option {
@@ -512,6 +540,141 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
     if (className) { node.className = className }
     if (text !== undefined) { node.textContent = text }
     return node
+  }
+
+  // 电脑端命令卡的类别标签（"git 命令" / "终端命令"），服务端编译范围不含 src，这里照写字面量。
+  function commandKindLabel(command) {
+    var first = String(command || '').trim().split(/[\\s/\\\\]+/)[0] || ''
+    if (!first) { return '终端命令' }
+    var base = first.replace(/\\.(exe|cmd|bat|ps1|sh)$/i, '')
+    if (!base) { return '终端命令' }
+    return base + ' 命令'
+  }
+
+  // 思考块的折叠摘要：与电脑端一致只露一行，展开才看全文。
+  function reasoningPreview(text) {
+    return String(text || '')
+      .replace(/^#{1,6}\\s+/gm, '')
+      .replace(/^\\s*[-*+]\\s+/gm, '')
+      .replace(/\\*\\*([^*]+)\\*\\*/g, '$1')
+      .replace(/\\r?\\n+/g, ' ')
+      .replace(/\\s+/g, ' ')
+      .trim()
+  }
+
+  var BACKTICK = String.fromCharCode(96)
+  var FENCE = BACKTICK + BACKTICK + BACKTICK
+  var INLINE_CODE_RE = new RegExp(BACKTICK + '([^' + BACKTICK + ']+)' + BACKTICK, 'g')
+
+  function escapeHtml(text) {
+    return String(text)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+  }
+
+  // 与电脑端一样按 Markdown 渲染助手正文（先转义再拼安全的少量标签）。
+  function inlineMarkdown(text) {
+    return escapeHtml(text)
+      .replace(INLINE_CODE_RE, function (_, code) { return '<code>' + code + '</code>' })
+      .replace(/!\\[([^\\]]*)\\]\\(([^)\\s]+)\\)/g, function (_, alt, src) {
+        // 远端读不到主机工作区里的文件；只有外链/内联图能直接显示。
+        if (/^https?:\\/\\//.test(src) || src.indexOf('data:image/') === 0) {
+          return '<img src="' + src + '" alt="' + alt + '" />'
+        }
+        return '<span class="md-img-note">图片 · ' + (alt || src) + '</span>'
+      })
+      .replace(/\\*\\*([^*]+)\\*\\*/g, '<strong>$1</strong>')
+      .replace(/\\[([^\\]]+)\\]\\((https?:\\/\\/[^)\\s]+)\\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
+      .replace(/(^|[^*])\\*([^*\\n]+)\\*/g, '$1<em>$2</em>')
+  }
+
+  function isTableRow(line) {
+    return /^\\s*\\|/.test(line)
+  }
+
+  function isTableSeparator(line) {
+    return /^\\s*\\|[\\s:|-]+\\|?\\s*$/.test(line)
+  }
+
+  function renderMarkdown(node, text) {
+    var lines = String(text || '').replace(/\\r\\n?/g, '\\n').split('\\n')
+    var i = 0
+    while (i < lines.length) {
+      var line = lines[i]
+      if (line.slice(0, FENCE.length) === FENCE) {
+        var buf = []
+        i += 1
+        while (i < lines.length && lines[i].slice(0, FENCE.length) !== FENCE) {
+          buf.push(lines[i])
+          i += 1
+        }
+        i += 1
+        var pre = document.createElement('pre')
+        var code = document.createElement('code')
+        code.textContent = buf.join('\\n')
+        pre.appendChild(code)
+        node.appendChild(pre)
+        continue
+      }
+      if (!line.trim()) { i += 1; continue }
+      var heading = /^(#{1,6})\\s+(.*)$/.exec(line)
+      if (heading) {
+        var head = document.createElement('div')
+        head.className = 'md-h md-h' + heading[1].length
+        head.innerHTML = inlineMarkdown(heading[2])
+        node.appendChild(head)
+        i += 1
+        continue
+      }
+      if (isTableRow(line) && i + 1 < lines.length && isTableSeparator(lines[i + 1])) {
+        var rows = []
+        while (i < lines.length && isTableRow(lines[i])) { rows.push(lines[i]); i += 1 }
+        var table = document.createElement('table')
+        rows.forEach(function (rowText, rowIndex) {
+          if (rowIndex === 1) { return }
+          var tr = document.createElement('tr')
+          var cells = rowText.trim().replace(/^\\|/, '').replace(/\\|$/, '').split('|')
+          cells.forEach(function (cell) {
+            var cellNode = document.createElement(rowIndex === 0 ? 'th' : 'td')
+            cellNode.innerHTML = inlineMarkdown(cell.trim())
+            tr.appendChild(cellNode)
+          })
+          table.appendChild(tr)
+        })
+        node.appendChild(table)
+        continue
+      }
+      var listMatch = /^\\s*([-*+]|\\d+\\.)\\s+/.exec(line)
+      if (listMatch) {
+        var ordered = /\\d+\\./.test(listMatch[1])
+        var list = document.createElement(ordered ? 'ol' : 'ul')
+        while (i < lines.length && /^\\s*([-*+]|\\d+\\.)\\s+/.test(lines[i])) {
+          var li = document.createElement('li')
+          li.innerHTML = inlineMarkdown(lines[i].replace(/^\\s*([-*+]|\\d+\\.)\\s+/, ''))
+          list.appendChild(li)
+          i += 1
+        }
+        node.appendChild(list)
+        continue
+      }
+      var para = [line]
+      i += 1
+      while (
+        i < lines.length && lines[i].trim() &&
+        lines[i].slice(0, FENCE.length) !== FENCE &&
+        !/^(#{1,6})\\s+/.test(lines[i]) &&
+        !/^\\s*([-*+]|\\d+\\.)\\s+/.test(lines[i]) &&
+        !isTableRow(lines[i])
+      ) {
+        para.push(lines[i])
+        i += 1
+      }
+      var p = document.createElement('p')
+      p.innerHTML = inlineMarkdown(para.join('\\n'))
+      node.appendChild(p)
+    }
   }
 
   function makePane(tabs, active) {
@@ -1641,7 +1804,29 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
 
   function renderActivity(container, act, ctx) {
     var box = document.createElement('div')
-    box.className = 'act' + (act.kind === 'edits' ? ' edits' : '')
+    // changes-summary 的 activity 直接是文件数组（电脑端的「共变更 N 个文件」卡片）。
+    if (Array.isArray(act)) {
+      box.className = 'act edits'
+      var files = act
+      var added = 0
+      var removed = 0
+      files.forEach(function (file) { added += file.addedLines || 0; removed += file.removedLines || 0 })
+      var omitted = files.filter(function (file) { return file.patchOmittedReason }).length
+      box.appendChild(el('div', 'changes-head', omitted > 0
+        ? '共变更 ' + files.length + ' 个文件 · ' + omitted + ' 个未生成差异详情'
+        : '共变更 ' + files.length + ' 个文件，' + added + ' 行插入(+)，' + removed + ' 行删除(-)'))
+      files.forEach(function (file) {
+        var rowEl = document.createElement('div')
+        rowEl.className = 'edit-file'
+        rowEl.appendChild(el('span', 'edit-path', file.path))
+        rowEl.appendChild(el('span', 'lines-add', '+' + (file.addedLines || 0)))
+        rowEl.appendChild(el('span', 'lines-del', '-' + (file.removedLines || 0)))
+        box.appendChild(rowEl)
+      })
+      container.appendChild(box)
+      return
+    }
+    box.className = 'act' + (act.kind ? ' ' + act.kind : '')
     if (act.kind === 'edits' && act.files) {
       var head = document.createElement('div')
       head.textContent = '📝 改动 ' + act.files.length + ' 个文件'
@@ -1672,20 +1857,30 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
         }
       })
     } else if (act.kind === 'command') {
-      box.textContent = '💻 ' + (act.command || '') + (act.status === 'in_progress' ? ' · 运行中' : '')
+      // 与电脑端一致：加粗的命令类别 + 真实命令首行，不露 emoji 图标。
+      var rawCommand = String(act.command || '')
+      var firstLine = rawCommand.split(/\\r?\\n/)[0] || ''
+      var cmdLabel = el('span', 'cmd-label', commandKindLabel(rawCommand))
+      var cmdText = el('span', 'cmd-text', firstLine)
+      box.appendChild(cmdLabel)
+      box.appendChild(cmdText)
+      if (act.status === 'in_progress') { box.appendChild(el('span', 'cmd-status', ' · 运行中')) }
     } else if (act.kind === 'reasoning') {
-      var detR = document.createElement('details')
-      var sumR = document.createElement('summary')
-      sumR.textContent = '🧠 思考过程'
-      var preR = document.createElement('div')
-      preR.style.whiteSpace = 'pre-wrap'
-      preR.textContent = act.text || act.content || act.summary || ''
-      detR.appendChild(sumR); detR.appendChild(preR)
-      box.appendChild(detR)
+      var reasoningText = act.text || act.content || act.summary || ''
+      if (reasoningText) {
+        var detR = document.createElement('details')
+        detR.className = 'act reasoning'
+        var sumR = document.createElement('summary')
+        sumR.appendChild(el('span', 'reasoning-label', '思考中'))
+        sumR.appendChild(el('span', 'reasoning-preview', reasoningPreview(reasoningText)))
+        detR.appendChild(sumR)
+        detR.appendChild(el('div', 'reasoning-body', reasoningText))
+        container.appendChild(detR)
+      }
+      return
     } else if (act.kind === 'tool') {
-      var toolHead = document.createElement('div')
-      toolHead.textContent = '🔧 ' + (act.summary || act.toolName || '工具调用')
-      box.appendChild(toolHead)
+      box.appendChild(el('span', 'cmd-label', act.toolName || '工具'))
+      box.appendChild(el('span', 'cmd-text', act.summary || '工具调用'))
       var inputKeys = act.toolInput ? Object.keys(act.toolInput) : []
       if (inputKeys.length) {
         var detT = document.createElement('details')
@@ -1775,8 +1970,8 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
     })
     var parts = []
     if (commands) { parts.push('执行了 ' + commands + ' 条命令') }
-    if (files) { parts.push('改动 ' + files + ' 个文件') }
-    if (tools) { parts.push('调用了 ' + tools + ' 次工具') }
+    if (files) { parts.push('已变更 ' + files + ' 个文件') }
+    if (tools) { parts.push('使用了 ' + tools + ' 个工具') }
     return parts.join('，') || '工具活动'
   }
 
@@ -1798,15 +1993,14 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
       if (det.open) { expandedGroups.add(groupKey) } else { expandedGroups.delete(groupKey) }
     })
     var sum = document.createElement('summary')
+    var text = document.createElement('span')
+    text.className = 'tool-group-title'
+    text.textContent = toolGroupSummary(acts)
     var chevron = document.createElement('span')
     chevron.className = 'tool-group-chevron'
     chevron.textContent = '▶'
-    var text = document.createElement('span')
-    text.textContent = toolGroupSummary(acts)
-    var count = document.createElement('span')
-    count.className = 'tool-group-count'
-    count.textContent = String(acts.length)
-    sum.appendChild(chevron); sum.appendChild(text); sum.appendChild(count)
+    // 电脑端的组头只有摘要文字 + 右端箭头，不显示条数徽章。
+    sum.appendChild(text); sum.appendChild(chevron)
     det.appendChild(sum)
     var body = document.createElement('div')
     body.className = 'tool-group-body'
@@ -1975,10 +2169,14 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
           (block.pending ? ' pending' : '')
         if (block.images && block.images.length) {
           if (block.content) {
-            var msgText = document.createElement('div')
-            msgText.className = 'msg-text'
-            msgText.textContent = block.content
-            msg.appendChild(msgText)
+            if (block.role === 'assistant') {
+              renderMarkdown(msg, block.content)
+            } else {
+              var msgText = document.createElement('div')
+              msgText.className = 'msg-text'
+              msgText.textContent = block.content
+              msg.appendChild(msgText)
+            }
           }
           var gallery = document.createElement('div')
           gallery.className = 'msg-images'
@@ -1991,6 +2189,8 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
             gallery.appendChild(image)
           })
           msg.appendChild(gallery)
+        } else if (block.role === 'assistant') {
+          renderMarkdown(msg, block.content)
         } else {
           msg.textContent = block.content
         }
@@ -1998,7 +2198,7 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
       } else if (block.type === 'live') {
         var live = document.createElement('div')
         live.className = 'msg live'
-        live.textContent = block.text
+        renderMarkdown(live, block.text)
         container.appendChild(live)
       } else if (block.type === 'loading') {
         var loading = document.createElement('div')

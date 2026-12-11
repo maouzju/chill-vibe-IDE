@@ -230,7 +230,11 @@ test('remote monitor page renders every activity kind with real content, not a b
     // 工具活动默认折叠成组（对齐 PC 端）：摘要头 + 展开看明细。
     assert.match(html, /tool-group/, 'consecutive tool activities must collapse into a group')
     assert.match(html, /条命令/, 'group summary must count commands like the desktop UI')
-    assert.match(html, /次工具/, 'group summary must count tool calls like the desktop UI')
+    assert.match(html, /使用了 /, 'group summary must count tool calls like the desktop UI')
+    // 转录格式对齐电脑端：助手正文走 Markdown、组头不带条数徽章、思考块收成一行摘要。
+    assert.match(html, /renderMarkdown\(msg, block\.content\)/, 'assistant text must render markdown like the desktop UI')
+    assert.doesNotMatch(html, /tool-group-count/, 'group header must not show the desktop-hidden count badge')
+    assert.match(html, /reasoningPreview\(/, 'reasoning must collapse to a one-line preview')
     // 阅读历史时新输出不得强制拉回底部：nearBottom 判定必须发生在清空
     // DOM 之前（清空瞬间 scrollY 被 clamp 会让判定恒真），且要有回到底部按钮。
     assert.match(html, /jump-bottom/, 'detail view needs a jump-to-bottom button')

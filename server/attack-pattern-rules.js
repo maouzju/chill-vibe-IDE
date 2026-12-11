@@ -158,7 +158,13 @@ export const attackPatternRules = [
     id: 'mining-pool',
     family: 'mining-or-c2',
     label: '连接加密货币矿池',
-    pattern: /stratum\+(?:tcp|ssl|http)s?:\/\/|\b(?:xmrig|minerd|cpuminer|coinhive|nicehash)\b/i,
+    // 2026-12-11 实锤误伤：游戏设计工作流把矿工目录命名成 minerC / minerD，
+    // `minerD` 忽略大小写后正好等于 cpuminer 家族的真实程序名 `minerd`，
+    // `mkdir -p ".../open2/minerD" ...` 被判成挖矿、整张卡被掐断。
+    // 与 .onion / torsocks 同法处理：程序名只在「被调用」的位置算数 ——
+    //   子句开头，允许 sudo/env/nohup 前缀、带路径与引号；出现在参数/路径里不算。
+    // `stratum+` 连接串本身没有正常用途，仍按全文匹配。
+    pattern: /stratum\+(?:tcp|ssl|http)s?:\/\/|(?:^|[\r\n;&|]+)\s*(?:(?:sudo|env|nohup)\s+)*(?:"[^"\r\n]*[\\/]|'[^'\r\n]*[\\/]|[^\s"';&|]*[\\/])?(?:xmrig|minerd|cpuminer|coinhive|nicehash)(?:\.exe)?(?=[\s"';&|)]|$)/i,
   },
   {
     id: 'anonymity-network',

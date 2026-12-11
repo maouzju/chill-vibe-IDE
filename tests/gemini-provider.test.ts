@@ -391,7 +391,7 @@ describe('gemini tool activities', () => {
   it('maps read/search tools to tool activities and write_todos to a todo list', () => {
     const { calls, sink } = createSink()
     const parser = createGeminiStreamParser(sink, { language: 'zh-CN' })
-    parser.handleLine(tool('read_file', 'a', { file_path: 'repo/src/app.ts', offset: 1, limit: 5 }))
+    parser.handleLine(tool('read_file', 'a', { file_path: 'repo/src/app.ts', start_line: 826, end_line: 830 }))
     parser.handleLine(result('a', 'success', 'content'))
     parser.handleLine(tool('search_file_content', 'b', { pattern: 'foo', dir_path: 'src' }))
     parser.handleLine(tool('write_todos', 'c', { todos: [{ description: '改文件', status: 'in_progress' }, { description: '跑测试', status: 'cancelled' }] }))
@@ -399,7 +399,10 @@ describe('gemini tool activities', () => {
     assert.equal(activities.length, 3)
     assert.equal(activities[0]!.kind, 'tool')
     assert.equal(activities[0]!.toolName, 'Read')
-    assert.equal(activities[0]!.summary, '读取 app.ts')
+    // 症状（2026-12-11 用户截图）：同一回合分段读 engine.js 9 次，界面每行都只写「读取 engine.js」，看起来像死循环。
+    // 根因：这里按 Claude 的 offset/limit 取行号，而 gemini-cli 实际传 start_line/end_line（0.72.0 实测），
+    //   行号永远是 undefined，摘要里从来不带范围。做法：两种参数都认，摘要补「第 N-M 行」。
+    assert.equal(activities[0]!.summary, '读取 app.ts 第 826-830 行')
     assert.equal(activities[1]!.toolName, 'Grep')
     assert.equal(activities[1]!.summary, '搜索文本: foo')
     assert.deepEqual(activities[2], {

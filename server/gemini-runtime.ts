@@ -373,11 +373,34 @@ const readParamString = (params: Record<string, unknown>, ...keys: string[]) => 
   return undefined
 }
 
+// gemini-cli 的 read_file 用 start_line/end_line（1 起、含两端）；offset/limit 是 Claude 的叫法，留作兜底。
+const geminiLineRange = (params: Record<string, unknown>): { start: number; end?: number } | undefined => {
+  const startLine = typeof params.start_line === 'number' ? params.start_line : undefined
+  const endLine = typeof params.end_line === 'number' ? params.end_line : undefined
+  if (startLine !== undefined) {
+    const start = Math.max(1, Math.trunc(startLine))
+    return { start, end: endLine !== undefined ? Math.max(start, Math.trunc(endLine)) : undefined }
+  }
+  const offset = typeof params.offset === 'number' ? params.offset : undefined
+  if (offset === undefined) return undefined
+  const limit = typeof params.limit === 'number' ? params.limit : undefined
+  const start = Math.max(1, Math.trunc(offset) + 1)
+  return { start, end: limit !== undefined && limit > 0 ? start + Math.trunc(limit) - 1 : undefined }
+}
+
 // 把 Gemini 的参数名换成 Claude 同义工具的参数名，好让摘要 / 详情一致。
+// 症状（2026-12-11 用户截图）：同一回合分段读 engine.js 9 次，界面每行都只写「读取 engine.js」，看着像死循环。
+// 根因：这里只认 Claude 的 offset/limit，gemini-cli 0.72.0 实际只传 start_line/end_line，行号永远 undefined。
 const toClaudeToolInput = (geminiTool: string, params: Record<string, unknown>): Record<string, unknown> => {
   switch (geminiTool) {
-    case 'read_file':
-      return { file_path: readParamString(params, 'file_path', 'absolute_path', 'path'), offset: params.offset, limit: params.limit }
+    case 'read_file': {
+      const range = geminiLineRange(params)
+      return {
+        file_path: readParamString(params, 'file_path', 'absolute_path', 'path'),
+        offset: range ? range.start - 1 : params.offset,
+        limit: range?.end !== undefined ? range.end - range.start + 1 : params.limit,
+      }
+    }
     case 'read_many_files': {
       // gemini-cli 0.24.5 把路径列表放在 include；paths 是旧名，留作兜底。
       const rawPaths = Array.isArray(params.include) ? params.include : params.paths
@@ -445,15 +468,24 @@ const parseGeminiTodos = (params: Record<string, unknown>): StreamTodoItem[] | n
 //   终态报错会被兜底续传接着跑，又进同一个循环；成功改过文件后重读是正当的，所以计数清零。
 export const GEMINI_REPEATED_TOOL_CALL_LIMIT = 12
 
+// read_file 摘要在末尾补「第 N-M 行」：分段读大文件时每行都只写文件名，看着像在反复读同一个文件。
+const withReadLineRange = (
+  language: AppLanguage,
+  toolName: string,
+  params: Record<string, unknown>,
+  summary: string,
+) => {
+  const range = toolName === 'read_file' ? geminiLineRange(params) : undefined
+  if (!range) return summary
+  const label = range.end !== undefined ? `${range.start}-${range.end}` : `${range.start}`
+  return language === 'en' ? `${summary}, lines ${label}` : `${summary} 第 ${label} 行`
+}
+
 const describeLoopedCall = (language: AppLanguage, toolName: string, params: Record<string, unknown>) => {
   const alias = geminiToolAliases[toolName]
   if (!alias) return describeToolCall(toolName, params)
   const summary = summarizeClaudeToolUse(language, alias, toClaudeToolInput(toolName, params))
-  const offset = typeof params.offset === 'number' ? params.offset : undefined
-  if (toolName !== 'read_file' || offset === undefined) return summary
-  const limit = typeof params.limit === 'number' ? params.limit : undefined
-  const range = limit ? `${offset + 1}-${offset + limit}` : `${offset + 1}`
-  return language === 'en' ? `${summary}, lines ${range}` : `${summary} 第 ${range} 行`
+  return withReadLineRange(language, toolName, params, summary)
 }
 
 const formatLoopGuardMessage = (language: AppLanguage, call: string, count: number) =>
@@ -684,7 +716,7 @@ export const createGeminiStreamParser = (
             kind: 'tool',
             status: 'completed',
             toolName: alias,
-            summary: summarizeClaudeToolUse(language, alias, input),
+            summary: withReadLineRange(language, toolName, params, summarizeClaudeToolUse(language, alias, input)),
             ...(toolInput ? { toolInput } : {}),
           })
           return

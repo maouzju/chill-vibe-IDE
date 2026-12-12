@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 // 抓 Codex CLI 真正发给模型的工具定义（不靠文档、不靠模型自述）。
 //
-// 用法：node scripts/probe-codex-tool-schema.mjs [--model gpt-6-astra] [--tool spawn_agent] [-c key=value ...]
+// 用法：node scripts/probe-codex-tool-schema.mjs [--model gpt-6.3-astra] [--tool spawn_agent] [-c key=value ...]
 //
 // 原理：起一个本地 HTTP 捕获服务器，用 `-c model_providers.probe=...` 把 codex exec 指过来，
 // 拿到第一条 /v1/responses 请求体后直接回 500 让它放弃，然后打印工具表。
 //
 // 2026-09-21 实测的三个坑，改这个脚本前先看：
-// 1. `tool_mode: "code_mode_only"` 的模型（gpt-6-astra / gpt-5.6-sol）请求体顶层没有 `tools`，
+// 1. `tool_mode: "code_mode_only"` 的模型（gpt-6.3-astra / gpt-5.6-sol）请求体顶层没有 `tools`，
 //    工具全塞在 `input[].type === "additional_tools"` 的 namespace 里，只看顶层会误判成"没工具"。
 // 2. codex exec 不带 `</dev/null` 会卡在 "Reading additional input from stdin..."；这里显式 stdin=ignore。
 // 3. 收到 500 后 codex 会重连 5 次，同一请求会被抓到多份，只取第一份。
@@ -22,7 +22,7 @@ const readFlag = (name, fallback) => {
   const index = argv.indexOf(name)
   return index >= 0 && argv[index + 1] ? argv[index + 1] : fallback
 }
-const model = readFlag('--model', 'gpt-6-astra')
+const model = readFlag('--model', 'gpt-6.3-astra')
 const toolName = readFlag('--tool', 'spawn_agent')
 const extraConfig = []
 for (let index = 0; index < argv.length; index += 1) {

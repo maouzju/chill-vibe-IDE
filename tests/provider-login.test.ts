@@ -6,6 +6,7 @@ import path from 'node:path'
 
 import {
   inspectProviderLogin,
+  isStaleLoginRun,
   parseProviderLoginUrl,
   ProviderLoginManager,
 } from '../server/provider-login.ts'
@@ -26,6 +27,30 @@ describe('parseProviderLoginUrl', () => {
     assert.equal(parseProviderLoginUrl('Starting local login server on http://localhost:1455.'), null)
     assert.equal(parseProviderLoginUrl('Successfully logged in'), null)
     assert.equal(parseProviderLoginUrl(''), null)
+  })
+
+  it('ignores auth.openai.com endpoints that are not the authorize page', () => {
+    assert.equal(parseProviderLoginUrl('GET https://auth.openai.com/api/accounts failed'), null)
+    assert.equal(
+      parseProviderLoginUrl('https://auth.openai.com/authorize?response_type=code&client_id=app_x'),
+      'https://auth.openai.com/authorize?response_type=code&client_id=app_x',
+    )
+  })
+})
+
+describe('isStaleLoginRun', () => {
+  const startedAt = '2026-12-12T00:00:00.000Z'
+
+  it('keeps a running attempt alive inside the ttl and expires it after', () => {
+    const inFlight = { state: 'running' as const, startedAt }
+    assert.equal(isStaleLoginRun(inFlight, Date.parse('2026-12-12T00:02:00.000Z')), false)
+    assert.equal(isStaleLoginRun(inFlight, Date.parse('2026-12-12T00:03:30.000Z')), true)
+  })
+
+  it('never marks a settled run as stale', () => {
+    assert.equal(isStaleLoginRun({ state: 'success', startedAt }, Date.now()), false)
+    assert.equal(isStaleLoginRun({ state: 'error', startedAt }, Date.now()), false)
+    assert.equal(isStaleLoginRun({ state: 'idle' }, Date.now()), false)
   })
 })
 
@@ -69,6 +94,18 @@ describe('inspectProviderLogin', () => {
     await writeFile(
       path.join(codexHome, 'auth.json'),
       JSON.stringify({ auth_mode: 'apikey', OPENAI_API_KEY: 'sk-test' }),
+    )
+    const state = await inspectProviderLogin('codex')
+    assert.equal(state.loggedIn, false)
+    assert.equal(state.mode, 'api-key')
+  })
+
+  it('trusts an explicit apikey auth_mode over leftover chatgpt tokens', async () => {
+    // 2026-12-12：真实 auth.json 在切回 API key 后仍留着 tokens 残留，
+    // 只看 tokens 会把「正在用 API key」误报成「已登录会员账号」。
+    await writeFile(
+      path.join(codexHome, 'auth.json'),
+      JSON.stringify({ auth_mode: 'apikey', OPENAI_API_KEY: 'sk-test', tokens: { id_token: 'stale' } }),
     )
     const state = await inspectProviderLogin('codex')
     assert.equal(state.loggedIn, false)

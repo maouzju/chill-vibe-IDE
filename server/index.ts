@@ -1130,6 +1130,8 @@ void startServer()
 const shutdown = () => {
   chatManager.closeAll()
   setupManager.dispose()
+  // 一键登录的 codex login 子进程不能留着：它会占住 1455 回调端口并让下次登录失败。
+  providerLoginManager.dispose()
   void Promise.allSettled([resilientProxyPool.dispose(), geminiSseProxyPool.dispose()]).finally(() => {
     process.exit(0)
   })

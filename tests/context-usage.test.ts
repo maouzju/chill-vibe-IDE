@@ -505,6 +505,20 @@ test('a nearly full context is compacted before the user message goes out', () =
   assert.equal(shouldAutoCompactBeforeSend(decision({ usage: { used: 159999, size: 200000 } })), false)
 })
 
+test('the live Astra usage report does not compact at the observed 72% occupancy', () => {
+  // 2026-12-12 真 CLI 0.177.3 + 当前配置线路实测：186300 / 258400。
+  // 这个窗口值来自 CLI 的 tokenUsage，不在 Chill Vibe 里改写成猜测的 2M。
+  assert.equal(
+    shouldAutoCompactBeforeSend(decision({ provider: 'codex', usage: { used: 186300, size: 258400 } })),
+    false,
+  )
+  // 默认 80% 的实际触发点：258400 * 0.8 = 206720。
+  assert.equal(
+    shouldAutoCompactBeforeSend(decision({ provider: 'codex', usage: { used: 206720, size: 258400 } })),
+    true,
+  )
+})
+
 test('auto compaction respects the switch and the configured threshold', () => {
   assert.equal(shouldAutoCompactBeforeSend(decision({ enabled: false })), false)
   assert.equal(shouldAutoCompactBeforeSend(decision({ thresholdPercent: 90 })), false)

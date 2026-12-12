@@ -75,6 +75,19 @@ test('codex GPT-6 Astra thinking-off uses low instead of unsupported none', () =
     .includes('model_reasoning_effort="none"'))
 })
 
+test('codex GPT-6.3 Astra uses the six fixed CLI tiers and omits personality', () => {
+  const args = buildCodexArgs(
+    createRequest({ model: 'gpt-6.3-astra', reasoningEffort: 'max', thinkingEnabled: false, personality: 'friendly' }),
+    [],
+  )
+  assert.equal(args.find((arg) => arg.startsWith('model_reasoning_effort=')), 'model_reasoning_effort="low"')
+  for (const effort of ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']) {
+    assert.ok(buildCodexArgs(createRequest({ model: 'gpt-6.3-astra', reasoningEffort: effort }), [])
+      .includes(`model_reasoning_effort="${effort}"`))
+  }
+  assert.equal(args.some((arg) => arg.startsWith('personality=')), false)
+})
+
 // 2026-09-30 真实中转站：gpt-6.1-sol + none → 整轮 400；gpt-6-sol / gpt-6-luna + none 正常。
 test('codex GPT-6.1 Sol thinking-off uses low while GPT-6 Sol keeps none', () => {
   const args = buildCodexArgs(
@@ -6526,7 +6539,7 @@ test('codex exec instructions authorise the agent to pick spawn_agent models fro
     assert.match(instructions, /spawn_agent/)
     assert.match(instructions, /reasoning_effort/)
     // 目录里 Codex 可见的模型都要列出来，agent 才知道自己能选什么。
-    for (const model of ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6-luna']) {
+    for (const model of ['gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-6-luna']) {
       assert.match(instructions, new RegExp(model.replace(/\./g, '[.]')), `${language} must list ${model}`)
     }
     for (const retiredModel of ['gpt-6-sol', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna', 'gpt-5.5']) {

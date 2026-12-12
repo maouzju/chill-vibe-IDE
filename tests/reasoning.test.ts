@@ -117,7 +117,7 @@ describe('reasoning helpers', () => {
       ['auto', 'low', 'medium', 'high', 'xhigh', 'max', 'ultracode'],
     )
     assert.deepEqual(
-      getReasoningOptionsForModel('codex', 'gpt-6-astra').map((option) => option.value),
+      getReasoningOptionsForModel('codex', 'gpt-6.3-astra').map((option) => option.value),
       ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
     )
     assert.deepEqual(
@@ -152,7 +152,7 @@ describe('reasoning helpers', () => {
   })
 
   it('clamps saved Codex 5.6 tiers to each model capability', () => {
-    assert.equal(normalizeReasoningEffortForModel('codex', 'gpt-6-astra', 'ultra'), 'ultra')
+    assert.equal(normalizeReasoningEffortForModel('codex', 'gpt-6.3-astra', 'ultra'), 'ultra')
     assert.equal(normalizeReasoningEffortForModel('codex', 'gpt-6-astra', 'max'), 'max')
     assert.equal(normalizeReasoningEffortForModel('codex', 'gpt-5.6-sol', 'ultra'), 'ultra')
     assert.equal(normalizeReasoningEffortForModel('codex', 'gpt-5.6-terra', 'max'), 'max')
@@ -222,9 +222,9 @@ describe('reasoning helpers', () => {
   })
 
   it('defaults Astra to low without changing saved efforts or other model defaults', () => {
-    assert.equal(getDefaultReasoningEffortForModel('codex', 'gpt-6-astra'), 'low')
-    assert.equal(createCard(undefined, undefined, 'codex', 'gpt-6-astra').reasoningEffort, 'low')
-    assert.equal(getPreferredReasoningEffort(createDefaultSettings(), 'codex', 'gpt-6-astra'), 'low')
+    assert.equal(getDefaultReasoningEffortForModel('codex', 'gpt-6.3-astra'), 'low')
+    assert.equal(createCard(undefined, undefined, 'codex', 'gpt-6.3-astra').reasoningEffort, 'low')
+    assert.equal(getPreferredReasoningEffort(createDefaultSettings(), 'codex', 'gpt-6.3-astra'), 'low')
     assert.equal(normalizeReasoningEffortForModel('codex', 'gpt-6-astra', 'medium'), 'medium')
     assert.equal(normalizeReasoningEffortForModel('codex', ' GPT-6-ASTRA ', ''), 'low')
   })
@@ -245,7 +245,7 @@ describe('reasoning helpers', () => {
   })
 
   it('maps thinking-off to low for models that reject none and keeps none elsewhere', () => {
-    for (const model of ['gpt-6-astra', 'gpt-6.1-sol', ' GPT-6.1-Sol ']) {
+    for (const model of ['gpt-6-astra', 'gpt-6.1-sol', 'gpt-6.3-astra', ' GPT-6.1-Sol ']) {
       assert.equal(toCodexEffortValue(model, 'max', false), 'low', `${model} must never receive none`)
       assert.equal(toCodexEffortValue(model, 'ultra', true), 'ultra')
       assert.equal(toCodexEffortValue(model, '', true), 'low')

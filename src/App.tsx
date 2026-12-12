@@ -3356,8 +3356,19 @@ function App() {
     setProviderLoginPending(provider)
     try {
       await startProviderLogin(provider)
-    } catch {
-      // 启动本身失败时下面轮询会拿到 run.state='error'
+    } catch (error) {
+      // 启动失败要立刻说清楚，不能靠 3 分钟超时才给一句「重新点一次」。
+      setProviderLoginStatus((current) => ({
+        ...current,
+        [provider]: {
+          ...current[provider],
+          run: {
+            state: 'error',
+            message: error instanceof Error ? error.message : String(error),
+          },
+        },
+      }))
+      setProviderLoginPending(null)
     }
   }, [])
 
@@ -3393,7 +3404,7 @@ function App() {
           ...current,
           [provider]: {
             ...status,
-            run: { ...status.run, state: 'error', message: '登录超时，重新点一次试试。' },
+            run: { ...status.run, state: 'error', message: panelText.cliLoginTimeout },
           },
         }))
         setProviderLoginPending(null)
@@ -3412,11 +3423,16 @@ function App() {
   }, [providerLoginPending, refreshProviderLogin, addCliLoginProviderProfile])
 
   // 打开接口页时读一次登录状态，省得用户为了看「登录没有」切终端。
+  // 若后端已有登录进程在跑（例如页面刷新丢了 pending），继续轮询它。
   useEffect(() => {
     if (!routingOpen) {
       return
     }
-    void refreshProviderLogin('codex')
+    void refreshProviderLogin('codex').then((status) => {
+      if (status?.run.state === 'running') {
+        setProviderLoginPending('codex')
+      }
+    })
   }, [routingOpen, refreshProviderLogin])
 
   // 登录进程打印了授权 URL 而浏览器没自动弹出来时，用户点这里手动打开。
@@ -12107,18 +12123,20 @@ function App() {
                         const loggedIn = Boolean(loginState?.login.loggedIn)
                         const statusText = pending
                           ? panelText.cliLoginWaiting
-                          : run?.state === 'error' && run.message
-                            ? run.message
-                            : !loginState
-                              ? panelText.cliLoginUnknown
-                              : loggedIn
-                                ? panelText.cliLoginLoggedIn
+                          : // 已登录时不要被上一次失败尝试的 run.message 顶掉，
+                            // 否则取消一次浏览器授权后状态行会一直挂「登录没有完成」。
+                            loggedIn
+                            ? panelText.cliLoginLoggedIn
+                            : run?.state === 'error' && run.message
+                              ? run.message
+                              : !loginState
+                                ? panelText.cliLoginChecking
                                 : loginState.login.mode === 'api-key'
                                   ? panelText.cliLoginApiKey
                                   : loginState.login.mode === 'none'
                                     ? panelText.cliLoginNotLoggedIn
                                     : panelText.cliLoginUnknown
-                        const loginUrl = run?.url
+                        const loginUrl = run?.state === 'running' ? run.url : undefined
 
                         return (
                           <>

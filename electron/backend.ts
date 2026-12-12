@@ -747,6 +747,8 @@ export const createDesktopBackend = (deps: DesktopBackendDependencies = {}) => {
       chatManager?.closeAll()
       setupManager?.dispose()
       ollamaManager?.dispose()
+      // 一键登录进程若还活着，退出后它会占住 1455，下次登录必然失败。
+      providerLoginManager?.dispose()
       await resilientProxyPool.dispose()
       await geminiSseProxyPool.dispose()
       // Proxy stats now buffer in memory and write on a throttle, so an ordinary

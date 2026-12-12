@@ -9970,10 +9970,10 @@ for (const theme of ['dark', 'light'] as const) {
       await modelSelect.click()
       const menu = page.locator('.model-dropdown-menu').first()
       await expect(menu).toBeVisible()
-      for (const label of ['GPT-6 Sol', 'GPT-5.6 Sol', 'GPT-5.6 Terra', 'GPT-5.6 Luna', 'GPT-5.5']) {
+      for (const label of ['GPT-6 Sol', 'GPT-5.6 Sol', 'GPT-5.6 Terra', 'GPT-5.6 Luna', 'GPT-5.5', 'GPT-6.2 Astra']) {
         await expect(menu.getByRole('option', { name: label, exact: true })).toHaveCount(0)
       }
-      for (const label of ['GPT-6.2 Sol', 'GPT-6.2 Astra', 'GPT-6 Luna', 'Fable 5.2', 'Opus 5.5', 'Sonnet 5.5', 'Haiku 5.5', 'Gemini 4 Carbon', 'Gemini 4 Hydrogen', 'Gemini 4 Argon', 'Gemini 3 Flash', 'Gemini 3.8 Flash', 'Gemini 3.1 Flash Lite']) {
+      for (const label of ['GPT-6.2 Sol', 'GPT-6.3 Astra', 'GPT-6 Luna', 'Fable 5.2', 'Opus 5.5', 'Sonnet 5.5', 'Haiku 5.5', 'Gemini 4 Carbon', 'Gemini 4 Hydrogen', 'Gemini 4 Argon', 'Gemini 3 Flash', 'Gemini 3.8 Flash', 'Gemini 3.1 Flash Lite']) {
         await expect(menu.getByRole('option', { name: label, exact: true })).toHaveCount(1)
       }
       await expect(menu.getByRole('option', { name: 'Haiku 4.5', exact: true })).toHaveCount(0)

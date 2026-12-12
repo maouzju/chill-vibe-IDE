@@ -36,7 +36,8 @@ export type InspectProviderLoginOptions = {
   now?: () => string
 }
 
-const codexLoginUrlPattern = /https:\/\/auth\.openai\.com\/[^\s"'<>)\]]+/i
+// 只认授权页：codex 报错里也会打印 auth.openai.com 的 API 端点，按 host 匹配会把它当登录地址。
+const codexLoginUrlPattern = /https:\/\/auth\.openai\.com\/(?:oauth\/)?authorize[^\s"'<>)\]]*/i
 
 // 输出里两种形态都要认：整行就是 URL（codex login 打印过），以及「navigate to this URL:」后面跟 URL。
 export const parseProviderLoginUrl = (text: string): string | null =>
@@ -115,7 +116,9 @@ export const inspectProviderLogin = async (
   const authMode = typeof parsed.auth_mode === 'string' ? parsed.auth_mode : ''
   const hasChatgptTokens = isRecord(tokens) && Object.keys(tokens).length > 0
 
-  if (authMode === 'chatgpt' || hasChatgptTokens) {
+  // auth_mode 显式时以它为准：切回 API key 后 tokens 常留着上次登录的残留，
+  // 先看 tokens 会把「正在用 API key」误报成「已登录会员账号」。
+  if (authMode === 'chatgpt') {
     return {
       ...base,
       supported: true,
@@ -125,7 +128,27 @@ export const inspectProviderLogin = async (
     }
   }
 
-  if (authMode === 'apikey' || typeof parsed.OPENAI_API_KEY === 'string') {
+  if (authMode === 'apikey') {
+    return {
+      ...base,
+      supported: true,
+      loggedIn: false,
+      mode: 'api-key',
+      message: '当前用的是 API key，不是 ChatGPT 会员账号。',
+    }
+  }
+
+  if (hasChatgptTokens) {
+    return {
+      ...base,
+      supported: true,
+      loggedIn: true,
+      mode: 'chatgpt',
+      message: loginHints.codex,
+    }
+  }
+
+  if (typeof parsed.OPENAI_API_KEY === 'string') {
     return {
       ...base,
       supported: true,
@@ -152,13 +175,42 @@ const buildLoginEnv = () => {
   return env
 }
 
+// 前端 3 分钟放弃等待；后端同一时长判过期，重试才能真正拉起新进程，
+// 否则 running 会永久卡住（只有重启应用能恢复）。
+export const LOGIN_RUN_TTL_MS = 3 * 60_000
+
+export const isStaleLoginRun = (
+  run: ProviderLoginRun,
+  now: number,
+  ttlMs = LOGIN_RUN_TTL_MS,
+): boolean => {
+  if (run.state !== 'running' || !run.startedAt) {
+    return false
+  }
+  const started = Date.parse(run.startedAt)
+  return Number.isFinite(started) && now - started > ttlMs
+}
+
 export class ProviderLoginManager {
   private child: ChildProcess | null = null
 
   private runs = new Map<Provider, ProviderLoginRun>()
 
   getRun(provider: Provider): ProviderLoginRun {
-    return this.runs.get(provider) ?? { state: 'idle' }
+    const run = this.runs.get(provider) ?? { state: 'idle' }
+    if (!isStaleLoginRun(run, Date.now())) {
+      return run
+    }
+    this.killChild()
+    const expired: ProviderLoginRun = {
+      state: 'error',
+      message: '登录超时，请重新发起。',
+      url: run.url,
+      startedAt: run.startedAt,
+      finishedAt: new Date().toISOString(),
+    }
+    this.runs.set(provider, expired)
+    return expired
   }
 
   async start(provider: Provider): Promise<ProviderLoginRun> {
@@ -172,6 +224,7 @@ export class ProviderLoginManager {
       return run
     }
 
+    // getRun 会把过期仍 running 的 run 判杀并转成 error，这里拿到后就能重开。
     const current = this.getRun(provider)
     if (current.state === 'running') {
       return current
@@ -180,7 +233,15 @@ export class ProviderLoginManager {
     const startedAt = new Date().toISOString()
     this.runs.set(provider, { state: 'running', startedAt })
 
+    // error 与 close 可能先后到（spawn 失败时 error 先于 close），只认第一次结果，
+    // 否则真实原因会被「退出码 unknown」覆盖。非 0 退出时带上 CLI 最后一行输出。
+    let settled = false
+    let lastOutput = ''
     const finish = (patch: ProviderLoginRun) => {
+      if (settled) {
+        return
+      }
+      settled = true
       this.child = null
       this.runs.set(provider, { ...this.getRun(provider), ...patch, finishedAt: new Date().toISOString() })
     }
@@ -203,7 +264,15 @@ export class ProviderLoginManager {
       this.child = child
 
       const captureUrl = (chunk: Buffer | string) => {
-        const url = parseProviderLoginUrl(chunk.toString())
+        const text = chunk.toString()
+        const lines = text
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter(Boolean)
+        if (lines.length > 0) {
+          lastOutput = lines[lines.length - 1]!.slice(0, 300)
+        }
+        const url = parseProviderLoginUrl(text)
         if (url) {
           this.runs.set(provider, { ...this.getRun(provider), url })
         }
@@ -221,7 +290,8 @@ export class ProviderLoginManager {
           finish({ state: 'success', message: '已登录 ChatGPT 账号。' })
           return
         }
-        finish({ state: 'error', message: `登录没有完成（退出码 ${code ?? 'unknown'}）。` })
+        const detail = lastOutput ? `：${lastOutput}` : ''
+        finish({ state: 'error', message: `登录没有完成（退出码 ${code ?? 'unknown'}）${detail}` })
       })
     } catch (error) {
       finish({ state: 'error', message: `启动 codex login 失败：${(error as Error).message}` })
@@ -230,8 +300,29 @@ export class ProviderLoginManager {
     return this.getRun(provider)
   }
 
-  dispose() {
-    this.child?.kill()
+  // codex.js 只是包装层，真正的 codex.exe 是它的子进程；Windows 上只 kill 包装层会留下
+  // 仍然占着 1455 回调端口的孙进程，下次登录直接失败。用 taskkill /T 杀整棵树。
+  private killChild() {
+    const child = this.child
     this.child = null
+    if (!child || child.exitCode !== null) {
+      return
+    }
+    if (process.platform === 'win32' && child.pid) {
+      try {
+        spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
+          windowsHide: true,
+          stdio: 'ignore',
+        })
+        return
+      } catch {
+        // taskkill 不可用时退回普通 kill。
+      }
+    }
+    child.kill()
+  }
+
+  dispose() {
+    this.killChild()
   }
 }

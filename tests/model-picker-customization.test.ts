@@ -133,7 +133,7 @@ describe('model picker customization (SPEC model-picker-customization)', () => {
       options.map((entry) => entry.label),
       [
         'GPT-6.2 Sol',
-        'GPT-6.2 Astra',
+        'GPT-6.3 Astra',
         'claude-fable-5-2',
         'Opus 5.5',
         'Sonnet 5.5',
@@ -168,7 +168,7 @@ describe('model picker customization (SPEC model-picker-customization)', () => {
       [
         'gpt-6.3-sol',
         'gpt-6.2-sol',
-        'gpt-6.2-astra',
+        'gpt-6.3-astra',
         'gpt-6-luna',
         'deepseek-v4',
         'claude-fable-5-2',

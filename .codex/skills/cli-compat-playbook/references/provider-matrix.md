@@ -7,7 +7,7 @@
 
 | 维度 | Claude Code | Codex CLI | Gemini CLI |
 |---|---|---|---|
-| 推荐 / 最低版本 | 2.1.322 / 2.1.290 | 0.158.0 / 0.156.1 | 0.72.0 / 0.24.0 |
+| 推荐 / 最低版本 | 2.1.322 / 2.1.290 | 0.177.3 / 0.177.3 | 0.72.0 / 0.24.0 |
 | 无头模式 | `-p --output-format stream-json --include-partial-messages` | `codex exec` / `codex app-server` | `-o stream-json` |
 | 长驻 / 插话 | keepalive + `--input-format stream-json` | app-server + `turn/steer` | 单次进程，无插话 / 无软中断 |
 | prompt 传递 | 位置参数（必须在可变参数之后） | app-server JSON-RPC | stdin（不走 `-p`） |
@@ -69,6 +69,13 @@
 ---
 
 ## Codex CLI
+
+**GPT-6.3 Astra（2026-12-11 真机结论）**
+
+- Codex CLI `0.177.3` 的 `model/list` 含 `gpt-6.3-astra`；`0.177.1` 与 `0.176.1` 不含。
+- `gpt-6.3-astra` 固定推理档位为 `low / medium / high / xhigh / max / ultra`，且 `supportsPersonality=false`。
+- `persistent` 长任务模式不在本次 Chill Vibe 切片接入；它需要独立的生命周期、停止/恢复和状态展示设计。
+- 真机运行 `scripts/probe-codex-tool-schema.mjs --model gpt-6.3-astra --tool spawn_agent`：工具位于 `input.additional_tools`，`spawn_agent` 含 `model` 与 `reasoning_effort` 参数。
 
 **先记住一件事：主聊天路径早已是 `codex app-server`（NDJSON JSON-RPC），不是 `codex exec`。**
 `exec` 只保留在 `buildCodexArgs`（测试 / 旧路径）和白噪音生成里。排障时先确认走的是哪套，

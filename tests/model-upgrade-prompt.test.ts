@@ -33,6 +33,17 @@ test('no suggestion when the default is already the newest of its tier or a cust
   )
 })
 
+test('Astra upgrade suggestions point both legacy Astra ids to GPT-6.3 Astra', () => {
+  assert.deepEqual(
+    findModelUpgradeSuggestions({ codex: 'gpt-6.2-astra' }, []),
+    [{ provider: 'codex', from: 'gpt-6.2-astra', to: 'gpt-6.3-astra', key: 'codex:gpt-6.2-astra>gpt-6.3-astra' }],
+  )
+  assert.deepEqual(
+    findModelUpgradeSuggestions({ codex: 'gpt-6-astra' }, []),
+    [{ provider: 'codex', from: 'gpt-6-astra', to: 'gpt-6.3-astra', key: 'codex:gpt-6-astra>gpt-6.3-astra' }],
+  )
+})
+
 test('an acknowledged suggestion is never shown again', () => {
   const [first] = findModelUpgradeSuggestions({ codex: 'gpt-6-sol', claude: 'claude-opus-5-5' }, [])
   assert.ok(first)

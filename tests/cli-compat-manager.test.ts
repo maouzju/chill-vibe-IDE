@@ -17,6 +17,7 @@ import { cliCompatRequestSchema, compatibleCliVersions } from '../shared/cli-com
 const makeRoot = () => mkdtempSync(path.join(os.tmpdir(), 'cli-compat-'))
 const launches = async () => true
 const supportedClaudeVersion = compatibleCliVersions.claude.minVersion
+const supportedCodexVersion = compatibleCliVersions.codex.minVersion
 
 describe('cli compat manager', () => {
   it('resolves nothing until a compat version is both installed and active', async () => {
@@ -70,10 +71,10 @@ describe('cli compat manager', () => {
 
   it('deactivating falls back to the system CLI', async () => {
     const root = makeRoot()
-    const bin = getCompatBinPath('codex', '0.156.1', root)
+    const bin = getCompatBinPath('codex', supportedCodexVersion, root)
     mkdirSync(path.dirname(bin), { recursive: true })
     writeFileSync(bin, '')
-    await writeActiveCompatVersion('codex', '0.156.1', root)
+    await writeActiveCompatVersion('codex', supportedCodexVersion, root)
     assert.equal(await resolveCompatCommand('codex', root, launches), bin)
 
     await writeActiveCompatVersion('codex', null, root)

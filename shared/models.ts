@@ -16,7 +16,11 @@ export const DEFAULT_GIT_AGENT_MODEL = 'gpt-6-luna medium'
  *   请求出口、personality 与 UI 一律引用它；新型号进这份名单即可，不再逐处补。
  * 被否决：前缀匹配——没有实证（日期快照名、`-openai-compact` 变体是否同性质未知），保持精确匹配。
  */
-const CODEX_NONE_EFFORT_UNSUPPORTED_MODELS = new Set(['gpt-6-astra', 'gpt-6.1-sol'])
+const CODEX_NONE_EFFORT_UNSUPPORTED_MODELS = new Set([
+  'gpt-6-astra',
+  'gpt-6.1-sol',
+  'gpt-6.3-astra',
+])
 
 export const isCodexNoneEffortUnsupportedModel = (model?: string | null): boolean =>
   CODEX_NONE_EFFORT_UNSUPPORTED_MODELS.has(model?.trim().toLowerCase() ?? '')
@@ -140,10 +144,19 @@ export const MODEL_OPTIONS: ModelOption[] = [
     aliases: ['gpt-6.2-sol', '6.2-sol', 'sol-6.2', 'sol6.2', 'gpt62sol'],
   },
   {
+    // Codex CLI 0.177.3 model/list: GPT-6.3 Astra is the current Astra default, with six fixed reasoning tiers and no none/personality.
+    label: 'GPT-6.3 Astra',
+    provider: 'codex',
+    model: 'gpt-6.3-astra',
+    aliases: ['gpt-6.3-astra', '6.3-astra', 'astra-6.3', 'astra6.3', 'gpt63astra', 'astra', '6.3'],
+  },
+  {
+    // Retired from the picker on 2026-12-11 after GPT-6.3 Astra shipped; keep exact aliases and saved cards working.
     label: 'GPT-6.2 Astra',
     provider: 'codex',
     model: 'gpt-6.2-astra',
-    aliases: ['gpt-6.2-astra', '6.2-astra', 'astra-6.2', 'astra6.2', 'gpt62astra', 'astra', '6.2'],
+    aliases: ['gpt-6.2-astra', '6.2-astra', 'astra-6.2', 'astra6.2', 'gpt62astra', '6.2'],
+    hiddenFromPicker: true,
   },
   {
     // 2026-11-17 起被 6.2 取代，退出选择器；别名与旧卡保留。
@@ -456,7 +469,8 @@ export const MODEL_SUCCESSORS: Record<Provider, Record<string, string>> = {
     'gpt-6-sol': 'gpt-6.2-sol',
     'gpt-6.1-sol': 'gpt-6.2-sol',
     'gpt-5.6-sol': 'gpt-6.2-sol',
-    'gpt-6-astra': 'gpt-6.2-astra',
+    'gpt-6.2-astra': 'gpt-6.3-astra',
+    'gpt-6-astra': 'gpt-6.3-astra',
     'gpt-5.6-luna': 'gpt-6-luna',
   },
   claude: {

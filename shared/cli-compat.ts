@@ -9,6 +9,8 @@ import type { Provider } from './schema.js'
 // version = 推荐版本（一键下载装它，也是兼容区间上限）；minVersion = 仍保证可用的最老版本。
 // 区间 [minVersion, version] 内的 CLI 一律不提示更新，用户不必跟着每个 IDE 版本升级 CLI。
 // 抬 version 时 minVersion 默认不动；只有当新代码真的依赖了新 CLI 才有的能力（参数/协议/工具）时才抬它。
+// 2026-12-11: Codex 0.177.3 true-CLI model/list exposes gpt-6.3-astra; 0.177.1/0.176.1 do not.
+// 0.177.3 app-server and spawn_agent tool probes passed, so both recommended and minimum versions are 0.177.3.
 // 2026-09-29 升级实测：claude 2.1.280→2.1.284 --help 只增不删，stream-json/软打断/--resume 全通；
 // codex 0.156.1→0.158.0 app-server 协议 schema 只增不删（gatewayOAuth 等），工具表逐项一致，真实回合通过。
 // 2026-11-10 claude 2.1.284→2.1.322：用到的 21 个参数 --help 全在，stream-json 实跑 + stream-json 输入 --resume 通过。
@@ -17,7 +19,7 @@ import type { Provider } from './schema.js'
 //   MCP 工具改为先 ToolSearch 再调用，tool_result 里多出 {type:'tool_reference'}，claude-tool-result.ts 只取文字会安全跳过。
 export const compatibleCliVersions: Record<Provider, { version: string; minVersion: string; npmPackage: string }> = {
   claude: { version: '2.1.322', minVersion: '2.1.290', npmPackage: '@anthropic-ai/claude-code' },
-  codex: { version: '0.158.0', minVersion: '0.156.1', npmPackage: '@openai/codex' },
+  codex: { version: '0.177.3', minVersion: '0.177.3', npmPackage: '@openai/codex' },
   // 2026-10-14 本机实测 0.24.5 的 `-o stream-json` / `--resume` / `--approval-mode` 均可用；
   // 2026-12-03 配套升级至 0.72.0（GEMINI_CLI_HOME overlay + hooksConfig + 鉴权/信任 env + .jsonl/slug 兼容），
   // minVersion 保持 0.24.0，已装 0.24.5 的老用户与新装 0.72.0 的用户均免折腾可用（docs/specs/gemini-cli-provider）。

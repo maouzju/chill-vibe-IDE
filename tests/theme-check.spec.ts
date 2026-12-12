@@ -8571,6 +8571,34 @@ test('git full dialog header stays compact on a wide light-theme card', async ({
   })
 })
 
+for (const theme of ['dark', 'light'] as const) {
+  test(`git deleted file rows - ${theme}`, async ({ page }) => {
+    await page.setViewportSize({ width: 850, height: 850 })
+    const state = createMockState()
+    state.settings.language = 'zh-CN'
+    state.settings.theme = theme
+    state.columns[0]!.width = 490
+    state.columns[0]!.cards = [{ ...state.columns[0]!.cards[0]!, model: '__git_tool__', size: 720 }]
+    await mockAppApis(page, { state })
+    const workspacePath = state.columns[0]!.workspacePath
+    await page.route('**/api/git/status?workspacePath=*', (route) => route.fulfill({
+      json: {
+        workspacePath, isRepository: true, repoRoot: workspacePath, branch: 'main',
+        ahead: 0, behind: 0, hasConflicts: false, clean: false,
+        summary: { staged: 0, unstaged: 3, untracked: 0, conflicted: 0 },
+        changes: ['shots/trailer/assets/kenney-ui/Audio/switch_004.ogg', 'shots/trailer/assets/kenney-ui/Audio/switch_005.ogg', 'shots/trailer/README.md'].map((path, i) => ({
+          path, kind: i === 2 ? 'modified' : 'deleted', stagedStatus: ' ',
+          workingTreeStatus: i === 2 ? 'M' : 'D', staged: false, conflicted: false,
+        })),
+      },
+    }))
+    await page.goto(appUrl)
+    const list = page.locator('.git-dashboard-file-list')
+    await expect(list.locator('del')).toHaveCount(2)
+    await expect(list).toHaveScreenshot(`git-deleted-files-${theme}.png`)
+  })
+}
+
 test('git tool card keeps long zh-CN metadata rows fully visible instead of clipping them', async ({ page }) => {
   await page.setViewportSize({ width: 1100, height: 1065 })
 

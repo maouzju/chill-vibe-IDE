@@ -100,6 +100,7 @@ test('deleted files are tagged reveal-only so the menu drops the dead in-editor 
     />,
   )
 
+  assert.match(markup, />已删除<\/span><del>docs\/design\/removed\.md<\/del>/)
   assert.match(
     markup,
     /data-open-file-path="docs\/design\/removed\.md" data-open-file-reveal-only="true"/,

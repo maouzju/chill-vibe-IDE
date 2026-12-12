@@ -1464,6 +1464,17 @@ export const buildRenderableMessages = (messages: ChatMessage[]): RenderableMess
       }
 
       if (agents) {
+        // Codex 的 spawn/close 通知在保存的历史里会因 itemId 不同而重复出现，紧邻且内容相同时只保留第一条。
+        const previous = items.at(-1)
+        if (currentMessage.meta?.provider === 'codex' && agents.agents.length > 0
+          && (agents.tool === 'spawnAgent' || agents.tool === 'closeAgent')
+          && previous?.type === 'message' && previous.message.meta?.provider === 'codex') {
+          const prior = parseStructuredAgentsMessage(previous.message)
+          if (prior && JSON.stringify({ ...prior, itemId: agents.itemId }) === JSON.stringify(agents)) {
+            index += 1
+            continue
+          }
+        }
         items.push({
           type: 'message',
           message: currentMessage,

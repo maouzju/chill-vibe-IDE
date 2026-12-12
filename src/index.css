@@ -12113,6 +12113,25 @@ body,
   color: var(--ink-2);
 }
 
+.git-dashboard-file-item[data-open-file-reveal-only] {
+  display: flex;
+  direction: ltr;
+  gap: 0.4rem;
+  color: var(--danger);
+  text-decoration: none;
+}
+
+.git-dashboard-file-item > span {
+  flex: none;
+  font-weight: 600;
+}
+
+.git-dashboard-file-item > del {
+  direction: rtl;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .git-dashboard-actions-bar {
   display: flex;
   justify-content: flex-end;

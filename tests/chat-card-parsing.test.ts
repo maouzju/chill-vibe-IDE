@@ -1340,3 +1340,18 @@ test('selectDockedTodo keeps an all-done list until the user sends the next mess
   assert.equal(selectDockedTodo([makeMessage({ id: 'a', content: 'no todos' })]), null)
   assert.equal(selectDockedTodo([makeTodoMessage('empty', [])]), null)
 })
+
+test('deduplicates adjacent Codex spawn and close echoes without hiding distinct threads', () => {
+  const card = (itemId: string, tool: string, threadId = 'child') => makeMessage({
+    id: itemId, content: '',
+    meta: { provider: 'codex', kind: 'agents', itemId, structuredData: JSON.stringify({
+      itemId, kind: 'agents', status: 'completed', tool, callStatus: 'completed',
+      agents: [{ threadId, status: 'completed' }],
+    }) },
+  })
+  const result = buildRenderableMessages([
+    card('1', 'spawnAgent'), card('2', 'spawnAgent'), card('3', 'spawnAgent', 'other'),
+    card('4', 'closeAgent'), card('5', 'closeAgent'),
+  ])
+  assert.deepEqual(result.map(entry => entry.type === 'message' && entry.message.id), ['1', '3', '4'])
+})

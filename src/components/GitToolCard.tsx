@@ -977,51 +977,40 @@ export const GitToolCard = ({
             onContextMenu={handleFilePathContextMenu}
             onClick={handleFilePathClick}
           >
-            {virtualizedFileListWindow ? (
-              <>
-                {virtualizedFileListWindow.topSpacerHeight > 0 ? (
-                  <div
-                    aria-hidden="true"
-                    style={{
-                      flex: '0 0 auto',
-                      height: `${virtualizedFileListWindow.topSpacerHeight}px`,
-                    }}
-                  />
-                ) : null}
-                {visibleGitChanges.map((change) => (
-                  <span
-                    key={change.path}
-                    className="git-dashboard-file-item"
-                    title={change.path}
-                    data-open-file-path={change.path}
-                    data-open-file-reveal-only={change.kind === 'deleted' ? 'true' : undefined}
-                  >
-                    {change.path}
-                  </span>
-                ))}
-                {virtualizedFileListWindow.bottomSpacerHeight > 0 ? (
-                  <div
-                    aria-hidden="true"
-                    style={{
-                      flex: '0 0 auto',
-                      height: `${virtualizedFileListWindow.bottomSpacerHeight}px`,
-                    }}
-                  />
-                ) : null}
-              </>
-            ) : (
-              gitStatus.changes.map((change) => (
-                <span
-                  key={change.path}
-                  className="git-dashboard-file-item"
-                  title={change.path}
-                  data-open-file-path={change.path}
-                  data-open-file-reveal-only={change.kind === 'deleted' ? 'true' : undefined}
-                >
-                  {change.path}
-                </span>
-              ))
-            )}
+            {virtualizedFileListWindow && virtualizedFileListWindow.topSpacerHeight > 0 ? (
+              <div
+                aria-hidden="true"
+                style={{
+                  flex: '0 0 auto',
+                  height: `${virtualizedFileListWindow.topSpacerHeight}px`,
+                }}
+              />
+            ) : null}
+            {visibleGitChanges.map((change) => (
+              <span
+                key={change.path}
+                className="git-dashboard-file-item"
+                title={change.path}
+                data-open-file-path={change.path}
+                data-open-file-reveal-only={change.kind === 'deleted' ? 'true' : undefined}
+              >
+                {change.kind === 'deleted' ? (
+                  <>
+                    <span>{language === 'en' ? 'Deleted' : '已删除'}</span>
+                    <del>{change.path}</del>
+                  </>
+                ) : change.path}
+              </span>
+            ))}
+            {virtualizedFileListWindow && virtualizedFileListWindow.bottomSpacerHeight > 0 ? (
+              <div
+                aria-hidden="true"
+                style={{
+                  flex: '0 0 auto',
+                  height: `${virtualizedFileListWindow.bottomSpacerHeight}px`,
+                }}
+              />
+            ) : null}
           </div>
         </div>
       )}

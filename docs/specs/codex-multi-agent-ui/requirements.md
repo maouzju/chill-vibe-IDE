@@ -91,3 +91,5 @@ The source of truth for this SPEC is the installed Codex CLI (`codex-cli 0.144.1
 - Do not add a fake or disabled child-thread `Open` action.
 - Do not persist complete child transcripts or raw child reasoning in the parent card.
 - Do not change Codex's orchestration decisions, prompts, or maximum sub-agent count.
+
+- Render consecutive identical Codex spawn/close notifications once, even with different item IDs in saved history. Preserve distinct thread IDs and status changes.

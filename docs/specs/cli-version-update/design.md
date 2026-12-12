@@ -62,3 +62,6 @@ setupRunRequest = {
 - 先用单元测试锁定 setup manager 的参数转 PowerShell argv 行为：默认更新为 `latest`，指定版本会变成 `<package>@<version>` 的脚本参数。
 - 用现有 `pnpm test` 覆盖 schema、backend、setup manager 变化。
 - UI 是设置页表单变更，使用 `pnpm test:quality` 做类型和 lint 验证；如 Playwright 主题检查仍受仓库已知 runner 问题影响，则说明原因。
+
+## 提醒周期
+启动及每小时刷新兼容状态，复用设置的检测和切换结果。按提供方、实际版本、兼容区间在本机 localStorage 分别记录暂缓截止时间或明确确认，定时到期再检查。未安装、下载中、版本未知或兼容时不提示。

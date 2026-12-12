@@ -11,3 +11,5 @@
 - [x] 将 Gemini 加入 `shared/cli-compat.ts`、`server/cli-compat-manager.ts`、`src/components/CliCompatSettings.tsx`。
 - [x] 在 `server/setup-manager.ts`、`scripts/setup-ai-cli.ps1` 和设置页「更新 CLI 版本」区域实现更新到兼容版本，并在更新成功后刷新兼容状态。
 - [x] 跑窄单测、Playwright 验证与 `pnpm test:quality`，并自动打包 `pnpm electron:build`。
+
+- [x] 先验证提醒筛选和期限，再接入看板、兼容设置跳转和风险确认，检查双主题及重载。

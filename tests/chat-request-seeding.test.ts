@@ -1086,3 +1086,23 @@ describe('lost native session replay (2026-12-10)', () => {
     assert.match(plain.prompt, /Opening requirement/)
   })
 })
+
+it('preserves explicit Astra long tasks across transcript seeding without replaying old WAV files', () => {
+  const wav = { ...imageAttachment, id: 'take.wav', fileName: 'take.wav', mimeType: 'audio/wav' as const }
+  const messages = [
+    createMessage('u', 'user', 'listen', attachImagesToMessageMeta([wav, imageAttachment])),
+    createMessage('a', 'assistant', 'ok'),
+  ]
+  const result = resolveChatRequestPayloadForCard({
+    card: { messages, providerSessions: {}, status: 'idle', provider: 'codex' }, model: 'gpt-6.3-astra',
+    resumeSessionId: undefined, language: 'en', prompt: '/persistent review', attachments: [],
+  })
+  assert.match(result.prompt, /^\/persistent /)
+  assert.equal(result.prompt.match(/\/persistent/g)?.length, 1)
+  assert.deepEqual(result.attachments, [imageAttachment])
+  const switched = resolveChatRequestPayloadForCard({
+    card: { messages, providerSessions: {}, status: 'idle', provider: 'claude' }, resumeSessionId: undefined,
+    language: 'en', prompt: 'continue', attachments: [],
+  })
+  assert.deepEqual(switched.attachments, [imageAttachment])
+})

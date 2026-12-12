@@ -315,6 +315,9 @@ const usePrimaryMouseDownActivation = <T extends HTMLElement>(
 
 type PendingAttachment = PendingComposerAttachment
 
+const isPendingWav = (entry: PendingAttachment) =>
+  (entry.kind === 'local' ? entry.file.type : entry.attachment.mimeType) === 'audio/wav'
+
 type ComposerAttachmentPreview = {
   attachment: PendingAttachment
   altText: string
@@ -3447,8 +3450,15 @@ const ChatCardView = ({
       return []
     }
 
-    return filterSlashCommands(slashCommands, slashQuery)
-  }, [slashCommands, slashQuery])
+    const commands = card.provider === 'codex' && card.model === 'gpt-6.3-astra'
+      ? [...slashCommands.filter(command => command.name !== 'persistent'), {
+          name: 'persistent',
+          description: language === 'en' ? 'Run this task in long-running mode (may use more quota)' : '本次用长任务模式执行，可能消耗更多额度',
+          source: 'app' as const,
+        }]
+      : slashCommands
+    return filterSlashCommands(commands, slashQuery)
+  }, [card.model, card.provider, language, slashCommands, slashQuery])
   const activeSlashIndex =
     filteredSlashCommands.length === 0
       ? 0
@@ -3670,6 +3680,13 @@ const ChatCardView = ({
   // path at the caret. Returns whether anything was consumed so the caller can
   // decide about preventDefault.
   const ingestExternalFiles = (imageFiles: File[], pathCandidateFiles: File[]): boolean => {
+    if (card.provider === 'codex' && card.model === 'gpt-6.3-astra') {
+      const audio = pathCandidateFiles.filter(file => /\.wav$/i.test(file.name))
+      if (audio.length) {
+        imageFiles = [...imageFiles, ...audio.map(file => new File([file], file.name, { type: 'audio/wav' }))]
+        pathCandidateFiles = pathCandidateFiles.filter(file => !audio.includes(file))
+      }
+    }
     const getPathForFile = window.electronAPI?.getPathForFile
     const pastedFilePaths = getPathForFile
       ? collectPastedFilePaths(pathCandidateFiles, getPathForFile)
@@ -3758,9 +3775,17 @@ const ChatCardView = ({
     modelWheelRef.current.flush()
     const draftAtSubmit = draftValueRef.current
     const prompt = draftAtSubmit.trim()
+    if (card.provider === 'codex' && card.model === 'gpt-6.3-astra' && /^\/persistent$/i.test(prompt)) {
+      setComposerError(language === 'en' ? 'Add your task after /persistent.' : '请在 /persistent 后写上任务。')
+      return
+    }
     // The ref is the attachment source of truth: a background paste upload may
     // have promoted entries after this render's state snapshot was taken.
     const sentAttachments = pendingAttachmentsRef.current
+    if (sentAttachments.some(isPendingWav) && (card.provider !== 'codex' || card.model !== 'gpt-6.3-astra')) {
+      setComposerError(language === 'en' ? 'Switch to GPT-6.3 Astra or remove the WAV file.' : '请切回 GPT-6.3 Astra 或移除 WAV 附件。')
+      return
+    }
     let attachments: ImageAttachment[] = []
 
     submitUploadInFlightRef.current = true
@@ -5238,26 +5263,32 @@ const ChatCardView = ({
               {pendingAttachments.length > 0 ? (
                 <div className="composer-attachment-list">
                   {pendingAttachments.map((attachment, index) => (
-                    <div key={attachment.id} className="composer-attachment-item">
-                      <button
-                        type="button"
-                        className="composer-attachment-preview-trigger"
-                        aria-label={getStructuredLabels(language).openDetails(
-                          getPendingAttachmentFileName(attachment) || text.pastedImageAlt(index + 1),
-                        )}
-                        onClick={() =>
-                          setComposerAttachmentPreview({
-                            attachment,
-                            altText: text.pastedImageAlt(index + 1),
-                          })
-                        }
-                      >
-                        <img
-                          className="composer-attachment-image"
-                          src={attachment.previewUrl}
-                          alt={text.pastedImageAlt(index + 1)}
-                        />
-                      </button>
+                    <div key={attachment.id} className={isPendingWav(attachment) ? 'composer-attachment-item is-audio' : 'composer-attachment-item'}>
+                      {isPendingWav(attachment) ? (
+                        <span className="wav-attachment" title={getPendingAttachmentFileName(attachment)}>
+                          ♪ {getPendingAttachmentFileName(attachment)}
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          className="composer-attachment-preview-trigger"
+                          aria-label={getStructuredLabels(language).openDetails(
+                            getPendingAttachmentFileName(attachment) || text.pastedImageAlt(index + 1),
+                          )}
+                          onClick={() =>
+                            setComposerAttachmentPreview({
+                              attachment,
+                              altText: text.pastedImageAlt(index + 1),
+                            })
+                          }
+                        >
+                          <img
+                            className="composer-attachment-image"
+                            src={attachment.previewUrl}
+                            alt={text.pastedImageAlt(index + 1)}
+                          />
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="composer-attachment-remove"

@@ -23,6 +23,15 @@ describe('image attachment byte preservation', () => {
     await rm(dataDir, { recursive: true, force: true })
   })
 
+  it('preserves WAV bytes and rejects renamed non-audio data', async () => {
+    const original = Buffer.from('RIFF0000WAVEfmt ' + '0'.repeat(32))
+    const request = { fileName: 'test.wav', mimeType: 'audio/wav' as const, dataBase64: original.toString('base64') }
+    const attachment = await storeImageAttachment(request)
+    assert.match(attachment.id, /\.wav$/)
+    assert.deepEqual(await readFile(await resolveImageAttachmentPath(attachment.id)), original)
+    await assert.rejects(storeImageAttachment({ ...request, dataBase64: 'ZmFrZQ==' }), /WAV/)
+  })
+
   it('writes and resolves the exact original bytes without image decoding or re-encoding', async () => {
     const original = Buffer.from([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x00, 0xff, 0x10, 0x80])
     const attachment = await storeImageAttachment({

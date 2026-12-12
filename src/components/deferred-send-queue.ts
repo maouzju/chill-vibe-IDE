@@ -22,6 +22,8 @@ export type SendMessageOptions = {
   // 只用于诊断：服务端遇到空发送（会变成「Please continue.」）时把它写进 server.log。
   // 不参与任何判定；origin 会影响唤醒/鞭策逻辑，所以细分来源单独放这里，不扩 origin。
   sendSource?: string
+  // 项目计划任务发的是「让 Agent 做的事」，即使以 / 开头也不能被本地斜杠命令吞掉。
+  skipLocalSlashCommands?: boolean
 }
 
 export type QueuedSendSummary = {

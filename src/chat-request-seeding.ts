@@ -91,6 +91,9 @@ const getAttachmentLine = (
 
   const names = attachments.map((attachment) => attachment.fileName).join(', ')
   const count = attachments.length
+  if (attachments.some(file => file.mimeType === 'audio/wav')) {
+    return language === 'en' ? `Media: ${names}` : `媒体附件：${names}`
+  }
 
   if (prefix === 'latest-turn') {
     // 文案住在 shared：用量统计要在服务端认出这一行（docs/specs/claude-usage-ledger FR-5）。
@@ -541,7 +544,8 @@ export const collectSeededChatAttachments = ({
 
   for (const message of getSeedingWindow({ messages, provider, status })) {
     for (const attachment of getChatMessageAttachments(message)) {
-      push(attachment)
+      // Only the current turn opts into audio. Replaying old WAVs breaks model switches.
+      if (attachment.mimeType !== 'audio/wav') push(attachment)
     }
   }
 
@@ -765,7 +769,8 @@ export const collectRouteCatchUpAttachments = ({
 
   for (const message of messages) {
     for (const attachment of getChatMessageAttachments(message)) {
-      push(attachment)
+      // Only the current turn opts into audio. Replaying old WAVs breaks model switches.
+      if (attachment.mimeType !== 'audio/wav') push(attachment)
     }
   }
 
@@ -785,6 +790,7 @@ export const collectRouteCatchUpAttachments = ({
  */
 export const resolveChatRequestPayloadForCard = ({
   card,
+  model,
   resumeSessionId,
   language,
   prompt,
@@ -792,6 +798,7 @@ export const resolveChatRequestPayloadForCard = ({
   skipCatchUp = false,
   lostNativeSession = false,
 }: {
+  model?: string
   card: Pick<ChatCard, 'provider' | 'status' | 'messages' | 'contextTransfer' | 'providerSessions'>
   resumeSessionId: string | undefined
   language: AppLanguage
@@ -807,17 +814,20 @@ export const resolveChatRequestPayloadForCard = ({
   seedsTranscript: boolean
   usedRouteCatchUp: boolean
 } => {
+  const task = card.provider === 'codex' && model === 'gpt-6.3-astra'
+    ? /^\/persistent\s+([\s\S]+)$/i.exec(prompt.trim())?.[1] : undefined
+  const wrap = (text: string) => task ? `/persistent ${text}` : text
   if (hasSeededChatTranscript({ sessionId: resumeSessionId, messages: card.messages })) {
     return {
-      prompt: buildSeededChatPrompt({
+      prompt: wrap(buildSeededChatPrompt({
         language,
-        prompt,
+        prompt: task ?? prompt,
         attachments,
         messages: card.messages,
         provider: card.provider,
         status: card.status,
         mode: lostNativeSession ? 'model-transfer' : resolveChatReplayMode(card, resumeSessionId),
-      }),
+      })),
       attachments: collectSeededChatAttachments({
         messages: card.messages,
         attachments,
@@ -835,12 +845,12 @@ export const resolveChatRequestPayloadForCard = ({
       const deltaMessages = sliceMessagesAfterRouteSync(card.messages, syncCursor)
       if (deltaMessages.some(isReplayableMessage)) {
         return {
-          prompt: buildRouteCatchUpPrompt({
+          prompt: wrap(buildRouteCatchUpPrompt({
             language,
-            prompt,
+            prompt: task ?? prompt,
             attachments,
             messages: deltaMessages,
-          }),
+          })),
           attachments: collectRouteCatchUpAttachments({
             messages: deltaMessages,
             attachments,

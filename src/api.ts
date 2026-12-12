@@ -1056,7 +1056,7 @@ const noDeferredSettle: StopChatResult = { settlingWithinMs: 0 }
 // 返回 false，调用方退回排队路径，消息绝不丢。
 export const injectChatMessage = async (
   streamId: string,
-  request: { prompt: string; attachments: ImageAttachment[] },
+  request: { prompt: string; attachments: ImageAttachment[]; liveEffort?: string },
 ): Promise<boolean> => {
   const inject = getDesktopApi()?.injectChatMessage
   if (typeof inject !== 'function') {

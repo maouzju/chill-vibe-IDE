@@ -113,6 +113,8 @@ import {
   type WindowCloseBehavior,
 } from './window-lifecycle.js'
 
+import { syncProjectLaunch } from './project-launch.js'
+
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
 const isDev = !app.isPackaged
 const projectRoot = path.resolve(moduleDir, '../..')
@@ -1724,6 +1726,10 @@ function registerDesktopHandlers() {
   )
 
   // ── App Update ──────────────────────────────────────────────────────────
+  ipcMain.handle('desktop:project-launch', (_event, times: string[]) => {
+    if (isDev || process.platform !== 'win32') throw new Error('Unsupported runtime')
+    return syncProjectLaunch(times)
+  })
   ipcMain.handle('desktop:get-app-version', () => app.getVersion())
   ipcMain.handle('desktop:check-for-update', () => checkForUpdate())
   ipcMain.handle('desktop:download-update', async (event, assetUrl: string) => {
@@ -1764,6 +1770,7 @@ function createWindow() {
     ...(titleBarStyle ? { titleBarStyle } : {}),
     webPreferences: {
       preload: path.join(moduleDir, 'preload.cjs'),
+      additionalArguments: !isDev && process.platform === 'win32' ? ['--can-schedule-launch'] : [],
       offscreen: shouldUseOffscreenValidationRendering,
       // Throttling turns every occlusion misjudgment into a full rAF/timer
       // stall (investigation §2.2; forensics 2026-07-02T13-52-09). An IDE
@@ -1900,7 +1907,8 @@ function createWindow() {
 if (!hasSingleInstanceLock) {
   app.quit()
 } else {
-  app.on('second-instance', () => {
+  app.on('second-instance', (_event, args) => {
+    if (args.includes('--project-schedule')) return
     // 藏进托盘后再点桌面快捷方式走的就是这条路：窗口还活着但既不可见也不在任务栏，
     // 单纯 focus 是叫不回来的，必须把任务栏格位和可见性一起还原。
     const existing = BrowserWindow.getAllWindows().find((win) => !win.isDestroyed())

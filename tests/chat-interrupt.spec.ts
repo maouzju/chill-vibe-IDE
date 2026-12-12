@@ -597,7 +597,7 @@ const installMockApis = async (
     const streamId = decodeURIComponent(route.request().url().split('/').at(-1) ?? '')
     const body = JSON.parse(route.request().postData() ?? '{}')
     if (options.injectAccepted === true) {
-      requests.push(`inject:${streamId}:${body.prompt}`)
+      requests.push(body.liveEffort ? `effort:${streamId}:${body.liveEffort}` : `inject:${streamId}:${body.prompt}`)
     }
     await route.fulfill({ json: { injected: options.injectAccepted === true } })
   })
@@ -2469,4 +2469,49 @@ test('merged consecutive ask-user questions require answering the later question
   await expect.poll(() => mock.readRequests()).toContain(
     'message:[1] Which path should I take? → Fast\n[2] How should I handle the popup question tool? → Continue',
   )
+})
+
+test('Astra live effort and asynchronous choices do not stop the turn', async ({ page }) => {
+  const mock = await installMockApis(page, {
+    injectAccepted: true,
+    initialCard: {
+      status: 'streaming', streamId: 'stream-1', sessionId: 'session-1', provider: 'codex',
+      model: 'gpt-6.3-astra', sessionModel: 'gpt-6.3-astra', messages: [],
+    },
+  })
+  await page.goto(appUrl)
+  await expect(getActiveComposerTextarea(page)).toBeVisible()
+  await page.locator('.composer-settings-trigger').first().click()
+  await page.locator('select.reasoning-select').first().selectOption('high')
+  await expect.poll(() => mock.readRequests()).toContain('effort:stream-1:high')
+  await page.keyboard.press('Escape')
+  await emitStreamEvent(page, 'stream-1', 'activity', { ...askUserActivity, asyncDelivery: true })
+  await page.locator('.ask-user-option').filter({ hasText: 'Fast' }).click()
+  await page.locator('.ask-user-submit').click()
+  await expect.poll(() => mock.readRequests()).toContain('inject:stream-1:Fast')
+  expect(mock.readRequests()).not.toContain('stop:stream-1')
+})
+
+test('Astra sends a dropped WAV and a single explicit persistent task', async ({ page }) => {
+  await installMockApis(page, { initialCard: { status: 'idle', provider: 'codex', model: 'gpt-6.3-astra', messages: [] } })
+  await page.route('**/api/attachments', async route => {
+    const file = route.request().postDataJSON()
+    await route.fulfill({ json: { ...file, id: 'sample.wav', sizeBytes: 32044 } })
+  })
+  await page.goto(appUrl)
+  const textarea = getActiveComposerTextarea(page)
+  await textarea.fill('/persis')
+  await expect(page.getByText('/persistent', { exact: true }).first()).toBeVisible()
+  await textarea.fill('/persistent review this clip')
+  await textarea.evaluate(node => {
+    const dataTransfer = new DataTransfer()
+    dataTransfer.items.add(new File(['RIFF0000WAVE'], 'take.WAV', { type: 'audio/x-wav' }))
+    node.dispatchEvent(new DragEvent('drop', { dataTransfer, bubbles: true, cancelable: true }))
+  })
+  await expect(page.locator('.composer-attachment-item.is-audio')).toContainText('take.WAV')
+  const sent = page.waitForRequest('**/api/chat/message')
+  await textarea.press('Enter')
+  const body = (await sent).postDataJSON()
+  expect(body.prompt).toBe('/persistent review this clip')
+  expect(body.attachments).toEqual([{ id: 'sample.wav', fileName: 'take.WAV', mimeType: 'audio/wav', sizeBytes: 32044 }])
 })

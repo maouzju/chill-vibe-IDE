@@ -360,3 +360,5 @@ import './onboarding-guidance.test.ts'
 import './smart-compare-subagent-disable.test.ts'
 import './smart-compare-parser.test.ts'
 import './model-safeguard-refusal.test.ts'
+
+import './project-schedules.test.ts'

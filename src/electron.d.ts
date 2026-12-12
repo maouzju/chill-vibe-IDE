@@ -285,6 +285,7 @@ declare global {
       unwatchFile?: (subscriptionId: string) => Promise<void>
 
       // App Update
+      syncProjectLaunch?: (times: string[]) => Promise<void>
       getAppVersion?: () => Promise<string>
       checkForUpdate?: () => Promise<unknown>
       downloadUpdate?: (assetUrl: string) => Promise<string>

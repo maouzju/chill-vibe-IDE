@@ -571,7 +571,7 @@ test('selecting an ask-user option keeps the card footer anchored in restored ta
   await installMockStreamingApisWithState(page, 'dark', createRestoredTabbedState('dark'))
 
   await page.goto(appUrl)
-  await page.locator('.column-actions .icon-button').first().click()
+  await page.locator('.column-actions-main .icon-button').last().click()
   await expect(page.locator('.session-history-menu')).toBeVisible()
   await page.locator('.session-history-item', { hasText: 'Restored Ask User' }).click()
   await expect(page.locator('.ask-user-card')).toBeVisible()

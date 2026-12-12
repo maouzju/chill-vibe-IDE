@@ -297,6 +297,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('crash-log:write', level, message, meta),
 
   // ── App Update ──────────────────────────────────────────────────────────
+  ...(process.argv.includes('--can-schedule-launch') ? {
+    syncProjectLaunch: (times: string[]) => ipcRenderer.invoke('desktop:project-launch', times) as Promise<void>,
+  } : {}),
   getAppVersion: () => ipcRenderer.invoke('desktop:get-app-version') as Promise<string>,
   checkForUpdate: () => ipcRenderer.invoke('desktop:check-for-update'),
   downloadUpdate: (assetUrl: string) =>

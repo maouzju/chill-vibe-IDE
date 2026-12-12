@@ -51,7 +51,7 @@ import {
   removeSessionHistoryEntryById,
 } from './workspace-column-history'
 import { clampFilePathContextMenuPosition } from './file-path-context-menu'
-import { CloseIcon, FolderIcon, HistoryIcon, IconButton, RemoteGuestIcon } from './Icons'
+import { CloseIcon, FolderIcon, HistoryIcon, IconButton, RemoteGuestIcon, SettingsIcon } from './Icons'
 import type {
   AutomationBoardActions,
   AutomationBoardWorkspaceView,
@@ -180,6 +180,7 @@ type WorkspaceColumnProps = {
   resolveDefaultReasoningEffort?: (provider: Provider, model: string) => string
   defaultAdminAccess?: boolean
   onSetAutoUrgeEnabled: (enabled: boolean) => void
+  onProjectSchedules?: () => void
   onChangeColumn: (
     patch: Partial<Pick<BoardColumn, 'title' | 'provider' | 'workspacePath' | 'model'>>,
   ) => void
@@ -309,6 +310,7 @@ const WorkspaceColumnView = ({
   resolveDefaultReasoningEffort,
   defaultAdminAccess = false,
   onSetAutoUrgeEnabled,
+  onProjectSchedules,
   onChangeColumn,
   onChangeCardModel,
   onChangeCardReasoningEffort,
@@ -1029,6 +1031,15 @@ const WorkspaceColumnView = ({
                   {remoteTabsHidden ? <span className="column-remote-tabs-count">{remoteCardCount}</span> : null}
                 </button>
               ) : null}
+              {onProjectSchedules && column.workspacePath.trim() && (
+                <IconButton
+                  label={language === 'zh-CN' ? '项目设置 · 计划任务' : 'Project settings · Scheduled tasks'}
+                  className="column-secondary-action"
+                  onClick={onProjectSchedules}
+                >
+                  <SettingsIcon />
+                </IconButton>
+              )}
               <IconButton
                 label={text.sessionHistory}
                 className="column-secondary-action"

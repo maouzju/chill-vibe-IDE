@@ -524,6 +524,7 @@ export type IdeAction =
           | 'repeatLoopEnabled'
           | 'autoCompactEnabled'
           | 'autoCompactThresholdPercent'
+          | 'projectSchedules'
           | 'wakeTimerEnabled'
           | 'wakeTimerDefaultMode'
           | 'wakeTimerDefaultDurationMinutes'

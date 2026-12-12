@@ -940,6 +940,7 @@ export const normalizeAppSettings = (settings?: Partial<AppSettings> | null): Ap
     autoCompactThresholdPercent: Math.round(
       clampScale(settings?.autoCompactThresholdPercent, 50, 95, defaults.autoCompactThresholdPercent),
     ),
+    ...(settings?.projectSchedules?.length ? { projectSchedules: settings.projectSchedules } : {}),
     wakeTimerEnabled:
       typeof settings?.wakeTimerEnabled === 'boolean'
         ? settings.wakeTimerEnabled

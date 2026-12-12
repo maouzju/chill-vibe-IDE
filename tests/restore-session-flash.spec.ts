@@ -481,7 +481,8 @@ const mockHistorySearchApis = async (page: Page) => {
 }
 
 const openSessionHistoryMenu = async (page: Page) => {
-  await page.locator('.column-actions .icon-button').first().click()
+  // History is the last icon in the actions row; a project-settings button may sit before it.
+  await page.locator('.column-actions-main .icon-button').last().click()
   await page.locator('.session-history-menu').waitFor()
 }
 

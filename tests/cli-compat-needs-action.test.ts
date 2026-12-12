@@ -87,3 +87,20 @@ test('claude compat floor covers the CLI version the default Fable 5.2 model req
     true,
   )
 })
+
+import { reminderKey, shouldRemind } from '../src/cli-compat-reminder.ts'
+
+test('compat reminder requires a known mismatch and expires only temporary dismissal', () => {
+  const old = { ...base, systemVersion: '1.0.0' }
+  assert.equal(shouldRemind(old, null, 100), true)
+  assert.equal(shouldRemind(old, '101', 100), false)
+  assert.equal(shouldRemind(old, '101', 101), true)
+  assert.equal(shouldRemind(old, 'confirmed', 999999999), false)
+  assert.equal(shouldRemind(base, null, 100), false)
+  assert.equal(shouldRemind({ ...old, systemVersion: null }, null, 100), false)
+  assert.equal(shouldRemind({ ...old, active: true, activeVersion: base.compatibleVersion }, null, 100), false)
+  assert.equal(shouldRemind({ ...old, task: { status: 'running', message: '' } }, null, 100), false)
+  assert.notEqual(reminderKey(old), reminderKey({ ...old, systemVersion: '1.1.0' }))
+  assert.notEqual(reminderKey(old), reminderKey({ ...old, compatibleVersion: '2.2.0' }))
+  assert.notEqual(reminderKey(old), reminderKey({ ...old, provider: 'codex' }))
+})

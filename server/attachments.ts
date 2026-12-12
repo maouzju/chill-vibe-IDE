@@ -17,6 +17,7 @@ const imageExtensionByMimeType: Record<ImageAttachmentMimeType, string> = {
   'image/jpeg': 'jpg',
   'image/webp': 'webp',
   'image/gif': 'gif',
+  'audio/wav': 'wav',
 }
 
 const resolveAttachmentPath = (attachmentId: string) => {
@@ -43,9 +44,14 @@ export const storeImageAttachment = async (
   }
 
   if (buffer.byteLength > maxImageAttachmentBytes) {
-    throw new Error('Pasted images must be 10 MB or smaller.')
+    throw new Error(request.mimeType === 'audio/wav' ? 'WAV: 10 MB max.' : 'Pasted images must be 10 MB or smaller.')
   }
 
+  if (request.mimeType === 'audio/wav') {
+    if (buffer.length < 44 || buffer.toString('latin1', 0, 4) !== 'RIFF' || buffer.toString('latin1', 8, 12) !== 'WAVE') {
+      throw new Error('Invalid WAV file.')
+    }
+  }
   const extension = imageExtensionByMimeType[request.mimeType]
   const id = `${randomUUID()}.${extension}`
   const filePath = resolveAttachmentPath(id)

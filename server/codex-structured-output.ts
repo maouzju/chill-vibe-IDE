@@ -83,6 +83,19 @@ const normalizeAgentTool = (value: unknown): Extract<StreamActivity, { kind: 'ag
     case 'resumeAgent':
     case 'resume_agent':
       return 'resumeAgent'
+    case 'followup_task':
+    case 'followupTask':
+      return 'followupTask'
+    case 'send_message':
+    case 'sendMessage':
+      return 'sendMessage'
+    case 'list_agents':
+    case 'listAgents':
+      return 'listAgents'
+    case 'interrupt_agent':
+    case 'interruptAgent':
+      return 'interruptAgent'
+    case 'wait_agent':
     case 'wait':
       return 'wait'
     case 'closeAgent':
@@ -433,7 +446,7 @@ const parseCodexAskUserActivity = (
 //   agentMessage（delivery: "async"，questions: [{title, options: string[]}]）。2026-09-20
 //   实测 rollout：IDE 只读 item.text，把它当普通回复，选择卡从未出现。
 // 为什么不能只改提示词：CLI 系统提示词会持续推荐该工具，模型偶尔仍会调用；
-//   这里按 questions 字段兜底成 ask-user 卡，提示词禁用只是减少触发。
+//   按 questions 字段生成问题卡；只有 delivery=async 走不打断的答复通道。
 //   题目 schema 只有 title/options（rollout 里带 `question` 字段的调用被 CLI 以
 //   "unknown field `question`" 拒绝），所以 question 直接复用 title。
 const parseCodexAsyncUserInputActivity = (
@@ -481,6 +494,7 @@ const parseCodexAsyncUserInputActivity = (
     itemId,
     kind: 'ask-user',
     status: 'completed',
+    ...(item.delivery === 'async' ? { asyncDelivery: true as const } : {}),
     header: first.header,
     question: first.question,
     multiSelect: false,

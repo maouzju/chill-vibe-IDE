@@ -31,3 +31,13 @@ test('a non-empty codex prompt is forwarded verbatim', () => {
   assert.equal(input.length, 1)
   assert.equal(input[0]?.text, 'keep going on the refactor')
 })
+
+test('Astra native inputs keep audio distinct and request original images only on Astra', () => {
+  const request = makeRequest({ model: 'gpt-6.3-astra', prompt: 'inspect' })
+  assert.deepEqual(buildCodexAppServerInput(request, ['a.png', 'b.wav']).slice(1), [
+    { type: 'localImage', path: 'a.png', detail: 'original' },
+    { type: 'localAudio', path: 'b.wav' },
+  ])
+  assert.deepEqual(buildCodexAppServerInput({ ...request, model: 'gpt-6.2-sol' }, ['a.png'])[1],
+    { type: 'localImage', path: 'a.png' })
+})

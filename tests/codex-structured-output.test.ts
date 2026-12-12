@@ -620,6 +620,7 @@ test('parses Codex async user-input questions on agent messages into ask-user ca
         type: 'activity',
         itemId: 'call_wZ18dfGnI60A4rBjTNVshb57',
         kind: 'ask-user',
+        asyncDelivery: true,
         status: 'completed',
         header: '继续修复咖啡师卡牌',
         question: '继续修复咖啡师卡牌',
@@ -696,4 +697,20 @@ test('deduplicates back-to-back identical Codex ask-user activities within a tur
   assert.equal(deduper.shouldEmit(different), true)
   deduper.reset()
   assert.equal(deduper.shouldEmit(different), true)
+})
+
+test('Codex v2 preserves distinct collaboration events in both wire formats', () => {
+  for (const [wire, tool] of Object.entries({
+    followup_task: 'followupTask', interrupt_agent: 'interruptAgent',
+    send_message: 'sendMessage', list_agents: 'listAgents', wait_agent: 'wait',
+  })) {
+    for (const name of [wire, tool]) {
+      const [event] = parseCodexResponseEvent({ method: 'item/completed', params: { item: {
+        type: 'collabAgentToolCall', id: 'a', tool: name, status: 'completed',
+        senderThreadId: 'parent', receiverThreadIds: ['child'], agentsStates: {},
+      } } })
+      assert.ok(event?.type === 'activity' && event.kind === 'agents', name)
+      assert.equal(event.tool, tool)
+    }
+  }
 })

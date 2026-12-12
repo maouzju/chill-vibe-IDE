@@ -1468,6 +1468,10 @@ export const getStructuredLabels = (language: AppLanguage) => {
         sendInput: 'Sent input',
         resumeAgent: 'Resumed',
         wait: 'Waiting',
+        followupTask: 'Followed up',
+        sendMessage: 'Sent message',
+        interruptAgent: 'Interrupted',
+        listAgents: 'Listed agents',
         closeAgent: 'Closed',
       },
       agentCallStatus: {
@@ -1551,6 +1555,10 @@ export const getStructuredLabels = (language: AppLanguage) => {
       sendInput: '\u5DF2\u53D1\u9001',
       resumeAgent: '\u5DF2\u6062\u590D',
       wait: '\u7B49\u5F85\u4E2D',
+      followupTask: '继续任务',
+      sendMessage: '已发消息',
+      interruptAgent: '已中断',
+      listAgents: '查看子任务',
       closeAgent: '\u5DF2\u5173\u95ED',
     },
     agentCallStatus: {

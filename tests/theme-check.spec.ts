@@ -4098,7 +4098,7 @@ test('close workspace confirmation explains preserved history across themes', as
   const settingsTab = page.locator('#app-tab-settings')
   const lightThemeButton = page.locator('#app-panel-settings .theme-toggle').first().locator('.theme-chip').first()
 
-  await page.locator('.column-actions .icon-button').nth(1).click()
+  await page.locator('.column-actions .column-close-button').click()
   const darkDialog = page.locator('.close-workspace-dialog')
   await expect(darkDialog).toBeVisible()
   await expect(darkDialog.locator('.settings-danger-list li')).toHaveCount(2)
@@ -4115,7 +4115,7 @@ test('close workspace confirmation explains preserved history across themes', as
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
   await page.locator('#app-tab-ambience').click()
   await page.locator('.workspace-column').first().waitFor()
-  await page.locator('.column-actions .icon-button').nth(1).click()
+  await page.locator('.column-actions .column-close-button').click()
 
   const lightDialog = page.locator('.close-workspace-dialog')
   await expect(lightDialog).toBeVisible()
@@ -4133,10 +4133,13 @@ test('column header actions stay minimal while pane chat chrome keeps destructiv
   await page.locator('.workspace-column').first().waitFor()
 
   const columnActionButtons = page.locator('.column-actions .icon-button')
-  await expect(columnActionButtons).toHaveCount(2)
+  await expect(columnActionButtons).toHaveCount(3)
+  // Project settings (scheduled tasks) sits left of history; keep asserting it
+  // renders so a dropped button cannot pass as "one fewer control".
+  await expect(columnActionButtons.first()).toHaveAttribute('aria-label', /计划任务|Scheduled tasks/)
 
-  const historyButton = columnActionButtons.nth(0)
-  const deleteColumnButton = columnActionButtons.nth(1)
+  const historyButton = page.locator('.column-actions-main .icon-button').last()
+  const deleteColumnButton = page.locator('.column-actions .column-close-button')
   const copyColumnButton = page.locator('.column-actions [aria-label="Copy column"]')
   const addChatButton = page.locator('.column-actions [aria-label="Add chat"]')
   const paneView = page.locator('.pane-view').first()
@@ -4173,7 +4176,7 @@ test('column header actions stay minimal while pane chat chrome keeps destructiv
         columnShadow: 'none',
       })
 
-    await expect(columnActionButtons).toHaveCount(2)
+    await expect(columnActionButtons).toHaveCount(3)
     await expect(copyColumnButton).toHaveCount(0)
     await expect(addChatButton).toHaveCount(0)
     await expect.poll(async () => Number(await readComputedValue(historyButton, 'opacity'))).toBeGreaterThan(0.95)
@@ -4201,15 +4204,18 @@ test('column header actions stay minimal while pane chat chrome keeps destructiv
   }
 
   const expectColumnCloseOnRight = async () => {
-    const [columnTitleRowBox, actionsBox, historyBox, deleteColumnBox] = await Promise.all([
+    // The left anchor is the first action (project settings when present), not
+    // history: the row can gain a leading button while close stays rightmost.
+    const [columnTitleRowBox, actionsBox, firstActionBox, historyBox, deleteColumnBox] = await Promise.all([
       readRect(columnTitleRow),
       readRect(columnActions),
+      readRect(columnActionButtons.first()),
       readRect(historyButton),
       readRect(deleteColumnButton),
     ])
 
     expect(actionsBox.width).toBeLessThan(120)
-    expect(historyBox.left - actionsBox.left).toBeLessThan(2)
+    expect(firstActionBox.left - actionsBox.left).toBeLessThan(2)
     expect(columnTitleRowBox.right - actionsBox.right).toBeCloseTo(20, 0)
     expect(actionsBox.right - deleteColumnBox.right).toBeLessThan(2)
     expect(deleteColumnBox.left - historyBox.right).toBeGreaterThan(10)
@@ -10354,3 +10360,195 @@ test('markdown table keeps every column wide enough to read in narrow cards', as
   }
   await expect(table).toHaveScreenshot('chat-markdown-table-columns.png', { animations: 'disabled' })
 })
+
+for (const theme of ['light', 'dark'] as const) {
+  test(`Astra WAV attachment in ${theme}`, async ({ page }) => {
+    const state = createRunDurationSummaryState(theme)
+    const card = state.columns[0]!.cards[0]!
+    card.provider = 'codex'
+    card.model = 'gpt-6.3-astra'
+    card.draftAttachments = [{ id: 'sample.wav', fileName: 'studio-take.wav', mimeType: 'audio/wav', sizeBytes: 32044 }]
+    card.messages = [{ ...card.messages[0]!, content: '听一下这段录音。', meta: attachImagesToMessageMeta(card.draftAttachments) }]
+    await mockAppApis(page, { state })
+    await page.setViewportSize({ width: 900, height: 720 })
+    await page.goto(appUrl)
+    const chip = page.locator('.composer-attachment-item.is-audio').first()
+    await expect(chip).toContainText('studio-take.wav')
+    await expect(page.locator('.message-attachment-list .wav-attachment').first()).toBeVisible()
+    await expect(chip).toHaveScreenshot(`astra-wav-${theme}.png`, { animations: 'disabled' })
+    await page.setViewportSize({ width: 480, height: 720 })
+    await expect(chip).toBeVisible()
+    await chip.locator('.composer-attachment-remove').click()
+    await expect(chip).toHaveCount(0)
+  })
+}
+
+for (const theme of ['dark', 'light'] as const) {
+  test('project schedules ' + theme, async ({ page }) => {
+    const state = createMockState()
+    state.settings.theme = theme
+    await mockAppApis(page, {state})
+    await page.addInitScript(() => {
+      if (window.electronAPI) window.electronAPI.syncProjectLaunch = async () => {}
+    })
+    await page.goto(appUrl)
+    const open = page.getByRole('button',{ name:'项目设置 · 计划任务' }).first()
+    await open.click()
+    const panel = page.locator('.project-schedules')
+    await expect(panel.getByText('保存任务')).toBeDisabled()
+    await panel.locator('textarea').fill('检查昨天的提交，列出可能影响发布的问题。')
+    await panel.getByText('工作日').click()
+    await panel.getByLabel('执行模型').selectOption('claude:claude-opus-5-5')
+    await panel.getByLabel('推理强度').selectOption('high')
+    await panel.getByLabel('计划模式').check()
+    await panel.getByLabel('持续天数').fill('7')
+    await panel.getByLabel('到点自动打开 Chill Vibe').check()
+    await page.mouse.move(0,0)
+    await expect(panel).toHaveScreenshot('project-schedules-' + theme + '.png')
+    await panel.getByText('保存任务').click()
+    await panel.getByText('暂停').click()
+    await expect(panel.getByText(/已暂停/)).toBeVisible()
+    await page.reload()
+    await open.click()
+    await panel.getByText('恢复').click()
+    await panel.getByText('编辑').click()
+    await expect(panel.getByLabel('执行模型')).toHaveValue('claude:claude-opus-5-5')
+    await expect(panel.getByLabel('推理强度')).toHaveValue('high')
+    await expect(panel.getByLabel('计划模式')).toBeChecked()
+    await expect(panel.getByLabel('持续天数')).toHaveValue('7')
+    await page.setViewportSize({width:360,height:650})
+    await expect(panel.getByText('保存任务')).toBeInViewport()
+    expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+    await panel.getByText('取消').click()
+    await panel.getByText('删除').click()
+    await panel.getByText('确认删除').click()
+    await expect(panel.getByText('添加任务')).toBeVisible()
+  })
+}
+
+test('project schedules distinguish the last run from an expired task', async ({page}) => {
+  const state = createMockState()
+  const base = { path:state.columns[0].workspacePath, enabled:true, idle:true, launch:false, time:'09:00', days:[1] }
+  state.settings.projectSchedules = [
+    {...base,id:'done',prompt:'Finished',next:+new Date(2099,0,5),duration:{days:1,until:'2099-01-01'}},
+    {...base,id:'old',prompt:'Expired task',next:1,duration:{days:1,until:'2020-01-01'}},
+  ]
+  await mockAppApis(page,{state})
+  await page.goto(appUrl)
+  await page.getByRole('button',{ name:'项目设置 · 计划任务' }).first().click()
+  const panel = page.locator('.project-schedules')
+  await expect(panel.getByText(/已到期/)).toBeVisible()
+  await expect(panel.getByText(/已结束/)).toBeVisible()
+  await expect(panel.getByText(/下次|等待执行/)).toHaveCount(0)
+})
+
+test('project schedules dispatch one overdue occurrence without stealing focus', async ({page}) => {
+  const state = createMockState()
+  state.settings.projectSchedules = [{
+    id:'morning', path:state.columns[0].workspacePath, enabled:true, idle:true,
+    launch:false, time:'09:00', days:[1,2,3,4,5,6,0], prompt:'Review yesterday', next:1,
+    agent:{provider:'claude',model:'claude-opus-5-5',reasoningEffort:'high'},planMode:true,
+  }]
+  await mockAppApis(page,{state})
+  const requests: string[] = []
+  await page.route('**/api/chat/message', async route => {
+    requests.push(route.request().postData() ?? '')
+    await route.fulfill({json:{streamId:route.request().postDataJSON().streamId}})
+  })
+  await page.goto(appUrl)
+  await expect.poll(() => requests.length,{timeout:18000}).toBe(1)
+  expect(requests[0]).toContain('Review yesterday')
+  expect(JSON.parse(requests[0])).toMatchObject({provider:'claude',model:'claude-opus-5-5',reasoningEffort:'high',planMode:true})
+  expect(requests[0]).toContain('chill-vibe')
+  await expect(page.locator('.pane-tab-panel.is-active').first()).not.toContainText('Review yesterday')
+  await page.reload()
+  await page.getByRole('button',{name:'项目设置 · 计划任务'}).first().click()
+  await expect(page.locator('.project-schedules').getByText(/下次/)).toBeVisible()
+  expect(requests).toHaveLength(1)
+})
+
+test('project schedules wait for the other agent to finish', async ({page}) => {
+  test.slow()
+  const state = createMockState()
+  state.settings.projectSchedules = ['First task','Second task'].map(prompt => ({
+    id:prompt, path:state.columns[0].workspacePath, enabled:true, idle:true,
+    launch:false, time:'09:00', days:[1,2,3,4,5,6,0], prompt, next:1,
+  }))
+  await mockAppApis(page,{state})
+  await page.addInitScript(() => {
+    if (window.electronAPI) window.electronAPI.subscribeChatStream = async (_, subscriptionId) => {
+      document.body.dataset.scheduleSubscription = subscriptionId
+    }
+  })
+  const requests: string[] = []
+  await page.route('**/api/chat/message', async route => {
+    requests.push(route.request().postData() ?? '')
+    await route.fulfill({json:{streamId:route.request().postDataJSON().streamId}})
+  })
+  await page.goto(appUrl)
+  await expect.poll(() => requests.length,{timeout:18000}).toBe(1)
+  await expect(page.locator('body')).toHaveAttribute('data-schedule-subscription', /.+/)
+  // Hold the first stream open through at least one full scheduler scan.
+  await page.waitForTimeout(5500)
+  expect(requests).toHaveLength(1)
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('chill-vibe:chat-stream',{
+    detail:{subscriptionId:document.body.dataset.scheduleSubscription,event:'done',data:{stopped:true}},
+  })))
+  await expect.poll(() => requests.length,{timeout:12000}).toBe(2)
+  expect(requests[1]).toContain('Second task')
+})
+
+test('project schedules send a task that starts with a slash as agent work, not a local command', async ({page}) => {
+  const state = createMockState()
+  state.settings.projectSchedules = [{
+    id:'slash', path:state.columns[0].workspacePath, enabled:true, idle:true,
+    launch:false, time:'09:00', days:[1,2,3,4,5,6,0], prompt:'/status check release notes', next:1,
+  }]
+  await mockAppApis(page,{state})
+  const requests: string[] = []
+  await page.route('**/api/chat/message', async route => {
+    requests.push(route.request().postData() ?? '')
+    await route.fulfill({json:{streamId:route.request().postDataJSON().streamId}})
+  })
+  await page.goto(appUrl)
+  // Without the scheduler bypass this prompt is eaten by the local /status command
+  // and no agent turn (and therefore no request) is ever started.
+  await expect.poll(() => requests.length,{timeout:18000}).toBe(1)
+  expect(requests[0]).toContain('/status check release notes')
+})
+
+for (const theme of ['dark', 'light'] as const) {
+  test('CLI reminder confirmation ' + theme, async ({ page }) => {
+    const state = createMockState()
+    state.settings.theme = theme
+    state.settings.language = 'zh-CN'
+    await mockAppApis(page, { state })
+    await page.route('**/api/cli-compat/status', route => route.fulfill({ json: { entries: [{
+      provider: 'codex', compatibleVersion: '0.177.3', installed: false, active: false,
+      activeVersion: null, systemVersion: '0.176.1', task: null,
+    }] } }))
+    await page.goto(appUrl)
+    const notice = page.getByTestId('cli-reminder')
+    await expect(notice).toHaveScreenshot('cli-reminder-' + theme + '.png')
+    await notice.getByText('查看兼容版').click()
+    await expect(page.locator('#settings-item-cli-compat')).toBeInViewport()
+    await page.locator('#app-tab-ambience').click()
+    await notice.getByText('明天再提醒').click()
+    await expect(notice).toHaveCount(0)
+    await page.reload()
+    await page.locator('.card-shell').first().waitFor()
+    await expect(notice).toHaveCount(0)
+    await page.clock.setFixedTime(new Date(Date.now() + 25 * 3600_000))
+    await page.reload()
+    await notice.getByText('不再提醒').click()
+    await notice.getByText('取消').click()
+    await page.setViewportSize({ width: 375, height: 700 })
+    await notice.getByText('不再提醒').click()
+    await expect(notice).toHaveScreenshot('cli-confirm-' + theme + '.png')
+    await notice.getByText('我了解风险，关闭提醒').click()
+    await expect(notice).toHaveCount(0)
+    await page.reload()
+    await page.locator('.card-shell').first().waitFor()
+    await expect(notice).toHaveCount(0)
+  })
+}

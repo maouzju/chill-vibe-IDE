@@ -496,6 +496,7 @@ import {
 import { RemoteDispatchSection } from './components/RemoteDispatchSection'
 import type { RemoteDispatchAccess, RemoteDispatchLink } from '../shared/schema'
 import { CliCompatSettings } from './components/CliCompatSettings'
+import { CliCompatReminder } from './components/CliCompatReminder'
 import { dispatchComposerFocusRequest } from './components/composer-focus'
 import {
   createTopbarWindowDragController,
@@ -529,6 +530,8 @@ import {
   EyeIcon,
   EyeOffIcon,
 } from './components/Icons'
+import { ProjectSchedules } from './components/ProjectSchedules'
+import { dueTask, launchTimes, nextRun } from './project-schedules'
 import { WorkspaceColumn } from './components/WorkspaceColumn'
 import {
   resolveGitAgentModel,
@@ -1042,6 +1045,8 @@ function App() {
   const [remoteDispatchCopiedId, setRemoteDispatchCopiedId] = useState<string | null>(null)
   const [clearUserDataDialogOpen, setClearUserDataDialogOpen] = useState(false)
   const [clearUserDataPending, setClearUserDataPending] = useState(false)
+  const [schedulePath, setSchedulePath] = useState('')
+  const [launchFailed, setLaunchFailed] = useState(false)
   const [closeWorkspaceDialogColumnId, setCloseWorkspaceDialogColumnId] = useState<string | null>(null)
   const [closeWorkspacePending, setCloseWorkspacePending] = useState(false)
   const [closeWorkspaceError, setCloseWorkspaceError] = useState<string | null>(null)
@@ -1280,7 +1285,7 @@ function App() {
     new Map<string, QueuedSendRequest[]>(),
   )
   const queueFollowUpDuringStreamRef = useRef(new Map<string, boolean>())
-  const pendingAskUserDuringStreamRef = useRef(new Map<string, boolean>())
+  const pendingAskUserDuringStreamRef = useRef(new Map<string, boolean | 'async'>())
   // 存 fire 而不只是 timer id：服务端可能回话说"终态我刻意推迟了，最长 N 毫秒"，
   // 此时要把这个兜底原地顺延而不是取消，所以必须留着原来的收尾动作重新挂一次。
   const stopCompletionFallbackTimersRef = useRef(
@@ -6079,6 +6084,9 @@ function App() {
       }
 
       const normalizedReasoningEffort = normalizeReasoningEffort(card.provider, reasoningEffort)
+      if (card.provider === 'codex' && card.model === 'gpt-6.3-astra' && card.status === 'streaming' && card.streamId) {
+        void injectChatMessage(card.streamId, { prompt: '', attachments: [], liveEffort: normalizedReasoningEffort })
+      }
 
       const actions: IdeAction[] = [
         {
@@ -6511,7 +6519,7 @@ function App() {
 
           if (payload.kind === 'ask-user') {
             const liveCard = getColumn(columnId)?.cards[card.id]
-            pendingAskUserDuringStreamRef.current.set(card.id, true)
+            pendingAskUserDuringStreamRef.current.set(card.id, payload.asyncDelivery ? 'async' : true)
             const activityFlushedState = flushBufferedActivitiesForCard(card.id)
             const liveMessages = activityFlushedState.columns
               .find((column) => column.id === columnId)
@@ -8471,7 +8479,7 @@ function App() {
     const shouldStartFreshForModelChange = Boolean(card.sessionId?.trim()) && !resumeSessionId
     const parsedSlashCommand = parseSlashCommandInput(prompt)
 
-    if (attachments.length === 0 && (await handleLocalSlashCommand(columnId, card, prompt))) {
+    if (!options.skipLocalSlashCommands && attachments.length === 0 && (await handleLocalSlashCommand(columnId, card, prompt))) {
       return
     }
 
@@ -8579,7 +8587,8 @@ function App() {
           mode: sendMode,
           messages: card.messages,
         })
-      if (shouldAnswerAskUser) {
+      const asyncAnswer = pendingAskUserDuringStreamRef.current.get(cardId) === 'async'
+      if (shouldAnswerAskUser && !asyncAnswer) {
         pendingAskUserDuringStreamRef.current.set(cardId, true)
         enqueueQueuedSend(cardId, { id: crypto.randomUUID(), prompt, attachments })
         queueMicrotask(() => {
@@ -8621,6 +8630,10 @@ function App() {
           liveStreamId &&
           (await injectChatMessage(liveStreamId, { prompt, attachments: attachments.slice() }))
         ) {
+          if (asyncAnswer && activeStreamsRef.current.get(cardId)?.streamId === liveStreamId &&
+              pendingAskUserDuringStreamRef.current.get(cardId) === 'async') {
+            pendingAskUserDuringStreamRef.current.delete(cardId)
+          }
           const injectActions: IdeAction[] = [
             {
               type: 'appendMessages',
@@ -8794,6 +8807,7 @@ function App() {
     const language = appStateRef.current.settings.language
     const resolvedRequestPayload = resolveChatRequestPayloadForCard({
       card,
+      model: resolvedModel,
       resumeSessionId,
       language,
       prompt,
@@ -9124,6 +9138,50 @@ function App() {
     }
   }
   sendMessageRef.current = sendMessage
+
+  const scheduleTriggers = appState.settings.projectSchedules?.length
+    ? launchTimes(appState.settings.projectSchedules, appState.columns).join(',')
+    : ''
+  useEffect(() => {
+    const sync = window.electronAPI?.syncProjectLaunch
+    if (!sync || loadStatus !== 'ready') return
+    const key = 'project-launch-registered'
+    if (!scheduleTriggers && !localStorage.getItem(key)) return
+    let active = true
+    localStorage.setItem(key, '1')
+    void sync(scheduleTriggers ? scheduleTriggers.split(',') : []).then(() => {
+      if (!active) return
+      if (!scheduleTriggers) localStorage.removeItem(key)
+      setLaunchFailed(false)
+    }, () => { if (active) setLaunchFailed(true) })
+    return () => { active = false }
+  }, [loadStatus, scheduleTriggers])
+
+  const schedulesEnabled = appState.settings.projectSchedules?.some(t => t.enabled)
+  useEffect(() => {
+    if (loadStatus !== 'ready' || !schedulesEnabled) return
+    const timer = window.setInterval(() => {
+      const { columns, settings } = appStateRef.current
+      const tasks = settings.projectSchedules ?? []
+      const now = new Date()
+      const due = dueTask(tasks, columns, +now)
+      if (!due || !sendMessageRef.current) return
+      const { column, task } = due
+      const cardId = crypto.randomUUID()
+      // Advance and add the background tab together before sending: a busy peer leaves
+      // the occurrence pending, and a late startup must not replay every missed day.
+      const projectSchedules = tasks.map(t => t === task ? { ...t, next: nextRun(t, now), last: +now } : t)
+      persistImmediately(applyActions([
+        { type: 'updateSettings', patch: { projectSchedules } },
+        { type: 'addTab', columnId: column.id, paneId: getFirstPane(column.layout).id,
+          cardId, title: task.prompt.slice(0, 40), adminAccess: false, spawnedByAgent: true,
+          ...task.agent },
+        { type: 'updateCard', columnId: column.id, cardId, patch: { planMode: task.planMode ?? false } },
+      ]))
+      void sendMessageRef.current(column.id, cardId, task.prompt, [], { skipLocalSlashCommands: true })
+    }, 5000)
+    return () => window.clearInterval(timer)
+  }, [loadStatus, schedulesEnabled, applyActions, persistImmediately])
 
   const resumeInterruptedSession = useCallback(async (entry: InterruptedSessionEntry) => {
     const { columnId, cardId } = entry
@@ -10668,12 +10726,18 @@ function App() {
   }, [loadOnboarding, syncProviderStatuses])
 
   useEffect(() => {
-    if (!settingsOpen) {
-      return
+    let disposed = false
+    const refresh = () => {
+      void fetchCliCompatStatus()
+        .then((status) => { if (!disposed) setCliCompatStatus(status) })
+        .catch(() => undefined)
     }
-    fetchCliCompatStatus()
-      .then((status) => setCliCompatStatus(status))
-      .catch(() => undefined)
+    refresh()
+    const timer = window.setInterval(refresh, 3600_000)
+    return () => {
+      disposed = true
+      window.clearInterval(timer)
+    }
   }, [settingsOpen])
 
   // 09-25 用户报「下载兼容版」点了没反应：体检卡的修复按钮只触发后台 npm 下载就返回，
@@ -14654,6 +14718,7 @@ function App() {
             resolveDefaultReasoningEffort={resolveBoardDefaultReasoningEffort}
             defaultAdminAccess={appState.settings.defaultAdminAccess}
             onSetAutoUrgeEnabled={setAutoUrgeEnabled}
+            onProjectSchedules={() => setSchedulePath(column.workspacePath)}
             onChangeColumn={(patch) => {
               if (patch.workspacePath !== undefined) {
                 openWorkspacePath(column.id, patch.workspacePath)
@@ -15056,6 +15121,16 @@ function App() {
         </div>
       ) : null}
 
+      {activeTab === 'ambience' && !onboardingOpen && cliCompatStatus && (
+        <CliCompatReminder
+          status={cliCompatStatus}
+          language={appState.settings.language}
+          onSettings={() => {
+            setActiveTopTab('settings')
+            focusSettingsItem('cli-compat')
+          }}
+        />
+      )}
       {onboardingOpen ? (
         <div className="onboarding-shell">
           <div className="onboarding-backdrop" />
@@ -15657,6 +15732,23 @@ function App() {
         </div>
       ) : null}
 
+      {schedulePath && (
+        <ProjectSchedules
+          settings={appState.settings}
+          customization={modelPickerCustomization}
+          path={schedulePath}
+          zh={appState.settings.language === 'zh-CN'}
+          tasks={appState.settings.projectSchedules ?? []}
+          launchFailed={launchFailed}
+          close={() => setSchedulePath('')}
+          change={(id, update) => {
+            const tasks = appStateRef.current.settings.projectSchedules ?? []
+            const projectSchedules = tasks.filter(t => t.id !== id)
+            if (update) projectSchedules.push(update)
+            persistImmediately(applyAction({ type: 'updateSettings', patch: { projectSchedules } }))
+          }}
+        />
+      )}
       {closeWorkspaceDialogColumnId ? (
         <div className="structured-preview-layer">
           <div className="structured-preview-backdrop" onClick={closeCloseWorkspaceDialog} />

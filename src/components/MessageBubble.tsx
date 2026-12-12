@@ -72,7 +72,8 @@ const MessageAttachments = ({
   const text = getLocaleText(language)
   const labels = getStructuredLabels(language)
   const [previewIndex, setPreviewIndex] = useState<number | null>(null)
-  const images = attachments.map((attachment, index) => ({
+  const pictures = attachments.filter(file => file.mimeType !== 'audio/wav')
+  const images = pictures.map((attachment, index) => ({
     src: getImageAttachmentUrl(attachment.id),
     alt: attachment.fileName || text.pastedImageAlt(index + 1),
   }))
@@ -80,7 +81,10 @@ const MessageAttachments = ({
   return (
     <>
       <div className="message-attachment-list">
-        {attachments.map((attachment, index) => {
+        {attachments.filter(file => file.mimeType === 'audio/wav').map(file => (
+          <span className="wav-attachment" key={file.id} title={file.fileName}>♪ {file.fileName}</span>
+        ))}
+        {pictures.map((attachment, index) => {
           const altText = images[index]!.alt
 
           return (

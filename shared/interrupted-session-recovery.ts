@@ -67,7 +67,7 @@ const describeAgent = (agent: InterruptedAgent) => {
 
 const resumeInstructionByProvider = (provider: Provider | undefined) => {
   if (provider === 'codex') {
-    return 'For each one, call resume_agent with its id (then send_input / wait as before) so it continues from its own thread; only spawn a fresh agent with the same task if resume_agent fails.'
+    return 'For each one, use followup_task with its target on v2 (on legacy tools only, resume_agent then send_input) so it continues from its own thread; only spawn a fresh agent with the same task if recovery fails.'
   }
   if (provider === 'claude') {
     return 'For each one, call SendMessage with its id (the CLI continues it from its saved transcript) and keep it in the background as before; ids starting with "workflow:" were Workflow runs, not agents: do not SendMessage them; relaunch each with its listed Workflow resume call (finished agent() calls replay from cache instantly), and only if that call errors, read the journal of that run and re-run just the unfinished part. Only relaunch an Agent with the same task description if SendMessage fails.'

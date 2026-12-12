@@ -72,6 +72,7 @@ export const imageAttachmentMimeTypeSchema = z.enum([
   'image/jpeg',
   'image/webp',
   'image/gif',
+  'audio/wav',
 ])
 export type ImageAttachmentMimeType = z.infer<typeof imageAttachmentMimeTypeSchema>
 
@@ -85,6 +86,7 @@ export type ImageAttachment = z.infer<typeof imageAttachmentSchema>
 
 // 回合中插话请求（渲染端 → 服务端）：见 ChatManager.injectMessage。
 export const injectChatMessageRequestSchema = z.object({
+  liveEffort: z.enum(['low', 'medium', 'high', 'xhigh', 'max', 'ultra']).optional(),
   prompt: z.string(),
   attachments: z.array(imageAttachmentSchema).default([]),
 })
@@ -858,7 +860,32 @@ export type CodexPersonality = z.infer<typeof codexPersonalitySchema>
 export const closeBehaviorSchema = z.enum(['quit', 'minimize', 'tray'])
 export type CloseBehavior = z.infer<typeof closeBehaviorSchema>
 
+export const projectScheduleSchema = z.object({
+  agent: z.object({
+    provider: providerSchema,
+    model: z.string().trim().min(1),
+    reasoningEffort: z.string().min(1).optional(),
+  }).optional(),
+  planMode: z.boolean().optional(),
+  duration: z.object({
+    days: z.number().int().min(1).max(36500),
+    until: z.iso.date(),
+  }).optional(),
+  id: z.string().min(1),
+  path: z.string().trim().min(1),
+  prompt: z.string().trim().min(1).max(12000),
+  time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+  days: z.array(z.number().int().min(0).max(6)).min(1).max(7),
+  enabled: z.boolean(),
+  idle: z.boolean(),
+  launch: z.boolean(),
+  next: z.number().int().positive(),
+  last: z.number().optional(),
+})
+export type ProjectSchedule = z.infer<typeof projectScheduleSchema>
+
 export const appSettingsSchema = z.object({
+  projectSchedules: z.array(projectScheduleSchema).optional(),
   defaultAdminAccess: z.boolean().default(false),
   // 开 = 卡上换模型 / 拧档位只管那一张，新会话一律用设置里的默认（SPEC pin-new-session-defaults）。
   pinNewSessionDefaults: z.boolean().default(false),
@@ -2231,7 +2258,7 @@ export type StreamAgentStatus = z.infer<typeof streamAgentStatusSchema>
 export const isLiveStreamAgentStatus = (status: unknown): boolean =>
   status === 'running' || status === 'pendingInit' || status === 'reconnecting'
 
-export const streamAgentToolSchema = z.enum(['spawnAgent', 'sendInput', 'resumeAgent', 'wait', 'closeAgent'])
+export const streamAgentToolSchema = z.enum(['spawnAgent', 'sendInput', 'resumeAgent', 'wait', 'closeAgent', 'followupTask', 'sendMessage', 'interruptAgent', 'listAgents'])
 export type StreamAgentTool = z.infer<typeof streamAgentToolSchema>
 
 export const streamAgentToolCallStatusSchema = z.enum(['inProgress', 'completed', 'failed'])
@@ -2333,6 +2360,7 @@ export const streamAskUserActivitySchema = z.object({
   // ExitPlanMode). The headless CLI auto-answers those tools immediately, so
   // the renderer must stop the stream until the user actually answers.
   nativeTool: z.boolean().optional(),
+  asyncDelivery: z.literal(true).optional(),
   // True only for ExitPlanMode approval cards. Approving one must also flip the
   // card out of plan mode before the follow-up send; resuming with
   // `--permission-mode plan` would intercept the next ExitPlanMode again.

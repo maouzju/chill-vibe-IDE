@@ -122,6 +122,10 @@ export const summarizeCodexAgentActivityItem = (value: unknown): string | null =
         sendInput: 'Sent input to an agent',
         resumeAgent: 'Resumed an agent',
         wait: 'Waited for an agent',
+        followupTask: 'Followed up',
+        sendMessage: 'Sent message',
+        interruptAgent: 'Interrupted',
+        listAgents: 'Listed agents',
         closeAgent: 'Closed an agent',
       }
       return tool ? actions[tool] ?? null : null

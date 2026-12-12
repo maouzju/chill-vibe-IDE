@@ -6309,6 +6309,7 @@ const buildFakeCodexInterruptibleAppServerScript = (capturePath: string) =>
     '  const request = JSON.parse(line)',
     '  appendMessage(request)',
     "  if (request.method === 'initialize' && request.id) { reply({ id: request.id, result: {} }); return }",
+    "  if (request.method === 'model/list') { reply({ id: request.id, result: { data: [{ model: 'gpt-6.3-astra', supportedReasoningEfforts: [{ reasoningEffort: 'persistent' }] }] } }); return }",
     "  if (request.method === 'thread/start' && request.id) {",
     "    reply({ id: request.id, result: { thread: { id: 'thread-1', status: { type: 'active' } } } })",
     '    return',
@@ -6341,13 +6342,13 @@ test('codex app-server injects a mid-turn message with turn/steer instead of int
   const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
   const script = buildFakeCodexInterruptibleAppServerScript(capturePath).replace(
     "  if (request.method === 'turn/interrupt' && request.id) {",
-    "  if (request.method === 'turn/steer' && request.id) { reply({ id: request.id, result: { turnId: 'turn-1' } }); return }\n  if (request.method === 'turn/interrupt' && request.id) {",
+    "  if (request.method === 'turn/settings/update') { reply({ id: request.id, result: { status: 'applied' } }); return }\n  if (request.method === 'turn/steer' && request.id) { reply({ id: request.id, result: { turnId: 'turn-1' } }); return }\n  if (request.method === 'turn/interrupt' && request.id) {",
   )
 
   try {
     const outcome = await withFakeProviderCommand('codex', script, async (workspacePath) => {
       const child = await launchProviderRun(
-        createRequest({ provider: 'codex', language: 'en', workspacePath }),
+        createRequest({ provider: 'codex', model: 'gpt-6.3-astra', prompt: '/persistent audit', language: 'en', workspacePath }),
         {
           onSession: () => undefined,
           onDelta: () => undefined,
@@ -6361,6 +6362,7 @@ test('codex app-server injects a mid-turn message with turn/steer instead of int
       assert.ok(child)
       const handle = child as typeof child & {
         injectUserMessage?: (m: { prompt: string; attachments: [] }) => Promise<boolean>
+        updateLiveEffort?: (effort: string) => Promise<boolean>
         interruptTurn?: () => boolean
       }
       assert.equal(typeof handle.injectUserMessage, 'function')
@@ -6372,15 +6374,23 @@ test('codex app-server injects a mid-turn message with turn/steer instead of int
         injected = (await handle.injectUserMessage?.({ prompt: 'Mid-turn follow-up', attachments: [] })) === true
         if (!injected) await sleep(20)
       }
+      const updated = await handle.updateLiveEffort?.('high')
       const requestsAfterSteer = await readCaptured()
       handle.interruptTurn?.()
       const afterInterrupt = await handle.injectUserMessage?.({ prompt: 'late', attachments: [] })
       await sleep(300)
       child.kill()
-      return { injected, requestsAfterSteer, afterInterrupt }
+      return { updated, injected, requestsAfterSteer, afterInterrupt }
     })
 
     assert.equal(outcome.injected, true)
+    assert.equal(outcome.updated, true)
+    assert.ok(outcome.requestsAfterSteer.some(r => r.method === 'model/list'))
+    const start = outcome.requestsAfterSteer.find(r => r.method === 'turn/start')
+    assert.equal(start?.params?.effort, 'persistent')
+    assert.deepEqual(start?.params?.input, [{ type: 'text', text: 'audit', text_elements: [] }])
+    assert.deepEqual(outcome.requestsAfterSteer.find(r => r.method === 'turn/settings/update')?.params,
+      { threadId: 'thread-1', turnId: 'turn-1', effort: 'high' })
     const steer = outcome.requestsAfterSteer.find((request) => request.method === 'turn/steer')
     assert.deepEqual(steer?.params, {
       threadId: 'thread-1',
@@ -6570,6 +6580,7 @@ test('sub-agent prompts tell the agent to resume a sub-agent that died of networ
   for (const language of ['en', 'zh-CN'] as const) {
     const codexArgs = buildCodexArgs(createRequest({ provider: 'codex', language, systemPrompt: 'Base.' }), [])
     const codexInstructions = codexArgs.find((arg) => arg.startsWith('instructions=')) ?? ''
+    assert.match(codexInstructions, /followup_task/)
     assert.match(codexInstructions, /send_input/, `${language} codex must name send_input`)
     assert.match(codexInstructions, /resume_agent/, `${language} codex must name resume_agent`)
     assert.match(codexInstructions, /429/, `${language} codex must name the error kinds`)

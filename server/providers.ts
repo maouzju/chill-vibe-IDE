@@ -394,6 +394,9 @@ export const buildProviderSystemPrompt = (
 const getRequestBaseSystemPrompt = (request: ChatRequest) =>
   buildSystemPromptForModel(request.systemPrompt, request.model, request.modelPromptRules)
 
+const isAstra63 = (request: Pick<ChatRequest, 'provider' | 'model'>) =>
+  request.provider === 'codex' && request.model === 'gpt-6.3-astra'
+
 const getCodexAskUserQuestionInstruction = (language: AppLanguage) =>
   normalizeLanguage(language) === 'en'
     ? 'In this Chill Vibe Codex exec environment, the native request_user_input and request_user_input_async tools are unavailable. When you must ask the user to choose before you can continue safely, do not call request_user_input or request_user_input_async (and never ask the same question twice), and do not ask a plain-text multiple-choice question. Reply with only one complete XML block and no extra text. For one question, use this single-question shape: <ask-user-question>{"header":"Short title","question":"One concise question","multiSelect":false,"options":[{"label":"Option A","description":"Short tradeoff"},{"label":"Option B","description":"Short tradeoff"}]}</ask-user-question>. When multiple questions can be answered together, use this grouped shape: <ask-user-question>{"questions":[{"header":"First title","question":"First concise question","multiSelect":false,"options":[{"label":"Option A","description":"Short tradeoff"},{"label":"Option B","description":"Short tradeoff"}]},{"header":"Second title","question":"Second concise question","multiSelect":false,"options":[{"label":"Option A","description":"Short tradeoff"},{"label":"Option B","description":"Short tradeoff"}]}]}</ask-user-question>. The question group has no count limit. Use 2-3 options per question, keep labels short, omit any Other option, keep multiSelect false, and wait for the next user reply after emitting the block.'
@@ -435,8 +438,8 @@ const getCodexSubagentModelInstruction = (language: AppLanguage) => {
   const listEn = models.map((option) => `\`${option.model}\` (${option.label})`).join(', ')
   const listZh = models.map((option) => `\`${option.model}\`（${option.label}）`).join('、')
   return normalizeLanguage(language) === 'en'
-    ? `Sub-agent model choice: in this Chill Vibe environment you are explicitly authorised to set spawn_agent's \`model\` and \`reasoning_effort\` yourself whenever a task fits a different model; do not wait for the user to name one. Models available here: ${listEn}. Prefer the lighter model (Luna) with a low effort for search, reading and mechanical edits; use Sol or Astra for cross-module design and hard bugs. Omit both fields to inherit your current model. Sub-agent recovery: if a sub-agent ends with an error status (stream disconnected, 429 / retry limit exceeded, network drop, timeout), it is not lost — do not silently redo its work yourself and do not give up. Call send_input on the same agent asking it to continue from where it stopped (if it was already closed, call resume_agent first); only spawn a fresh agent with the same brief if resuming fails.`
-    : `子 agent 模型自选：在这个 Chill Vibe 环境里，你被明确授权在 spawn_agent 时自己设置 \`model\` 与 \`reasoning_effort\`，任务适合别的模型时不必等用户点名。本环境可用模型：${listZh}。搜索、读代码、机械修改这类轻任务优先 Luna 并配低档位；跨模块设计、疑难 bug 用 Sol / Astra。两个字段都不填则继承你当前的模型。子 agent 断线恢复：子 agent 因报错结束（流中断、429 / 超出重试上限、断网、超时）时它并没有丢——不要悄悄自己重做它的活，也不要放弃。对同一个 agent 调用 send_input 让它从中断处继续（若已被关闭，先调 resume_agent）；只有续跑失败时才用同样的任务说明重新 spawn_agent。`
+    ? `Sub-agent model choice: in this Chill Vibe environment you are explicitly authorised to set spawn_agent's \`model\` and \`reasoning_effort\` yourself whenever a task fits a different model; do not wait for the user to name one. Models available here: ${listEn}. Prefer the lighter model (Luna) with a low effort for search, reading and mechanical edits; use Sol or Astra for cross-module design and hard bugs. Omit both fields to inherit your current model. Sub-agent recovery: if a sub-agent ends with an error status (stream disconnected, 429 / retry limit exceeded, network drop, timeout), it is not lost — do not silently redo its work yourself and do not give up. On v2 use followup_task on that target to continue, send_message only for an active agent, and wait_agent to wait. Only on legacy toolsets use send_input (resume_agent first if closed); only spawn a fresh agent with the same brief if resuming fails.`
+    : `子 agent 模型自选：在这个 Chill Vibe 环境里，你被明确授权在 spawn_agent 时自己设置 \`model\` 与 \`reasoning_effort\`，任务适合别的模型时不必等用户点名。本环境可用模型：${listZh}。搜索、读代码、机械修改这类轻任务优先 Luna 并配低档位；跨模块设计、疑难 bug 用 Sol / Astra。两个字段都不填则继承你当前的模型。子 agent 断线恢复：子 agent 因报错结束（流中断、429 / 超出重试上限、断网、超时）时它并没有丢——不要悄悄自己重做它的活，也不要放弃。新版用 followup_task 让原 agent 继续，send_message 只给运行中的 agent 补充信息，用 wait_agent 等待。仅旧工具表使用 send_input（已关闭时先调 resume_agent）；只有续跑失败时才用同样的任务说明重新 spawn_agent。`
 }
 
 const getClaudeSubagentModelInstruction = (language: AppLanguage) => {
@@ -1366,10 +1369,10 @@ const formatGeminiStaleSessionRecoveryNotice = (language: AppLanguage) =>
 // Codex app-server 路径靠 JSON-RPC `turn/interrupt`（见 launchCodexAppServerRun）；
 // 两者都只 abort 当前 turn 而保住进程与会话。没挂上这个方法的路径（Claude 非
 // keepalive 回退等）停止仍走 kill。
-export type MidTurnMessage = { prompt: string; attachments: ImageAttachment[] }
+export type MidTurnMessage = { prompt: string; attachments: ImageAttachment[]; liveEffort?: string }
 export type InterruptibleChild = ChildProcess & {
   interruptTurn?: () => boolean
-  // 回合中插话（不打断）：只有 Claude keepalive 路径挂得上，见 ClaudeSessionPool.injectUserMessage。
+  updateLiveEffort?: (effort: string) => Promise<boolean>
   injectUserMessage?: (message: MidTurnMessage) => Promise<boolean>
 }
 
@@ -1397,6 +1400,10 @@ export const tryInjectProviderTurnMessage = async (
   child: InterruptibleChild | null | undefined,
   message: MidTurnMessage,
 ) => {
+  if (message.liveEffort !== undefined) {
+    if (message.prompt || message.attachments.length || !child?.updateLiveEffort) return false
+    return child.updateLiveEffort(message.liveEffort).catch(() => false)
+  }
   if (typeof child?.injectUserMessage !== 'function') {
     return false
   }
@@ -1898,6 +1905,8 @@ const classifyLiveProviderStreamRecovery = (
   return baseRecovery
 }
 
+const isWavAttachment = (file: ImageAttachment) => file.mimeType === 'audio/wav' || file.id.endsWith('.wav')
+
 const resolveAttachmentPaths = async (attachments: ImageAttachment[]) =>
   Promise.all(attachments.map((attachment) => resolveImageAttachmentPath(attachment.id)))
 
@@ -2345,7 +2354,11 @@ export const expandCodexNativeSlashPrompt = (request: ChatRequest) => {
 export const buildCodexAppServerBaseInstructions = (request: ChatRequest) =>
   [
     buildProviderSystemPrompt(request.language, request.systemPrompt),
-    getCodexAskUserQuestionInstruction(request.language),
+    isAstra63(request)
+      ? (normalizeLanguage(request.language) === 'en'
+          ? 'For a nonblocking choice, use request_user_input_async with named options if available. Continue independent work. For required approval or if unavailable, output only <ask-user-question>{"header":"Choice","question":"Question","multiSelect":false,"options":[{"label":"A","description":"Tradeoff"},{"label":"B","description":"Tradeoff"}]}</ask-user-question> and wait. Never ask twice.'
+          : '不影响继续工作的选择可用 request_user_input_async，提供明确选项，继续做独立的事。需要批准或工具不可用时，只输出 <ask-user-question>{"header":"标题","question":"问题","multiSelect":false,"options":[{"label":"甲","description":"说明"},{"label":"乙","description":"说明"}]}</ask-user-question> 并等待。不要重复提问。')
+      : getCodexAskUserQuestionInstruction(request.language),
     ...(request.disableSubagents === true
       ? [getDisableSubagentsInstruction(request.language)]
       : [getCodexSubagentModelInstruction(request.language)]),
@@ -2353,6 +2366,10 @@ export const buildCodexAppServerBaseInstructions = (request: ChatRequest) =>
     ...getConfidentCloseInstructions(request),
     getWindowsShellSafetyInstruction(),
   ].join(' ')
+
+// 0.177.3 回环：persistent 注入独立时间预算，不是普通推理档。仅解析首条指令，不能写回卡片。
+const persistentTask = (request: ChatRequest) =>
+  isAstra63(request) ? /^\/persistent\s+([\s\S]+)$/i.exec(request.prompt.trim())?.[1] : undefined
 
 export const buildCodexAppServerInput = (request: ChatRequest, attachmentPaths: string[]) => {
   const prompt = request.prompt.trim()
@@ -2373,10 +2390,9 @@ export const buildCodexAppServerInput = (request: ChatRequest, attachmentPaths: 
   }
 
   for (const attachmentPath of attachmentPaths) {
-    items.push({
-      type: 'localImage',
-      path: attachmentPath,
-    })
+    items.push(isAstra63(request) && attachmentPath.endsWith('.wav')
+      ? { type: 'localAudio', path: attachmentPath }
+      : { type: 'localImage', path: attachmentPath, ...(isAstra63(request) ? { detail: 'original' } : {}) })
   }
 
   return items
@@ -2555,7 +2571,7 @@ const buildCodexTurnStartParams = (
   },
 ) => ({
   threadId,
-  input: buildCodexAppServerInput(request, attachmentPaths),
+  input: buildCodexAppServerInput({ ...request, prompt: persistentTask(request) ?? request.prompt }, attachmentPaths),
   cwd: request.workspacePath,
   approvalPolicy: getCodexApprovalPolicy(request),
   sandboxPolicy: buildCodexSandboxPolicy(request),
@@ -2571,7 +2587,7 @@ const buildCodexTurnStartParams = (
   ...(options?.includeEffort === false
     ? {}
     : {
-        effort: toCodexEffortValue(request.model, request.reasoningEffort, request.thinkingEnabled),
+        effort: persistentTask(request) ? 'persistent' : toCodexEffortValue(request.model, request.reasoningEffort, request.thinkingEnabled),
       }),
 })
 
@@ -2599,7 +2615,9 @@ const launchCodexAppServerRun = async (
 
   const child = await spawnProvider(
     'codex',
-    buildCodexAppServerArgs(safetyRuntime.args, {
+    buildCodexAppServerArgs(isAstra63(request)
+      ? [...safetyRuntime.args, '-c', 'features.step_model_switching=true']
+      : safetyRuntime.args, {
       disableSubagents: request.disableSubagents === true,
     }),
     request.workspacePath,
@@ -2994,10 +3012,19 @@ const launchCodexAppServerRun = async (
   // 回合中插话：Codex app-server 的 turn/steer（expectedTurnId 是服务端前置校验，回合对不上直接拒）。
   // 真探针 scripts/probe-codex-midturn-steer.mjs（0.156.1）：主线程在跑命令时 steer，同一回合的
   // final_answer 就带上了新消息，不 interrupt，因此子 agent 不会被掐。见 pitfall #488。
+  // 0.177.3 要求 experimentalApi + step_model_switching。控制请求不可回落为插话或打断。
+  ;(child as InterruptibleChild).updateLiveEffort = async (effort) => {
+    if (!isAstra63(currentRequest) || finished || codexInterruptRequested || manualCompactRequest ||
+        !emittedSessionId || !activeTurnId || toCodexEffortValue(currentRequest.model, effort, true) !== effort) return false
+    const turnId = activeTurnId
+    const result = await sendRequest('turn/settings/update', { threadId: emittedSessionId, turnId, effort }, 5000)
+    return !finished && !codexInterruptRequested && activeTurnId === turnId && isRecord(result) && result.status === 'applied'
+  }
   ;(child as InterruptibleChild).injectUserMessage = async (message) => {
     if (finished || codexInterruptRequested || manualCompactRequest || !emittedSessionId || !activeTurnId) {
       return false
     }
+    if (!isAstra63(currentRequest) && message.attachments.some(isWavAttachment)) return false
     const paths = await resolveAttachmentPaths(message.attachments)
     const input = buildCodexAppServerInput(
       { ...currentRequest, prompt: message.prompt, attachments: message.attachments, sessionId: undefined },
@@ -3131,7 +3158,7 @@ const launchCodexAppServerRun = async (
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
 
-        if (includeEffort && isCodexAppServerEffortUnsupported(message)) {
+        if (includeEffort && !persistentTask(currentRequest) && isCodexAppServerEffortUnsupported(message)) {
           includeEffort = false
           sink.onLog(formatCodexEffortCompatibilityNotice(language))
           continue
@@ -3544,10 +3571,28 @@ const launchCodexAppServerRun = async (
           title: 'Chill Vibe',
           version: '0.1.0',
         },
-        capabilities: null,
+        capabilities: isAstra63(request) ? { experimentalApi: true } : null,
       })
       await sendNotification('initialized')
       await applyCodexManagedSandboxRequirements()
+      // Do not start a normal turn if this CLI cannot honor the explicit long-task or audio request.
+      const wantsPersistent = Boolean(persistentTask(request))
+      const wantsAudio = attachmentPaths.some(file => file.endsWith('.wav'))
+      if (isAstra63(request) && (wantsPersistent || wantsAudio)) {
+        const catalog = await sendRequest('model/list', { includeHidden: true }, 8000)
+        const entry = isRecord(catalog) && Array.isArray(catalog.data)
+          ? catalog.data.find((model: unknown) => isRecord(model) && model.model === request.model)
+          : undefined
+        const persistentSupported = isRecord(entry) && Array.isArray(entry.supportedReasoningEfforts) &&
+          entry.supportedReasoningEfforts.some((tier: unknown) => isRecord(tier) && tier.reasoningEffort === 'persistent')
+        const audioSupported = isRecord(entry) && Array.isArray(entry.inputModalities) && entry.inputModalities.includes('audio')
+        if ((wantsPersistent && !persistentSupported) || (wantsAudio && !audioSupported)) {
+          finishWithError(language === 'en'
+            ? 'Codex did not confirm support for this task. Update the CLI or remove /persistent and WAV attachments.'
+            : '当前 Codex 未确认支持这项功能。请升级 CLI，或移除 /persistent 和 WAV 附件。', 'env-setup')
+          return
+        }
+      }
 
       if (safetyRuntime.hookCommand) {
         try {
@@ -3658,6 +3703,11 @@ export const launchProviderRun = async (
     !providerSupportsImageAttachments(currentRequest.provider)
   ) {
     sink.onError(formatImageAttachmentsUnsupported(language, currentRequest.provider))
+    return null
+  }
+
+  if (!isAstra63(currentRequest) && currentRequest.attachments.some(isWavAttachment)) {
+    sink.onError(language === 'en' ? 'WAV attachments require GPT-6.3 Astra.' : '请切回 GPT-6.3 Astra 或移除 WAV 附件。')
     return null
   }
 
@@ -5309,6 +5359,7 @@ const launchClaudeKeepaliveRun = async (
     let turnSerial = -1
     managedChild.setInterruptHandler(() => pool.interruptTurn(cardId, child, turnSerial))
     managedChild.setInjectHandler(async (message) => {
+      if (message.attachments.some(isWavAttachment)) return false
       const frame = await buildClaudeMidTurnUserFrame(message)
       if (!frame) {
         return false
@@ -5548,6 +5599,7 @@ const getCodexPrompt = (request: ChatRequest, attachmentPaths: string[]) => {
     return prompt
   }
 
+  if (attachmentPaths.some(p => p.endsWith('.wav'))) return 'Please analyze the attached media.'
   return attachmentPaths.length > 1
     ? 'Please inspect the attached images.'
     : 'Please inspect the attached image.'

@@ -558,7 +558,7 @@ export class ChatManager {
   // `origin` 只用于日志：谁在停这条流（渲染端的停止原因 / 兜底路径名）。缺省记 'unknown'。
   // 回合中插话：把用户新消息直接写进正在跑的回合，不打断（子代理因此不会被 CLI 杀掉）。
   // 返回 false 时调用方必须退回原有的排队路径，消息不能丢。
-  async injectMessage(streamId: string, message: { prompt: string; attachments: ImageAttachment[] }) {
+  async injectMessage(streamId: string, message: { prompt: string; attachments: ImageAttachment[]; liveEffort?: string }) {
     const stream = this.streams.get(streamId)
     if (!stream || stream.terminal || stream.stopRequested) {
       return { injected: false }
@@ -570,6 +570,7 @@ export class ChatManager {
     // 为什么不能换写法：派了后台子代理的会话，之后几乎每一轮都是这种通知唤醒的轮次，
     //   恰好是最需要「不打断」的场景；自发轮次只能靠池里的轮次序号定位，所以走 injectHook。
     let injected = false
+    if (stream.stopHook && (message.liveEffort !== undefined || message.attachments.some(a => a.mimeType === 'audio/wav' || a.id.endsWith('.wav')))) return { injected: false }
     if (stream.stopHook) {
       try {
         injected = (await stream.injectHook?.(message)) === true

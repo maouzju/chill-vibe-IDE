@@ -255,6 +255,10 @@ import {
   loadCompactedCardHistory,
   discoverModels,
   fetchNativeSessionExists,
+  fetchProviderLoginStatus,
+  openExternalLink,
+  startProviderLogin,
+  type ProviderLoginStatus,
   type RemoteMonitorStartResponse,
 } from './api'
 import { findDiscoveredNewModels, type DiscoveredModel, type ProviderModelDiscovery } from '../shared/model-discovery'
@@ -931,6 +935,10 @@ function App() {
   )
   const [cliCompatStatus, setCliCompatStatus] = useState<CliCompatStatus | null>(null)
   const [cliCompatRefreshSignal, setCliCompatRefreshSignal] = useState(0)
+  const [providerLoginStatus, setProviderLoginStatus] = useState<
+    Partial<Record<Provider, ProviderLoginStatus>>
+  >({})
+  const [providerLoginPending, setProviderLoginPending] = useState<Provider | null>(null)
   const [healthFixPending, setHealthFixPending] = useState(false)
   const [settingsFocusRequest, setSettingsFocusRequest] = useState<{ id: string; token: number } | null>(null)
   const [profileDrafts, setProfileDrafts] = useState<Record<Provider, ProfileDraft>>({
@@ -3331,6 +3339,94 @@ function App() {
     },
     [applyActions, panelText.cliLoginProfileName, persistAfterActions],
   )
+
+  // 一键登录（docs/specs/cli-login-one-click）：点了按钮才拉起后端登录进程，前端每 1.5s 问一次
+  // 结果；成功后自动把该 provider 的官方登录配置设为启用，用户不用再点「当前启用」。
+  const refreshProviderLogin = useCallback(async (provider: Provider) => {
+    try {
+      const status = await fetchProviderLoginStatus(provider)
+      setProviderLoginStatus((current) => ({ ...current, [provider]: status }))
+      return status
+    } catch {
+      return null
+    }
+  }, [])
+
+  const beginProviderLogin = useCallback(async (provider: Provider) => {
+    setProviderLoginPending(provider)
+    try {
+      await startProviderLogin(provider)
+    } catch {
+      // 启动本身失败时下面轮询会拿到 run.state='error'
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!providerLoginPending) {
+      return
+    }
+
+    const provider = providerLoginPending
+    let cancelled = false
+    let timer = 0
+    const deadline = Date.now() + 3 * 60_000
+
+    const poll = async () => {
+      const status = await refreshProviderLogin(provider)
+      if (cancelled) {
+        return
+      }
+
+      if (status?.run.state === 'success') {
+        setProviderLoginPending(null)
+        addCliLoginProviderProfile(provider)
+        return
+      }
+
+      if (!status || status.run.state === 'error' || status.run.state === 'unsupported') {
+        setProviderLoginPending(null)
+        return
+      }
+
+      if (Date.now() > deadline) {
+        setProviderLoginStatus((current) => ({
+          ...current,
+          [provider]: {
+            ...status,
+            run: { ...status.run, state: 'error', message: '登录超时，重新点一次试试。' },
+          },
+        }))
+        setProviderLoginPending(null)
+        return
+      }
+
+      timer = window.setTimeout(poll, 1500)
+    }
+
+    void poll()
+
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [providerLoginPending, refreshProviderLogin, addCliLoginProviderProfile])
+
+  // 打开接口页时读一次登录状态，省得用户为了看「登录没有」切终端。
+  useEffect(() => {
+    if (!routingOpen) {
+      return
+    }
+    void refreshProviderLogin('codex')
+  }, [routingOpen, refreshProviderLogin])
+
+  // 登录进程打印了授权 URL 而浏览器没自动弹出来时，用户点这里手动打开。
+  const openProviderLoginUrl = useCallback(async (url: string) => {
+    try {
+      await openExternalLink(url)
+    } catch {
+      // 打不开就保留 URL 文本让用户自己复制
+    }
+  }, [])
 
   const updateProviderProfile = useCallback(
     (
@@ -12001,7 +12097,65 @@ function App() {
                   </label>
 
                   {isCliLoginProfile(profile) ? (
-                    <p className="settings-note">{panelText.cliLoginNote[provider]}</p>
+                    <div className="provider-login-status">
+                      <p className="settings-note">{panelText.cliLoginNote[provider]}</p>
+                      {/* 只有 Codex 有非交互登录命令；Claude/Gemini 只留说明，不显示状态和按钮。 */}
+                      {provider !== 'codex' ? null : (() => {
+                        const loginState = providerLoginStatus[provider]
+                        const run = loginState?.run
+                        const pending = providerLoginPending === provider
+                        const loggedIn = Boolean(loginState?.login.loggedIn)
+                        const statusText = pending
+                          ? panelText.cliLoginWaiting
+                          : run?.state === 'error' && run.message
+                            ? run.message
+                            : !loginState
+                              ? panelText.cliLoginUnknown
+                              : loggedIn
+                                ? panelText.cliLoginLoggedIn
+                                : loginState.login.mode === 'api-key'
+                                  ? panelText.cliLoginApiKey
+                                  : loginState.login.mode === 'none'
+                                    ? panelText.cliLoginNotLoggedIn
+                                    : panelText.cliLoginUnknown
+                        const loginUrl = run?.url
+
+                        return (
+                          <>
+                            <p
+                              className={`settings-note provider-login-state${loggedIn ? ' is-ok' : ''}`}
+                              data-provider-login-state={provider}
+                            >
+                              {statusText}
+                            </p>
+                            {loginState?.login.supported ? (
+                              <div className="settings-actions">
+                                <AppButton
+                                  type="button"
+                                  tone="primary"
+                                  disabled={pending}
+                                  onClick={() => void beginProviderLogin(provider)}
+                                >
+                                  {pending
+                                    ? panelText.cliLoginWaitingButton
+                                    : loggedIn
+                                      ? panelText.cliLoginAgain
+                                      : panelText.cliLoginStart}
+                                </AppButton>
+                                {pending && loginUrl ? (
+                                  <AppButton
+                                    type="button"
+                                    onClick={() => void openProviderLoginUrl(loginUrl)}
+                                  >
+                                    {panelText.cliLoginOpenUrl}
+                                  </AppButton>
+                                ) : null}
+                              </div>
+                            ) : null}
+                          </>
+                        )
+                      })()}
+                    </div>
                   ) : (
                   <>
                   <div className="settings-field">

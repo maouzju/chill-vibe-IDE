@@ -91,6 +91,7 @@ import { geminiSseProxyPool } from './gemini-sse-proxy.js'
 import { resilientProxyPool } from './resilient-proxy.js'
 import { turnWasteLedger } from './turn-waste-ledger.js'
 import { SetupManager } from './setup-manager.js'
+import { inspectProviderLogin, ProviderLoginManager } from './provider-login.js'
 import { OllamaManager } from './ollama-manager.js'
 import { CliCompatManager } from './cli-compat-manager.js'
 import { cliCompatRequestSchema } from '../shared/cli-compat.js'
@@ -136,6 +137,7 @@ const chatManager = new ChatManager()
 const setupManager = new SetupManager()
 const ollamaManager = new OllamaManager()
 const cliCompatManager = new CliCompatManager(resolveSystemCommand)
+const providerLoginManager = new ProviderLoginManager()
 
 app.disable('x-powered-by')
 app.use((request, response, next) => {
@@ -295,6 +297,27 @@ app.post('/api/state/reset', async (_request, response) => {
 
 app.get('/api/providers', async (_request, response) => {
   response.json(await getProviderStatuses())
+})
+
+app.get('/api/provider-login/status', async (request, response) => {
+  const provider = request.query.provider
+  if (provider !== 'claude' && provider !== 'codex' && provider !== 'gemini') {
+    response.status(400).json({ message: 'Invalid provider.' })
+    return
+  }
+  response.json({
+    login: await inspectProviderLogin(provider),
+    run: providerLoginManager.getRun(provider),
+  })
+})
+
+app.post('/api/provider-login/start', async (request, response) => {
+  const provider = request.body?.provider
+  if (provider !== 'claude' && provider !== 'codex' && provider !== 'gemini') {
+    response.status(400).json({ message: 'Invalid provider.' })
+    return
+  }
+  response.status(202).json({ run: await providerLoginManager.start(provider) })
 })
 
 app.get('/api/setup/status', (_request, response) => {

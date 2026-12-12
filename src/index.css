@@ -2639,6 +2639,16 @@ body.is-card-dragging .lane-drop-zone-top {
   margin-top: 0.5rem;
 }
 
+/* 一键登录状态行（docs/specs/cli-login-one-click）：跟说明同缩进；已登录用强调色，其余沿用灰。 */
+.provider-login-state {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.provider-login-state.is-ok {
+  color: var(--accent);
+}
+
 /* 中转站条目的近 1 小时健康度（docs/specs/relay-health-and-waste B2）：与地址说明同一缩进、同一灰度，每家一样。 */
 .provider-profile-health {
   margin: 0.45rem 0 0 calc(var(--provider-profile-label-width) + var(--provider-profile-inline-gap));

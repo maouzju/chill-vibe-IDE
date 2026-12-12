@@ -133,6 +133,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   dismissRecentCrashRecovery: () =>
     ipcRenderer.invoke('desktop:dismiss-recent-crash-recovery'),
   fetchProviders: () => ipcRenderer.invoke('desktop:fetch-providers'),
+  providerLoginStatus: (provider: 'claude' | 'codex' | 'gemini') =>
+    ipcRenderer.invoke('desktop:provider-login-status', provider),
+  startProviderLogin: (provider: 'claude' | 'codex' | 'gemini') =>
+    ipcRenderer.invoke('desktop:start-provider-login', provider),
   fetchCodexManagementPolicy: () => ipcRenderer.invoke('desktop:fetch-codex-management-policy'),
   importCcSwitchRouting: (request: unknown) =>
     ipcRenderer.invoke('desktop:import-cc-switch-routing', request),

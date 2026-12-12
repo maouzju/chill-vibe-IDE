@@ -130,6 +130,7 @@ import {
   type FileRenameRequest,
   type ImageAttachment,
   type OnboardingStatus,
+  type Provider,
   type ProviderStatus,
   type RecentCrashRecovery,
   type RendererCrashCaptureRequest,
@@ -516,6 +517,48 @@ export const openExternalLink = async (href: string) => {
 
 export const fetchProviders = async (): Promise<ProviderStatus[]> =>
   readDesktop(requireDesktopAction(getDesktopApi()?.fetchProviders), providerStatusSchema.array())
+
+// 官方会员登录的一键登录（docs/specs/cli-login-one-click）。status 同时返回「账号状态」和
+// 「最近一次登录进程」——前端点一下按钮就开始轮询，不再要求用户自己开终端跑 codex login。
+const providerLoginStateSchema = z.object({
+  provider: z.enum(['claude', 'codex', 'gemini']),
+  supported: z.boolean(),
+  loggedIn: z.boolean(),
+  mode: z.enum(['chatgpt', 'api-key', 'none', 'unknown']),
+  message: z.string(),
+  checkedAt: z.string(),
+})
+
+export type ProviderLoginState = z.infer<typeof providerLoginStateSchema>
+
+export const providerLoginRunSchema = z.object({
+  state: z.enum(['idle', 'running', 'success', 'error', 'unsupported']),
+  url: z.string().optional(),
+  message: z.string().optional(),
+  startedAt: z.string().optional(),
+  finishedAt: z.string().optional(),
+})
+
+export type ProviderLoginRun = z.infer<typeof providerLoginRunSchema>
+
+export const providerLoginStatusSchema = z.object({
+  login: providerLoginStateSchema,
+  run: providerLoginRunSchema,
+})
+
+export type ProviderLoginStatus = z.infer<typeof providerLoginStatusSchema>
+
+export const fetchProviderLoginStatus = async (provider: Provider): Promise<ProviderLoginStatus> =>
+  readDesktop(
+    () => requireDesktopAction(getDesktopApi()?.providerLoginStatus)(provider),
+    providerLoginStatusSchema,
+  )
+
+export const startProviderLogin = async (provider: Provider): Promise<ProviderLoginRun> =>
+  readDesktop(
+    () => requireDesktopAction(getDesktopApi()?.startProviderLogin)(provider),
+    providerLoginRunSchema,
+  )
 
 const codexManagementPolicySchema = z.object({
   supported: z.boolean(),

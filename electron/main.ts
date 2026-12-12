@@ -1392,6 +1392,12 @@ function registerDesktopHandlers() {
     desktopBackend.dismissRecentCrashRecovery(),
   )
   ipcMain.handle('desktop:fetch-providers', () => desktopBackend.fetchProviders())
+  ipcMain.handle('desktop:provider-login-status', (_event, provider) =>
+    desktopBackend.providerLoginStatus(provider as 'claude' | 'codex' | 'gemini'),
+  )
+  ipcMain.handle('desktop:start-provider-login', (_event, provider) =>
+    desktopBackend.startProviderLogin(provider as 'claude' | 'codex' | 'gemini'),
+  )
   ipcMain.handle('desktop:fetch-codex-management-policy', () =>
     desktopBackend.fetchCodexManagementPolicy(),
   )

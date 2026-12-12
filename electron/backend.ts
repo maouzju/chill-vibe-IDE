@@ -59,6 +59,7 @@ import {
   setProviderRuntimeSettingsOverride,
   validateWorkspacePath,
 } from '../server/providers.ts'
+import { inspectProviderLogin, ProviderLoginManager } from '../server/provider-login.ts'
 import { proxyStats } from '../server/proxy-stats-store.ts'
 import { turnWasteLedger } from '../server/turn-waste-ledger.ts'
 import {
@@ -325,6 +326,9 @@ export const createDesktopBackend = (deps: DesktopBackendDependencies = {}) => {
     return setupManager
   }
 
+  let providerLoginManager: ProviderLoginManager | null = null
+  const getProviderLoginManager = () => (providerLoginManager ??= new ProviderLoginManager())
+
   let cliCompatManager: CliCompatManager | null = null
   const getCliCompatManager = () => (cliCompatManager ??= new CliCompatManager(resolveSystemCommand))
 
@@ -469,6 +473,15 @@ export const createDesktopBackend = (deps: DesktopBackendDependencies = {}) => {
     },
     async fetchProviders() {
       return getProviderStatuses()
+    },
+    async providerLoginStatus(provider: 'claude' | 'codex' | 'gemini') {
+      return {
+        login: await inspectProviderLogin(provider),
+        run: getProviderLoginManager().getRun(provider),
+      }
+    },
+    async startProviderLogin(provider: 'claude' | 'codex' | 'gemini') {
+      return getProviderLoginManager().start(provider)
     },
     async fetchCodexManagementPolicy() {
       return readCodexManagementPolicy()

@@ -136,6 +136,63 @@ describe('internal session history catalog search', () => {
     )
   })
 
+  it('searches the history list before deduplication, including capacity-skipped archives', async () => {
+    const entry = createHistoryEntry({
+      id: 'middle', sessionId: 'same', archivedAt: '2026-12-12T03:47:00.000Z',
+      messages: Array.from({ length: 184 }, (_, i) => ({
+        id: String(i), role: 'user', content: i === 95 ? '打包' : '普通消息',
+        createdAt: '2026-12-12T03:40:00.000Z',
+      })),
+    })
+    await writeSidecar(entry)
+    await writeSidecar({ ...entry, id: 'later', archivedAt: '2026-12-13T00:00:00.000Z', messages: [] })
+    await runSessionHistoryCatalogMaintenanceSlice({ dataDir })
+    const search = () => listInternalSessionHistory({ dataDir, workspacePath: currentWorkspace, query: ' 打包 ' })
+    const hit = await search()
+    assert.deepEqual(hit.entries.map(e => [e.id, e.messageCount, e.messages.length]), [['middle', 184, 0]])
+    const file = path.join(sidecarDir, 'catalog.json')
+    const manifest = JSON.parse(await readFile(file, 'utf8'))
+    const name = Buffer.from(entry.id).toString('base64url') + '.json'
+    const { size, mtimeMs } = await stat(path.join(sidecarDir, name))
+    manifest.segments = []
+    manifest.skippedFileNames = [name]
+    manifest.skippedFileStamps = [{ name, size, mtimeMs, reason: 'capacity' }]
+    await writeFile(file, JSON.stringify(manifest))
+    assert.deepEqual((await search()).entries.map(e => e.id), ['middle'])
+    await hideInternalSessionHistoryEntries({ entryId: entry.id, provider: entry.provider })
+    assert.equal((await search()).total, 0)
+  })
+
+  it('revalidates cached capacity summaries when a skipped archive changes', async () => {
+    const entry = createHistoryEntry({
+      id: 'capacity-refresh', sessionId: 'capacity-refresh',
+      archivedAt: '2026-12-12T03:47:00.000Z',
+      messages: [{ id: '1', role: 'user', content: '打包', createdAt: '2026-12-12T03:40:00.000Z' }],
+    })
+    await writeSidecar(entry)
+    await runSessionHistoryCatalogMaintenanceSlice({ dataDir })
+    const file = path.join(sidecarDir, 'catalog.json')
+    const manifest = JSON.parse(await readFile(file, 'utf8'))
+    const name = Buffer.from(entry.id).toString('base64url') + '.json'
+    manifest.segments = []
+    manifest.skippedFileNames = [name]
+    manifest.skippedFileStamps = []
+    await writeFile(file, JSON.stringify(manifest))
+    const stamp = async () => {
+      const { size, mtimeMs } = await stat(path.join(sidecarDir, name))
+      return { name, size, mtimeMs, reason: 'capacity' as const }
+    }
+    manifest.skippedFileStamps = [await stamp()]
+    await writeFile(file, JSON.stringify(manifest))
+    const search = () => listInternalSessionHistory({ dataDir, workspacePath: currentWorkspace, query: '打包' })
+    assert.deepEqual((await search()).entries.map(e => e.title), [entry.title])
+
+    await writeSidecar({ ...entry, title: 'renamed archive' })
+    manifest.skippedFileStamps = [await stamp()]
+    await writeFile(file, JSON.stringify(manifest))
+    assert.deepEqual((await search()).entries.map(e => e.title), ['renamed archive'])
+  })
+
   it('keeps only the newest archive for one provider session and persistently hides the logical session after restore', async () => {
     const olderDuplicate = createHistoryEntry({
       id: 'duplicate-session-older',

@@ -626,7 +626,7 @@ describe('encodePowerShellScriptUtf8Bom', () => {
       const result = spawnSync(
         'powershell',
         ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
-        { encoding: 'utf8' },
+        { encoding: 'utf8', windowsHide: true },
       )
 
       assert.equal(result.status, 0, result.stderr || result.stdout)
@@ -1004,14 +1004,22 @@ describe('windows zip update job — end-to-end PowerShell run', () => {
   const FAKE_EXE_NAME = 'fake-app.cmd'
   const psQuote = (value: string) => value.replace(/'/g, "''")
 
+  // 只隐藏测试中 Start-Process 拉起的假应用，不影响用户更新后打开真实窗口。
+  const encodeTestJob = (script: string) =>
+    encodePowerShellScriptUtf8Bom(
+      "$PSDefaultParameterValues['Start-Process:WindowStyle'] = 'Hidden'\r\n" + script,
+    )
+
   const runPowerShellCommand = (command: string) =>
     spawnSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', command], {
+      windowsHide: true,
       encoding: 'utf8',
       timeout: 120_000,
     })
 
   const runPowerShellScriptFile = (scriptPath: string) =>
     spawnSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', scriptPath], {
+      windowsHide: true,
       encoding: 'utf8',
       timeout: 120_000,
     })
@@ -1038,6 +1046,7 @@ describe('windows zip update job — end-to-end PowerShell run', () => {
     // The cwd lock is taken by CreateProcess itself, so it exists the moment spawn returns.
     const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 180000)'], {
       cwd: dir,
+      windowsHide: true,
       stdio: 'ignore',
     })
     await new Promise((resolve) => setTimeout(resolve, 250))
@@ -1168,7 +1177,7 @@ describe('windows zip update job — end-to-end PowerShell run', () => {
     await writeFile(logPath, '')
     await writeFile(
       scriptPath,
-      encodePowerShellScriptUtf8Bom(
+      encodeTestJob(
         buildWindowsZipReplaceScript({
           // A PID that cannot exist, so the wait loop exits immediately instead of
           // force-killing the test runner.
@@ -1490,7 +1499,7 @@ describe('windows zip update job — end-to-end PowerShell run', () => {
     await writeFile(logPath, '')
     await writeFile(
       scriptPath,
-      encodePowerShellScriptUtf8Bom(
+      encodeTestJob(
         buildWindowsZipReplaceScript({
           processId: 0x7ffffffe,
           assetPath,
@@ -1639,7 +1648,7 @@ describe('windows zip update job — end-to-end PowerShell run', () => {
     await writeFile(logPath, '')
     await writeFile(
       scriptPath,
-      encodePowerShellScriptUtf8Bom(
+      encodeTestJob(
         buildWindowsZipReplaceScript({
           processId: 0x7ffffffe,
           assetPath,
@@ -1654,7 +1663,7 @@ describe('windows zip update job — end-to-end PowerShell run', () => {
 
     // 让备份目录删不掉的，就是这个还活着的旧实例本身 —— 不需要额外制造锁。
     const survivor = spawn(staleBackupExe, ['-e', 'setTimeout(function(){},180000)'], {
-      detached: true,
+      windowsHide: true,
       stdio: 'ignore',
     })
     survivor.unref()

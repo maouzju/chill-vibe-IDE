@@ -82,6 +82,23 @@ export const filterExternalSessionHistory = (entries: ExternalSessionSummary[], 
 
 export const hasSessionHistorySearch = (query: string) => normalizeHistorySearchQuery(query).length > 0
 
+export const externalHistoryFallback = (
+  sessions: ExternalSessionSummary[],
+  matches: SessionHistoryEntry[],
+  query: string,
+) => {
+  if (!hasSessionHistorySearch(query)) return []
+  const seen = new Set(matches.filter(entry => entry.sessionId).map(entry => `${entry.provider}:${entry.sessionId}`))
+  return filterExternalSessionHistory(sessions, query).filter(session => {
+    // Claude 外部历史用 `.jsonl` 文件名当 id，Codex 带 `codex:` 前缀且可能是 rollout 文件名；
+    // 内部归档存的是裸 session id，所以每种形态都要试一遍再判重。
+    const id = session.id.replace(/^codex:/, '')
+    const base = id.replace(/\.jsonl$/i, '')
+    const nativeId = base.match(/^rollout-.*-([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/i)?.[1] ?? base
+    return ![session.id, id, base, nativeId].some(key => seen.has(`${session.provider}:${key}`))
+  })
+}
+
 export const getSessionHistoryDisplayMessageCount = (entry: SessionHistoryEntry) =>
   entry.messageCount ?? entry.messages.length
 

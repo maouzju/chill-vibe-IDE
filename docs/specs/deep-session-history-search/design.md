@@ -12,8 +12,8 @@
 3. 主进程按需加载或重建 `session-history/catalog.json` 清单与
    `maintenance/session-history-catalog/catalog-segment-*.json` 轻量分段。目录只保存轻量
    摘要、sidecar 文件名和隐藏键，不保存消息正文。
-4. 先用摘要字段匹配；仍未命中的当前工作区候选再以有界并发读取 sidecar，并只检查消息 `content`。
-5. 返回最多 100 条轻量摘要及总命中数；renderer 与本地即时结果去重、倒序合并。
+4. 先匹配摘要，未命中时最多并发读取 4 个归档，只检查消息 `content`。目录满后因 capacity 跳过的文件在首次搜索时补读并缓存轻量摘要；损坏或超过安全大小的文件仍跳过。
+5. 内部结果返回最新 100 条轻量摘要及总命中数，与本地即时结果合并。默认页还列出外部历史的摘要命中，只有同一 provider、同一会话已在内部命中列表中才隐藏外部项。外部历史页仍可单独查看。
 
 ## Catalog lifecycle
 
@@ -25,7 +25,7 @@
 
 ## Safety and performance
 
-- 搜索只扫描请求工作区的 sidecar；同一 session id 先保留最新副本，减少重复读取和重复结果。
+- 只返回当前工作区的结果。先匹配，再按 provider 和 session id 保留最新命中副本，避免较新的未命中副本挡住旧记录。
 - 文件读取使用固定并发，不 `Promise.all` 无上限打开数千文件。
-- 重复查询使用小型 LRU 缓存；目录版本变化时清空缓存。
+- 输入停顿 250ms 后查询；不缓存正文。
 - 旧请求由 renderer request id 丢弃，避免快速输入时结果倒灌。

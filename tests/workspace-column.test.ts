@@ -11,6 +11,7 @@ import type { BoardColumn, ExternalSessionSummary, ProviderStatus, SessionHistor
 import { WorkspaceColumn } from '../src/components/WorkspaceColumn.tsx'
 import {
   filterExternalSessionHistory,
+  externalHistoryFallback,
   filterSessionHistoryEntries,
   getSessionHistoryDisplayMessageCount,
   getSessionHistoryLifecycle,
@@ -461,6 +462,22 @@ describe('WorkspaceColumn session history search', () => {
         updatedAt: '2026-04-07T05:00:00.000Z',
       },
     ]
+
+    const internal = { provider: 'codex', sessionId: 'external-1' } as SessionHistoryEntry
+    assert.deepEqual(externalHistoryFallback(sessions, [], 'release'), [sessions[0]])
+    assert.deepEqual(externalHistoryFallback(sessions, [internal], 'release'), [])
+    const uuid = '01234567-89ab-cdef-0123-456789abcdef'
+    const rollout = { ...sessions[0], id: `codex:rollout-2026-12-12T11-47-00-${uuid}` }
+    assert.deepEqual(externalHistoryFallback([rollout], [{ ...internal, sessionId: uuid }], 'release'), [])
+    assert.deepEqual(externalHistoryFallback([rollout], [
+      { ...internal, sessionId: uuid, provider: 'claude' },
+    ], 'release'), [rollout])
+    const claudeUuid = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+    const claudeFile = { ...sessions[1], id: `${claudeUuid}.jsonl` }
+    assert.deepEqual(externalHistoryFallback([claudeFile], [
+      { ...internal, provider: 'claude', sessionId: claudeUuid },
+    ], 'research'), [])
+    assert.deepEqual(externalHistoryFallback(sessions, [], '  '), [])
 
     assert.deepEqual(
       filterExternalSessionHistory(sessions, 'research').map((entry) => entry.id),

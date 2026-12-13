@@ -320,8 +320,10 @@ const readCatalogEntries = async (
   return [...cached.entriesById.values()]
 }
 
-const parseCatalogSource = (content: string, sourceFileName: string) => {
-  const raw = JSON.parse(content) as Record<string, unknown>
+const parseCatalogSource = (content: string, sourceFileName: string) =>
+  summarizeArchive(JSON.parse(content), sourceFileName)
+
+const summarizeArchive = (raw: Record<string, unknown>, sourceFileName: string) => {
   const messages = Array.isArray(raw.messages) ? raw.messages : null
   if (
     typeof raw.id !== 'string' || !raw.id.trim() ||
@@ -553,12 +555,14 @@ const createSessionHistoryCatalogTask = ({
 // 打包版多数据目录场景互相清空对方的缓存。
 export const invalidateSessionHistoryCatalogCache = (dataDir = getAppDataDir()) => {
   catalogCache.delete(path.resolve(dataDir).toLocaleLowerCase())
+  overflowSummaries.clear()
 }
 
 export const resetSessionHistoryCatalogCacheForTests = () => {
   // 刻意不清 `skippedRecheckCursors`：它按 dataDir 分键，测试各自用独立临时目录不会串味，而清掉
   // 会让「连续切片轮转扫完整个 skip 集合」这条覆盖在测试里退化成永远重扫同一个前缀。
   catalogCache.clear()
+  overflowSummaries.clear()
 }
 
 export const runSessionHistoryCatalogMaintenanceSlice = async ({
@@ -614,6 +618,8 @@ const getMaintenanceStatus = async (dataDir: string): Promise<SessionHistoryCata
     : { phase: 'idle', processed: 0, skipped: 0, lastSliceProcessed: 0 }
 }
 
+const overflowSummaries = new Map<string, { size: number; mtimeMs: number; entry: SessionHistoryEntry }>()
+
 const metadataSearchText = (entry: SessionHistoryEntry) => [
   entry.title,
   entry.sessionId ?? '',
@@ -642,18 +648,59 @@ export const listInternalSessionHistory = async ({
   const hiddenSessions = new Set(hidden.sessionKeys)
   const normalizedWorkspace = normalizePath(workspacePath)
   const normalizedQuery = query.trim().toLocaleLowerCase()
-  const candidates = catalogEntries
-    .map((summary) => summary.entry)
-    .filter((entry) => {
-      const key = sessionKey(entry.provider, entry.sessionId)
-      return (
-        normalizePath(entry.workspacePath) === normalizedWorkspace &&
-        !hiddenIds.has(entry.id) &&
-        !(key && hiddenSessions.has(key)) &&
-        (!normalizedQuery || metadataSearchText(entry).includes(normalizedQuery))
-      )
-    })
-    .sort((left, right) => right.archivedAt.localeCompare(left.archivedAt))
+  const visible = (entry: SessionHistoryEntry) => {
+    const key = sessionKey(entry.provider, entry.sessionId)
+    return normalizePath(entry.workspacePath) === normalizedWorkspace &&
+      !hiddenIds.has(entry.id) && !(key && hiddenSessions.has(key))
+  }
+  const candidates: SessionHistoryEntry[] = []
+  const pending: Array<{ name: string; entry?: SessionHistoryEntry }> = []
+  for (const { entry, sourceFileName } of catalogEntries) {
+    if (!visible(entry)) continue
+    if (!normalizedQuery || metadataSearchText(entry).includes(normalizedQuery)) candidates.push(entry)
+    else pending.push({ name: sourceFileName, entry })
+  }
+
+  if (normalizedQuery) {
+    // The 20k catalog cap excludes even fresh archives. Retry only capacity skips,
+    // not files rejected as damaged or oversized. Cache summaries, never transcripts.
+    const directory = getHistoryDirectory(dataDir)
+    for (const stamp of manifest.skippedFileStamps) {
+      if (stamp.reason !== 'capacity') continue
+      const cached = overflowSummaries.get(path.join(directory, stamp.name))
+      const entry = cached && cached.size === stamp.size && cached.mtimeMs === stamp.mtimeMs
+        ? cached.entry
+        : undefined
+      if (!entry || visible(entry)) pending.push({ name: stamp.name, entry })
+    }
+    let cursor = 0
+    const scan = async () => {
+      while (cursor < pending.length) {
+        const { name, entry } = pending[cursor++]
+        if (!/^[a-zA-Z0-9_-]+\.json$/.test(name)) continue
+        try {
+          const file = path.join(directory, name)
+          const fileStat = await stat(file)
+          if (fileStat.size > defaultLimits.maxFileBytes) continue
+          const raw = JSON.parse(await readFile(file, 'utf8')) as Record<string, unknown>
+          const summary = entry ?? summarizeArchive(raw, name).entry
+          if (!entry && overflowSummaries.size < 10_000) {
+            overflowSummaries.set(file, { size: fileStat.size, mtimeMs: fileStat.mtimeMs, entry: summary })
+          }
+          if (!visible(summary) || raw.id !== summary.id || typeof raw.workspacePath !== 'string' ||
+            normalizePath(raw.workspacePath) !== normalizedWorkspace) continue
+          if (metadataSearchText(summary).includes(normalizedQuery) ||
+            (Array.isArray(raw.messages) && raw.messages.some(message =>
+              typeof message?.content === 'string' && message.content.toLocaleLowerCase().includes(normalizedQuery)
+            ))) candidates.push(summary)
+        } catch {
+          // One damaged archive must not discard other matches.
+        }
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(4, pending.length) }, scan))
+  }
+  candidates.sort((left, right) => right.archivedAt.localeCompare(left.archivedAt))
 
   const seenSessions = new Set<string>()
   const unique = candidates.filter((entry) => {

@@ -41,6 +41,7 @@ import { areWorkspaceColumnPropsEqual } from './layout-memoization'
 import type { SubagentTabSummary } from './subagent-cross-column-navigation'
 import {
   filterExternalSessionHistory,
+  externalHistoryFallback,
   filterCatalogSessionHistoryForWorkspace,
   filterSessionHistoryEntries,
   getSessionHistoryDisplayMessageCount,
@@ -419,8 +420,10 @@ const WorkspaceColumnView = ({
     filterCatalogSessionHistoryForWorkspace(catalogSessions, column.workspacePath),
   ), [catalogSessions, column.workspacePath, deferredHistorySearch, sessionHistory])
   const filteredExternalSessions = useMemo(
-    () => filterExternalSessionHistory(externalSessions, deferredHistorySearch),
-    [deferredHistorySearch, externalSessions],
+    () => historyTab === 'internal'
+      ? externalHistoryFallback(externalSessions, filteredSessionHistory, deferredHistorySearch)
+      : filterExternalSessionHistory(externalSessions, deferredHistorySearch),
+    [deferredHistorySearch, externalSessions, filteredSessionHistory, historyTab],
   )
   const hasHistorySearch = hasSessionHistorySearch(deferredHistorySearch)
 
@@ -584,21 +587,24 @@ const WorkspaceColumnView = ({
     let cancelled = false
     let timer: ReturnType<typeof setTimeout> | undefined
     setCatalogSessions([])
-    const loadCatalog = async () => {
-      setInternalLoading(true)
+    const loadCatalog = async ({ maintenanceOnly = false } = {}) => {
+      if (!maintenanceOnly) setInternalLoading(true)
       try {
+        // 维护轮询只取进度：带查询的深度搜索会重读当前工作区的全部归档，不能每 300ms 重跑一次。
         const response = await listInternalSessionHistory({
           workspacePath: column.workspacePath,
-          query: deferredHistorySearch,
+          query: maintenanceOnly ? '' : deferredHistorySearch,
         })
         if (cancelled) return
-        setCatalogSessions(response.entries)
+        if (!maintenanceOnly) setCatalogSessions(response.entries)
         setInternalMaintenance(response.maintenance)
         if (response.maintenance.phase === 'running') {
-          timer = setTimeout(() => void loadCatalog(), 300)
+          timer = setTimeout(() => void loadCatalog({ maintenanceOnly: true }), 300)
+        } else if (maintenanceOnly) {
+          void loadCatalog()
         }
       } catch {
-        if (!cancelled) {
+        if (!cancelled && !maintenanceOnly) {
           setInternalMaintenance({
             phase: 'degraded',
             processed: 0,
@@ -607,11 +613,16 @@ const WorkspaceColumnView = ({
           })
         }
       } finally {
-        if (!cancelled) setInternalLoading(false)
+        if (!cancelled && !maintenanceOnly) setInternalLoading(false)
       }
     }
 
-    void loadCatalog()
+    if (deferredHistorySearch.trim()) {
+      setInternalLoading(true)
+      timer = setTimeout(() => void loadCatalog(), 250)
+    } else {
+      void loadCatalog()
+    }
     return () => {
       cancelled = true
       if (timer) clearTimeout(timer)
@@ -619,11 +630,12 @@ const WorkspaceColumnView = ({
   }, [column.workspacePath, deferredHistorySearch, historyMenuOpen, historyTab])
 
   useEffect(() => {
-    if (!historyMenuOpen || historyTab !== 'external' || !column.workspacePath.trim()) {
+    if (!historyMenuOpen || (historyTab !== 'external' && !hasHistorySearch) || !column.workspacePath.trim()) {
       return
     }
 
     let cancelled = false
+    setExternalSessions([])
     setExternalLoading(true)
 
     listExternalHistory({ workspacePath: column.workspacePath })
@@ -646,7 +658,7 @@ const WorkspaceColumnView = ({
     return () => {
       cancelled = true
     }
-  }, [column.workspacePath, historyMenuOpen, historyTab])
+  }, [column.workspacePath, hasHistorySearch, historyMenuOpen, historyTab])
 
   const commitPath = () => {
     setEditingPath(false)
@@ -1190,13 +1202,13 @@ const WorkspaceColumnView = ({
             </div>
 
             {historyTab === 'internal' ? (
-              filteredSessionHistory.length === 0 && (internalLoading || internalMaintenance.phase === 'running') ? (
+              filteredSessionHistory.length === 0 && (internalLoading || internalMaintenance.phase === 'running' || (hasHistorySearch && externalLoading)) ? (
                 <div className="session-history-empty" role="status">
                   {language === 'zh-CN'
                     ? `正在安全整理历史 ${internalMaintenance.processed}/${internalMaintenance.total ?? '…'}`
                     : `Safely indexing history ${internalMaintenance.processed}/${internalMaintenance.total ?? '…'}`}
                 </div>
-              ) : filteredSessionHistory.length === 0 ? (
+              ) : filteredSessionHistory.length === 0 && filteredExternalSessions.length === 0 ? (
                 <div className="session-history-empty">
                   {hasHistorySearch ? text.noMatchingSessionHistory : text.noSessionHistory}
                   {internalMaintenance.phase === 'degraded' && internalMaintenance.skipped > 0
@@ -1242,7 +1254,8 @@ const WorkspaceColumnView = ({
                   ))}
                 </>
               )
-            ) : externalLoading ? (
+            ) : null}
+            {historyTab === 'internal' && (externalLoading || filteredExternalSessions.length === 0) ? null : externalLoading ? (
               <div className="session-history-empty">{text.loadingExternalHistory}</div>
             ) : filteredExternalSessions.length === 0 ? (
               <div className="session-history-empty">
@@ -1261,6 +1274,7 @@ const WorkspaceColumnView = ({
                 >
                   <span className="session-history-title">{session.title}</span>
                   <span className="session-history-meta">
+                    {historyTab === 'internal' ? `${text.externalHistory} · ` : ''}
                     {getProviderLabel(language, session.provider)}
                     {' · '}
                     {formatLocalizedDateTime(language, session.updatedAt)}

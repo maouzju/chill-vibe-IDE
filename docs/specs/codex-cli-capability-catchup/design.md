@@ -22,6 +22,7 @@
 - `thread/start` 与 `thread/resume`：传入归一化后的 `approvalPolicy`，让线程级配置跟当前卡一致。
 - `turn/start`：传入同样的 `approvalPolicy`，确保单次请求也能覆盖。
 - `turn/interrupt`：停止按钮与流式中发送触发的打断发 `{ threadId, turnId }`（`turnId` 取自根线程的 `turn/started`），等 Codex 回 `turn/completed(status: interrupted)` 后才释放进程，8s 不回应才硬杀兜底；软中断成功时渲染端保留 `sessionId`，下一条消息用 `thread/resume` 续同一线程而不是 seeded 冷启动（pitfall #382）。
+- 主回合已正常完成、仅剩子代理未结束时，停止或打断只结束等待、收起子代理状态，并保留原线程供下次 `thread/resume`。只认同一根线程的 `turn/completed(status: completed)`；新主回合开始即作废。启动中、主回合失败或未确认完成时，不凭空推断会话可续接。
 - `sandboxPolicy`：
   - `read-only`：继续 `readOnly`，网络恒为 false。
   - `workspace-write`：继续 `workspaceWrite`，把 `networkAccessEnabled` 归一化为布尔值

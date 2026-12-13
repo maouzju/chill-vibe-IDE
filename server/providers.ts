@@ -3007,6 +3007,7 @@ const launchCodexAppServerRun = async (
   // 被否决：只改 reducer 保留 sessionId 但仍硬杀——硬杀不写 turn_aborted、悬空 function_call 能否
   //   resume 本地零样本，没实证不赌。
   let activeTurnId: string | null = null
+  let completedRootSessionId: string | undefined
   let interruptFallbackKillTimer: ReturnType<typeof setTimeout> | undefined
   let codexInterruptRequested = false
   // 回合中插话：Codex app-server 的 turn/steer（expectedTurnId 是服务端前置校验，回合对不上直接拒）。
@@ -3048,9 +3049,17 @@ const launchCodexAppServerRun = async (
     }
   }
   ;(child as InterruptibleChild).interruptTurn = () => {
-    if (finished || !emittedSessionId || !activeTurnId) {
+    if (finished || !emittedSessionId) {
       return false
     }
+    // 2026-12-13：主回合已完成、仍等子代理时追发，按硬杀清会话丢了 467 条历史。
+    // 此时只需结束等待；不能向已完成的回合发 interrupt，也不能把启动空窗当成可续接。
+    if (!activeTurnId && completedRootSessionId === emittedSessionId) {
+      settleAgentPanelForRunEnd('interrupted')
+      finishWithDone()
+      return true
+    }
+    if (!activeTurnId) return false
     codexInterruptRequested = true
 
     void sendRequest(
@@ -3350,6 +3359,7 @@ const launchCodexAppServerRun = async (
       if (method === 'turn/started') {
         const turnThreadId = readString(params, 'threadId')
         if (!turnThreadId || turnThreadId === emittedSessionId) {
+          completedRootSessionId = undefined
           const turn = readRecord(params, 'turn')
           activeTurnId = (turn ? readString(turn, 'id') : undefined) ?? null
         }
@@ -3443,6 +3453,14 @@ const launchCodexAppServerRun = async (
         if (agentStatusTracker.markRootTurnCompleted() === 'finish') {
           finishWithDone()
         } else {
+          // 与 tracker 的 mapTurnStatus 同口径：缺 status 按 completed。子线程通知已被 tracker
+          //   拦下，走到这里只可能是根线程，threadId 缺失时回落到 emittedSessionId，避免静默退化
+          //   回硬杀清会话（#549 的 467 条历史就是这条路径丢的）。
+          const completedTurn = readRecord(params, 'turn')
+          const turnStatus = completedTurn ? readString(completedTurn, 'status') : undefined
+          completedRootSessionId = turnStatus === 'completed' || turnStatus === undefined
+            ? readString(params, 'threadId') ?? emittedSessionId ?? undefined
+            : undefined
           syncAgentWorkState()
         }
         return

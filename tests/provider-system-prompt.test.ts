@@ -20,6 +20,7 @@ import {
   tryInterruptProviderTurn,
 } from '../server/providers.ts'
 import { ClaudeSessionPool } from '../server/claude-session-pool.ts'
+import { ChatManager, type StreamEnvelope } from '../server/chat-manager.ts'
 import { prependPathEntry, writeNodeEntrypointShim } from './test-shell-helpers.ts'
 
 const createRequest = (overrides: Partial<ChatRequest> = {}): ChatRequest => ({
@@ -2485,7 +2486,7 @@ const buildFakeCodexSubAgentStatusScript = (completionViaActivity = false, child
     "})",
   ].join('\n')
 
-const buildFakeCodexSilentSubAgentAfterRootCompletionScript = () =>
+const buildFakeCodexSilentSubAgentAfterRootCompletionScript = (afterCompletion = '') =>
   [
     "const readline = require('node:readline')",
     "const reply = (message) => process.stdout.write(`${JSON.stringify(message)}\\n`)",
@@ -2503,6 +2504,7 @@ const buildFakeCodexSilentSubAgentAfterRootCompletionScript = () =>
     "    reply({ method: 'thread/started', params: { thread: { id: 'thread-child', parentThreadId: 'thread-root', status: { type: 'active' } } } })",
     "    reply({ method: 'item/completed', params: { threadId: 'thread-root', item: { id: 'spawn-child', type: 'subAgentActivity', kind: 'started', agentThreadId: 'thread-child', agentPath: '/root/worker' } } })",
     "    reply({ method: 'turn/completed', params: { threadId: 'thread-root', turn: { id: 'turn-root', status: 'completed', items: [] } } })",
+    afterCompletion,
     "    setInterval(() => {}, 1000)",
     "  }",
     "})",
@@ -4940,6 +4942,89 @@ test('codex app-server finishes on completed sub-agent activities in either root
     assert.ok(lastStatus?.kind === 'activity' && lastStatus.activity.kind === 'agents')
     assert.deepEqual(lastStatus.activity.agents, [])
   }
+})
+
+test('codex stop preserves a completed root session while waiting for a silent sub-agent', async () => {
+  const script = buildFakeCodexSilentSubAgentAfterRootCompletionScript(
+    // A protocol barrier: stop only after the provider has consumed turn/completed.
+    "    reply({ method: 'thread/tokenUsage/updated', params: { threadId: 'thread-root', tokenUsage: { last: { totalTokens: 583074 } } } })",
+  )
+  await withFakeProviderCommand('codex', script, async (workspacePath) => {
+    let session = ''
+    let done = 0
+    const snapshots: string[][] = []
+    const errors: string[] = []
+    let ready!: () => void
+    const barrier = new Promise<void>((resolve) => { ready = resolve })
+    const child = await launchProviderRun(createRequest({ provider: 'codex', workspacePath }), {
+      onSession: (id) => { session = id },
+      onContextUsage: ({ used }) => { if (used === 583074) ready() },
+      onDelta: () => undefined,
+      onLog: () => undefined,
+      onAssistantMessage: () => undefined,
+      onActivity: (activity) => {
+        if (activity.kind === 'agents') snapshots.push(activity.agents.map((agent) => agent.status))
+      },
+      onDone: () => { done++ },
+      onError: (message) => { errors.push(message) },
+    })
+    assert.ok(child)
+    const timeout = new Promise<never>((_, reject) => {
+      setTimeout(() => reject(new Error('timeout waiting for codex')), 5000).unref()
+    })
+    try {
+      await Promise.race([barrier, timeout])
+      assert.equal(session, 'thread-root')
+      assert.equal(done, 0)
+      assert.deepEqual(snapshots.at(-1), ['running'])
+      const closed = new Promise<void>((resolve) => child.once('close', () => resolve()))
+      assert.equal(tryInterruptProviderTurn(child), true, 'completed root must remain resumable')
+      await Promise.race([closed, timeout])
+      assert.equal(done, 1)
+      assert.deepEqual(errors, [])
+      assert.deepEqual(snapshots.at(-1), [])
+    } finally {
+      if (!child.killed) child.kill()
+    }
+  })
+})
+
+// 2026-12-13 审查：provider 层用例断言的是 onDone，但生产 stop 路径会被 stopRequested 吞掉这个回调，
+// 真正决定 sessionId 去留的是终态信封里的 interrupted 标志。这里从 ChatManager.stop() 进入钉住这条契约。
+test('chat-manager stop keeps a completed codex root session resumable', async (t) => {
+  const script = buildFakeCodexSilentSubAgentAfterRootCompletionScript(
+    "    reply({ method: 'thread/tokenUsage/updated', params: { threadId: 'thread-root', tokenUsage: { last: { totalTokens: 583074 } } } })",
+  )
+  await withFakeProviderCommand('codex', script, async (workspacePath) => {
+    const streamId = 'codex-stop-preserve'
+    const manager = new ChatManager({
+      workspaceSnapshotter: async () => null,
+      workspaceDiffer: async () => ({ files: [] }),
+      providerLauncher: launchProviderRun,
+    })
+    t.after(() => manager.closeAll())
+    const envelopes: StreamEnvelope[] = []
+    let ready!: () => void
+    const barrier = new Promise<void>((resolve) => { ready = resolve })
+    manager.createStream(createRequest({ provider: 'codex', workspacePath, streamId }))
+    manager.subscribe(streamId, (payload) => {
+      envelopes.push(payload)
+      if (payload.event === 'context_usage' && (payload.data as { used?: number } | undefined)?.used === 583074) {
+        ready()
+      }
+    })
+    const timeout = new Promise<never>((_, reject) => {
+      setTimeout(() => reject(new Error('timeout waiting for codex')), 10000).unref()
+    })
+    await Promise.race([barrier, timeout])
+    const session = envelopes.find((item) => item.event === 'session')
+    assert.equal((session?.data as { sessionId?: string } | undefined)?.sessionId, 'thread-root')
+    const result = manager.stop(streamId)
+    assert.equal(result.stopped, true)
+    assert.equal(result.interrupted, true, 'completed root must stay resumable through stop()')
+    const done = envelopes.find((item) => item.event === 'done')
+    assert.deepEqual(done?.data, { stopped: true, interrupted: true })
+  })
 })
 
 test('codex app-server keeps the stall watchdog armed after root completion with a silent sub-agent', async () => {

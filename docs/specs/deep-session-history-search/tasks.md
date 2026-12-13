@@ -5,4 +5,4 @@
 - [x] 添加 shared schema、Web/Electron bridge 和 renderer API。
 - [x] 接入历史菜单的 debounce、加载状态、结果合并和真实消息数。
 - [x] 恢复后写入隐藏键，新归档时解除同 session 隐藏。
-- [ ] 运行定向测试、质量检查、Windows zip 打包并重启开发 Electron。
+- [x] 运行定向测试、质量检查、Windows zip 打包并重启开发 Electron。

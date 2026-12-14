@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
 
 import { mergeContextUsageEvents } from '../shared/context-usage.ts'
@@ -573,6 +574,21 @@ const decision = (patch: Partial<AutoCompactDecisionInput> = {}): AutoCompactDec
   recentlyAttempted: false,
   usage: { used: 170000, size: 200000 },
   ...patch,
+})
+
+test('switching routes within a provider never compacts the resumed session using another session’s reading', () => {
+  const messages = [attachContextUsageMeta(durationMessage('d'), { used: 91, size: 100, sessionId: 'B' }, 'codex')]
+  const shouldCompact = (resumeSessionId: string) => shouldAutoCompactBeforeSend(decision({
+    provider: 'codex',
+    usage: readPersistedContextUsage(messages, 'codex', resumeSessionId),
+  }))
+  assert.equal(shouldCompact('B'), true)
+  assert.equal(shouldCompact('A'), false)
+
+  // The indicator already scoped its reading, but the send handler made an independent unscoped lookup.
+  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
+  const send = app.slice(app.indexOf('const sendMessage = async'), app.indexOf('const isAutoCompactSend ='))
+  assert.match(send, /const usageBeforeSend = readPersistedContextUsage\(card\.messages, card\.provider, resumeSessionId\)[\s\S]*?shouldAutoCompactBeforeSend\(\{[^}]*usage: usageBeforeSend,/)
 })
 
 test('a nearly full context is compacted before the user message goes out', () => {

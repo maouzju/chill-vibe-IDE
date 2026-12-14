@@ -47,6 +47,27 @@ test('a failed or stopped scheduled run is not a success; a stale completion can
   assert.equal(ideReducer(state,{type:'finishProjectScheduleRun',columnId,cardId}),state)
 })
 
+test('only the scheduled turn’s automatic recovery can replace its failure with the recovered result', () => {
+  const { state, cardId, columnId } = dispatched()
+  const target = { columnId, cardId }
+  const prompt = { id: 'first', role: 'user' as const, content: task.prompt, createdAt: now.toISOString() }
+  const sent = ideReducer(state, { ...target, type: 'appendMessages', messages: [prompt] })
+  const failed = ideReducer(sent, { ...target, type: 'updateCard', patch: { status: 'error' } })
+  const retry = { ...target, type: 'retryProjectScheduleRun' as const, promptId: prompt.id }
+  const read = (s: typeof state) => s.settings.projectSchedules![0]!.lastRun
+  const followup = ideReducer(failed, { ...target, type: 'appendMessages', messages: [{ ...prompt, id: 'next' }] })
+  assert.equal(read(ideReducer(followup, retry))?.outcome, 'failed')
+  assert.equal(read(ideReducer(failed, { ...target, type: 'finishProjectScheduleRun' }))?.outcome, 'failed')
+  const recovering = ideReducer(failed, retry)
+  assert.equal(read(recovering)?.outcome, undefined)
+  const replied = ideReducer(recovering, { ...target, type: 'appendMessages', messages: [
+    { ...prompt, id: 'result', role: 'assistant', content: 'Recovered.' },
+  ] })
+  const done = ideReducer(replied, { ...target, type: 'finishProjectScheduleRun' })
+  assert.deepEqual(read(done), { cardId, outcome: 'completed', summary: 'Recovered.' })
+  assert.deepEqual(read(ideReducer(done, retry)), read(done))
+})
+
 test('schedule links follow exact archive and restored card ids, not titles; deleting the archive retires the link', () => {
   const {state, cardId, columnId, paneId} = dispatched()
   const withMessage=ideReducer(state,{type:'appendMessages',cardId,columnId,messages:[

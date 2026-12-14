@@ -1263,7 +1263,7 @@ const WorkspaceColumnView = ({
                         <button
                           type="button"
                           className="session-history-hit"
-                          title={language === 'zh-CN' ? '跳到这条消息' : 'Jump to this message'}
+                          title={text.historyJumpToMessage}
                           onMouseDown={(event) => handleRestoreSessionHistoryPress(event, entry.id, hit)}
                           onClick={() => handleRestoreSessionHistoryClick(entry.id, hit)}
                           onContextMenu={(event) => handleHistoryEntryContextMenu(event, entry)}

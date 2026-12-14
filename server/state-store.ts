@@ -1130,6 +1130,8 @@ const normalizePersistedCard = (
     // （工具卡默认固定，见 src/components/pane-tab-pin.ts），false 是用户对工具卡
     // 显式取消固定，剥成 undefined 就会重启后又被固定回去。
     tabPinned: typeof card.tabPinned === 'boolean' ? card.tabPinned : undefined,
+    // 显式关闭不能当作未设置，否则重启后会继承全局的付费加速。
+    codexFastMode: typeof card.codexFastMode === 'boolean' ? card.codexFastMode : undefined,
     // 模板血缘：项被拖出看板时盖在卡片上，拖回来时读回去还原 item.templateId。
     // 这个 return 是**手抄白名单**，漏掉它就等于每存一次盘剥一次血缘 —— 症状是
     // 重启后拖回看板的监工实例 templateId 变空串，触发器的防自触发守卫

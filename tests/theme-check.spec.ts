@@ -22,6 +22,28 @@ import { revealSettingsItem, switchSettingsTheme } from './settings-panel-helper
 import { appUrl } from './playwright-app-url.ts'
 
 for (const theme of ['dark', 'light'] as const) {
+  test(`session Fast mode in ${theme}`, async ({ page }) => {
+    const state = createMockState()
+    state.settings.theme = theme
+    await mockAppApis(page, { state })
+    await page.setViewportSize({ width: theme === 'dark' ? 1280 : 600, height: 800 })
+    await page.goto(appUrl)
+    await page.locator('.composer-settings-trigger').first().click()
+    const fast = page.locator('.session-fast-select')
+    await expect(fast).toHaveValue('global')
+    await expect(page.locator('.composer-settings-menu')).toHaveScreenshot(`session-fast-${theme}.png`)
+    page.once('dialog', dialog => dialog.dismiss())
+    await fast.selectOption('true')
+    await expect(fast).toHaveValue('global')
+    page.once('dialog', dialog => dialog.accept())
+    await fast.selectOption('true')
+    await expect(fast).toHaveValue('true')
+    await fast.selectOption('false')
+    await expect(fast).toHaveValue('false')
+    await fast.selectOption('global')
+    await expect(fast).toHaveValue('global')
+  })
+
   test(`default admin setting in ${theme}`, async ({ page }) => {
     test.slow()
     const state = createMockState()

@@ -317,6 +317,19 @@ describe('state-store persistence', () => {
     const loaded = await loadState()
     assert.equal(loaded.columns[0]?.cards[card.id]?.remoteDispatched, true)
   })
+  it('loadState preserves session Fast overrides independently of the global mode', async () => {
+    const { loadState } = await import('../server/state-store.ts')
+    for (const override of [false, true, undefined]) {
+      const state = createDefaultState(process.cwd())
+      state.settings.codexFastMode = !override
+      const card = getFirstCard(state)
+      assert.ok(card)
+      card.codexFastMode = override
+      await writeFile(path.join(tmpDir, 'state.json'), JSON.stringify(state), 'utf8')
+      const loaded = await loadState()
+      assert.equal(loaded.columns[0]?.cards[card.id]?.codexFastMode, override)
+    }
+  })
   // 2026-12-04：tab 右键「固定」后只显示图标、没有关闭按钮。白名单漏掉它，重启即取消固定。
   it('loadState keeps the pinned-tab marker', async () => {
     const state = createDefaultState('D:/pinned-tab')

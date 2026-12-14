@@ -161,6 +161,12 @@ type LocaleText = {
   codexPersonalityFriendly: string
   codexPersonalityPragmatic: string
   codexFastModeLabel: string
+  sessionFastLabel: string
+  sessionFastHint: string
+  sessionFastConfirm: string
+  sessionFastGlobal: (enabled: boolean) => string
+  sessionFastOn: string
+  sessionFastOff: string
   codexFastModeNote: string
   codexFastModeDialogTitle: string
   codexFastModeDialogBody: string
@@ -395,6 +401,14 @@ type LocaleText = {
   noRecentWorkspaces: string
   back: string
   sessionHistory: string
+  historyRecentMessagesBelow: string
+  historyJumpToMessage: string
+  scheduleRunStatus: Record<'dispatched' | 'running' | 'failed' | 'stopped' | 'completed', string>
+  scheduleLastRun: (time: string) => string
+  scheduleOpenFailed: string
+  scheduleOpening: string
+  scheduleViewChat: string
+  scheduleUnavailable: string
   searchSessionHistory: string
   searchSessionHistoryPlaceholder: string
   noSessionHistory: string
@@ -842,6 +856,12 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
     codexPersonalityFriendly: '友好',
     codexPersonalityPragmatic: '务实',
     codexFastModeLabel: 'Codex Fast 加速',
+    sessionFastLabel: '快速模式',
+    sessionFastHint: '只影响当前会话。快速模式可能增加用量和费用。',
+    sessionFastConfirm: '为当前会话开启快速模式？用量和费用可能大幅增加。',
+    sessionFastGlobal: enabled => `跟随全局（${enabled ? '开' : '关'}）`,
+    sessionFastOn: '开启',
+    sessionFastOff: '关闭',
     codexFastModeNote: '使用费用较高的 priority 服务档提高响应速度；默认关闭，开启前需要确认。',
     codexFastModeDialogTitle: '开启 Codex Fast 加速？',
     codexFastModeDialogBody: 'Fast 会使用 priority 服务档提高响应速度，但可能显著增加用量和费用。',
@@ -1138,6 +1158,14 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
     noRecentWorkspaces: '没有最近的工作区',
     back: '返回',
     sessionHistory: '会话历史',
+    historyRecentMessagesBelow: '以下是最近的消息',
+    historyJumpToMessage: '跳到这条消息',
+    scheduleRunStatus: { dispatched: '已派发', running: '运行中', failed: '失败', stopped: '已停止', completed: '已结束' },
+    scheduleLastRun: time => `上次 ${time}`,
+    scheduleOpenFailed: '暂时无法打开这次会话。',
+    scheduleOpening: '打开中…',
+    scheduleViewChat: '查看会话',
+    scheduleUnavailable: '会话不可用',
     searchSessionHistory: '\u641c\u7d22\u4f1a\u8bdd\u5386\u53f2',
     searchSessionHistoryPlaceholder: '\u6309\u6807\u9898\u3001\u6a21\u578b\u3001\u8def\u5f84\u6216\u6d88\u606f\u5185\u5bb9\u641c\u7d22',
     noSessionHistory: '没有历史会话',
@@ -1603,6 +1631,12 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
     codexPersonalityFriendly: 'Friendly',
     codexPersonalityPragmatic: 'Pragmatic',
     codexFastModeLabel: 'Codex Fast mode',
+    sessionFastLabel: 'Fast mode',
+    sessionFastHint: 'Only this chat. Fast mode may cost more.',
+    sessionFastConfirm: 'Enable Fast mode for this chat? Usage and cost may increase significantly.',
+    sessionFastGlobal: enabled => `Global: ${enabled ? 'On' : 'Off'}`,
+    sessionFastOn: 'On',
+    sessionFastOff: 'Off',
     codexFastModeNote: 'Uses the higher-cost priority service tier for faster responses. Off by default and requires confirmation.',
     codexFastModeDialogTitle: 'Enable Codex Fast mode?',
     codexFastModeDialogBody: 'Fast uses the priority service tier for quicker responses, but may significantly increase usage and cost.',
@@ -1908,6 +1942,14 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
     noRecentWorkspaces: 'No recent workspaces',
     back: 'Back',
     sessionHistory: 'Session history',
+    historyRecentMessagesBelow: 'Recent messages below',
+    historyJumpToMessage: 'Jump to this message',
+    scheduleRunStatus: { dispatched: 'Dispatched', running: 'Running', failed: 'Failed', stopped: 'Stopped', completed: 'Finished' },
+    scheduleLastRun: time => `Last ${time}`,
+    scheduleOpenFailed: 'Could not open this session.',
+    scheduleOpening: 'Opening…',
+    scheduleViewChat: 'View chat',
+    scheduleUnavailable: 'Chat unavailable',
     searchSessionHistory: 'Search session history',
     searchSessionHistoryPlaceholder: 'Search by title, model, path, or message text',
     noSessionHistory: 'No session history',

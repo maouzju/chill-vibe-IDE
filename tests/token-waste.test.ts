@@ -135,13 +135,14 @@ test('mergeContextUsageEvents keeps the latest waste totals across folds and res
 
   assert.deepEqual(folded, {
     reset: true,
+    comparison: { reset: { before: { used: 1000 }, after: { used: 900 } } },
     used: 900,
     retryCount: 3,
     cacheRewriteCount: 1,
     cacheRewriteTokens: 40_000,
   })
-  // 没有任何消耗字段时形状不变。
-  assert.deepEqual(mergeContextUsageEvents({ used: 1 }, { size: 2 }), { used: 1, size: 2 })
+  // 首笔读数只增加比较依据，不凭空补消耗字段。
+  assert.deepEqual(mergeContextUsageEvents({ used: 1 }, { size: 2 }), { used: 1, size: 2, comparison: { first: { used: 1, size: 2 } } })
 })
 
 // ---------------------------------------------------------------------------

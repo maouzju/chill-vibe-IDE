@@ -514,6 +514,7 @@ type ChatCardProps = {
         | 'stickyNoteViewState'
         | 'title'
         | 'adminAccess'
+        | 'codexFastMode'
         | 'ultracode'
         | 'reasoningEffort'
         | 'backgroundWorkPending'
@@ -1421,7 +1422,7 @@ const ChatTranscript = memo(
                   onOpenFile={onOpenFile}
                 />
                 <div className="session-history-meta">
-                  {language === 'zh-CN' ? '以下是最近的消息' : 'Recent messages below'}
+                  {getLocaleText(language).historyRecentMessagesBelow}
                 </div>
               </>
             ) : null}
@@ -5664,6 +5665,32 @@ const ChatCardView = ({
                               ))}
                             </select>
                           </ComposerSettingsRow>
+                          {effectiveProvider === 'codex' ? (
+                            <ComposerSettingsRow
+                              label={text.sessionFastLabel}
+                              hint={text.sessionFastHint}
+                            >
+                              <select
+                                className="reasoning-select session-fast-select"
+                                aria-label={text.sessionFastLabel}
+                                value={String(card.codexFastMode ?? 'global')}
+                                onChange={(event) => {
+                                  const value = event.target.value
+                                  const next = value === 'global' ? undefined : value === 'true'
+                                  const global = codexChatSettings.codexFastMode
+                                  if ((next ?? global) && !(card.codexFastMode ?? global) &&
+                                    !window.confirm(text.sessionFastConfirm)) return
+                                  onPatchCard({ codexFastMode: next })
+                                }}
+                              >
+                                <option value="global">
+                                  {text.sessionFastGlobal(codexChatSettings.codexFastMode)}
+                                </option>
+                                <option value="true">{text.sessionFastOn}</option>
+                                <option value="false">{text.sessionFastOff}</option>
+                              </select>
+                            </ComposerSettingsRow>
+                          ) : null}
                           {effectiveProvider === 'claude' ? (
                             <ComposerSettingsRow label={text.ultracodeLabel} hint={text.ultracodeHint}>
                               <input

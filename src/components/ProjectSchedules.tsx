@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { AppSettings, BoardColumn, ProjectSchedule } from '../../shared/schema'
 import { buildModelPickerOptions, getModelPickerOptionKey, getModelLabel, isToolCardModel, type ModelPickerCustomization } from '../../shared/models'
+import { getLocaleText } from '../../shared/i18n'
 import { getReasoningOptionsForModel } from '../../shared/reasoning'
 import { expired, nextRun, scheduleDuration, scheduleRunView } from '../project-schedules'
 import { isSameWorkspacePath } from '../workspace-entry-remap'
@@ -45,6 +46,7 @@ export function ProjectSchedules({ path, settings, customization, tasks, columns
     const timer = window.setInterval(() => setNow(Date.now()), 5000)
     return () => { window.clearInterval(timer); node.close() }
   }, [])
+  const text = getLocaleText(zh ? 'zh-CN' : 'en')
   const label = (cn: string, en: string) => zh ? cn : en
   const days = zh ? [...'日一二三四五六'] : ['Su','Mo','Tu','We','Th','Fr','Sa']
   const daily = label('每天','Daily')
@@ -66,22 +68,16 @@ export function ProjectSchedules({ path, settings, customization, tasks, columns
   const lastRun = (task: ProjectSchedule) => {
     const view = scheduleRunView(task, columns)
     if (!view || !task.last) return null
-    const status = {
-      dispatched: label('已派发', 'Dispatched'),
-      running: label('运行中', 'Running'),
-      failed: label('失败', 'Failed'),
-      stopped: label('已停止', 'Stopped'),
-      completed: label('已结束', 'Finished'),
-    }[view.status]
+    const status = text.scheduleRunStatus[view.status]
     const time = new Date(task.last).toLocaleString(zh ? 'zh-CN' : 'en', {
       month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit',
     })
     return (
       <div className="schedule-last-run" data-outcome={view.status}>
         <div>
-          <small>{label('上次 ', 'Last ')}{time} · <strong>{status}</strong></small>
+          <small>{text.scheduleLastRun(time)} · <strong>{status}</strong></small>
           {view.summary && <span title={view.summary}>{view.summary}</span>}
-          {openFailed === task.id && <small role="alert">{label('暂时无法打开这次会话。', 'Could not open this session.')}</small>}
+          {openFailed === task.id && <small role="alert">{text.scheduleOpenFailed}</small>}
         </div>
         {view.columnId ? (
           <button type="button" disabled={!!opening} onClick={async () => {
@@ -94,9 +90,9 @@ export function ProjectSchedules({ path, settings, customization, tasks, columns
               setOpening('')
             }
           }}>
-            {opening === task.id ? label('打开中…', 'Opening…') : label('查看会话', 'View chat')}
+            {opening === task.id ? text.scheduleOpening : text.scheduleViewChat}
           </button>
-        ) : <small>{label('会话不可用', 'Chat unavailable')}</small>}
+        ) : <small>{text.scheduleUnavailable}</small>}
       </div>
     )
   }

@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
-import { buildCodexChatRequestOverrides } from '../shared/codex-chat-settings.ts'
-import { chatRequestSchema } from '../shared/schema.ts'
+import { buildCodexChatRequestOverrides, defaultCodexChatSettings } from '../shared/codex-chat-settings.ts'
+import { createCard } from '../shared/default-state.ts'
+import { chatCardSchema, chatRequestSchema } from '../shared/schema.ts'
 
 describe('Agent chat request settings', () => {
   it('defaults parsed Codex safety request fields on for older callers', () => {
@@ -162,4 +163,18 @@ describe('Agent chat request settings', () => {
       },
     )
   })
+})
+
+it('session Fast overrides either global value without leaking to Claude', () => {
+  for (const global of [true, false]) {
+    const settings = { ...defaultCodexChatSettings, codexFastMode: global }
+    for (const local of [undefined, false, true]) {
+      const saved = JSON.stringify({ ...createCard(), codexFastMode: local })
+      const restored = chatCardSchema.parse(JSON.parse(saved))
+      assert.equal(restored.codexFastMode, local)
+      assert.equal(buildCodexChatRequestOverrides('codex', settings, restored.codexFastMode).serviceTier,
+        (local ?? global) ? 'priority' : undefined)
+      assert.equal(buildCodexChatRequestOverrides('claude', settings, local).serviceTier, undefined)
+    }
+  }
 })

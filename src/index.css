@@ -9607,6 +9607,11 @@ div.changes-summary-file[data-open-file-path]:hover {
   max-width: 5.25rem;
 }
 
+.composer-settings-row .session-fast-select {
+  width: 7.5rem;
+  max-width: 7.5rem;
+}
+
 .composer-settings-note {
   margin: 0;
   padding: 0.05rem 0.45rem 0.3rem;

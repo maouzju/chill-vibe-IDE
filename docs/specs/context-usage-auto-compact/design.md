@@ -56,6 +56,8 @@ type StreamContextUsageEvent = { used?: number; size?: number; reset?: true }
 
 ## 自动压缩
 
+发送前判定与新回合初始化共用按目标原生会话 ID 读取的占用。同一供应商切换路由后，若最近的读数属于另一会话，则按未知处理，不据此发起压缩。
+
 判定是纯函数 `shouldAutoCompactBeforeSend`，由 `App.tsx` 的 `sendMessage` 空闲分支调用（pitfall #351：
 「回合边界自动做点什么」不挂在 `ChatCard` 的 effect 上）。
 

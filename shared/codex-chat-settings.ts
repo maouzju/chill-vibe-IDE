@@ -70,6 +70,7 @@ const buildMemoryBudgetOverride = (settings: CodexChatSettings) =>
 export const buildCodexChatRequestOverrides = (
   provider: Provider,
   settings: CodexChatSettings,
+  sessionFastMode?: boolean,
 ): Partial<CodexChatRequestOverrides> => {
   if (provider === 'claude') {
     return {
@@ -99,7 +100,7 @@ export const buildCodexChatRequestOverrides = (
     ...(settings.codexPersonality === 'default'
       ? {}
       : { personality: settings.codexPersonality }),
-    ...(settings.codexFastMode ? { serviceTier: 'priority' as const } : {}),
+    ...((sessionFastMode ?? settings.codexFastMode) ? { serviceTier: 'priority' as const } : {}),
   }
 }
 

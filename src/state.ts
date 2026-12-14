@@ -765,6 +765,7 @@ export type IdeAction =
           | 'reasoningEffort'
           | 'thinkingEnabled'
           | 'planMode'
+          | 'codexFastMode'
           | 'ultracode'
           | 'autoUrgeActive'
           | 'autoUrgeProfileId'
@@ -814,6 +815,7 @@ export type IdeAction =
     }
   | { type: 'settleStreamActivities'; columnId: string; cardId: string }
   | { type: 'finishProjectScheduleRun'; columnId: string; cardId: string }
+  | { type: 'retryProjectScheduleRun'; columnId: string; cardId: string; promptId: string }
   | { type: 'recordRecentWorkspace'; path: string }
   | { type: 'removeRecentWorkspaces'; paths: string[] }
   | { type: 'restoreSession'; columnId: string; entryId: string; paneId?: string }
@@ -3575,6 +3577,15 @@ const ideReducerCore = (state: AppState, action: IdeAction): AppState => {
           }
         }),
       )
+    case 'retryProjectScheduleRun': {
+      const card = state.columns.find(column => column.id === action.columnId)?.cards[action.cardId]
+      if (card?.status !== 'error' || card.messages.findLast(message => message.role === 'user')?.id !== action.promptId) {
+        return state
+      }
+      const next = mapScheduledRuns(state, run =>
+        run.cardId === action.cardId && !run.entryId && run.outcome === 'failed' ? { cardId: run.cardId } : run)
+      return next === state ? state : touchState(next)
+    }
     case 'finishProjectScheduleRun': {
       const next = settleScheduledRun(state, action.columnId, action.cardId, 'completed')
       return next === state ? state : touchState(next)

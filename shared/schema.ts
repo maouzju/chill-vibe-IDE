@@ -324,6 +324,8 @@ export const chatCardSchema = z.object({
   // 挂唤醒）。任何卡片都能开，默认关。optional 而非 default 的理由同上。
   // 关闭时 provider 启动里完全没有这组 MCP —— 这是权限边界，不只是优化。
   adminAccess: z.boolean().optional(),
+  // 未设置时实时跟随全局；false 明确关闭。
+  codexFastMode: z.boolean().optional(),
   // Ultracode 勾选项（Claude CLI 2.1.322 起与思考档位正交：任意档位 + 常驻
   // dynamic workflow 编排）。旧卡片的 reasoningEffort === 'ultracode' 仍按
   // 「超高 + ultracode」兼容解释，见 shared/reasoning.ts isClaudeUltracodeActive。

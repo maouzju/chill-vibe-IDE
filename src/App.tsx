@@ -537,7 +537,7 @@ import {
   EyeOffIcon,
 } from './components/Icons'
 import { ProjectSchedules } from './components/ProjectSchedules'
-import { dueTask, launchTimes, nextRun, scheduleRunView, updateScheduleList } from './project-schedules'
+import { dueTask, hasPendingScheduledRun, launchTimes, nextRun, scheduleRunView, updateScheduleList } from './project-schedules'
 import { WorkspaceColumn } from './components/WorkspaceColumn'
 import {
   resolveGitAgentModel,
@@ -1456,6 +1456,10 @@ function App() {
       // 到点由定时器先把这张卡切到下一个接口再续传。
       const scheduledState = appStateRef.current
       const scheduledCard = getColumnById(scheduledState.columns, columnId)?.cards[cardId]
+      // 失败动作会锁定计划结果。仅在锁定前为本轮排期的定时器可重新结算，普通追问不能改写原结果。
+      const scheduledPromptId = hasPendingScheduledRun(scheduledState, cardId)
+        ? scheduledCard?.messages.findLast(message => message.role === 'user')?.id
+        : undefined
       if (scheduledCard && resolveCardFailoverTarget(scheduledState.settings, scheduledCard)) {
         const failoverAt = firstFailedAt + scheduledState.settings.providerFailoverMinutes * 60_000
         retryAt = Math.min(retryAt, Math.max(now + 1_500, failoverAt))
@@ -1485,7 +1489,7 @@ function App() {
           entry.failureCount = 0
           entry.firstFailedAt = Date.now()
         }
-        void manuallyRecoverStreamRef.current?.(columnId, cardId)
+        void manuallyRecoverStreamRef.current?.(columnId, cardId, scheduledPromptId)
       }, retryAt - Date.now())
       fallbackRetryRef.current.set(cardId, entry)
       clearRecoveryResumedTimer(cardId)
@@ -1580,7 +1584,7 @@ function App() {
       options?: RecoverLiveStreamOptions,
     ) => Promise<boolean>
   ) | null>(null)
-  const manuallyRecoverStreamRef = useRef<((columnId: string, cardId: string) => Promise<boolean>) | null>(null)
+  const manuallyRecoverStreamRef = useRef<((columnId: string, cardId: string, scheduledPromptId?: string) => Promise<boolean>) | null>(null)
   // 兜底重试（fallback-retry.ts）：每张卡一个待触发的定时器 + 已连续失败次数。
   const fallbackRetryRef = useRef(new Map<string, { timer?: number; failureCount: number; firstFailedAt?: number }>())
   // 到点把这张卡切到下一个备用接口；成功切换返回 true（定义在 applyActions 之后，经 ref 调用）。
@@ -6968,9 +6972,7 @@ function App() {
             })
           }
 
-          if (runSuccessCallbacks && activityFlushedState.settings.projectSchedules?.some(t =>
-            t.lastRun?.cardId === card.id && !t.lastRun.outcome && !t.lastRun.entryId,
-          )) {
+          if (runSuccessCallbacks && hasPendingScheduledRun(activityFlushedState, card.id)) {
             actions.push({ type: 'finishProjectScheduleRun', columnId, cardId: card.id })
           }
           persistAfterActions(actions, applyActions(actions))
@@ -8731,6 +8733,8 @@ function App() {
     // 放回队首（队列是落盘的，压缩期间关掉应用也不会丢），先替他发一条 /compact；压缩回合
     // 收尾时既有的 dispatchNextQueuedSend 会把它照常发出。标记只被用户来源的发送消耗，
     // 所以压完紧接着的那一条不会再压一遍，压失败了也不会连环重压。
+    // 同一供应商切换路由也会切换原生会话。压缩判定和新回合必须共用目标会话的读数。
+    const usageBeforeSend = readPersistedContextUsage(card.messages, card.provider, resumeSessionId)
     const autoCompactRecentlyAttempted =
       sendOrigin === 'user' && autoCompactAttemptedRef.current.delete(cardId)
     if (
@@ -8746,7 +8750,7 @@ function App() {
         providerUnavailable: isProviderStatusExplicitlyUnavailable(providerStatus),
         answersAskUser: hasPendingAskUserMessage(card.messages),
         recentlyAttempted: autoCompactRecentlyAttempted,
-        usage: readPersistedContextUsage(card.messages, card.provider),
+        usage: usageBeforeSend,
       })
     ) {
       autoCompactAttemptedRef.current.add(cardId)
@@ -8885,8 +8889,6 @@ function App() {
     const userMessage = baseUserMessage
     let requestPrompt = seededRequestPrompt
     let requestAttachments = seededRequestAttachments
-    // 此处的 card 还是追加边界之前的快照，读到的是压缩前的占用。
-    const usageBeforeSend = readPersistedContextUsage(card.messages, card.provider, resumeSessionId)
     const autoCompactPercent = isAutoCompactSend ? getContextUsagePercent(usageBeforeSend) : undefined
     const requestMessages = isEmptyContinuation
       ? []
@@ -8983,7 +8985,7 @@ function App() {
       )
       const response = await requestChat({
         provider: card.provider,
-        ...buildCodexChatRequestOverrides(card.provider, appStateRef.current.settings),
+        ...buildCodexChatRequestOverrides(card.provider, appStateRef.current.settings, card.codexFastMode),
         workspacePath: column.workspacePath,
         model: resolvedModel,
         ...(card.profileId ? { profileId: card.profileId } : {}),
@@ -9314,7 +9316,7 @@ function App() {
       )
       const response = await requestChat({
         provider: card.provider,
-        ...buildCodexChatRequestOverrides(card.provider, appStateRef.current.settings),
+        ...buildCodexChatRequestOverrides(card.provider, appStateRef.current.settings, card.codexFastMode),
         workspacePath: column.workspacePath,
         model: resolvedModel,
         ...(card.profileId ? { profileId: card.profileId } : {}),
@@ -9641,6 +9643,9 @@ function App() {
             cardId: repeatedCardId,
           })
         }
+        if (hasPendingScheduledRun(activityFlushedState, cardId)) {
+          finalizeActions.push({ type: 'finishProjectScheduleRun', columnId, cardId })
+        }
         persistAfterActions(finalizeActions, applyActions(finalizeActions))
         scheduleStableWakeTimerCompletion(cardId)
         dispatchNextQueuedSend(columnId, cardId)
@@ -9767,7 +9772,7 @@ function App() {
       )
       const response = await requestChat({
         provider: card.provider,
-        ...buildCodexChatRequestOverrides(card.provider, appStateRef.current.settings),
+        ...buildCodexChatRequestOverrides(card.provider, appStateRef.current.settings, card.codexFastMode),
         workspacePath: column.workspacePath,
         model: resolvedModel,
         ...(card.profileId ? { profileId: card.profileId } : {}),
@@ -9888,7 +9893,7 @@ function App() {
   recoverLiveStreamRef.current = recoverLiveStream
 
   const manuallyRecoverStream = useCallback(
-    async (columnId: string, cardId: string) => {
+    async (columnId: string, cardId: string, scheduledPromptId?: string) => {
       const liveCard = getColumn(columnId)?.cards[cardId]
       if (!liveCard) {
         return false
@@ -9955,7 +9960,15 @@ function App() {
           streamId: undefined,
         },
       }
-      persistAfterAction(action.type, applyAction(action))
+      if (scheduledPromptId) {
+        const actions: IdeAction[] = [
+          { type: 'retryProjectScheduleRun', columnId, cardId, promptId: scheduledPromptId },
+          action,
+        ]
+        persistAfterActions(actions, applyActions(actions))
+      } else {
+        persistAfterAction(action.type, applyAction(action))
+      }
 
       // 没有无损分叉的 provider（Gemini）先原地续传，别一上来就清会话（原因见 resolveManualRecoveryPlan）。
       const resumeSessionId = getResumeSessionIdForModel(
@@ -9989,6 +10002,8 @@ function App() {
       clearStopCompletionFallbackTimer,
       forceResetRecoveryStatus,
       getColumn,
+      applyActions,
+      persistAfterActions,
       persistAfterAction,
     ],
   )

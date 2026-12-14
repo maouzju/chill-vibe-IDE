@@ -6,6 +6,10 @@ import { isSameWorkspacePath } from './workspace-entry-remap'
 
 type LastRun = NonNullable<ProjectSchedule['lastRun']>
 
+export const hasPendingScheduledRun = (state: AppState, cardId: string) =>
+  state.settings.projectSchedules?.some(({ lastRun }) =>
+    lastRun?.cardId === cardId && !lastRun.entryId && !lastRun.outcome) ?? false
+
 export function updateScheduleList(tasks: ProjectSchedule[], id: string, update?: ProjectSchedule) {
   if (!update) return tasks.filter(task => task.id !== id)
   const current = tasks.find(task => task.id === id)
@@ -22,7 +26,7 @@ export function scheduleRunView(task: ProjectSchedule, columns: readonly BoardCo
   const card = !run.entryId && owner?.cards[run.cardId]
   const status = run.outcome ?? (card && (card.status === 'streaming' || card.backgroundWorkPending) ? 'running'
     : card && card.status === 'error' ? 'failed' : 'dispatched')
-  return { status, summary: run.summary, columnId: owner?.id }
+  return { status, summary: run.summary, columnId: owner?.id } as const
 }
 
 export function mapScheduledRuns(state: AppState, update: (run: LastRun) => LastRun | undefined) {

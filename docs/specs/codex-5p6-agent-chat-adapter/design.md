@@ -54,7 +54,7 @@ serviceTier?: "priority"
 renderer 使用共享 helper 从设置生成请求覆盖：
 
 - `codexPersonality === "default"` 时省略 `personality`。
-- `codexFastMode === true` 时发送 `serviceTier: "priority"`。
+- 发送、恢复和重试时，按 `card.codexFastMode ?? settings.codexFastMode` 读取当前会话的 Fast 设置。选「跟随全局」时清除卡片上的覆盖值，其他会话不受影响。仅在结果为 `true` 时发送 `serviceTier: "priority"`。
 - Claude 请求不带这些字段。
 
 Codex app-server 在 `turn/start` 发送上述字段。它们是 turn 级覆盖，能作用于新线程、恢复线程和后续 turn；默认省略时继续服从用户 Codex 配置。

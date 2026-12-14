@@ -918,3 +918,4 @@ A living list of traps that have wasted time before. **When you hit a new pitfal
 | 549 | Codex 主回合正常结束后等子代理，追发消息却触发硬打断、重开会话（2026-12-13 省略 467 条历史）。 | 无 activeTurnId 不等于主会话不可用。仅在同一主线程确认 completed 且还在等子代理时，停止等待并保留 sessionId；守卫见 provider-system-prompt.test.ts 的 codex stop preserves。 |
 | 550 | 会话历史漏搜正文：独立 searchInternalSessionHistory 测试通过不代表列表可搜；目录满 2 万条后新归档还会标为 capacity。 | 回归要走 listInternalSessionHistory，覆盖正文中段、capacity 与先匹配后去重。见 tests/session-history-search.test.ts。 |
 | 551 | 点击历史命中片段一度定位正确，随后又跳到底部。 | PaneView 在激活后 720ms 内还会贴底，首次展开压缩窗口也会恢复旧锚点；仅本次显式定位让二者让行，稳定后再断言命中消息可见（tests/restore-session-flash.spec.ts）。 |
+| 552 | 断言偶尔看不到自信关闭的退场标记，或 Git 长列表截图里几行像被擦掉。 | 默认重试间隔会超过退场动画长度，标记要逐帧等；滚轮后即使 scrollTop 稳定也可能还没重绘，先按确定位置截图，再反向滚轮验证（chat-interrupt / theme-check）。 |

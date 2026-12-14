@@ -36,7 +36,7 @@ import { listExternalHistory, listInternalSessionHistory, loadExternalSession } 
 import { resizeColumnGroups } from '../column-resize'
 import { clearDragPayload, readDragPayload, type Placement, writeDragPayload } from '../dnd'
 import type { CardRecoveryStatus } from '../stream-recovery-feedback'
-import type { QueuedSendSummary, SendMessageOptions } from './deferred-send-queue'
+import type { QueuedSendHandler, QueuedSendSummary, SendMessageOptions } from './deferred-send-queue'
 import { areWorkspaceColumnPropsEqual } from './layout-memoization'
 import type { SubagentTabSummary } from './subagent-cross-column-navigation'
 import {
@@ -259,6 +259,7 @@ type WorkspaceColumnProps = {
   ) => Promise<void>
   onStopMessage: (cardId: string) => Promise<void>
   onCancelQueuedSends?: (cardId: string) => void
+  onChangeQueuedSend?: QueuedSendHandler
   onSendNextQueuedNow?: (cardId: string) => void
   onCancelWakeTimerBatch?: (cardId: string) => void
   onWakeTimerBatchNow?: (cardId: string) => void
@@ -345,6 +346,7 @@ const WorkspaceColumnView = ({
   onSendMessage,
   onStopMessage,
   onCancelQueuedSends,
+  onChangeQueuedSend,
   onSendNextQueuedNow,
   onCancelWakeTimerBatch,
   onWakeTimerBatchNow,
@@ -1368,6 +1370,7 @@ const WorkspaceColumnView = ({
           onSendMessage={onSendMessage}
           onStopMessage={onStopMessage}
           onCancelQueuedSends={onCancelQueuedSends}
+          onChangeQueuedSend={onChangeQueuedSend}
           onSendNextQueuedNow={onSendNextQueuedNow}
           onCancelWakeTimerBatch={onCancelWakeTimerBatch}
           onWakeTimerBatchNow={onWakeTimerBatchNow}

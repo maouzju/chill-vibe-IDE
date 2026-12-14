@@ -315,7 +315,14 @@ type LocaleText = {
   queuedSendSummary: (count: number, preview: string, attachmentCount: number) => string
   wakeTimerQueuePreview: (preview: string, attachmentCount: number) => string
   queuedSendNow: string
+  queuedSendFirstNow: string
   queuedSendCancel: string
+  queuedSendCount: (count: number) => string
+  queuedSendEdit: string
+  queuedSendWithdraw: string
+  queuedSendWithdrawAll: string
+  queuedSendSave: string
+  queuedSendDiscard: string
   agentPendingStatus: (reason: string, checkInTime: string) => string
   agentPendingCheckInNow: string
   agentPendingMarkDone: string
@@ -1036,7 +1043,14 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
       return `${preview || '图片消息'}${suffix}`
     },
     queuedSendNow: '立即发送',
+    queuedSendFirstNow: '立即发送第一条',
     queuedSendCancel: '取消',
+    queuedSendCount: (count) => `已延后 ${count} 条`,
+    queuedSendEdit: '编辑',
+    queuedSendWithdraw: '撤回',
+    queuedSendWithdrawAll: '全部撤回',
+    queuedSendSave: '保存',
+    queuedSendDiscard: '放弃修改',
     agentPendingStatus: (reason, checkInTime) => `后台未完成：${reason} · ${checkInTime} 自查`,
     agentPendingCheckInNow: '立即自查',
     agentPendingMarkDone: '标为已完成',
@@ -1796,7 +1810,14 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
       return `${preview || 'image message'}${suffix}`
     },
     queuedSendNow: 'Send now',
+    queuedSendFirstNow: 'Send first now',
     queuedSendCancel: 'Cancel',
+    queuedSendCount: (count) => `${count} queued`,
+    queuedSendEdit: 'Edit',
+    queuedSendWithdraw: 'Withdraw',
+    queuedSendWithdrawAll: 'Cancel all',
+    queuedSendSave: 'Save',
+    queuedSendDiscard: 'Discard',
     agentPendingStatus: (reason, checkInTime) => `Still running in background: ${reason} · check-in at ${checkInTime}`,
     agentPendingCheckInNow: 'Check now',
     agentPendingMarkDone: 'Mark done',

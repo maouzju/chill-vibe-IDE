@@ -212,7 +212,8 @@ import {
   shouldShowManualStreamRecoveryControl,
   type CardRecoveryStatus,
 } from '../stream-recovery-feedback'
-import type { QueuedSendSummary, SendMessageOptions } from './deferred-send-queue'
+import type { QueuedSendHandler, QueuedSendSummary, SendMessageOptions } from './deferred-send-queue'
+import { QueuedSendNotice } from './QueuedSendNotice'
 import { MessageBubble, StreamingIndicator } from './MessageBubble'
 import { getStructuredLabels } from './chat-card-rendering'
 import { useDialogFocus } from './dialog-focus'
@@ -476,6 +477,7 @@ type ChatCardProps = {
   ) => Promise<void>
   onStop: () => Promise<void>
   onCancelQueuedSends?: () => void
+  onChangeQueuedSend?: QueuedSendHandler
   onSendNextQueuedNow?: () => void
   onCancelWakeTimerBatch?: () => void
   onWakeTimerBatchNow?: () => void
@@ -1592,6 +1594,7 @@ const ChatCardView = ({
   onSend,
   onStop,
   onCancelQueuedSends,
+  onChangeQueuedSend,
   onSendNextQueuedNow,
   onCancelWakeTimerBatch,
   onWakeTimerBatchNow,
@@ -4698,13 +4701,6 @@ const ChatCardView = ({
   const handleAgentPendingMarkDone = () => {
     onPatchCard({ backgroundWorkPending: false })
   }
-  const queuedSendText = queuedSendSummary
-    ? text.queuedSendSummary(
-        queuedSendSummary.count,
-        queuedSendSummary.nextPreview,
-        queuedSendSummary.nextAttachmentCount,
-      )
-    : ''
   const slashMenuInlineStyle: CSSProperties = slashMenuStyle
     ? {
         position: 'fixed',
@@ -5259,6 +5255,18 @@ const ChatCardView = ({
               />
 
               <footer className="card-footer">
+                {isActive && queuedSendSummary ? (
+                  <QueuedSendNotice
+                    key={card.id}
+                    cardId={card.id}
+                    queue={card.queuedSends}
+                    summary={queuedSendSummary}
+                    language={language}
+                    onChange={onChangeQueuedSend}
+                    onSendNow={onSendNextQueuedNow}
+                    onCancel={onCancelQueuedSends}
+                  />
+                ) : null}
                 <div className="composer" ref={composerRef}>
               {pendingAttachments.length > 0 ? (
                 <div className="composer-attachment-list">
@@ -5356,28 +5364,6 @@ const ChatCardView = ({
                     onClick={handleAgentPendingMarkDone}
                   >
                     {text.agentPendingMarkDone}
-                  </button>
-                </div>
-              ) : null}
-
-              {queuedSendSummary ? (
-                <div className="composer-queued-send" role="status" title={queuedSendText}>
-                  <span className="composer-queued-send-text">{queuedSendText}</span>
-                  <button
-                    type="button"
-                    className="composer-queued-send-action"
-                    onClick={onSendNextQueuedNow}
-                    disabled={!onSendNextQueuedNow}
-                  >
-                    {text.queuedSendNow}
-                  </button>
-                  <button
-                    type="button"
-                    className="composer-queued-send-action"
-                    onClick={onCancelQueuedSends}
-                    disabled={!onCancelQueuedSends}
-                  >
-                    {text.queuedSendCancel}
                   </button>
                 </div>
               ) : null}

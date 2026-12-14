@@ -7,6 +7,12 @@
 - [x] Add focused Playwright coverage for queue behavior.
 - [x] Run targeted verification and quality checks.
 
+## 2026-12-14 individual edits and narrow composer
+
+- [x] Prove per-item attachment retention, stale edit handling and FIFO holds before implementation.
+- [x] Wire editor, withdrawal, automatic release and cleanup into the existing queue.
+- [x] Verify the live composer in narrow and wide panes and capture both themes.
+
 ## Restart-persistence follow-up
 
 - [x] Update requirements/design for per-card queue persistence and safe startup behavior.

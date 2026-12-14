@@ -18,6 +18,8 @@ export type SendMessageOrigin =
 
 export type SendMessageOptions = {
   mode?: SendMessageMode
+  // A dequeued request keeps its identity if an explicit interrupt has to wait for stop.
+  queuedRequest?: QueuedSendRequest
   origin?: SendMessageOrigin
   // 只用于诊断：服务端遇到空发送（会变成「Please continue.」）时把它写进 server.log。
   // 不参与任何判定；origin 会影响唤醒/鞭策逻辑，所以细分来源单独放这里，不扩 origin。
@@ -30,6 +32,58 @@ export type QueuedSendSummary = {
   count: number
   nextPreview: string
   nextAttachmentCount: number
+}
+
+export type QueuedSendAction =
+  | { type: 'begin' | 'discard' | 'withdraw'; id: string }
+  | { type: 'save'; id: string; prompt: string }
+
+export type QueuedSendHandler = (cardId: string, action: QueuedSendAction) => boolean
+
+export const changeQueuedSend = (
+  queue: readonly QueuedSendRequest[],
+  id: string,
+  prompt: string | null,
+) => {
+  const index = queue.findIndex((item) => item.id === id)
+  const item = queue[index]
+  if (!item) return queue
+  if (prompt === null) return queue.filter((_, i) => i !== index)
+  if (item.prompt === prompt || (!prompt.trim() && !item.attachments.length)) return queue
+  const next = queue.slice()
+  next[index] = { ...item, prompt }
+  return next
+}
+
+// 2026-12-14：编辑时终态只到一次。只挡住出队会漏发，看到 idle 就补发又会误发重启恢复的消息。
+// 只记住被编辑挡住的那次自动出队，手动点击和编辑状态都不落盘。
+export class QueuedSendEdits {
+  private readonly active = new Map<string, { id: string; due: boolean }>()
+
+  begin(cardId: string, id: string) {
+    if (this.active.has(cardId)) return false
+    this.active.set(cardId, { id, due: false })
+    return true
+  }
+
+  blocks(cardId: string, headId: string, automatic: boolean) {
+    const edit = this.active.get(cardId)
+    if (edit?.id !== headId) return false
+    if (automatic) edit.due = true
+    return true
+  }
+
+  finish(cardId: string, id: string) {
+    const edit = this.active.get(cardId)
+    if (edit?.id !== id) return undefined
+    this.active.delete(cardId)
+    return edit.due
+  }
+
+  clear(cardId?: string) {
+    if (cardId === undefined) this.active.clear()
+    else this.active.delete(cardId)
+  }
 }
 
 const collapseWhitespace = (value: string) => value.replace(/\s+/g, ' ').trim()

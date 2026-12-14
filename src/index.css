@@ -4415,6 +4415,7 @@ body.is-card-dragging .lane-drop-zone-top {
 
 /* -- Card Footer / Composer ------------------------------*/
 .card-footer {
+  container: composer-footer / inline-size;
   flex-shrink: 0;   /* never let footer get squished */
   padding: 0.28rem 0.45rem;
   border-top: 1px solid var(--line);
@@ -4609,6 +4610,141 @@ body.is-card-dragging .lane-drop-zone-top {
 .composer-queued-send-action:disabled {
   color: var(--ink-4);
   cursor: not-allowed;
+}
+
+.composer-queue {
+  display: block;
+  padding-inline: 0.24rem;
+}
+
+.composer-queue-header,
+.composer-queue-entry,
+.composer-queue-buttons {
+  display: flex;
+  align-items: center;
+  gap: 0.28rem;
+}
+
+.composer-queue-header {
+  flex-wrap: wrap;
+  row-gap: 0;
+}
+
+.composer-queue-toggle {
+  color: var(--ink-2);
+  font-weight: 500;
+}
+
+.composer-queue-toggle::after {
+  content: '';
+  display: inline-block;
+  width: 0.32rem;
+  height: 0.32rem;
+  margin: 0 0 0.18rem 0.4rem;
+  border: solid currentColor;
+  border-width: 0 1px 1px 0;
+  transform: rotate(45deg);
+}
+
+.composer-queue-toggle[aria-expanded='true']::after {
+  transform: translateY(0.14rem) rotate(225deg);
+}
+
+.composer-queue-now {
+  margin-inline-start: auto;
+}
+
+.composer-queue-header .composer-queued-send-text {
+  flex-basis: 0;
+}
+
+.composer-queue-list {
+  margin: 0.24rem 0 0;
+  padding: 0;
+  max-height: min(13rem, 32vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.composer-queue-entry {
+  padding: 0.28rem 0.12rem 0.28rem 0.4rem;
+  gap: 0.54rem;
+  border-radius: var(--r-sm);
+}
+
+.composer-queue-entry:hover,
+.composer-queue-entry:focus-within {
+  background: var(--menu-hover-bg);
+}
+
+.composer-queue-entry > [aria-hidden],
+.composer-queue-files {
+  color: var(--ink-3);
+}
+
+.composer-queue-entry > .composer-queued-send-text {
+  color: var(--ink);
+}
+
+.composer-queue-buttons {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+
+@media (hover: hover) {
+  .composer-queue-entry:not(:hover, :focus-within) > .composer-queue-buttons {
+    opacity: 0;
+  }
+}
+
+.composer-queue-edit {
+  display: grid;
+  gap: 0.2rem;
+  flex: 1;
+  min-width: 0;
+}
+
+.composer-queue-edit textarea {
+  min-width: 0;
+  width: 100%;
+  padding: 0.3rem 0.42rem;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  color: var(--ink);
+  background: var(--panel-strong);
+  font: inherit;
+  font-size: 0.8rem;
+  resize: none;
+}
+
+.composer-queue-edit textarea:focus {
+  border-color: var(--accent);
+  outline: none;
+}
+
+@container composer-footer (max-width: 26rem) {
+  .composer .composer-input-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    padding: 0.24rem;
+  }
+
+  .composer .composer-input-row > .textarea {
+    grid-column: 1 / -1;
+    grid-row: 1;
+    width: 100%;
+    padding-inline: 0.42rem;
+  }
+
+  .composer-input-row > .composer-model-select {
+    justify-self: start;
+    width: fit-content;
+  }
+
+  .composer-input-row > .composer-actions {
+    grid-column: 2;
+    grid-row: 2;
+  }
 }
 
 /* Textarea + action buttons side by side */

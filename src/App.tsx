@@ -373,6 +373,9 @@ import {
 import { collectChangesSummaryFilesForStream } from './components/chat-card-parsing'
 import {
   buildQueuedSendRuntimeState,
+  changeQueuedSend,
+  QueuedSendEdits,
+  type QueuedSendHandler,
   resolveQueuedSendTargetColumnId,
   shouldSuppressStreamOutputAfterAskUserActivity,
   shouldStopStreamForAskUserActivity,
@@ -1281,6 +1284,7 @@ function App() {
   const desktopPlatformClass = desktopPlatform === 'unknown' ? '' : ` is-${desktopPlatform}`
 
   const activeStreamsRef = useRef(new Map<string, ActiveStream>())
+  const queuedSendEdits = useRef(new QueuedSendEdits())
   const queuedSendRequestsRef = useRef(
     new Map<string, QueuedSendRequest[]>(),
   )
@@ -1946,6 +1950,7 @@ function App() {
     },
   ) => {
     const restoredQueuedSends = buildQueuedSendRuntimeState(state.columns)
+    queuedSendEdits.current.clear()
     queuedSendRequestsRef.current = restoredQueuedSends.queues
     setQueuedSendSummaries(restoredQueuedSends.summaries)
     appStateRef.current = state
@@ -3896,6 +3901,7 @@ function App() {
       queuedSendRequestsRef.current.set(cardId, nextQueue)
     } else {
       queuedSendRequestsRef.current.delete(cardId)
+      queuedSendEdits.current.clear(cardId)
     }
 
     setQueuedSendSummaries((current) => {
@@ -3979,7 +3985,7 @@ function App() {
     return resolveQueuedSendTargetColumnId(appStateRef.current.columns, fallbackColumnId, cardId)
   }, [])
 
-  const dispatchNextQueuedSend = useCallback((columnId: string, cardId: string) => {
+  const dispatchNextQueuedSend = useCallback((columnId: string, cardId: string, interrupt = false) => {
     const currentQueue = queuedSendRequestsRef.current.get(cardId)
     if (!currentQueue || currentQueue.length === 0) {
       return
@@ -3992,7 +3998,7 @@ function App() {
     }
 
     const nextRequest = currentQueue[0]
-    if (!nextRequest) {
+    if (!nextRequest || queuedSendEdits.current.blocks(cardId, nextRequest.id, !interrupt)) {
       return
     }
 
@@ -4000,7 +4006,9 @@ function App() {
 
     queueMicrotask(() => {
       void sendMessageRef.current?.(targetColumnId, cardId, nextRequest.prompt, nextRequest.attachments, {
-        sendSource: 'queued-send',
+        mode: interrupt ? 'interrupt' : 'auto',
+        queuedRequest: nextRequest,
+        sendSource: interrupt ? 'queued-send-interrupt' : 'queued-send',
       })
     })
   }, [clearQueuedSends, commitQueuedSends, resolveQueuedSendColumnId])
@@ -4092,32 +4100,26 @@ function App() {
   ])
   finalizeStoppedStreamWithoutServerAckRef.current = finalizeStoppedStreamWithoutServerAck
 
-  const sendNextQueuedNow = useCallback((columnId: string, cardId: string) => {
-    const currentQueue = queuedSendRequestsRef.current.get(cardId)
-    if (!currentQueue || currentQueue.length === 0) {
-      return
+  const changeQueuedSendItem = useCallback<QueuedSendHandler>((cardId, action) => {
+    const current = queuedSendRequestsRef.current.get(cardId)
+    const owner = appStateRef.current.columns.find((column) => column.cards[cardId])
+    if (!owner || !current?.some((request) => request.id === action.id)) {
+      queuedSendEdits.current.finish(cardId, action.id)
+      return false
     }
+    if (action.type === 'begin') return queuedSendEdits.current.begin(cardId, action.id)
 
-    const targetColumnId = resolveQueuedSendColumnId(columnId, cardId)
-    if (!targetColumnId) {
-      clearQueuedSends(cardId)
-      return
+    const due = queuedSendEdits.current.finish(cardId, action.id)
+    if (action.type !== 'withdraw' && due === undefined) return false
+    if (action.type !== 'discard') {
+      const next = changeQueuedSend(current, action.id, action.type === 'save' ? action.prompt : null)
+      if (next !== current) commitQueuedSends(cardId, next)
     }
-
-    const nextRequest = currentQueue[0]
-    if (!nextRequest) {
-      return
+    if (due && current[0]?.id === action.id && owner.cards[cardId]?.status !== 'streaming') {
+      dispatchNextQueuedSend(owner.id, cardId)
     }
-
-    commitQueuedSends(cardId, currentQueue.slice(1))
-
-    queueMicrotask(() => {
-      void sendMessageRef.current?.(targetColumnId, cardId, nextRequest.prompt, nextRequest.attachments, {
-        mode: 'interrupt',
-        sendSource: 'queued-send-interrupt',
-      })
-    })
-  }, [clearQueuedSends, commitQueuedSends, resolveQueuedSendColumnId])
+    return true
+  }, [commitQueuedSends, dispatchNextQueuedSend])
 
   const buildWakeTimerTargetReleaseActions = useCallback((
     finishedCardId: string,
@@ -7487,6 +7489,7 @@ function App() {
     activeStreamsRef.current.clear()
     runStartedAtRef.current.clear()
     queuedSendRequestsRef.current.clear()
+    queuedSendEdits.current.clear()
     setQueuedSendSummaries(new Map())
     queueFollowUpDuringStreamRef.current.clear()
     pendingAskUserDuringStreamRef.current.clear()
@@ -8520,7 +8523,7 @@ function App() {
       cardStatus: card.status,
       isToolCard: MODEL_PICKER_HIDDEN_TOOL_MODELS.has(card.model),
     })
-    if (shouldQueueWakeTimerSend({
+    if (!options.queuedRequest && shouldQueueWakeTimerSend({
       featureEnabled: appStateRef.current.settings.wakeTimerEnabled,
       cardActive: card.wakeTimerActive === true || armsWakeTimerFromDeferSend,
       origin: sendOrigin,
@@ -8575,6 +8578,14 @@ function App() {
       }
 
       const sendMode = options.mode ?? 'auto'
+      const queueForCompletion = () => {
+        // 立即发送第一条走 stop → done；如果排回队尾，第二条会抢先发送。
+        if (options.queuedRequest) {
+          commitQueuedSends(cardId, [options.queuedRequest, ...(queuedSendRequestsRef.current.get(cardId) ?? [])])
+        } else {
+          enqueueQueuedSend(cardId, { id: crypto.randomUUID(), prompt, attachments })
+        }
+      }
       const latestUserMessage = [...card.messages].reverse().find((message) => message.role === 'user')
       const shouldAnswerAskUser =
         pendingAskUserDuringStreamRef.current.get(cardId) === true ||
@@ -8595,7 +8606,7 @@ function App() {
       const asyncAnswer = pendingAskUserDuringStreamRef.current.get(cardId) === 'async'
       if (shouldAnswerAskUser && !asyncAnswer) {
         pendingAskUserDuringStreamRef.current.set(cardId, true)
-        enqueueQueuedSend(cardId, { id: crypto.randomUUID(), prompt, attachments })
+        queueForCompletion()
         queueMicrotask(() => {
           void requestStopForCard(cardId, 'ask-user-answer')
         })
@@ -8660,10 +8671,8 @@ function App() {
       // 症状：旧流卡在 `/compact` 后，队列“立即发送”会取出再入队，永远无法中断。
       // 根因：2026-07-28 现场 latest user 一直是 compact boundary，覆盖了显式 interrupt 意图。
       // 普通 follow-up 仍等 compact；只有用户明确点“立即发送”才旁路等待（Known Pitfall #225）。
-      if ((shouldQueueUntilDone && sendMode !== 'interrupt') || sendMode === 'defer') {
-        enqueueQueuedSend(cardId, { id: crypto.randomUUID(), prompt, attachments })
-      } else {
-        enqueueQueuedSend(cardId, { id: crypto.randomUUID(), prompt, attachments })
+      queueForCompletion()
+      if (!(shouldQueueUntilDone && sendMode !== 'interrupt') && sendMode !== 'defer') {
         const interruptedStreamId = activeStreamsRef.current.get(cardId)?.streamId ?? card.streamId
         if (!interruptedStreamId) {
           // `streaming` without any stream owner is already an impossible stale state.
@@ -10322,6 +10331,7 @@ function App() {
   const handleReset = async () => {
     await Promise.all([...activeStreamsRef.current.keys()].map((cardId) => closeStream(cardId, true)))
     queuedSendRequestsRef.current.clear()
+    queuedSendEdits.current.clear()
     setQueuedSendSummaries(new Map())
     queueFollowUpDuringStreamRef.current.clear()
     pendingAskUserDuringStreamRef.current.clear()
@@ -14937,7 +14947,8 @@ function App() {
             }
             onStopMessage={(cardId) => stopCard(cardId)}
             onCancelQueuedSends={(cardId) => cancelQueuedSendsToDraft(cardId)}
-            onSendNextQueuedNow={(cardId) => sendNextQueuedNow(column.id, cardId)}
+            onChangeQueuedSend={changeQueuedSendItem}
+            onSendNextQueuedNow={(cardId) => dispatchNextQueuedSend(column.id, cardId, true)}
             onCancelWakeTimerBatch={(cardId) => cancelWakeTimerBatch(column.id, cardId)}
             onWakeTimerBatchNow={(cardId) => sendWakeTimerBatchNow(column.id, cardId)}
             onManualRecoverStream={(cardId) => manuallyRecoverStream(column.id, cardId)}

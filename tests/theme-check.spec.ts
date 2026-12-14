@@ -6307,6 +6307,60 @@ for (const theme of ['dark', 'light'] as const) {
     })
   })
 
+  test(`narrow composer gives text its own row and edits queued messages in ${theme} theme`, async ({ page }) => {
+    const state = createMockState()
+    state.settings.theme = theme
+    const column = state.columns[0]!
+    const card = column.cards[0]!
+    card.draft = '左边保留现在的布局，右边只展示最近一次修改的文件。两个主题都给我看一下。'
+    card.queuedSends = ['把第一版的图也放进去。', '再截一张小窗口下的效果。', '深色主题也要一份。'].map(
+      (prompt, index) => ({ id: `request-${index}`, prompt, attachments: [] }),
+    )
+    for (const id of ['2', '3']) {
+      state.columns.push({
+        ...column,
+        id: `col-${id}`,
+        cards: [{ ...card, id: `card-${id}`, draft: '', queuedSends: [] }],
+      })
+    }
+    await page.setViewportSize({ width: 1040, height: 820 })
+    await mockAppApis(page, { state })
+    await page.goto(appUrl)
+    const footer = page.locator('.card-footer').first()
+    const row = footer.locator('.composer-input-row')
+    const input = row.locator('textarea')
+    const model = row.locator('.composer-model-select')
+    const actions = row.locator('.composer-actions')
+    await expect(input).toHaveValue(card.draft)
+    await input.focus()
+    const narrow = await readRect(input)
+    expect(narrow.width).toBeGreaterThan((await readRect(row)).width - 16)
+    expect(narrow.bottom).toBeLessThanOrEqual((await readRect(model)).top)
+    expect(narrow.bottom).toBeLessThanOrEqual((await readRect(actions)).top)
+    await expect(row).toHaveScreenshot(`composer-narrow-prompt-${theme}.png`, { caret: 'hide', animations: 'disabled' })
+    const queue = footer.locator('.composer-queue')
+    await queue.getByRole('button', { name: '已延后 3 条' }).press('Enter')
+    await queue.getByRole('listitem').nth(1).hover()
+    await expect(footer).toHaveScreenshot(`composer-queue-expanded-${theme}.png`, { caret: 'hide', animations: 'disabled' })
+    await queue.getByRole('button', { name: '编辑' }).nth(1).click()
+    const editor = queue.getByRole('textbox')
+    await expect(editor).toBeFocused()
+    await editor.fill('')
+    await expect(queue.getByRole('button', { name: '保存' })).toBeDisabled()
+    await editor.fill('再截一张窄栏下的效果。')
+    await editor.hover()
+    await expect(queue).toHaveScreenshot(`composer-queue-edit-${theme}.png`, { caret: 'hide', animations: 'disabled' })
+    await queue.getByRole('button', { name: '保存' }).click()
+    await expect(queue).toContainText('再截一张窄栏下的效果。')
+    await expect(input).toHaveValue(card.draft)
+    await page.setViewportSize({ width: 1920, height: 820 })
+    await input.fill('短句')
+    await expect.poll(async () => (await readRect(input)).top === (await readRect(model)).top).toBe(true)
+    expect((await readRect(input)).right).toBeLessThanOrEqual((await readRect(actions)).left)
+    await page.setViewportSize({ width: 390, height: 720 })
+    await expect.poll(async () => (await readRect(input)).bottom <= (await readRect(model)).top).toBe(true)
+  })
+
   test(`queued send notice stays readable in ${theme} theme`, async ({ page }) => {
     const state = createMockState()
     state.settings.theme = theme

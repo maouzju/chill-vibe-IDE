@@ -2,6 +2,7 @@ import { expect, test, type Page } from '@playwright/test'
 
 import { createPlaywrightState } from './playwright-state.ts'
 import { appUrl } from './playwright-app-url.ts'
+import type { QueuedSendRequest } from '../shared/schema.ts'
 
 type MockCardState = {
   status: 'idle' | 'streaming'
@@ -16,6 +17,7 @@ type MockCardState = {
   wakeTimerArmedAt?: string
   wakeTimerWakeAt?: string
   wakeTimerPendingTargetIds?: string[]
+  queuedSends?: QueuedSendRequest[]
   wakeTimerQueuedSends?: Array<{
     id: string
     prompt: string
@@ -524,6 +526,7 @@ const installMockApis = async (
             wakeTimerWakeAt: initialCard.wakeTimerWakeAt,
             wakeTimerPendingTargetIds: initialCard.wakeTimerPendingTargetIds,
             wakeTimerQueuedSends: initialCard.wakeTimerQueuedSends,
+            queuedSends: initialCard.queuedSends,
             messages: initialCard.messages,
           },
           ...(peerCard
@@ -1662,6 +1665,124 @@ test('right-clicking send while a card is running queues the composer message', 
   await expect(textarea).toHaveValue('')
   await expect(page.locator('.composer-queued-send')).toContainText('Right-click queue item')
   await expect.poll(() => mock.readRequests()).toEqual([])
+})
+
+test('editing a later queued message lets earlier items run but holds its turn and keeps the draft', async ({ page }) => {
+  const mock = await installMockApis(page)
+  await page.goto(appUrl)
+  const draft = getActiveComposerTextarea(page)
+  for (const message of ['First', 'Second', 'Third', 'Fourth']) {
+    await draft.fill(message)
+    await page.getByRole('button', { name: 'Send message' }).click({ button: 'right' })
+  }
+  await draft.fill('Only a draft')
+  const queue = page.locator('.composer-queued-send')
+  await queue.getByRole('button', { name: '4 queued' }).click({ timeout: 3000 })
+  await queue.getByRole('button', { name: 'Withdraw' }).nth(2).click()
+  await queue.getByRole('button', { name: 'Edit' }).nth(1).click()
+  const editor = queue.getByRole('textbox')
+  await expect(editor).toHaveValue('Second')
+  await editor.fill('Updated')
+  expect(mock.readRequests()).toEqual([])
+  await emitStreamEvent(page, 'stream-1', 'done', {})
+  await expect.poll(() => mock.readRequests()).toEqual(['message:First'])
+  await emitStreamEvent(page, 'stream-2', 'done', {})
+  await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.status).toBe('idle')
+  await expect(queue.getByRole('button', { name: 'Send first now' })).toBeDisabled()
+  expect(mock.readRequests()).toEqual(['message:First'])
+  await queue.getByRole('button', { name: 'Save' }).click()
+  await expect.poll(() => mock.readRequests()).toEqual(['message:First', 'message:Updated'])
+  await emitStreamEvent(page, 'stream-3', 'done', {})
+  await expect.poll(() => mock.readRequests()).toEqual(['message:First', 'message:Updated', 'message:Fourth'])
+  await expect(draft).toHaveValue('Only a draft')
+})
+
+test('discarding a due queue edit with Escape sends the original only once', async ({ page }) => {
+  const mock = await installMockApis(page)
+  await page.goto(appUrl)
+  await getActiveComposerTextarea(page).fill('Original')
+  await page.getByRole('button', { name: 'Send message' }).click({ button: 'right' })
+  const queue = page.locator('.composer-queued-send')
+  await queue.getByRole('button', { name: '1 queued' }).click({ timeout: 3000 })
+  await queue.getByRole('button', { name: 'Edit' }).click()
+  const editor = queue.getByRole('textbox')
+  await editor.fill('Changed')
+  await emitStreamEvent(page, 'stream-1', 'done', {})
+  await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.status).toBe('idle')
+  expect(mock.readRequests()).toEqual([])
+  await editor.press('Escape')
+  await expect.poll(() => mock.readRequests()).toEqual(['message:Original'])
+  await expect(queue).toHaveCount(0)
+})
+
+test('a saved queue edit survives reload with its original attachment and never sends on idle', async ({ page }) => {
+  const attachment = { id: 'image-1', fileName: 'screen.png', mimeType: 'image/png' as const, sizeBytes: 128 }
+  const mock = await installMockApis(page, {
+    initialCard: {
+      status: 'idle', messages: [],
+      queuedSends: [{ id: 'with-image', prompt: 'Before', attachments: [attachment] }],
+    },
+  })
+  await page.goto(appUrl)
+  const queue = page.locator('.composer-queue')
+  await queue.getByRole('button', { name: '1 queued' }).click()
+  await queue.getByRole('button', { name: 'Edit' }).click()
+  await expect(queue).toContainText('screen.png')
+  await queue.getByRole('textbox').fill('After')
+  await queue.getByRole('textbox').press('Control+Enter')
+  await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.queuedSends)
+    .toEqual([{ id: 'with-image', prompt: 'After', attachments: [attachment] }])
+  await page.reload()
+  await expect(queue).toContainText('After')
+  await queue.getByRole('button', { name: '1 queued' }).click()
+  await expect(queue).toContainText('screen.png')
+  expect(mock.readRequests()).toEqual([])
+})
+
+test('leaving the tab releases a blocked queue and cancelling all does not send the edited item', async ({ page }) => {
+  const mock = await installMockApis(page, {
+    peerCard: { id: 'peer', title: 'Another chat', status: 'idle', messages: [] },
+  })
+  await page.goto(appUrl)
+  const draft = getActiveComposerTextarea(page)
+  const queue = page.locator('.composer-queue')
+  const enqueueAndEdit = async (prompt: string) => {
+    await draft.fill(prompt)
+    await page.locator('.pane-tab-panel.is-active').getByRole('button', { name: 'Send message' }).click({ button: 'right' })
+    await queue.getByRole('button', { name: '1 queued' }).click()
+    await queue.getByRole('button', { name: 'Edit' }).click()
+    await queue.getByRole('textbox').fill('Unsaved change')
+  }
+  await enqueueAndEdit('First version')
+  await emitStreamEvent(page, 'stream-1', 'done', {})
+  await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.status).toBe('idle')
+  await page.locator('button[data-pane-tab-id="peer"]').click()
+  await expect.poll(() => mock.readRequests()).toEqual(['message:First version'])
+  await page.locator('button[data-pane-tab-id="card-1"]').click()
+  await enqueueAndEdit('Back to draft')
+  await emitStreamEvent(page, 'stream-2', 'done', {})
+  await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.status).toBe('idle')
+  await queue.getByRole('button', { name: 'Cancel all' }).click()
+  await expect(queue).toHaveCount(0)
+  await expect(draft).toHaveValue('Back to draft')
+  expect(mock.readRequests()).toEqual(['message:First version'])
+})
+
+test('Send now dispatches the first queued item before an edited second item', async ({ page }) => {
+  const mock = await installMockApis(page)
+  await page.goto(appUrl)
+  for (const prompt of ['Priority', 'Later']) {
+    await getActiveComposerTextarea(page).fill(prompt)
+    await page.getByRole('button', { name: 'Send message' }).click({ button: 'right' })
+  }
+  const queue = page.locator('.composer-queue')
+  await queue.getByRole('button', { name: '2 queued' }).click()
+  await queue.getByRole('button', { name: 'Edit' }).nth(1).click()
+  await queue.getByRole('button', { name: 'Send first now' }).click()
+  await expect.poll(() => mock.readRequests()[1]).toContain('Priority')
+  await expect(queue.getByRole('textbox')).toHaveValue('Later')
+  await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.queuedSends?.map((item) => item.prompt))
+    .toEqual(['Later'])
 })
 
 test('queued messages survive a renderer reload without dispatching on startup', async ({ page }) => {

@@ -18,7 +18,7 @@ import type {
 import type { AppLanguage } from '../../shared/schema'
 import type { CodexChatSettings } from '../../shared/codex-chat-settings'
 import type { CardRecoveryStatus } from '../stream-recovery-feedback'
-import type { QueuedSendSummary, SendMessageOptions } from './deferred-send-queue'
+import type { QueuedSendHandler, QueuedSendSummary, SendMessageOptions } from './deferred-send-queue'
 import type {
   AutomationBoardActions,
   AutomationBoardWorkspaceView,
@@ -126,6 +126,7 @@ type LayoutRendererProps = {
   ) => Promise<void>
   onStopMessage: (cardId: string) => Promise<void>
   onCancelQueuedSends?: (cardId: string) => void
+  onChangeQueuedSend?: QueuedSendHandler
   onSendNextQueuedNow?: (cardId: string) => void
   onCancelWakeTimerBatch?: (cardId: string) => void
   onWakeTimerBatchNow?: (cardId: string) => void

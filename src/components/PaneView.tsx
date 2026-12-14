@@ -56,7 +56,7 @@ import {
   notifyForensicsRescueEvent,
   recordPanelUnmountForForensics,
 } from '../diagnostics/stuck-pane-forensics'
-import type { QueuedSendSummary, SendMessageOptions } from './deferred-send-queue'
+import type { QueuedSendHandler, QueuedSendSummary, SendMessageOptions } from './deferred-send-queue'
 import { arePaneViewPropsEqual, cardKeepsPaneRuntimeWhenInactive, hasRunningSubagentsCached } from './layout-memoization'
 import { getAutomationBoard, getLayoutTabIds } from '../../shared/default-state'
 import { getAutoReadCardId } from './pane-read-state'
@@ -182,6 +182,7 @@ type PaneViewProps = {
   ) => Promise<void>
   onStopMessage: (cardId: string) => Promise<void>
   onCancelQueuedSends?: (cardId: string) => void
+  onChangeQueuedSend?: QueuedSendHandler
   onSendNextQueuedNow?: (cardId: string) => void
   onCancelWakeTimerBatch?: (cardId: string) => void
   onWakeTimerBatchNow?: (cardId: string) => void
@@ -365,6 +366,7 @@ const PaneViewView = ({
   onSendMessage,
   onStopMessage,
   onCancelQueuedSends,
+  onChangeQueuedSend,
   onSendNextQueuedNow,
   onCancelWakeTimerBatch,
   onWakeTimerBatchNow,
@@ -1688,6 +1690,7 @@ const PaneViewView = ({
                       ? () => onCancelQueuedSends(card.id)
                       : undefined
                   }
+                  onChangeQueuedSend={onChangeQueuedSend}
                   onSendNextQueuedNow={
                     onSendNextQueuedNow
                       ? () => onSendNextQueuedNow(card.id)

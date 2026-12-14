@@ -50,6 +50,12 @@ The composer renders a quiet status row above the input:
 
 Use existing theme tokens and subdued composer-note styling so the queue does not become louder than message content.
 
+## Individual edits and pane width
+
+Render the card queue and use a temporary editor separate from the composer draft. Apply changes by request ID against the latest runtime queue. Keep one in-memory edit lock per card; only a terminal release blocked at the head records a due turn. Discard on unmount and clear locks on cancellation/reset or restore. When releasing a due turn check the current owner, head and running status. A paused turn does not survive restart.
+
+Size the composer by its container, not the viewport. Reuse the existing textarea and its width observer so resizing and typing follow the same height and focus rules.
+
 ## Validation
 
 - Add focused Playwright coverage for:

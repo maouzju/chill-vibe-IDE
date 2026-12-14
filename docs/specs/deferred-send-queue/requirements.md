@@ -23,6 +23,10 @@ When a chat card is already streaming, clicking **Send message** currently behav
 13. **Lost-terminal fallback** — If stopping a stale running card succeeds but its renderer subscription never receives `done`, left-click send must still settle that exact old stream and dispatch the queued follow-up after a short grace period. A newer stream must never be finalized by the fallback.
 14. **Compaction escape hatch** — Ordinary follow-ups submitted while `/compact` is genuinely running still wait for compaction, but the queue's explicit **Send now** action must always interrupt the stale compaction stream and dispatch the selected prompt. A remembered `/compact` boundary must never make **Send now** requeue the same prompt forever.
 
+15. **Individual edits** — Expand the count to edit or withdraw a single request. Preserve other requests, attachments, the ordinary draft and the running stream. Cancelling all still restores the queue to the draft.
+16. **FIFO hold** — Earlier items may proceed, but never send or overtake the edited item. Saving or discarding releases only an already due turn. Collapsing or leaving the tab discards unsaved changes. Restored idle queues still require explicit dispatch.
+17. **Narrow composer** — Give the prompt a full row above model and actions in narrow panes. Keep the wide composer unchanged.
+
 ## Non-goals
 
 - Reordering individual queued messages in this slice.

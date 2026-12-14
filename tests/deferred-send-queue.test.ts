@@ -3,6 +3,8 @@ import test from 'node:test'
 
 import {
   buildQueuedSendRuntimeState,
+  changeQueuedSend,
+  QueuedSendEdits,
   isAttackPatternBlockedCommand,
   shouldStopRunForAttackPattern,
   resolveQueuedSendTargetColumnId,
@@ -23,6 +25,49 @@ const columns = [
     },
   },
 ]
+
+const queue = [
+  { id: 'first', prompt: 'first', attachments: [] },
+  { id: 'second', prompt: 'old', attachments: [{ id: 'image', fileName: 'shot.png', mimeType: 'image/png' as const, sizeBytes: 128 }] },
+  { id: 'last', prompt: 'last', attachments: [] },
+]
+
+test('a queued edit follows its ID past earlier dispatch and preserves its attachments and neighbours', () => {
+  const remaining = queue.slice(1)
+  const saved = changeQueuedSend(remaining, 'second', 'new')
+  assert.deepEqual(saved, [{ ...queue[1], prompt: 'new' }, queue[2]])
+  assert.equal(changeQueuedSend(remaining, 'first', 'late'), remaining)
+  assert.equal(changeQueuedSend(remaining, 'last', '   '), remaining)
+  assert.equal(changeQueuedSend(remaining, 'second', '')[0]?.attachments[0]?.id, 'image')
+  assert.deepEqual(changeQueuedSend(queue, 'second', null), [queue[0], queue[2]])
+  assert.equal(queue[1]?.prompt, 'old')
+})
+
+test('only a due edited head blocks FIFO, until a matching release exactly once', () => {
+  const edits = new QueuedSendEdits()
+  edits.begin('card', 'second')
+  assert.equal(edits.blocks('card', 'first', true), false)
+  assert.equal(edits.blocks('other', 'second', true), false)
+  assert.equal(edits.blocks('card', 'second', true), true)
+  assert.equal(edits.blocks('card', 'second', true), true)
+  assert.equal(edits.finish('card', 'first'), undefined)
+  assert.equal(edits.finish('card', 'second'), true)
+  assert.equal(edits.finish('card', 'second'), undefined)
+  assert.equal(edits.blocks('card', 'second', true), false)
+})
+
+test('manual clicks, restoring an idle queue and clearing a card never arm a future send', () => {
+  const edits = new QueuedSendEdits()
+  edits.begin('card', 'first')
+  assert.equal(edits.blocks('card', 'first', false), true)
+  assert.equal(edits.finish('card', 'first'), false)
+  edits.begin('card', 'first')
+  edits.blocks('card', 'first', true)
+  edits.clear('card')
+  assert.equal(edits.finish('card', 'first'), undefined)
+  edits.begin('card', 'first')
+  assert.equal(edits.finish('card', 'first'), false)
+})
 
 test('queued send summaries show the next prompt and attachment count', () => {
   assert.deepEqual(

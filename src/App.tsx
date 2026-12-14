@@ -466,7 +466,7 @@ import {
 import { getAutoReadCardIdsForVisiblePanes, shouldMarkCardUnreadOnStreamDone } from './components/pane-read-state'
 import { clearFileTreeCacheForCard } from './components/tool-card-state'
 import { evictTextEditorModel, retargetTextEditorPaths } from './components/text-editor-model-cache'
-import { WORKSPACE_ENTRY_MOVED_EVENT, type WorkspaceEntryMovedDetail } from './workspace-entry-remap'
+import { isSameWorkspacePath, WORKSPACE_ENTRY_MOVED_EVENT, type WorkspaceEntryMovedDetail } from './workspace-entry-remap'
 import { setPendingEditorReveal } from './components/text-editor-reveal'
 import { resolveExistingWorkspaceFilePath } from './components/workspace-file-fallback'
 import {
@@ -531,7 +531,7 @@ import {
   EyeOffIcon,
 } from './components/Icons'
 import { ProjectSchedules } from './components/ProjectSchedules'
-import { dueTask, launchTimes, nextRun } from './project-schedules'
+import { dueTask, launchTimes, nextRun, scheduleRunView, updateScheduleList } from './project-schedules'
 import { WorkspaceColumn } from './components/WorkspaceColumn'
 import {
   resolveGitAgentModel,
@@ -6959,6 +6959,11 @@ function App() {
             })
           }
 
+          if (runSuccessCallbacks && activityFlushedState.settings.projectSchedules?.some(t =>
+            t.lastRun?.cardId === card.id && !t.lastRun.outcome && !t.lastRun.entryId,
+          )) {
+            actions.push({ type: 'finishProjectScheduleRun', columnId, cardId: card.id })
+          }
           persistAfterActions(actions, applyActions(actions))
           if (!donePlan.finalizeLogicalRun) {
             if (donePlan.releaseQueuedSends) {
@@ -9170,7 +9175,9 @@ function App() {
       const cardId = crypto.randomUUID()
       // Advance and add the background tab together before sending: a busy peer leaves
       // the occurrence pending, and a late startup must not replay every missed day.
-      const projectSchedules = tasks.map(t => t === task ? { ...t, next: nextRun(t, now), last: +now } : t)
+      const projectSchedules = tasks.map(t => t === task
+        ? { ...t, next: nextRun(t, now), last: +now, lastRun: { cardId } }
+        : t)
       persistImmediately(applyActions([
         { type: 'updateSettings', patch: { projectSchedules } },
         { type: 'addTab', columnId: column.id, paneId: getFirstPane(column.layout).id,
@@ -10449,16 +10456,20 @@ function App() {
     recentCrashRecovery,
   ])
 
-  const handleRestoreSession = useCallback((columnId: string, entryId: string) => {
-    void (async () => {
+  const handleRestoreSession = useCallback(async (columnId: string, entryId: string) => {
       try {
         const column = getColumn(columnId)
+        if (!column) return false
         const paneId = resolveColumnPaneTarget(columnId) ?? (column ? getFirstPane(column.layout).id : undefined)
         const entry = await resolveSessionHistoryEntryForRestore({
           entryId,
           state: appStateRef.current,
           loadEntry: loadSessionHistoryEntry,
         })
+        // Loading a deep archive is async. Don't consume it if its project closed or changed meanwhile.
+        const target = getColumn(columnId)
+        if (!target || !isSameWorkspacePath(target.workspacePath, entry.workspacePath) ||
+          !isSameWorkspacePath(column.workspacePath, target.workspacePath)) return false
         const actions: IdeAction[] = [
           {
             type: 'importExternalSession',
@@ -10475,15 +10486,16 @@ function App() {
 
         persistAfterActions(actions, nextState)
         updateLatestKnownAppState(nextState)
-        await hideInternalSessionHistory({
+        void hideInternalSessionHistory({
           entryId,
           provider: entry.provider,
           sessionId: entry.sessionId,
-        })
+        }).catch(error => console.error('[history] Failed to hide restored entry.', error))
+        return true
       } catch (error) {
         console.error('[history] Failed to restore archived session.', error)
+        return false
       }
-    })()
   }, [applyActions, getColumn, persistAfterActions, resolveColumnPaneTarget])
 
   const restoreConfidentClosedSession = (notice: {
@@ -10495,7 +10507,7 @@ function App() {
     entryId?: string
     sessionId?: string
   }) => {
-    // handleRestoreSession 对不存在的列也会把历史条目删掉：工作区已经关了就不动，会话留在历史里等用户自己恢复。
+    // 工作区已经关了就不动，会话留在历史里等用户自己恢复。
     const targetColumn =
       getColumn(notice.columnId) ??
       appStateRef.current.columns.find((entry) => entry.workspacePath === notice.workspacePath)
@@ -15739,12 +15751,22 @@ function App() {
           path={schedulePath}
           zh={appState.settings.language === 'zh-CN'}
           tasks={appState.settings.projectSchedules ?? []}
+          columns={appState.columns}
+          openRun={async taskId => {
+            const { columns, settings } = appStateRef.current
+            const task = settings.projectSchedules?.find(t => t.id === taskId)
+            if (!task?.lastRun) return false
+            const view = scheduleRunView(task, columns)
+            if (!view?.columnId) return false
+            if (task.lastRun.entryId) return handleRestoreSession(view.columnId, task.lastRun.entryId)
+            navigateToSubagentCard(task.lastRun.cardId)
+            return true
+          }}
           launchFailed={launchFailed}
           close={() => setSchedulePath('')}
           change={(id, update) => {
             const tasks = appStateRef.current.settings.projectSchedules ?? []
-            const projectSchedules = tasks.filter(t => t.id !== id)
-            if (update) projectSchedules.push(update)
+            const projectSchedules = updateScheduleList(tasks, id, update)
             persistImmediately(applyAction({ type: 'updateSettings', patch: { projectSchedules } }))
           }}
         />

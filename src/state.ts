@@ -85,6 +85,7 @@ import type {
 import { isDuplicateTrailingErrorMessage, stripConsecutiveDuplicateErrorMessages } from './fallback-retry'
 import { automationBoardRequirementMaxChars, defaultAutoUrgeProfileId } from '../shared/schema'
 import { isAgentDeclaredPending } from '../shared/agent-pending-marker'
+import { mapScheduledRuns, rebindScheduledRun, settleScheduledRun } from './project-schedules'
 
 type Placement = 'before' | 'after'
 
@@ -811,6 +812,7 @@ export type IdeAction =
       unread?: boolean
     }
   | { type: 'settleStreamActivities'; columnId: string; cardId: string }
+  | { type: 'finishProjectScheduleRun'; columnId: string; cardId: string }
   | { type: 'recordRecentWorkspace'; path: string }
   | { type: 'removeRecentWorkspaces'; paths: string[] }
   | { type: 'restoreSession'; columnId: string; entryId: string; paneId?: string }
@@ -1602,21 +1604,22 @@ const redistributeWidthsAfterColumnRemoval = (columns: BoardColumn[], removedCol
   })
 }
 
-const archiveColumnChatsToHistory = (
-  history: SessionHistoryEntry[] | undefined,
-  column: BoardColumn | undefined,
+const archiveChat = (
+  state: AppState,
+  card: ChatCard,
+  workspacePath: string,
   workspaceCloseId?: string,
-  language: AppState['settings']['language'] = 'zh-CN',
+  entryId?: string,
 ) => {
-  if (!column) {
-    return history ?? []
-  }
-
-  return getOrderedColumnCards(column).reduce(
-    (nextHistory, card) =>
-      archiveCardToHistory(nextHistory, card, column.workspacePath, workspaceCloseId, language),
-    history ?? [],
+  const sessionHistory = archiveCardToHistory(
+    state.sessionHistory, card, workspacePath, workspaceCloseId, state.settings.language, entryId,
   )
+  if (sessionHistory === state.sessionHistory) return state
+  // 按归档动作本身绑定。计划常常每天创建同名会话，按标题或时间找会串到另一天。
+  return mapScheduledRuns({ ...state, sessionHistory }, run =>
+    run.cardId === card.id && !run.entryId
+      ? { ...run, entryId: sessionHistory[0]!.id, outcome: run.outcome ?? 'stopped' }
+      : run)
 }
 
 const updateColumn = (
@@ -2041,7 +2044,7 @@ const restoreSessionEntryToColumn = (
 ) => {
   const restoredCard = buildRestoredCard(state, entry)
 
-  return insertCardIntoColumn(state, columnId, restoredCard, paneId)
+  return rebindScheduledRun(insertCardIntoColumn(state, columnId, restoredCard, paneId), entry.id, restoredCard.id)
 }
 
 const restoreClosedWorkspaceSnapshotToColumn = (
@@ -2071,12 +2074,12 @@ const restoreClosedWorkspaceSnapshotToColumn = (
     }
   })
 
-  return {
+  return mapScheduledRuns({
     ...next,
-    sessionHistory: next.sessionHistory.filter(
-      (entry) => entry.workspaceCloseId !== snapshot.closeId,
-    ),
-  }
+    sessionHistory: next.sessionHistory.filter(entry => entry.workspaceCloseId !== snapshot.closeId),
+  }, run => run.entryId && snapshot.column.cards[run.cardId] &&
+    next.sessionHistory.some(entry => entry.id === run.entryId && entry.workspaceCloseId === snapshot.closeId)
+    ? { ...run, entryId: undefined } : run)
 }
 
 const restoreLegacyClosedWorkspaceToColumn = (
@@ -2089,10 +2092,11 @@ const restoreLegacyClosedWorkspaceToColumn = (
     return state
   }
 
-  const restoredCards = entries
-    .slice()
-    .reverse()
-    .map((entry) => buildRestoredCard(state, entry))
+  const restoredCards = entries.slice().reverse().map(entry => {
+    const card = buildRestoredCard(state, entry)
+    state = rebindScheduledRun(state, entry.id, card.id)
+    return card
+  })
   const cards = Object.fromEntries(restoredCards.map((card) => [card.id, card]))
   const entryIds = new Set(entries.map((entry) => entry.id))
   const next = updateColumn(state, columnId, (currentColumn) => {
@@ -2415,7 +2419,11 @@ const restoreAutomationBoardForColumn = (
 }
 
 export const ideReducer = (state: AppState, action: IdeAction): AppState => {
-  const next = ideReducerCore(state, action)
+  let next = ideReducerCore(state, action)
+  if (next !== state && (action.type === 'finishStoppedStream' ||
+    (action.type === 'updateCard' && action.patch.status === 'error'))) {
+    next = settleScheduledRun(next, action.columnId, action.cardId, action.type === 'finishStoppedStream' ? 'stopped' : 'failed')
+  }
   // core 原样返回 = 这次 action 什么都没干（stale paneId、找不到卡、非法 lane…）。
   // 这类分支的守卫测试断言的是**引用相等**，镜像哪怕只写一次工作区也会把它们
   // 全部打红，而且确实不该有副作用：没变的东西没什么可镜像的。
@@ -2827,15 +2835,11 @@ const ideReducerCore = (state: AppState, action: IdeAction): AppState => {
     }
     case 'removeColumn': {
       const column = state.columns.find((item) => item.id === action.columnId)
-      const sessionHistory = archiveColumnChatsToHistory(
-        state.sessionHistory,
-        column,
-        action.workspaceCloseId,
-        state.settings.language,
-      )
+      const archived = column ? getOrderedColumnCards(column).reduce(
+        (next, card) => archiveChat(next, card, column.workspacePath, action.workspaceCloseId), state,
+      ) : state
       return touchState({
-        ...state,
-        sessionHistory,
+        ...archived,
         columns: redistributeWidthsAfterColumnRemoval(state.columns, action.columnId),
       })
     }
@@ -3169,19 +3173,10 @@ const ideReducerCore = (state: AppState, action: IdeAction): AppState => {
         return state
       }
 
-      const sessionHistory =
-        column.workspacePath.trim() !== ''
-          ? archiveCardToHistory(
-              state.sessionHistory,
-              card,
-              column.workspacePath,
-              undefined,
-              state.settings.language,
-              action.archiveEntryId,
-            )
-          : state.sessionHistory
-
-      const next = updateColumn({ ...state, sessionHistory }, action.columnId, (currentColumn) => {
+      const archived = column.workspacePath.trim()
+        ? archiveChat(state, card, column.workspacePath, undefined, action.archiveEntryId)
+        : state
+      const next = updateColumn(archived, action.columnId, (currentColumn) => {
         if (!findPaneInLayout(currentColumn.layout, action.paneId) || !currentColumn.cards[action.tabId]) {
           return currentColumn
         }
@@ -3460,12 +3455,12 @@ const ideReducerCore = (state: AppState, action: IdeAction): AppState => {
     case 'resetCardConversation': {
       const resetColumn = state.columns.find((column) => column.id === action.columnId)
       const resetCard = resetColumn?.cards[action.cardId]
-      const sessionHistory =
+      const archived =
         resetCard && resetColumn?.workspacePath
-          ? archiveCardToHistory(state.sessionHistory, resetCard, resetColumn.workspacePath, undefined, state.settings.language)
-          : state.sessionHistory
+          ? archiveChat(state, resetCard, resetColumn.workspacePath)
+          : state
 
-      const next = updateCard({ ...state, sessionHistory }, action.columnId, action.cardId, (card) => ({
+      const next = updateCard(archived, action.columnId, action.cardId, (card) => ({
         ...card,
         title: action.title ?? '',
         status: 'idle',
@@ -3579,6 +3574,10 @@ const ideReducerCore = (state: AppState, action: IdeAction): AppState => {
           }
         }),
       )
+    case 'finishProjectScheduleRun': {
+      const next = settleScheduledRun(state, action.columnId, action.cardId, 'completed')
+      return next === state ? state : touchState(next)
+    }
     case 'finishStoppedStream':
       return touchState(
         updateCard(state, action.columnId, action.cardId, (card) => {
@@ -3705,7 +3704,7 @@ const ideReducerCore = (state: AppState, action: IdeAction): AppState => {
     case 'removeSessionHistory': {
       const idsToRemove = new Set(action.entryIds)
       return touchState({
-        ...state,
+        ...mapScheduledRuns(state, run => run.entryId && idsToRemove.has(run.entryId) ? undefined : run),
         sessionHistory: state.sessionHistory.filter((entry) => !idsToRemove.has(entry.id)),
       })
     }
@@ -3755,7 +3754,9 @@ const ideReducerCore = (state: AppState, action: IdeAction): AppState => {
         messages: retireUntrackedClaudeAgents(action.entry.messages),
       }
 
-      const next = insertCardIntoColumn(state, action.columnId, importedCard, action.paneId)
+      const next = rebindScheduledRun(
+        insertCardIntoColumn(state, action.columnId, importedCard, action.paneId), action.entry.id, importedCard.id,
+      )
 
       return touchState({
         ...next,

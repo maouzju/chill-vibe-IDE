@@ -1,12 +1,71 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { appSettingsSchema } from '../shared/schema.ts'
-import { createDefaultSettings, normalizeAppSettings } from '../shared/default-state.ts'
+import { createDefaultSettings, createDefaultState, getFirstPane, normalizeAppSettings } from '../shared/default-state.ts'
+import { ideReducer } from '../src/state.ts'
+import { scheduleRunView, updateScheduleList } from '../src/project-schedules.ts'
 import { nextRun, dueTask, launchTimes } from '../src/project-schedules.ts'
 import { launchScript } from '../electron/project-launch.ts'
 
 const now = new Date(2026, 11, 11, 9)
 const task = { id: '1', path: 'D:/Git/a', prompt: 'check', time: '09:00', days: [1,2,3,4,5], enabled: true, idle: true, launch: true, next: +now }
+
+const dispatched = () => {
+  const state = createDefaultState(task.path)
+  const col = state.columns[0]!
+  const pane = getFirstPane(col.layout)
+  const cardId = pane.activeTabId!
+  state.settings.projectSchedules = [{ ...task, last: +now, lastRun: { cardId } }]
+  return { state, cardId, columnId: col.id, paneId: pane.id }
+}
+
+test('scheduled runs: dispatch and pending are not success, terminal result is bounded and survives a settings edit', () => {
+  const { state, cardId, columnId } = dispatched()
+  const read = (s: typeof state) => s.settings.projectSchedules![0]!
+  assert.deepEqual(appSettingsSchema.parse(state.settings).projectSchedules, state.settings.projectSchedules)
+  assert.equal(scheduleRunView(read(state), state.columns)?.status, 'dispatched')
+  const pending = ideReducer(state, { type: 'updateCard', cardId, columnId, patch: { backgroundWorkPending: true } })
+  assert.equal(scheduleRunView(read(pending), pending.columns)?.status, 'running')
+  const replied = ideReducer(state, { type: 'appendMessages', columnId, cardId, messages: [
+    { id:'reply', role:'assistant', content:'x'.repeat(900) + '\n**已检查 8 次提交。**', createdAt: now.toISOString() },
+  ] })
+  const done = ideReducer(replied, { type:'finishProjectScheduleRun', columnId, cardId })
+  const result = read(done).lastRun
+  assert.deepEqual(result, { cardId, outcome:'completed', summary:'已检查 8 次提交。' })
+  assert.deepEqual(updateScheduleList([read(done)], task.id, { ...task, prompt:'改过的要求' })[0]?.lastRun, result)
+  const later = ideReducer(done, { type:'updateCard', cardId, columnId, patch:{status:'error'} })
+  assert.deepEqual(read(later).lastRun, result, 'a manual follow-up must not overwrite the scheduled result')
+})
+
+test('a failed or stopped scheduled run is not a success; a stale completion cannot settle a newer run', () => {
+  const {state, cardId, columnId} = dispatched()
+  const failed = ideReducer(state, {type:'updateCard',cardId,columnId,patch:{status:'error'}})
+  assert.equal(failed.settings.projectSchedules?.[0]?.lastRun?.outcome,'failed')
+  const stopped = ideReducer(state, {type:'finishStoppedStream',cardId,columnId,unread:false})
+  assert.equal(stopped.settings.projectSchedules?.[0]?.lastRun?.outcome,'stopped')
+  state.settings.projectSchedules![0]!.lastRun = {cardId:'newer'}
+  assert.equal(ideReducer(state,{type:'finishProjectScheduleRun',columnId,cardId}),state)
+})
+
+test('schedule links follow exact archive and restored card ids, not titles; deleting the archive retires the link', () => {
+  const {state, cardId, columnId, paneId} = dispatched()
+  const withMessage=ideReducer(state,{type:'appendMessages',cardId,columnId,messages:[
+    {id:'reply',role:'assistant',content:'done',createdAt:now.toISOString()},
+  ]})
+  const done=ideReducer(withMessage,{type:'finishProjectScheduleRun',columnId,cardId})
+  const closed=ideReducer(done,{type:'closeTab',columnId,paneId,tabId:cardId,archiveEntryId:'scheduled-archive'})
+  const entry=closed.sessionHistory[0]!
+  const read=(s:typeof state)=>s.settings.projectSchedules![0]!.lastRun
+  assert.equal(read(closed)?.entryId,entry.id)
+  assert.equal(read(closed)?.summary,'done')
+  const imported=ideReducer(closed,{type:'importExternalSession',columnId,paneId,entry})
+  const reopened=ideReducer(imported,{type:'removeSessionHistory',entryIds:[entry.id]})
+  const restoredId=getFirstPane(reopened.columns[0]!.layout).activeTabId!
+  assert.notEqual(restoredId,cardId)
+  assert.deepEqual(read(reopened),{cardId:restoredId,outcome:'completed',summary:'done'})
+  const deleted=ideReducer(closed,{type:'removeSessionHistory',entryIds:[entry.id]})
+  assert.equal(read(deleted),undefined)
+})
 const cols: Parameters<typeof launchTimes>[1] = [{ workspacePath: 'd:\\Git\\a', cards: {} }, { workspacePath: 'D:/Git/b', cards: { b: {status:'streaming'} } }]
 test('local weekly boundaries and missed runs', () => {
   assert.equal(nextRun(task, now), +new Date(2026,11,14,9))

@@ -10426,6 +10426,88 @@ for (const theme of ['dark', 'light'] as const) {
   })
 }
 
+for (const theme of ['light', 'dark'] as const) {
+  test(`schedule result links use the exact session in ${theme}`, async ({ page }) => {
+    const state = createMockState()
+    state.settings.theme = theme
+    const column = state.columns[0]!
+    const first = Object.values(column.cards)[0]!
+    const now = new Date(2026, 11, 14, 9)
+    const tomorrow = new Date(2026, 11, 15, 9)
+    const prompt = '检查昨天的提交，标出会影响发布的问题。'
+    const reply = '查了 8 次提交，有 1 项需要你确认。'
+    const card = { ...first, id: 'last-run', title: prompt, messages: [
+      { id:'last-reply', role:'assistant' as const, content:reply, createdAt:now.toISOString() },
+    ] }
+    column.cards = { [first.id]: { ...first, title: prompt }, [card.id]: card }
+    state.settings.projectSchedules = [{
+      id: 'daily', path:column.workspacePath, enabled:true, idle:true, launch:false, prompt,
+      time:'09:00', days:[1,2,3,4,5,6,0], next:+tomorrow, last:+now,
+      lastRun: { cardId:card.id, outcome:'completed', summary:reply },
+    }]
+    await page.clock.setFixedTime(new Date(2026, 11, 14, 12))
+    await mockAppApis(page,{state})
+    await page.setViewportSize({ width: theme === 'light' ? 420 : 1100, height: 710 })
+    await page.goto(appUrl)
+    const open = page.getByRole('button',{name:/项目设置 · 计划任务/}).first()
+    await open.click()
+    const panel = page.locator('.project-schedules')
+    const link = panel.getByRole('button', {name:/查看会话/})
+    await expect(link).toHaveCount(1, {timeout:2500})
+    await expect(panel).toContainText(reply)
+    await expect(panel).toHaveScreenshot(`project-last-result-${theme}.png`)
+    await link.focus()
+    await link.press('Enter')
+    await expect(panel).toHaveCount(0)
+    await expect(page.locator('.pane-tab-panel.is-active')).toContainText(reply)
+    await page.locator('[data-pane-tab-id="last-run"] .pane-tab-close').click()
+    await open.click()
+    await expect(link).toBeEnabled()
+    await link.click()
+    await expect(page.locator('.pane-tab-panel.is-active')).toContainText(reply)
+    await open.click()
+    await link.click()
+    await expect(page.locator('.pane-tab')).toHaveCount(2)
+  })
+}
+
+test('project schedule result follows real dispatch, stream completion, and reload', async ({page}) => {
+  const state = createMockState()
+  state.settings.projectSchedules = [{
+    id:'daily', path:state.columns[0]!.workspacePath, enabled:true, idle:true,
+    launch:false, time:'09:00', days:[1,2,3,4,5,6,0], prompt:'核对发布说明', next:1,
+  }]
+  await mockAppApis(page,{state})
+  await page.addInitScript(() => {
+    if (window.electronAPI) window.electronAPI.subscribeChatStream = async (_, subscriptionId) => {
+      document.body.dataset.scheduleSubscription = subscriptionId
+    }
+  })
+  await page.route('**/api/chat/message', route => route.fulfill({json:{streamId:route.request().postDataJSON().streamId}}))
+  await page.goto(appUrl)
+  await expect(page.locator('body')).toHaveAttribute('data-schedule-subscription', /.+/, {timeout:18000})
+  const open = page.getByRole('button',{name:/项目设置 · 计划任务/}).first()
+  await open.click()
+  const result = page.locator('.schedule-last-run')
+  await expect(result).toContainText('运行中')
+  await page.evaluate(() => {
+    for (const [event, data] of [['delta', {content:'已检查全部记录。'}], ['done', {}]]) {
+      window.dispatchEvent(new CustomEvent('chill-vibe:chat-stream', {
+        detail:{subscriptionId:document.body.dataset.scheduleSubscription,event,data},
+      }))
+    }
+  })
+  await expect(result).toContainText('已检查全部记录。')
+  await expect(result).toContainText('已结束')
+  await expect.poll(() => page.evaluate(async () => {
+    const saved = await (await fetch('/api/state')).json()
+    return saved.settings.projectSchedules?.[0]?.lastRun?.summary
+  })).toBe('已检查全部记录。')
+  await page.reload()
+  await open.click()
+  await expect(result).toContainText('已检查全部记录。')
+})
+
 test('project schedules distinguish the last run from an expired task', async ({page}) => {
   const state = createMockState()
   const base = { path:state.columns[0].workspacePath, enabled:true, idle:true, launch:false, time:'09:00', days:[1] }

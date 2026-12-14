@@ -1,6 +1,61 @@
 import { isWakeTimerPeerBackgroundBusy } from './components/wake-timer'
-import type { ChatCard, ProjectSchedule } from '../shared/schema'
+import type { AppState, BoardColumn, ChatCard, ProjectSchedule } from '../shared/schema'
+import { getLayoutTabIds } from '../shared/default-state'
+import { latestResultSummary } from './session-result'
 import { isSameWorkspacePath } from './workspace-entry-remap'
+
+type LastRun = NonNullable<ProjectSchedule['lastRun']>
+
+export function updateScheduleList(tasks: ProjectSchedule[], id: string, update?: ProjectSchedule) {
+  if (!update) return tasks.filter(task => task.id !== id)
+  const current = tasks.find(task => task.id === id)
+  if (!current) return [...tasks, update]
+  // 编辑表单打开期间也可能派发或跑完，旧表单不拥有执行记录。
+  return tasks.map(task => task !== current ? task : { ...update, last: current.last, lastRun: current.lastRun })
+}
+
+export function scheduleRunView(task: ProjectSchedule, columns: readonly BoardColumn[]) {
+  const run = task.lastRun
+  if (!run) return
+  const owner = columns.find(c => isSameWorkspacePath(c.workspacePath, task.path) &&
+    (run.entryId ? !c.docked : c.cards[run.cardId] && getLayoutTabIds(c.layout).includes(run.cardId)))
+  const card = !run.entryId && owner?.cards[run.cardId]
+  const status = run.outcome ?? (card && (card.status === 'streaming' || card.backgroundWorkPending) ? 'running'
+    : card && card.status === 'error' ? 'failed' : 'dispatched')
+  return { status, summary: run.summary, columnId: owner?.id }
+}
+
+export function mapScheduledRuns(state: AppState, update: (run: LastRun) => LastRun | undefined) {
+  if (!state.settings.projectSchedules?.length) return state
+  let changed = false
+  const projectSchedules = state.settings.projectSchedules.map(task => {
+    if (!task.lastRun) return task
+    const lastRun = update(task.lastRun)
+    if (lastRun === task.lastRun) return task
+    changed = true
+    return { ...task, lastRun }
+  })
+  return changed ? { ...state, settings: { ...state.settings, projectSchedules } } : state
+}
+
+export function settleScheduledRun(state: AppState, columnId: string, cardId: string, outcome: LastRun['outcome']) {
+  return mapScheduledRuns(state, run => {
+    if (run.cardId !== cardId || run.entryId || run.outcome) return run
+    const card = state.columns.find(c => c.id === columnId)?.cards[cardId]
+    if (!card) return run
+    const summary = outcome === 'completed' ? latestResultSummary(card.messages) : ''
+    return { ...run, outcome, ...(summary ? { summary } : {}) }
+  })
+}
+
+export function rebindScheduledRun(state: AppState, entryId: string, cardId: string) {
+  return mapScheduledRuns(state, run => {
+    if (run.entryId !== entryId) return run
+    const rebound = { ...run, cardId }
+    delete rebound.entryId
+    return rebound
+  })
+}
 
 type Project = {
   workspacePath: string

@@ -20219,6 +20219,31 @@ body.is-col-resizing .automation-board-lane-resize-handle::after {
 }
 .project-schedules button.schedule-primary:not(.icon-button) { background: var(--accent); color: var(--page-bg); }
 .project-schedules button.schedule-primary:hover:not(:disabled) { filter: brightness(1.1); }
+.schedule-last-run {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: .45rem;
+  align-items: center;
+  background: var(--panel-soft);
+  padding: .45rem .6rem;
+  border-radius: var(--r-md);
+  font-size: .8rem;
+}
+.schedule-last-run span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  line-height: 1.55;
+}
+.schedule-last-run[data-outcome='failed'] strong, .schedule-last-run [role='alert'] { color: var(--danger); }
+.schedule-last-run[data-outcome='running'] strong { color: var(--warn); }
+.project-schedules .schedule-last-run button:not(.icon-button) {
+  padding: .35rem .45rem;
+  color: var(--accent);
+  border-color: transparent;
+  background: transparent;
+}
 .project-schedules :disabled { opacity: .5; }
 .project-schedules :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 

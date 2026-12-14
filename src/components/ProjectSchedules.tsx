@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import type { AppSettings, ProjectSchedule } from '../../shared/schema'
+import type { AppSettings, BoardColumn, ProjectSchedule } from '../../shared/schema'
 import { buildModelPickerOptions, getModelPickerOptionKey, getModelLabel, isToolCardModel, type ModelPickerCustomization } from '../../shared/models'
 import { getReasoningOptionsForModel } from '../../shared/reasoning'
-import { expired, nextRun, scheduleDuration } from '../project-schedules'
+import { expired, nextRun, scheduleDuration, scheduleRunView } from '../project-schedules'
 import { isSameWorkspacePath } from '../workspace-entry-remap'
 import { CloseIcon, IconButton } from './Icons'
 
@@ -13,11 +13,13 @@ const fresh = (path: string): ProjectSchedule => ({
   launch: false, idle: true, next: 0,
 })
 
-export function ProjectSchedules({ path, settings, customization, tasks, zh, launchFailed, change, close }: {
+export function ProjectSchedules({ path, settings, customization, tasks, columns, openRun, zh, launchFailed, change, close }: {
   path: string
   settings: AppSettings
   customization: ModelPickerCustomization
   tasks: ProjectSchedule[]
+  columns: BoardColumn[]
+  openRun: (taskId: string) => Promise<boolean>
   zh: boolean
   launchFailed: boolean
   change: (id: string, task?: ProjectSchedule) => void
@@ -35,6 +37,8 @@ export function ProjectSchedules({ path, settings, customization, tasks, zh, lau
     .filter(e => e.value !== 'ultracode') : []
   const [now, setNow] = useState(Date.now)
   const [removing, setRemoving] = useState('')
+  const [opening, setOpening] = useState('')
+  const [openFailed, setOpenFailed] = useState('')
   useEffect(() => {
     const node = dialog.current!
     node.showModal()
@@ -59,6 +63,43 @@ export function ProjectSchedules({ path, settings, customization, tasks, zh, lau
     return effort ? model + ' · ' + effort.label : model
   }
   const cancel = label('取消','Cancel')
+  const lastRun = (task: ProjectSchedule) => {
+    const view = scheduleRunView(task, columns)
+    if (!view || !task.last) return null
+    const status = {
+      dispatched: label('已派发', 'Dispatched'),
+      running: label('运行中', 'Running'),
+      failed: label('失败', 'Failed'),
+      stopped: label('已停止', 'Stopped'),
+      completed: label('已结束', 'Finished'),
+    }[view.status]
+    const time = new Date(task.last).toLocaleString(zh ? 'zh-CN' : 'en', {
+      month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit',
+    })
+    return (
+      <div className="schedule-last-run" data-outcome={view.status}>
+        <div>
+          <small>{label('上次 ', 'Last ')}{time} · <strong>{status}</strong></small>
+          {view.summary && <span title={view.summary}>{view.summary}</span>}
+          {openFailed === task.id && <small role="alert">{label('暂时无法打开这次会话。', 'Could not open this session.')}</small>}
+        </div>
+        {view.columnId ? (
+          <button type="button" disabled={!!opening} onClick={async () => {
+            setOpening(task.id)
+            setOpenFailed('')
+            const opened = await openRun(task.id)
+            if (opened) close()
+            else {
+              setOpenFailed(task.id)
+              setOpening('')
+            }
+          }}>
+            {opening === task.id ? label('打开中…', 'Opening…') : label('查看会话', 'View chat')}
+          </button>
+        ) : <small>{label('会话不可用', 'Chat unavailable')}</small>}
+      </div>
+    )
+  }
   return (
     <dialog className="project-schedules" ref={dialog} onCancel={close} aria-labelledby="schedule-title">
       <header>
@@ -84,6 +125,7 @@ export function ProjectSchedules({ path, settings, customization, tasks, zh, lau
             {t.idle && label(' · 仅项目空闲时',' · When idle')}
             {t.launch && label(' · 自动启动',' · Auto-launch')}
           </small>
+          {lastRun(t)}
           <footer>
             {removing === t.id ? <>
               <button onClick={() => setRemoving('')}>{cancel}</button>

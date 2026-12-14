@@ -881,6 +881,13 @@ export const projectScheduleSchema = z.object({
   launch: z.boolean(),
   next: z.number().int().positive(),
   last: z.number().optional(),
+  // last 是派发时间，不是完成证明。旧任务没有可核验的关联，不能用同名标题代替。
+  lastRun: z.object({
+    cardId: z.string().min(1),
+    entryId: z.string().min(1).optional(),
+    outcome: z.enum(['completed', 'failed', 'stopped']).optional(),
+    summary: z.string().max(120).optional(),
+  }).optional(),
 })
 export type ProjectSchedule = z.infer<typeof projectScheduleSchema>
 

@@ -17,7 +17,35 @@ import {
   type ChatCard,
   type ChatMessage,
 } from '../shared/schema.ts'
-import { ideReducer, isColumnVisibleOnBoard, selectDockedColumnStatus } from '../src/state.ts'
+import { ideReducer, isColumnVisibleOnBoard, selectDockedColumnStatus, selectDockedColumnActivity } from '../src/state.ts'
+import { latestResultSummary } from '../src/session-result.ts'
+
+it('docked preview only includes unread, finished, reachable and visible tabs', () => {
+  const make = (title: string) => ({ ...createCard(title), unread: true })
+  const mine = make('mine')
+  const other = { ...make('other'), remoteDispatched: true }
+  const busy = { ...make('busy'), status: 'streaming' as const }
+  const read = { ...make('read'), unread: false, completionGlow: true }
+  const cards = [mine, other, busy, read]
+  const column = createColumn({ cards: Object.fromEntries(cards.map(c => [c.id, c])) })
+  const orphan = make('orphan')
+  column.cards[orphan.id] = orphan
+  assert.deepEqual(selectDockedColumnActivity(column, true).unread.map(c => c.title), ['mine'])
+  assert.deepEqual(selectDockedColumnActivity(column, false).unread.map(c => c.title), ['mine', 'other'])
+  assert.equal(selectDockedColumnActivity(column, true).running, true)
+  assert.equal(mine.unread, true)
+})
+
+it('result preview skips tool activity, never leaks a previous turn, and prefers an explicit result', () => {
+  const msg = (role: ChatMessage['role'], content: string, kind?: string): ChatMessage =>
+    ({ id: 'm', createdAt: new Date().toISOString(), role, content, ...(kind ? { meta: { kind } } : {}) })
+  const messages = [msg('assistant', '旧结果'), msg('user', '新问题')]
+  assert.equal(latestResultSummary(messages), '')
+  messages.push(msg('assistant', '**已修复布局。**\n\n已解决'), msg('assistant', 'pnpm test', 'command'), msg('system', '', 'run-duration'))
+  assert.equal(latestResultSummary(messages), '已修复布局。')
+  messages.push(msg('assistant', '正文\n<chill-vibe-confident-close>已生成两张截图</chill-vibe-confident-close>'))
+  assert.equal(latestResultSummary(messages), '已生成两张截图')
+})
 import {
   getAutoReadCardIdsForVisiblePanes,
   shouldMarkCardUnreadOnStreamDone,

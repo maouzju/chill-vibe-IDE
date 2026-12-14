@@ -8535,18 +8535,15 @@ for (const theme of ['dark', 'light'] as const) {
 
     expect(Number.parseFloat(firstItemLineHeight)).toBeGreaterThanOrEqual(Number.parseFloat(firstItemFontSize) * 1.45)
 
-    await page.mouse.move(listRect.left + listRect.width / 2, listRect.top + Math.min(40, listRect.height / 2))
-    await page.mouse.wheel(0, 320)
-
-    await expect
-      .poll(async () => await fileList.evaluate((node) => node.scrollTop))
-      .toBeGreaterThan(listMetrics.scrollTop)
-
+    // Chromium can capture a partially repainted wheel frame even after scrollTop settles.
+    // Snapshot a deterministic scroll position first, then exercise real wheel input in reverse.
     const snapshotScrollTop = await fileList.evaluate((node) => {
       const target = Math.min(320, node.scrollHeight - node.clientHeight)
       node.scrollTop = target
       return target
     })
+    expect(snapshotScrollTop).toBeGreaterThan(listMetrics.scrollTop)
+    await page.mouse.move(listRect.left + listRect.width / 2, listRect.top + Math.min(40, listRect.height / 2))
     await expect.poll(async () => await fileList.evaluate((node) => node.scrollTop)).toBe(snapshotScrollTop)
     await page.evaluate(() => new Promise<void>((resolve) => {
       requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
@@ -8556,6 +8553,8 @@ for (const theme of ['dark', 'light'] as const) {
       animations: 'disabled',
       caret: 'hide',
     })
+    await page.mouse.wheel(0, -320)
+    await expect.poll(() => fileList.evaluate(node => node.scrollTop)).toBeLessThan(snapshotScrollTop)
   })
 }
 

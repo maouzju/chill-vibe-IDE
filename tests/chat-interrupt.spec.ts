@@ -3,6 +3,7 @@ import { expect, test, type Page } from '@playwright/test'
 import { createPlaywrightState } from './playwright-state.ts'
 import { appUrl } from './playwright-app-url.ts'
 import type { QueuedSendRequest } from '../shared/schema.ts'
+import { streamingQueuedStateSaveDelayMs } from '../src/hooks/persistence-queue.ts'
 
 type MockCardState = {
   status: 'idle' | 'streaming'
@@ -1203,6 +1204,10 @@ const finishConfidentCloseTurn = async (page: Page, mock: Awaited<ReturnType<typ
     content: 'Fixed and verified.\n\n<chill-vibe-confident-close>Export button works.</chill-vibe-confident-close>',
   })
   await emitStreamEvent(page, 'stream-2', 'done', {})
+  // The default expect retry interval grows to 1s, longer than the entire 520ms exit.
+  await page.waitForFunction(() =>
+    !!document.querySelector('[data-pane-tab-panel-id="card-1"][data-confident-closing]'),
+    undefined, { polling: 'raf', timeout: 10_000 })
 }
 
 test('confident close plays an exit animation on the panel and tab before closing', async ({ page }) => {
@@ -1601,10 +1606,12 @@ test('left-click send on a running Claude card injects into the live turn instea
   await expect(textarea).toHaveValue('')
   await expect.poll(() => mock.readRequests()).toEqual(['inject:stream-1:Mid-turn follow-up'])
   await expect(page.locator('.composer-queued-send')).toHaveCount(0)
+  await expect(page.locator('.message-user')).toContainText('Mid-turn follow-up')
+  // The live message is immediate, but the first streaming snapshot can take 5s (the default assertion timeout).
   await expect.poll(() => {
     const card = mock.readState().columns[0]?.cards['card-1']
     return card?.messages.map((message) => `${message.role}:${message.content}`)
-  }).toEqual(['assistant:Still answering', 'user:Mid-turn follow-up'])
+  }, { timeout: streamingQueuedStateSaveDelayMs + 3000 }).toEqual(['assistant:Still answering', 'user:Mid-turn follow-up'])
   const card = mock.readState().columns[0]?.cards['card-1']
   expect(card?.status).toBe('streaming')
   expect(card?.streamId).toBe('stream-1')

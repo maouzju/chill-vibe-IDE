@@ -6131,7 +6131,15 @@ for (const theme of ['dark', 'light'] as const) {
     await expect(settingsMenu).toBeVisible()
     await settingsMenu.locator('.composer-admin-access-row').hover()
     await expect(hint).toBeVisible()
-
+    await expect(hint).toBeInViewport({ ratio: 1 })
+    // The desktop tooltip follows the menu's fractional intrinsic width. An extra
+    // option can shift its text rasterization even though the hint itself is unchanged.
+    // Also check the narrow-window path, where the right viewport inset fixes its origin.
+    await page.mouse.move(0, 0)
+    await expect(hint).toBeHidden()
+    await page.setViewportSize({width:420, height:720})
+    await settingsMenu.locator('.composer-admin-access-row').hover()
+    await expect(hint).toBeInViewport({ ratio: 1 })
     await expect(hint).toHaveScreenshot(`composer-settings-hint-${theme}.png`, {
       animations: 'disabled',
       caret: 'hide',

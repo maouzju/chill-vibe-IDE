@@ -38,7 +38,7 @@ export function mapScheduledRuns(state: AppState, update: (run: LastRun) => Last
   return changed ? { ...state, settings: { ...state.settings, projectSchedules } } : state
 }
 
-export function settleScheduledRun(state: AppState, columnId: string, cardId: string, outcome: LastRun['outcome']) {
+export function settleScheduledRun(state: AppState, columnId: string, cardId: string, outcome: NonNullable<LastRun['outcome']>) {
   return mapScheduledRuns(state, run => {
     if (run.cardId !== cardId || run.entryId || run.outcome) return run
     const card = state.columns.find(c => c.id === columnId)?.cards[cardId]

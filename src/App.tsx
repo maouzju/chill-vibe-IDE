@@ -5126,7 +5126,7 @@ function App() {
     [],
   )
 
-  const navigateToSubagentCard = useCallback(
+  const navigateToCard = useCallback(
     (cardId: string) => {
       const actions = getSubagentNavigationActions(appStateRef.current.columns, cardId)
       const target = actions.find((action) => action.type === 'setActiveTab')
@@ -14419,7 +14419,7 @@ function App() {
                   dragging={columnDragInFlight || draggingDockedChipId !== null}
                   onPick={(cardId) => {
                     setActiveTopTab('ambience')
-                    navigateToSubagentCard(cardId)
+                    navigateToCard(cardId)
                   }}
                   type="button"
                   className={`app-topbar-docked-column${running ? ' is-running' : ''}${
@@ -14728,7 +14728,7 @@ function App() {
             column={column}
             subagentColumns={appState.columns}
             getSubagentChildTabs={getSubagentChildTabs}
-            onNavigateToCard={navigateToSubagentCard}
+            onNavigateToCard={navigateToCard}
             providers={providerByName}
             language={appState.settings.language}
             systemPrompt={appState.settings.systemPrompt}
@@ -15789,7 +15789,7 @@ function App() {
             const view = scheduleRunView(task, columns)
             if (!view?.columnId) return false
             if (task.lastRun.entryId) return handleRestoreSession(view.columnId, task.lastRun.entryId)
-            navigateToSubagentCard(task.lastRun.cardId)
+            navigateToCard(task.lastRun.cardId)
             return true
           }}
           launchFailed={launchFailed}

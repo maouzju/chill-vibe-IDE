@@ -917,3 +917,4 @@ A living list of traps that have wasted time before. **When you hit a new pitfal
 | 548 | Codex 0.177.3 的 Astra 6.3 支持动态推理不代表默认能调档。 | 2026-12-12 本地回环：缺 experimentalApi 或 features.step_model_switching 均返回 -32600；必须校验 turn/settings/update 的 applied，不能回落为发消息或打断。persistent 依据 model/list 和 persistent_mode 判断，不能按请求体 effort=disabled 判失效。见 scripts/probe-astra-native.mjs。 |
 | 549 | Codex 主回合正常结束后等子代理，追发消息却触发硬打断、重开会话（2026-12-13 省略 467 条历史）。 | 无 activeTurnId 不等于主会话不可用。仅在同一主线程确认 completed 且还在等子代理时，停止等待并保留 sessionId；守卫见 provider-system-prompt.test.ts 的 codex stop preserves。 |
 | 550 | 会话历史漏搜正文：独立 searchInternalSessionHistory 测试通过不代表列表可搜；目录满 2 万条后新归档还会标为 capacity。 | 回归要走 listInternalSessionHistory，覆盖正文中段、capacity 与先匹配后去重。见 tests/session-history-search.test.ts。 |
+| 551 | 点击历史命中片段一度定位正确，随后又跳到底部。 | PaneView 在激活后 720ms 内还会贴底，首次展开压缩窗口也会恢复旧锚点；仅本次显式定位让二者让行，稳定后再断言命中消息可见（tests/restore-session-flash.spec.ts）。 |

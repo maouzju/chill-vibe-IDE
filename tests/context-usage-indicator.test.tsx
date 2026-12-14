@@ -37,12 +37,12 @@ const render = (overrides: Partial<ContextUsageIndicatorProps> = {}) =>
       messages: [recorded(44377, 200000)],
       provider: 'claude',
       streaming: false,
-      hasSession: true,
+      sessionId: 'current-session',
       language: 'zh-CN',
       autoCompactEnabled: true,
       autoCompactThresholdPercent: 80,
       ...overrides,
-    } as ContextUsageIndicatorProps),
+    } satisfies ContextUsageIndicatorProps),
   )
 
 describe('输入框旁的上下文占用指示', () => {
@@ -71,12 +71,12 @@ describe('输入框旁的上下文占用指示', () => {
     assert.equal(render({ messages: [] }), '')
   })
 
-  it('不支持的 CLI 不显示', () => {
+  it('不沿用其他提供方的读数', () => {
     assert.equal(render({ provider: 'gemini' }), '')
   })
 
   it('会话已经不在了、又没有回合在跑时不显示旧数字', () => {
-    assert.equal(render({ hasSession: false }), '')
+    assert.equal(render({ sessionId: undefined }), '')
   })
 
   it('接近和到达自动压缩阈值时换颜色档位', () => {
@@ -96,6 +96,6 @@ describe('输入框旁的上下文占用指示', () => {
   it('回合进行中刚开了新会话：不知道就不显示，不拿旧会话的数字顶上', () => {
     clearContextUsage('card-a')
 
-    assert.equal(render({ streaming: true, hasSession: false }), '')
+    assert.equal(render({ streaming: true, sessionId: undefined }), '')
   })
 })

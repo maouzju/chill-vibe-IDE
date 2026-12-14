@@ -6051,6 +6051,8 @@ for (const theme of ['dark', 'light'] as const) {
     await expect(utilityGroup.getByRole('button', { name: 'Use This Type' })).toHaveCount(0)
     await expect(utilityGroup.getByRole('button', { name: 'Current Type' })).toHaveCount(0)
 
+    // The helper scrolls the form beneath the navigation click; don't snapshot an incidental hover hint.
+    await page.mouse.move(0, 0)
     await expect(utilityGroup).toHaveScreenshot(`settings-auto-urge-profiles-${theme}.png`, {
       animations: 'disabled',
       caret: 'hide',
@@ -6486,6 +6488,10 @@ for (const theme of ['dark', 'light'] as const) {
     await queue.getByRole('button', { name: '编辑' }).nth(1).click()
     const editor = queue.getByRole('textbox')
     await expect(editor).toBeFocused()
+    // Click again to place the cursor. The ordinary draft must not reclaim focus on the next frame.
+    await editor.click()
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+    await expect(editor).toBeFocused({ timeout: 1000 })
     await editor.fill('')
     await expect(queue.getByRole('button', { name: '保存' })).toBeDisabled()
     await editor.fill('再截一张窄栏下的效果。')
@@ -6500,6 +6506,29 @@ for (const theme of ['dark', 'light'] as const) {
     expect((await readRect(input)).right).toBeLessThanOrEqual((await readRect(actions)).left)
     await page.setViewportSize({ width: 390, height: 720 })
     await expect.poll(async () => (await readRect(input)).bottom <= (await readRect(model)).top).toBe(true)
+    const controls = await readRect(actions)
+    const picker = await readRect(model)
+    expect(controls.right).toBeLessThanOrEqual((await readRect(row)).right + 1)
+    expect(picker.right <= controls.left + 1 || picker.bottom <= controls.top + 1).toBe(true)
+  })
+
+  test(`narrow composer controls do not overlap the context meter in ${theme}`, async ({page}) => {
+    const state = createContextUsageState(theme, 144_000)
+    const column = state.columns[0]!
+    const chat = column.cards[0]!
+    chat.model = 'gpt-6.3-astra'
+    for (const id of ['2','3']) {
+      state.columns.push({ ...column, id: 'col-' + id, cards: [{ ...chat, id: 'card-' + id }] })
+    }
+    await page.setViewportSize({ width: 450, height: 760 })
+    await mockAppApis(page, {state})
+    await page.goto(appUrl)
+    const row = page.locator('.composer-input-row').first()
+    await expect(row.locator('.composer-context-usage')).toBeVisible()
+    const controls = await readRect(row.locator('.composer-actions'))
+    const picker = await readRect(row.locator('.composer-model-select'))
+    expect(controls.right).toBeLessThanOrEqual((await readRect(row)).right + 1)
+    expect(picker.right <= controls.left + 1 || picker.bottom <= controls.top + 1).toBe(true)
   })
 
   test(`queued send notice stays readable in ${theme} theme`, async ({ page }) => {
@@ -10691,6 +10720,9 @@ for (const theme of ['light', 'dark'] as const) {
     }]
     await page.clock.setFixedTime(new Date(2026, 11, 14, 12))
     await mockAppApis(page,{state})
+    await page.addInitScript(() => {
+      if (window.electronAPI) window.electronAPI.hideInternalSessionHistory = async () => undefined
+    })
     await page.setViewportSize({ width: theme === 'light' ? 420 : 1100, height: 710 })
     await page.goto(appUrl)
     const open = page.getByRole('button',{name:/项目设置 · 计划任务/}).first()

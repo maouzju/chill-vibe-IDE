@@ -9,7 +9,9 @@ import {
   sessionHistoryEntrySchema,
   type Provider,
   type SessionHistoryEntry,
+  type SessionHistoryResult,
 } from '../shared/schema.js'
+import { findSessionHistoryHit } from '../shared/session-history-hit.js'
 import { getAppDataDir } from './app-paths.js'
 import {
   readDataMaintenanceLedger,
@@ -637,7 +639,7 @@ export const listInternalSessionHistory = async ({
   query: string
   dataDir?: string
 }): Promise<{
-  entries: SessionHistoryEntry[]
+  entries: SessionHistoryResult[]
   total: number
   maintenance: SessionHistoryCatalogMaintenanceStatus
 }> => {
@@ -653,12 +655,17 @@ export const listInternalSessionHistory = async ({
     return normalizePath(entry.workspacePath) === normalizedWorkspace &&
       !hiddenIds.has(entry.id) && !(key && hiddenSessions.has(key))
   }
-  const candidates: SessionHistoryEntry[] = []
-  const pending: Array<{ name: string; entry?: SessionHistoryEntry }> = []
+  const candidates: SessionHistoryResult[] = []
+  const metadataFiles = new Map<SessionHistoryResult, string>()
+  const pending: Array<{ name: string; entry?: SessionHistoryResult }> = []
   for (const { entry, sourceFileName } of catalogEntries) {
     if (!visible(entry)) continue
-    if (!normalizedQuery || metadataSearchText(entry).includes(normalizedQuery)) candidates.push(entry)
-    else pending.push({ name: sourceFileName, entry })
+    if (!normalizedQuery) candidates.push(entry)
+    else if (metadataSearchText(entry).includes(normalizedQuery)) {
+      const result = { ...entry }
+      candidates.push(result)
+      metadataFiles.set(result, sourceFileName)
+    } else pending.push({ name: sourceFileName, entry })
   }
 
   if (normalizedQuery) {
@@ -673,6 +680,9 @@ export const listInternalSessionHistory = async ({
         : undefined
       if (!entry || visible(entry)) pending.push({ name: stamp.name, entry })
     }
+  }
+  const scanPending = async () => {
+    const directory = getHistoryDirectory(dataDir)
     let cursor = 0
     const scan = async () => {
       while (cursor < pending.length) {
@@ -689,17 +699,21 @@ export const listInternalSessionHistory = async ({
           }
           if (!visible(summary) || raw.id !== summary.id || typeof raw.workspacePath !== 'string' ||
             normalizePath(raw.workspacePath) !== normalizedWorkspace) continue
-          if (metadataSearchText(summary).includes(normalizedQuery) ||
-            (Array.isArray(raw.messages) && raw.messages.some(message =>
-              typeof message?.content === 'string' && message.content.toLocaleLowerCase().includes(normalizedQuery)
-            ))) candidates.push(summary)
+          const hit = Array.isArray(raw.messages) ? findSessionHistoryHit(raw.messages, normalizedQuery) : undefined
+          if (entry && metadataFiles.has(entry)) {
+            if (hit) entry.hit = hit
+          } else if (hit || metadataSearchText(summary).includes(normalizedQuery)) {
+            candidates.push(hit ? { ...summary, hit } : summary)
+          }
         } catch {
           // One damaged archive must not discard other matches.
         }
       }
     }
     await Promise.all(Array.from({ length: Math.min(4, pending.length) }, scan))
+    pending.length = 0
   }
+  if (pending.length) await scanPending()
   candidates.sort((left, right) => right.archivedAt.localeCompare(left.archivedAt))
 
   const seenSessions = new Set<string>()
@@ -711,9 +725,16 @@ export const listInternalSessionHistory = async ({
     return true
   })
 
+  // For broad metadata matches (provider, path), fetch snippets only for the visible page.
+  const entries = unique.slice(0, maxResults)
+  for (const entry of entries) {
+    const name = metadataFiles.get(entry)
+    if (name) pending.push({ name, entry })
+  }
+  if (pending.length) await scanPending()
   return {
     total: unique.length,
-    entries: unique.slice(0, maxResults),
+    entries,
     maintenance: await getMaintenanceStatus(dataDir),
   }
 }

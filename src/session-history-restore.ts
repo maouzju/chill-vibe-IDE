@@ -1,14 +1,19 @@
 import type {
   AppState,
+  ChatMessage,
   InternalSessionHistoryLoadRequest,
   InternalSessionHistoryLoadResponse,
   SessionHistoryEntry,
+  SessionHistoryHit,
 } from '../shared/schema'
+import { resolveSessionHistoryHit } from '../shared/session-history-hit'
+import { retireUntrackedClaudeAgents } from '../shared/claude-agent-push'
 
 type RestoreState = Pick<AppState, 'sessionHistory'>
 
 type ResolveSessionHistoryEntryOptions = {
   entryId: string
+  hit?: SessionHistoryHit
   state: RestoreState
   loadEntry: (request: InternalSessionHistoryLoadRequest) => Promise<InternalSessionHistoryLoadResponse>
 }
@@ -22,17 +27,26 @@ const isCompleteSessionHistoryEntry = (entry: SessionHistoryEntry) => {
   return !entry.messagesPreview && entry.messages.length >= expectedMessageCount
 }
 
+// App dispatches each import to two reducers; the generated card IDs can differ. The
+// imported message array survives both passes, and this association never crosses IPC.
+const historyFocus = new WeakMap<ChatMessage[], ChatMessage>()
+export const getHistoryFocus = (messages: ChatMessage[]) => historyFocus.get(messages)
+export const clearHistoryFocus = (messages: ChatMessage[]) => historyFocus.delete(messages)
+
 export const resolveSessionHistoryEntryForRestore = async ({
   entryId,
+  hit,
   state,
   loadEntry,
 }: ResolveSessionHistoryEntryOptions): Promise<SessionHistoryEntry> => {
   const localEntry = state.sessionHistory.find((entry) => entry.id === entryId)
 
-  if (localEntry && isCompleteSessionHistoryEntry(localEntry)) {
-    return localEntry
-  }
-
-  const response = await loadEntry({ entryId })
-  return response.entry
+  const response: InternalSessionHistoryLoadResponse = localEntry && isCompleteSessionHistoryEntry(localEntry)
+    ? { entry: localEntry }
+    : await loadEntry(hit ? { entryId, hit } : { entryId })
+  if (!hit) return response.entry
+  const messages = retireUntrackedClaudeAgents(response.entry.messages.slice())
+  const focus = response.focusMessage ?? resolveSessionHistoryHit(messages, hit)
+  if (focus) historyFocus.set(messages, focus)
+  return { ...response.entry, messages }
 }

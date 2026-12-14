@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { resolveSessionHistoryEntryForRestore } from '../src/session-history-restore.ts'
+import { getHistoryFocus, resolveSessionHistoryEntryForRestore } from '../src/session-history-restore.ts'
 import type { SessionHistoryEntry } from '../shared/schema.ts'
 
 const createHistoryEntry = (overrides: Partial<SessionHistoryEntry> = {}): SessionHistoryEntry => ({
@@ -39,6 +39,20 @@ test('restores a complete in-memory history entry before the delayed save reache
 
   assert.equal(restored, localEntry)
   assert.equal(diskLoaderCalled, false)
+})
+
+test('matches regenerated IDs by timestamp and body, and does not attach jump metadata to stored data', async () => {
+  const entry = createHistoryEntry()
+  const createdAt = entry.messages[0]!.createdAt
+  entry.messages.unshift({ id: 'older', role: 'user', content: 'Restore another archive', createdAt })
+  const hit = { messageId: 'old-id', createdAt, before: '', match: 'Restore', after: ' me' }
+  const restored = await resolveSessionHistoryEntryForRestore({
+    entryId: entry.id, state: { sessionHistory: [entry] }, hit,
+    loadEntry: async () => { throw new Error('should not load') },
+  })
+  assert.equal(getHistoryFocus(restored.messages)?.id, 'message-1')
+  assert.equal(getHistoryFocus(entry.messages), undefined)
+  assert.deepEqual(restored, entry)
 })
 
 test('loads a full transcript from disk when the renderer only has a lightweight history preview', async () => {

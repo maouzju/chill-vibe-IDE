@@ -742,6 +742,61 @@ test('opening a large session history keeps the pane responsive', async ({ page 
   await expect(composer).toHaveValue('responsive after large history restore')
 })
 
+for (const mode of ['folded', 'outside-tail', 'title'] as const) {
+  test(`history body hit restores ${mode} without losing the latest turns`, async ({ page }) => {
+    await mockAppApis(page)
+    await page.goto(appUrl)
+    await page.locator('.card-shell').first().waitFor()
+    await page.evaluate((mode) => {
+      const api = window.electronAPI!
+      const createdAt = '2026-12-14T10:00:00.000Z'
+      const entry = {
+        id: 'deep-hit', title: '导出位置', provider: 'codex' as const,
+        model: 'gpt-5.5', workspacePath: 'd:/Git/chill-vibe', archivedAt: createdAt,
+        messageCount: 180, messages: [], messagesPreview: true,
+      }
+      const target = {
+        id: 'rebuilt', role: 'assistant' as const, createdAt, content: '窄屏时，把导出放进更多菜单。',
+      }
+      api.listInternalSessionHistory = async ({ query }) => ({
+        entries: query ? [{ ...entry, hit: { messageId: 'original', createdAt, before: '', match: '窄屏', after: '时，把导出放进更多菜单。' } }] : [],
+        total: query ? 1 : 0, maintenance: { phase: 'complete', processed: 1, skipped: 0 },
+      })
+      api.hideInternalSessionHistory = async () => {}
+      api.loadSessionHistoryEntry = async ({ hit }) => ({
+        entry: {
+          ...entry, messagesPreview: false,
+          messages: Array.from({ length: 180 }, (_, index) => {
+            if (index === 55 && mode !== 'outside-tail') return target
+            if (index === 115) return { id: 'boundary', role: 'user' as const, createdAt, content: '/compact', meta: { compactBoundary: 'true' } }
+            return { id: 'turn-' + index, role: 'assistant' as const, createdAt, content: '第 ' + index + ' 条记录' }
+          }),
+        },
+        ...(mode === 'outside-tail' && hit ? { focusMessage: target } : {}),
+      })
+    }, mode)
+    await openSessionHistoryMenu(page)
+    await page.locator('.session-history-search').fill('窄屏')
+    await expect(page.locator('.session-history-hit mark')).toHaveText('窄屏')
+    if (mode === 'title') await page.locator('.session-history-title').click()
+    else await page.locator('.session-history-hit').click()
+    const chat = page.locator('.pane-tab-panel.is-active .message-list')
+    const message = chat.locator('[data-renderable-id="rebuilt"]')
+    await expect(chat.locator('[data-renderable-id="turn-179"]')).toHaveCount(1)
+    if (mode === 'title') {
+      await expect(message).toHaveCount(0)
+    } else {
+      await expect(message).toBeInViewport()
+      await expect(message).toContainText('窄屏时，把导出放进更多菜单。')
+      await page.waitForTimeout(800) // PaneView normally pins the new tab again through 720 ms.
+      await expect(message).toBeInViewport()
+      await expect.poll(async () => (await readMessageListMetrics(page)).distanceToBottom).toBeGreaterThan(200)
+      await chat.evaluate(node => { node.scrollTop = node.scrollHeight })
+      await expect(chat.locator('[data-renderable-id="turn-179"]')).toBeInViewport()
+    }
+  })
+}
+
 test('session history search filters internal entries by message content and shows a no-match empty state', async ({
   page,
 }) => {

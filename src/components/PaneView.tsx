@@ -623,6 +623,13 @@ const PaneViewView = ({
         return false
       }
 
+      // A snippet restore already chose its message in the child layout effect. Stop the
+      // entire 720 ms pinning sequence, not just the first scroll (deep-session-history-search).
+      if (activeMessageList.hasAttribute('data-history-jump')) {
+        shouldKeepSyncing = false
+        return false
+      }
+
       if (
         lastAppliedScrollTop !== null &&
         Math.abs(activeMessageList.scrollTop - lastAppliedScrollTop) > 1

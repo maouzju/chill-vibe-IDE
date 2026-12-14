@@ -1,4 +1,5 @@
-import type { AppLanguage, ExternalSessionSummary, Provider, SessionHistoryEntry } from '../../shared/schema'
+import type { AppLanguage, ExternalSessionSummary, Provider, SessionHistoryEntry, SessionHistoryResult } from '../../shared/schema'
+import { findSessionHistoryHit } from '../../shared/session-history-hit'
 import { isInterruptedRunReason } from '../app-helpers'
 
 const normalizeHistorySearchQuery = (value: string) => value.trim().toLocaleLowerCase()
@@ -44,7 +45,6 @@ const createInternalHistorySearchText = (entry: SessionHistoryEntry) =>
     entry.workspacePath,
     getSessionHistoryLifecycleLabel(entry, 'en'),
     getSessionHistoryLifecycleLabel(entry, 'zh-CN'),
-    ...entry.messages.map((message) => message.content),
   ]
     .join('\n')
     .toLocaleLowerCase()
@@ -52,17 +52,21 @@ const createInternalHistorySearchText = (entry: SessionHistoryEntry) =>
 const createExternalHistorySearchText = (entry: ExternalSessionSummary) =>
   [entry.title, providerSearchLabel(entry.provider), entry.model, entry.workspacePath].join('\n').toLocaleLowerCase()
 
-export const filterSessionHistoryEntries = (entries: SessionHistoryEntry[], query: string) => {
+export const filterSessionHistoryEntries = (entries: SessionHistoryEntry[], query: string): SessionHistoryResult[] => {
   const normalizedQuery = normalizeHistorySearchQuery(query)
   if (!normalizedQuery) {
     return entries
   }
 
-  return entries.filter((entry) => createInternalHistorySearchText(entry).includes(normalizedQuery))
+  return entries.flatMap((entry): SessionHistoryResult[] => {
+    const hit = findSessionHistoryHit(entry.messages, normalizedQuery)
+    if (hit) return [{ ...entry, hit }]
+    return createInternalHistorySearchText(entry).includes(normalizedQuery) ? [entry] : []
+  })
 }
 
 export const filterCatalogSessionHistoryForWorkspace = (
-  entries: SessionHistoryEntry[],
+  entries: SessionHistoryResult[],
   workspacePath: string,
 ) => {
   const normalizedWorkspacePath = normalizeHistoryWorkspacePath(workspacePath)
@@ -110,14 +114,15 @@ export const removeSessionHistoryEntryById = <T extends { id: string }>(
   : entries)
 
 export const mergeSessionHistorySearchResults = (
-  localEntries: SessionHistoryEntry[],
-  deepEntries: SessionHistoryEntry[],
+  localEntries: SessionHistoryResult[],
+  deepEntries: SessionHistoryResult[],
 ) => {
   const sorted = [...localEntries, ...deepEntries].sort((left, right) =>
     right.archivedAt.localeCompare(left.archivedAt),
   )
   const seenEntries = new Set<string>()
   const seenSessions = new Set<string>()
+  const deepHits = new Map(deepEntries.filter(entry => entry.hit).map(entry => [entry.id, entry.hit]))
   return sorted.filter((entry) => {
     if (seenEntries.has(entry.id)) return false
     const key = entry.sessionId?.trim() ? `${entry.provider}:${entry.sessionId.trim()}` : ''
@@ -125,5 +130,8 @@ export const mergeSessionHistorySearchResults = (
     seenEntries.add(entry.id)
     if (key) seenSessions.add(key)
     return true
+  }).map(entry => {
+    const hit = deepHits.get(entry.id)
+    return hit && hit !== entry.hit ? { ...entry, hit } : entry
   })
 }

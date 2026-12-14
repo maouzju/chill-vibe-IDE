@@ -6,7 +6,8 @@ import { afterEach, beforeEach, describe, it } from 'node:test'
 
 import { createDefaultState } from '../shared/default-state.ts'
 import type { SessionHistoryEntry } from '../shared/schema.ts'
-import { deleteSessionHistoryEntry } from '../server/state-store.ts'
+import { deleteSessionHistoryEntry, loadSessionHistoryEntry } from '../server/state-store.ts'
+import { internalSessionHistoryListResponseSchema, sessionHistoryEntrySchema } from '../shared/schema.ts'
 import {
   hideInternalSessionHistoryEntries,
   listInternalSessionHistory,
@@ -15,7 +16,7 @@ import {
   runSessionHistoryCatalogMaintenanceSlice,
   searchInternalSessionHistory,
 } from '../server/session-history-catalog.ts'
-import { filterCatalogSessionHistoryForWorkspace } from '../src/components/workspace-column-history.ts'
+import { filterCatalogSessionHistoryForWorkspace, filterSessionHistoryEntries, mergeSessionHistorySearchResults } from '../src/components/workspace-column-history.ts'
 
 const currentWorkspace = 'D:\\Git\\chill-vibe'
 const otherWorkspace = 'D:\\Git\\other-project'
@@ -150,6 +151,7 @@ describe('internal session history catalog search', () => {
     const search = () => listInternalSessionHistory({ dataDir, workspacePath: currentWorkspace, query: ' 打包 ' })
     const hit = await search()
     assert.deepEqual(hit.entries.map(e => [e.id, e.messageCount, e.messages.length]), [['middle', 184, 0]])
+    assert.equal(hit.entries[0]?.hit?.messageId, '95')
     const file = path.join(sidecarDir, 'catalog.json')
     const manifest = JSON.parse(await readFile(file, 'utf8'))
     const name = Buffer.from(entry.id).toString('base64url') + '.json'
@@ -158,9 +160,62 @@ describe('internal session history catalog search', () => {
     manifest.skippedFileNames = [name]
     manifest.skippedFileStamps = [{ name, size, mtimeMs, reason: 'capacity' }]
     await writeFile(file, JSON.stringify(manifest))
-    assert.deepEqual((await search()).entries.map(e => e.id), ['middle'])
+    assert.deepEqual((await search()).entries.map(e => e.hit?.messageId), ['95'])
     await hideInternalSessionHistoryEntries({ entryId: entry.id, provider: entry.provider })
     assert.equal((await search()).total, 0)
+  })
+
+  it('keeps the source characters when Unicode case folding changes the length before a hit', () => {
+    const archivedAt = '2026-12-14T08:00:00.000Z'
+    const entry = createHistoryEntry({
+      id: 'unicode', archivedAt,
+      messages: [{ id: '1', role: 'user', createdAt: archivedAt, content: 'İstanbul\nExport' }],
+    })
+    const hit = filterSessionHistoryEntries([entry], 'export')[0]?.hit
+    assert.equal(hit?.match, 'Export')
+    assert.equal(hit?.before, 'İstanbul\n')
+  })
+
+  it('combines a local preview with a bounded deep body hit even when the title matched first', async () => {
+    const archivedAt = '2026-12-14T08:00:00.000Z'
+    const body = '前'.repeat(1000) + 'Export[0] 放进菜单。' + '后'.repeat(2000)
+    const entry = createHistoryEntry({
+      id: 'both', sessionId: 'same', title: 'export[0]', archivedAt,
+      messages: Array.from({ length: 620 }, (_, i) => ({
+        id: String(i), role: 'assistant', createdAt: archivedAt,
+        content: i === 60 ? body : i === 618 ? '另一次 Export[0]' : '普通消息',
+      })),
+    })
+    const preview = { ...entry, messagesPreview: true, messages: entry.messages.slice(-4) }
+    const query = ' export[0] '
+    const local = filterSessionHistoryEntries([preview], query)
+    assert.equal(local[0]?.hit?.messageId, '618')
+    assert.equal(local[0]?.hit?.match, 'Export[0]')
+    assert.equal('hit' in preview, false)
+    await writeSidecar(entry)
+    await runSessionHistoryCatalogMaintenanceSlice({ dataDir })
+    const list = async (q: string) => internalSessionHistoryListResponseSchema.parse(
+      await listInternalSessionHistory({ dataDir, workspacePath: currentWorkspace, query: q }),
+    ).entries
+    const deep = await list(query)
+    assert.equal(deep[0]?.messages.length, 0)
+    assert.equal(deep[0]?.hit?.messageId, '60')
+    assert.equal(deep[0]?.hit?.match, 'Export[0]')
+    assert.match(deep[0]!.hit!.after, /放进菜单/)
+    assert.ok(JSON.stringify(deep[0]!.hit).length < 300)
+    assert.equal('hit' in sessionHistoryEntrySchema.parse(deep[0]), false)
+    const merged = mergeSessionHistorySearchResults(local, deep)
+    assert.equal(merged.length, 1)
+    assert.equal(merged[0]?.hit?.messageId, '60')
+    assert.equal(merged[0]?.messages, preview.messages)
+    assert.equal((await list(''))[0]?.hit, undefined)
+    assert.equal((await list('gpt-5.5'))[0]?.hit, undefined)
+    const ordinary = await loadSessionHistoryEntry({ entryId: entry.id })
+    assert.equal(ordinary.entry.messages.length, 500)
+    assert.equal(ordinary.focusMessage, undefined)
+    const focused = await loadSessionHistoryEntry({ entryId: entry.id, hit: deep[0]!.hit })
+    assert.deepEqual(focused.entry, ordinary.entry)
+    assert.equal(focused.focusMessage?.id, '60', 'load one out-of-window hit without replacing the live tail')
   })
 
   it('revalidates cached capacity summaries when a skipped archive changes', async () => {

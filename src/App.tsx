@@ -164,6 +164,7 @@ import type {
   ProviderStatus,
   RecentCrashRecovery,
   SessionHistoryEntry,
+  SessionHistoryHit,
   SetupStatus,
   OllamaStatus,
   StartupStateRecovery,
@@ -10467,13 +10468,15 @@ function App() {
     recentCrashRecovery,
   ])
 
-  const handleRestoreSession = useCallback(async (columnId: string, entryId: string) => {
+  const handleRestoreSession = useCallback(
+    async (columnId: string, entryId: string, hit?: SessionHistoryHit) => {
       try {
         const column = getColumn(columnId)
         if (!column) return false
-        const paneId = resolveColumnPaneTarget(columnId) ?? (column ? getFirstPane(column.layout).id : undefined)
+        const paneId = resolveColumnPaneTarget(columnId) ?? getFirstPane(column.layout).id
         const entry = await resolveSessionHistoryEntryForRestore({
           entryId,
+          hit,
           state: appStateRef.current,
           loadEntry: loadSessionHistoryEntry,
         })
@@ -10507,7 +10510,9 @@ function App() {
         console.error('[history] Failed to restore archived session.', error)
         return false
       }
-  }, [applyActions, getColumn, persistAfterActions, resolveColumnPaneTarget])
+    },
+    [applyActions, getColumn, persistAfterActions, resolveColumnPaneTarget],
+  )
 
   const restoreConfidentClosedSession = (notice: {
     id?: string
@@ -15002,7 +15007,7 @@ function App() {
             sessionHistory={sessionHistory}
             cardRecoveryStatuses={cardRecoveryStatuses}
             queuedSendSummaries={queuedSendSummaries}
-            onRestoreSession={(entryId) => handleRestoreSession(column.id, entryId)}
+            onRestoreSession={(entryId, hit) => handleRestoreSession(column.id, entryId, hit)}
             onDeleteSessionHistoryEntry={handleDeleteSessionHistoryEntry}
             onImportExternalSession={(entry) =>
               applyAction({

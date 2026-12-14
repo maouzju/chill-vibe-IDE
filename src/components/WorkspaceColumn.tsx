@@ -30,6 +30,8 @@ import type {
   ProviderStatus,
   RecentWorkspace,
   SessionHistoryEntry,
+  SessionHistoryHit,
+  SessionHistoryResult,
 } from '../../shared/schema'
 import type { CodexChatSettings } from '../../shared/codex-chat-settings'
 import { listExternalHistory, listInternalSessionHistory, loadExternalSession } from '../api'
@@ -271,7 +273,7 @@ type WorkspaceColumnProps = {
   onRecordRecentWorkspace: (path: string) => void
   onRemoveRecentWorkspaces: (paths: string[]) => void
   sessionHistory: SessionHistoryEntry[]
-  onRestoreSession: (entryId: string) => void
+  onRestoreSession: (entryId: string, hit?: SessionHistoryHit) => void
   onDeleteSessionHistoryEntry?: (entry: SessionHistoryEntry) => void
   onImportExternalSession: (entry: SessionHistoryEntry) => void
   cardRecoveryStatuses?: ReadonlyMap<string, CardRecoveryStatus>
@@ -397,7 +399,7 @@ const WorkspaceColumnView = ({
   const [historySearch, setHistorySearch] = useState('')
   const [externalSessions, setExternalSessions] = useState<ExternalSessionSummary[]>([])
   const [externalLoading, setExternalLoading] = useState(false)
-  const [catalogSessions, setCatalogSessions] = useState<SessionHistoryEntry[]>([])
+  const [catalogSessions, setCatalogSessions] = useState<SessionHistoryResult[]>([])
   const [internalMaintenance, setInternalMaintenance] = useState<DataMaintenanceStatus>({
     phase: 'idle',
     processed: 0,
@@ -456,7 +458,7 @@ const WorkspaceColumnView = ({
   }, [])
 
   const handleHistoryEntryContextMenu = useCallback(
-    (event: MouseEvent<HTMLButtonElement>, entry: SessionHistoryEntry) => {
+    (event: MouseEvent<HTMLElement>, entry: SessionHistoryEntry) => {
       if (!onDeleteSessionHistoryEntry) {
         return
       }
@@ -785,15 +787,15 @@ const WorkspaceColumnView = ({
   const activatedExternalImportIdRef = useRef<string | null>(null)
 
   const restoreSessionHistoryEntry = useCallback(
-    (entryId: string) => {
-      onRestoreSession(entryId)
+    (entryId: string, hit?: SessionHistoryHit) => {
+      onRestoreSession(entryId, hit)
       closeHistoryMenu()
     },
     [closeHistoryMenu, onRestoreSession],
   )
 
   const handleRestoreSessionHistoryPress = useCallback(
-    (event: MouseEvent<HTMLButtonElement>, entryId: string) => {
+    (event: MouseEvent<HTMLButtonElement>, entryId: string, hit?: SessionHistoryHit) => {
       if (event.button !== 0) {
         return
       }
@@ -805,19 +807,19 @@ const WorkspaceColumnView = ({
           activatedHistoryRestoreIdRef.current = null
         }
       }, 0)
-      restoreSessionHistoryEntry(entryId)
+      restoreSessionHistoryEntry(entryId, hit)
     },
     [restoreSessionHistoryEntry],
   )
 
   const handleRestoreSessionHistoryClick = useCallback(
-    (entryId: string) => {
+    (entryId: string, hit?: SessionHistoryHit) => {
       if (activatedHistoryRestoreIdRef.current === entryId) {
         activatedHistoryRestoreIdRef.current = null
         return
       }
 
-      restoreSessionHistoryEntry(entryId)
+      restoreSessionHistoryEntry(entryId, hit)
     },
     [restoreSessionHistoryEntry],
   )
@@ -1228,8 +1230,8 @@ const WorkspaceColumnView = ({
                         : `Still indexing ${internalMaintenance.processed}/${internalMaintenance.total ?? '…'}`}
                     </div>
                   ) : null}
-                  {filteredSessionHistory.map((entry) => (
-                    <button
+                  {filteredSessionHistory.map((entry) => {
+                    const titleButton = <button
                       key={entry.id}
                       type="button"
                       className={`session-history-item is-${getSessionHistoryLifecycle(entry)}`}
@@ -1253,7 +1255,26 @@ const WorkspaceColumnView = ({
                           : ''}
                       </span>
                     </button>
-                  ))}
+                    const hit = entry.hit
+                    if (!hit || !hasHistorySearch) return titleButton
+                    return (
+                      <div className="session-history-result" key={entry.id}>
+                        {titleButton}
+                        <button
+                          type="button"
+                          className="session-history-hit"
+                          title={language === 'zh-CN' ? '跳到这条消息' : 'Jump to this message'}
+                          onMouseDown={(event) => handleRestoreSessionHistoryPress(event, entry.id, hit)}
+                          onClick={() => handleRestoreSessionHistoryClick(entry.id, hit)}
+                          onContextMenu={(event) => handleHistoryEntryContextMenu(event, entry)}
+                        >
+                          <span><bdi>{hit.before.replace(/\s+/g, ' ')}</bdi></span>
+                          <mark>{hit.match}</mark>
+                          <span>{hit.after.replace(/\s+/g, ' ')}</span>
+                        </button>
+                      </div>
+                    )
+                  })}
                 </>
               )
             ) : null}

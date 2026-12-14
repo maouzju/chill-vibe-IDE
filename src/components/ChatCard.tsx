@@ -1,5 +1,6 @@
 import { memo, useCallback, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { dispatchCliMissing, getCliMissingCopy } from '../cli-missing-prompt'
+import { clearHistoryFocus, getHistoryFocus } from '../session-history-restore'
 import type {
   ClipboardEvent,
   CompositionEvent,
@@ -970,6 +971,7 @@ type ChatTranscriptProps = {
   messages: ChatCardModel['messages']
   messageListRef: RefObject<HTMLDivElement | null>
   renderableMessages: RenderableMessage[]
+  earlierHistoryHit?: ChatMessage
   restoreBottomSpacerPx: number
   compactionBannerCopy: ReturnType<typeof getCompactionBannerCopy> | null
   collapsedGroups: Set<string>
@@ -1025,6 +1027,7 @@ const ChatTranscript = memo(
     messages,
     messageListRef,
     renderableMessages,
+    earlierHistoryHit,
     restoreBottomSpacerPx,
     compactionBannerCopy,
     collapsedGroups,
@@ -1407,6 +1410,21 @@ const ChatTranscript = memo(
             onContextMenu={handleFilePathContextMenu}
             onClick={handleFilePathClick}
           >
+            {earlierHistoryHit ? (
+              <>
+                <MessageBubble
+                  language={language}
+                  message={earlierHistoryHit}
+                  workspacePath={workspacePath}
+                  answeredOption={null}
+                  onSelectAskUserOption={onSelectAskUserOption}
+                  onOpenFile={onOpenFile}
+                />
+                <div className="session-history-meta">
+                  {language === 'zh-CN' ? '以下是最近的消息' : 'Recent messages below'}
+                </div>
+              </>
+            ) : null}
             {compactionBannerCopy ? (
               <article className="message message-system">
                 <div className="message-content">
@@ -1869,7 +1887,14 @@ const ChatCardView = ({
     maxHeight: number
   } | null>(null)
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set())
-  const [revealedCompactedHistoryCount, setRevealedCompactedHistoryCount] = useState(0)
+  const historyFocus = useMemo(() => getHistoryFocus(card.messages), [card.messages])
+  const [revealedCompactedHistoryCount, setRevealedCompactedHistoryCount] = useState(() => {
+    if (!historyFocus) return 0
+    const target = card.messages.findIndex(message => message.id === historyFocus.id)
+    if (target < 0) return 0
+    const { hiddenMessageCount } = getCompactMessageWindow(card.messages, card.provider, card.status)
+    return target < hiddenMessageCount ? hiddenMessageCount - target + compactHistoryRevealBatchSize : 0
+  })
   const [archivedCompactedMessages, setArchivedCompactedMessages] = useState<ChatMessage[]>([])
   const compactedHistoryLoadCardIdRef = useRef<string | null>(null)
   const compactedHistoryLoadGenerationRef = useRef(0)
@@ -4201,6 +4226,29 @@ const ChatCardView = ({
     () => (deferInactivePaneChatBody ? [] : buildRenderableMessages(compactMessageWindow.visibleMessages)),
     [compactMessageWindow.visibleMessages, deferInactivePaneChatBody],
   )
+  const jumpedToHistory = useRef(false)
+  useLayoutEffect(() => {
+    if (!historyFocus || suspendPaneRuntimeEffects) return
+    const list = messageListRef.current
+    if (!list || !list.clientHeight) return
+    if (jumpedToHistory.current) return
+    const group = renderableMessages.find(entry =>
+      entry.type === 'tool-group' && entry.items.some(item => item.message.id === historyFocus.id))
+    const targetId = group?.type === 'tool-group' ? getToolGroupKey(group.items) : historyFocus.id
+    const target = Array.from(list.querySelectorAll<HTMLElement>('[data-renderable-id]'))
+      .find(node => node.dataset.renderableId === targetId)
+    if (!target) return
+    if (group) userExpandedRef.current.add(targetId)
+    jumpedToHistory.current = true
+    list.setAttribute('data-history-jump', '')
+    queueMicrotask(() => list.removeAttribute('data-history-jump'))
+    clearHistoryFocus(card.messages)
+    pendingCompactedHistoryRevealRef.current = null
+    restoredAnchorLockedCardIdRef.current = card.id
+    shouldAutoScrollRef.current = false
+    const offset = target.getBoundingClientRect().top - list.getBoundingClientRect().top
+    scrollMessageListTo(list.scrollTop + offset - list.clientHeight / 3)
+  }, [card.id, card.messages, historyFocus, renderableMessages, scrollMessageListTo, suspendPaneRuntimeEffects])
   useEffect(() => {
     renderableMessagesRef.current = renderableMessages
   }, [renderableMessages])
@@ -4421,8 +4469,11 @@ const ChatCardView = ({
   )
 
   const revealNextCompactedHistoryBatch = useCallback(() => {
+    // ChatTranscript's first layout sees scrollTop=0 before the parent lands on the hit.
+    // A reveal here would restore that pre-jump anchor and move the hit off screen.
+    if (historyFocus && !jumpedToHistory.current) return
     revealCompactedHistory(compactHistoryRevealBatchSize)
-  }, [revealCompactedHistory])
+  }, [historyFocus, revealCompactedHistory])
 
   const revealAllCompactedHistory = useCallback(() => {
     revealCompactedHistory(compactMessageWindow.hiddenMessageCount)
@@ -5217,6 +5268,7 @@ const ChatCardView = ({
                 messages={card.messages}
                 messageListRef={messageListRef}
                 renderableMessages={renderableMessages}
+                earlierHistoryHit={historyFocus && !card.messages.includes(historyFocus) ? historyFocus : undefined}
                 restoreBottomSpacerPx={restoredScrollSpacerPx}
                 compactionBannerCopy={compactionBannerCopy}
                 collapsedGroups={collapsedGroups}

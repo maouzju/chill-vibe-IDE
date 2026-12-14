@@ -80,6 +80,7 @@ import {
   type Provider,
   type RecentCrashRecovery,
   type InternalSessionHistoryDeleteRequest,
+  type InternalSessionHistoryLoadRequest,
   type RendererCrashCaptureRequest,
   type SessionHistoryEntry,
   type StartupStateRecovery,
@@ -87,10 +88,12 @@ import {
   type StateRecoveryOption,
 } from '../shared/schema.js'
 import { getAppDataDir, getDefaultWorkspacePath } from './app-paths.js'
+import { resolveSessionHistoryHit } from '../shared/session-history-hit.js'
 import { getPromptVaultOffer, recordPromptVault } from './prompt-vault.js'
 import {
   compactPersistedMessages,
   compactSessionHistoryEntryForTransfer,
+  compactSessionHistoryMessagesForTransfer,
   maxPersistedCardMessages,
 } from './session-history-compaction.js'
 import {
@@ -3135,7 +3138,7 @@ export const loadStateForRenderer = async (): Promise<AppStateLoadResponse> => {
   }
 }
 
-export const loadSessionHistoryEntry = async (request: { entryId: string }) => {
+export const loadSessionHistoryEntry = async (request: InternalSessionHistoryLoadRequest) => {
   const dataDir = getAppDataDir()
   const sidecarEntry = await readSessionHistorySidecarEntry(request.entryId, dataDir)
   // A missing sidecar is a legacy/corruption case, not permission to read all
@@ -3151,8 +3154,16 @@ export const loadSessionHistoryEntry = async (request: { entryId: string }) => {
   // Cap the restore payload like live cards before it crosses the IPC bridge —
   // the on-disk sidecar keeps the full archive, but shipping a legacy oversized
   // transcript to the renderer can freeze or OOM the app on open.
+  const compacted = compactSessionHistoryEntryForTransfer(entry)
+  // Never shift the live tail to an old hit: that would drop the newest turns on the next save.
+  const focus = request.hit && entry.messages.length > compacted.messages.length
+    ? resolveSessionHistoryHit(entry.messages, request.hit)
+    : undefined
   return internalSessionHistoryLoadResponseSchema.parse({
-    entry: compactSessionHistoryEntryForTransfer(entry),
+    entry: compacted,
+    ...(focus && !compacted.messages.some(message => message.id === focus.id)
+      ? { focusMessage: compactSessionHistoryMessagesForTransfer([focus])[0] }
+      : {}),
   })
 }
 

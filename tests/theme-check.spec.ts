@@ -4089,6 +4089,47 @@ test('clear user data dialog stays legible across themes', async ({ page }) => {
   })
 })
 
+for (const theme of ['dark', 'light'] as const) {
+  test(`history body snippets in ${theme}`, async ({ page }) => {
+    const state = createMockState()
+    state.settings.theme = theme
+    const archivedAt = '2026-12-14T10:28:00.000Z'
+    state.sessionHistory = [
+      ['整理本周的反馈', '发行说明里的“窄屏”指的是多宽的窗口？'],
+      ['检查导航栏布局', '窄屏时把「导出」放进更多菜单，搜索留在外面。'],
+      ['对比两套颜色', '暗色主题的窄屏截图也给我一份。'],
+    ].map(([title, content], index) => ({
+      id: 'history-' + index, title: title!, provider: 'codex' as const, model: 'gpt-5.5',
+      workspacePath: state.columns[0]!.workspacePath, archivedAt,
+      messages: [{ id: 'msg-' + index, role: 'user' as const, content: content!, createdAt: archivedAt }],
+    }))
+    await page.setViewportSize({ width: 590, height: 800 })
+    await mockAppApis(page, { state })
+    await page.goto(appUrl)
+    await page.evaluate(() => {
+      window.electronAPI!.listInternalSessionHistory = async () => ({
+        entries: [], total: 0, maintenance: { phase: 'complete', processed: 0, skipped: 0 },
+      })
+      window.electronAPI!.hideInternalSessionHistory = async () => {}
+    })
+    await page.locator('.column-actions-main .icon-button').last().click()
+    const menu = page.locator('.session-history-menu')
+    await expect(menu.locator('.session-history-hit')).toHaveCount(0)
+    await menu.locator('input').fill('窄屏')
+    await expect(menu.locator('.session-history-hit mark')).toHaveText(['窄屏', '窄屏', '窄屏'])
+    await page.mouse.move(0, 0)
+    await expect(menu).toHaveScreenshot(`history-body-snippets-${theme}.png`, { animations: 'disabled', caret: 'hide' })
+    await page.setViewportSize({ width: 390, height: 720 })
+    const snippet = menu.locator('.session-history-hit').nth(1)
+    await snippet.hover()
+    await expect(snippet.locator('mark')).toBeInViewport()
+    await snippet.focus()
+    await expect(snippet).toBeFocused()
+    await snippet.press('Enter')
+    await expect(page.locator('.pane-tab-panel.is-active [data-renderable-id="msg-1"]')).toBeInViewport()
+  })
+}
+
 test('close workspace confirmation explains preserved history across themes', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 960 })
   await mockAppApis(page)

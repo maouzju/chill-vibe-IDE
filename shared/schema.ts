@@ -625,13 +625,27 @@ export const closedWorkspaceLoadResponseSchema = z.object({
 })
 export type ClosedWorkspaceLoadResponse = z.infer<typeof closedWorkspaceLoadResponseSchema>
 
+// Only search and explicit restore carry a hit. Keep it out of SessionHistoryEntry and AppState.
+const sessionHistoryHitSchema = z.object({
+  messageId: z.string().max(256),
+  createdAt: z.string().max(64),
+  before: z.string().max(32),
+  match: z.string().min(1).max(96),
+  after: z.string().max(96),
+})
+export type SessionHistoryHit = z.infer<typeof sessionHistoryHitSchema>
+const sessionHistoryResultSchema = sessionHistoryEntrySchema.extend({ hit: sessionHistoryHitSchema.optional() })
+export type SessionHistoryResult = z.infer<typeof sessionHistoryResultSchema>
+
 export const internalSessionHistoryLoadRequestSchema = z.object({
   entryId: z.string().min(1),
+  hit: sessionHistoryHitSchema.optional(),
 })
 export type InternalSessionHistoryLoadRequest = z.infer<typeof internalSessionHistoryLoadRequestSchema>
 
 export const internalSessionHistoryLoadResponseSchema = z.object({
   entry: sessionHistoryEntrySchema,
+  focusMessage: chatMessageSchema.optional(),
 })
 export type InternalSessionHistoryLoadResponse = z.infer<typeof internalSessionHistoryLoadResponseSchema>
 
@@ -654,7 +668,7 @@ export const internalSessionHistoryListRequestSchema = z.object({
 export type InternalSessionHistoryListRequest = z.infer<typeof internalSessionHistoryListRequestSchema>
 
 export const internalSessionHistoryListResponseSchema = z.object({
-  entries: z.array(sessionHistoryEntrySchema),
+  entries: z.array(sessionHistoryResultSchema),
   total: z.number().int().nonnegative(),
   maintenance: dataMaintenanceStatusSchema,
 })

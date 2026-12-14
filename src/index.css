@@ -721,6 +721,70 @@ body.is-card-dragging .lane-drop-zone-top {
   color: var(--ink-1);
 }
 
+.docked-result-menu {
+  --menu-width: min(18rem, 100vw - 1rem);
+  position: fixed;
+  z-index: 1200;
+  width: var(--menu-width);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0.28rem;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-sm);
+  background: var(--panel-strong);
+  box-shadow: var(--shadow-md);
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+.docked-result-menu button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.18rem;
+  width: 100%;
+  padding: 0.45rem 0.58rem;
+  border: 0;
+  border-radius: var(--r-xs);
+  background: transparent;
+  color: var(--ink-1);
+  font-size: 0.8rem;
+  line-height: calc(1.35 * var(--ui-line-height-scale));
+  text-align: left;
+  cursor: pointer;
+}
+
+.docked-result-menu button:hover,
+.docked-result-menu button:focus-visible {
+  background: var(--menu-hover-bg);
+}
+
+.docked-result-menu button:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.docked-result-menu strong,
+.docked-result-menu span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.docked-result-menu strong::before {
+  content: '';
+  display: inline-block;
+  width: 0.34rem;
+  height: 0.34rem;
+  margin: 0 0.42rem 0.12rem 0;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.docked-result-menu span {
+  font-size: 0.76rem;
+  color: var(--ink-2);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .app-topbar-docked-column.is-running {
     animation: none;

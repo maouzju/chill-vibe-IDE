@@ -286,6 +286,7 @@ import {
   playColumnUndockAnimation,
 } from './components/column-dock-animation'
 import { useTopbarChipDensity } from './components/useTopbarDensity'
+import { DockedColumnChip } from './components/DockedColumnChip'
 import {
   isProviderStatusExplicitlyUnavailable,
   startInitialAppLoad,
@@ -572,7 +573,7 @@ import {
   isColumnVisibleOnBoard,
   isUntouchedWorkspacePlaceholderColumn,
   resolveForkPointMessage,
-  selectDockedColumnStatus,
+  selectDockedColumnActivity,
   selectDockedColumnsInOrder,
   type IdeAction,
 } from './state'
@@ -1120,13 +1121,13 @@ function App() {
       dockedColumns.map((column) => ({
         column,
         label: column.workspacePath.split(/[/\\]/).filter(Boolean).at(-1) ?? column.title,
-        status: selectDockedColumnStatus(column),
+        status: selectDockedColumnActivity(column, isRemoteTabsHidden(column.id)),
       })),
     [dockedColumns],
   )
   const draggingDockedColumnIdRef = useRef<string | null>(null)
   const dockedChipsLayoutSignature = `${dockedChips
-    .map(({ column, label, status }) => `${column.id}:${label}:${status.hasNewResult ? 1 : 0}`)
+    .map(({ column, label, status }) => `${column.id}:${label}:${status.unread.length ? 1 : 0}`)
     .join('|')}#${columnDragInFlight ? 1 : 0}#${appState.settings.language}`
   useTopbarChipDensity(topbarTabListRef, dockedChipsLayoutSignature)
 
@@ -14387,7 +14388,8 @@ function App() {
             >
               <PlusIcon />
             </button>
-            {dockedChips.map(({ column, label, status: { running, hasNewResult } }) => {
+            {dockedChips.map(({ column, label, status: { running, unread } }) => {
+              const hasNewResult = unread.length > 0
               const statusSuffix = running
                 ? ` — ${text.dockedColumnRunning}`
                 : hasNewResult
@@ -14400,8 +14402,15 @@ function App() {
                     : ' is-drop-after'
                   : ''
               return (
-                <button
+                <DockedColumnChip
                   key={column.id}
+                  unread={unread}
+                  language={appState.settings.language}
+                  dragging={columnDragInFlight || draggingDockedChipId !== null}
+                  onPick={(cardId) => {
+                    setActiveTopTab('ambience')
+                    navigateToSubagentCard(cardId)
+                  }}
                   type="button"
                   className={`app-topbar-docked-column${running ? ' is-running' : ''}${
                     hasNewResult ? ' has-new-result' : ''
@@ -14430,7 +14439,7 @@ function App() {
                 >
                   {label}
                   {hasNewResult ? <span className="app-topbar-docked-column-dot" /> : null}
-                </button>
+                </DockedColumnChip>
               )
             })}
             {columnDragInFlight ? (

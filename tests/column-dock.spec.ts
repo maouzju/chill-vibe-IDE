@@ -341,6 +341,59 @@ const dockedFixture = (names: string[], boardNames: string[] = []) => [
   ...boardNames.map((name, index) => createColumnFixture(`board-${index}`, `d:\\Git\\${name}`)),
 ]
 
+test('a long docked preview fits a narrow window and stays out of chip drag and restore', async ({ page }) => {
+  const column = createColumnFixture('dock-2', 'd:/Git/long-project-name', true, { unread: true })
+  column.cards = Array.from({ length: 18 }, (_, index) => ({
+    ...column.cards[0]!, id: `item-${index}`, title: `Result ${index + 1}`,
+  }))
+  const mock = await mockAppApis(page, 'light', [
+    createColumnFixture('dock-1', 'd:/Git/left', true, { unread: true }),
+    column,
+    createColumnFixture('visible', 'd:/Git/visible'),
+  ])
+  await page.setViewportSize({ width: 390, height: 450 })
+  await page.goto(appUrl)
+  const chip = page.locator('.app-topbar-docked-column[data-column-id="dock-2"]')
+  const list = page.locator('.app-tab-list')
+  const menu = page.locator('.docked-result-menu')
+  const items = menu.getByRole('menuitem')
+  await expect(chip).toBeVisible()
+  await expect(list).toHaveAttribute('data-density', /[0-2]/)
+  const count = await list.locator(':scope > *').count()
+  await page.locator('.app-topbar-docked-column[data-column-id="dock-1"]').focus()
+  await expect(items).toHaveCount(1)
+  await chip.hover()
+  await expect(menu).toHaveCount(1)
+  await expect(items).toHaveCount(18)
+  await chip.focus()
+  await expect(items).toHaveCount(18)
+  await expect(list.locator(':scope > *')).toHaveCount(count)
+  await chip.press('ArrowUp')
+  await expect(items.last()).toBeFocused()
+  expect(await menu.evaluate(node => {
+    const rect = node.getBoundingClientRect()
+    return rect.left >= 0 && rect.right <= innerWidth && rect.bottom <= innerHeight && node.scrollTop > 0
+  })).toBe(true)
+  await page.keyboard.press('Home')
+  await expect(items.first()).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(chip).toBeFocused()
+  await expect(menu).toHaveCount(0)
+  await page.locator('.workspace-column').first().hover()
+  await chip.hover()
+  await expect(menu).toBeVisible()
+  const dataTransfer = await page.evaluateHandle(() => new DataTransfer())
+  await chip.dispatchEvent('dragstart', { dataTransfer })
+  await expect(chip).toHaveClass(/is-dragging/)
+  await expect(menu).toHaveCount(0)
+  await chip.dispatchEvent('dragend', { dataTransfer })
+  await expect(chip).not.toHaveClass(/is-dragging/)
+  await chip.click()
+  await expect(chip).toHaveCount(0)
+  await expect.poll(() => mock.readState().columns[1]?.docked).toBeUndefined()
+  await expect(page.locator('[data-pane-tab-panel-id="item-0"].is-active')).toBeVisible()
+})
+
 test('dropping a column between docked chips inserts it exactly there', async ({ page }) => {
   const mock = await mockAppApis(page, 'dark', dockedFixture(['alpha', 'beta', 'gamma'], ['delta', 'omega']))
   await page.setViewportSize({ width: 1440, height: 960 })

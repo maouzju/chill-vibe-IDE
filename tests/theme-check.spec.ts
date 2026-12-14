@@ -9974,6 +9974,55 @@ const createDockedColumnStatusState = (theme: 'dark' | 'light'): AppState => {
 }
 
 for (const theme of ['dark', 'light'] as const) {
+  test(`docked unread preview keeps the project closed until a result is chosen (${theme})`, async ({ page }) => {
+    const state = createDockedColumnStatusState(theme)
+    const column = state.columns[2]!
+    const base = column.cards[0]!
+    const result = (id: string, title: string, content: string) => ({
+      ...base, id, title,
+      messages: [{ id: `msg-${id}`, role: 'assistant' as const, content, createdAt: new Date().toISOString() }],
+    })
+    const cards = [
+      { ...base, id: 'original', title: '原标签', unread: false },
+      result('contrast', '检查侧栏配色', '已检查。\n浅色通过，深色有 2 处对比度不足。\n\n已解决'),
+      { ...result('hidden', '隐藏的远程会话', '不应出现在预览'), remoteDispatched: true },
+      result('icons', '核对图标尺寸', '已检查 24 个图标，尺寸一致。'),
+    ]
+    column.cards = Object.fromEntries(cards.map(card => [card.id, card]))
+    column.layout = createPane(cards.map(card => card.id), 'original', 'result-pane')
+    await page.addInitScript(() => localStorage.setItem('chill-vibe:hidden-remote-tab-columns', '["col-new"]'))
+    await mockAppApis(page, { state })
+    await page.setViewportSize({ width: 960, height: 720 })
+    await page.goto(appUrl)
+    const chip = page.locator('.app-topbar-docked-column[data-column-id="col-new"]')
+    const preview = page.locator('.docked-result-menu')
+    const items = preview.getByRole('menuitem')
+    await chip.hover()
+    await expect(preview).toBeVisible({ timeout: 3000 })
+    await expect(items).toHaveCount(2)
+    await expect(items.first()).toHaveText('检查侧栏配色浅色通过，深色有 2 处对比度不足。')
+    await expect(page.locator('.workspace-column')).toHaveCount(1)
+    await items.first().hover()
+    await expect(preview).toHaveScreenshot(`docked-result-preview-${theme}.png`, { animations: 'disabled' })
+    await page.keyboard.press('Escape')
+    await expect(preview).toHaveCount(0)
+    await expect(chip.locator('.app-topbar-docked-column-dot')).toBeVisible()
+    if (theme === 'light') await page.locator('#app-tab-settings').click()
+    await chip.focus()
+    await expect(items).toHaveCount(2)
+    await chip.press('ArrowDown')
+    await expect(items.first()).toBeFocused()
+    await page.keyboard.press('ArrowDown')
+    await expect(items.last()).toBeFocused()
+    if (theme === 'dark') await page.keyboard.press('Enter')
+    else await items.last().click()
+    await expect(preview).toHaveCount(0)
+    await expect(chip).toHaveCount(0)
+    await expect(page.locator('#app-tab-ambience')).toHaveAttribute('aria-selected', 'true')
+    await expect(page.locator('.pane-tab-panel.is-active[data-pane-tab-panel-id="icons"]')).toBeVisible()
+    await expect(page.locator('[data-pane-tab-id="contrast"] .is-unread')).toBeVisible()
+  })
+
   test(`docked column chips show running and new-result state (${theme})`, async ({ page }) => {
     await mockAppApis(page, { state: createDockedColumnStatusState(theme) })
     await page.goto(appUrl)

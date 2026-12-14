@@ -159,25 +159,20 @@ export interface DockedColumnStatus {
  * have one card still streaming while an earlier one already finished unread,
  * and collapsing that into a single state would silently drop the finished one.
  */
-export const selectDockedColumnStatus = (
+export const selectDockedColumnActivity = (
   column: Pick<BoardColumn, 'cards' | 'layout'>,
-): DockedColumnStatus => {
+  remoteTabsHidden = false,
+) => {
   let running = false
-  let hasNewResult = false
+  const unread: ChatCard[] = []
 
   // 症状（2026-10-09）: 收起的列亮蓝点，展开后没有任何带蓝点的窗口。
   // 根因: 存档里有不在 layout 任何 tab 里的游离卡带 unread=true（TaleCity 实测 2 张），
   //       自动已读只扫可见 pane 的活动 tab，永远清不掉它们。
   // 被否决的替代: 启动时清游离卡 —— 数据迁移风险大，且卡可能是用户想找回的会话。
-  const layoutTabIds = new Set<string>()
-  const collectTabs = (node: BoardColumn['layout']): void => {
-    if (node.type === 'pane') node.tabs.forEach((id) => layoutTabIds.add(id))
-    else node.children.forEach(collectTabs)
-  }
-  collectTabs(column.layout)
-
-  for (const card of Object.values(column.cards)) {
-    if (!layoutTabIds.has(card.id)) continue
+  for (const id of new Set(getLayoutTabIds(column.layout))) {
+    const card = column.cards[id]
+    if (!card || (remoteTabsHidden && card.remoteDispatched)) continue
     // 症状（2026-10-14 用户报）: 主回合答完、子 agent 还在后台跑，收起后 chip 不呼吸，
     //   反而亮"有新结果"蓝点，看着像全干完了。
     // 根因: 这里只认 status==='streaming'；pane tab 早已额外认"idle 但子 agent 在跑"
@@ -202,11 +197,17 @@ export const selectDockedColumnStatus = (
     //       unread=false；现在 isColumnVisibleOnBoard 让 `unread` 自己扛住这一幕。
     // 同一张卡还在跑子 agent 时，它的 unread 先不算新结果，跑完再亮 ——
     // 与卡片上 is-subagents-running 压过完成光一致。
-    if (card.unread && !cardRunning) hasNewResult = true
-    if (running && hasNewResult) break
+    if (card.unread && !cardRunning) unread.push(card)
   }
 
-  return { running, hasNewResult }
+  return { running, unread }
+}
+
+export const selectDockedColumnStatus = (
+  column: Pick<BoardColumn, 'cards' | 'layout'>,
+): DockedColumnStatus => {
+  const { running, unread } = selectDockedColumnActivity(column)
+  return { running, hasNewResult: unread.length > 0 }
 }
 
 const cardHasHistoricalImageAttachments = (card: Pick<ChatCard, 'messages'>) =>

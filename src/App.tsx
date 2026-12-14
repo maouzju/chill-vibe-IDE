@@ -356,6 +356,7 @@ import {
 } from './components/context-usage'
 import {
   applyContextUsageEvent,
+  bindContextUsageSession,
   applyServerTurnWaste,
   forgetContextUsage,
   hasStreamResponded,
@@ -6304,6 +6305,10 @@ function App() {
       resetStreamResponded(card.id)
       const source = openChatStream(card.streamId, {
         onSession: ({ sessionId }) => {
+          const before = getColumn(columnId)?.cards[card.id]
+          bindContextUsageSession(card.id, sessionId, before?.sessionId, () =>
+            before ? readPersistedContextUsage(before.messages, before.provider, sessionId) : undefined,
+          )
           if (shouldResetStreamRecoveryAttemptsForActivity('session')) {
             streamRetryCountRef.current.delete(card.id)
             transientRetryStreakRef.current.delete(card.id)
@@ -6613,7 +6618,7 @@ function App() {
           applyContextUsageEvent(card.id, payload, () => {
             const liveCard = getColumn(columnId)?.cards[card.id]
             return liveCard
-              ? readPersistedContextUsage(liveCard.messages, liveCard.provider)
+              ? readPersistedContextUsage(liveCard.messages, liveCard.provider, liveCard.sessionId)
               : undefined
           })
         },
@@ -8881,7 +8886,7 @@ function App() {
     let requestPrompt = seededRequestPrompt
     let requestAttachments = seededRequestAttachments
     // 此处的 card 还是追加边界之前的快照，读到的是压缩前的占用。
-    const usageBeforeSend = readPersistedContextUsage(card.messages, card.provider)
+    const usageBeforeSend = readPersistedContextUsage(card.messages, card.provider, resumeSessionId)
     const autoCompactPercent = isAutoCompactSend ? getContextUsagePercent(usageBeforeSend) : undefined
     const requestMessages = isEmptyContinuation
       ? []
@@ -8931,7 +8936,7 @@ function App() {
     }
     // 每个回合开始时把实时占用对齐到落盘值：接着同一个 CLI 会话聊就沿用上一回合记下的数，
     // 另开会话（换模型、带着历史重发）就是「还不知道」，免得指示器顶着旧会话的数字跑一整轮。
-    seedContextUsage(cardId, resumeSessionId && !seedsTranscript ? usageBeforeSend : undefined)
+    seedContextUsage(cardId, resumeSessionId && !seedsTranscript ? { ...usageBeforeSend, sessionId: resumeSessionId } : undefined)
     // 断线恢复清掉的会话还没接上，这条消息又要带着整段历史重开：记一次「会话清空后带摘要重开」。
     // 用户自己换模型的重开（shouldStartFreshForModelChange）不算；接回会话后的普通发送清掉标记。
     if (!seedsTranscript) {

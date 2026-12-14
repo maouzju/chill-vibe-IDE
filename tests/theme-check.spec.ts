@@ -507,6 +507,64 @@ const createContextUsageState = (theme: 'dark' | 'light', used: number): AppStat
 }
 
 test.describe('composer context usage indicator', () => {
+  test('carries the live drop through the end of the turn and not into a new session', async ({ page }) => {
+    const state = createContextUsageState('dark', 168000)
+    state.settings.autoCompactEnabled = false
+    const card = state.columns[0]!.cards[0]!
+    card.sessionModel = card.model
+    await mockAppApis(page, { state })
+    await page.route('**/api/provider-session/exists?**', (route) => route.fulfill({ json: { exists: true } }))
+    await page.route('**/api/chat/message', (route) => route.fulfill({ json: { streamId: route.request().postDataJSON().streamId } }))
+    await page.goto(appUrl)
+
+    type WithUsageStream = Window & { contextUsageSubscriptions?: string[] }
+    await page.evaluate(() => {
+      const subscriptions = (window as WithUsageStream).contextUsageSubscriptions = []
+      window.electronAPI!.subscribeChatStream = async (_streamId, subscriptionId) => { subscriptions.push(subscriptionId) }
+    })
+
+    const send = async (text: string, expectedSubscriptions: number) => {
+      const composer = page.locator('.pane-tab-panel.is-active .composer textarea')
+      await composer.fill(text)
+      await composer.press('Enter')
+      await expect.poll(() => page.evaluate(() => (window as WithUsageStream).contextUsageSubscriptions?.length)).toBe(expectedSubscriptions)
+    }
+    const emit = (event: string, data: Record<string, unknown>) =>
+      page.evaluate(({ event, data }) => {
+        const subscriptionId = (window as WithUsageStream).contextUsageSubscriptions!.at(-1)
+        window.dispatchEvent(new CustomEvent('chill-vibe:chat-stream', { detail: { subscriptionId, event, data } }))
+      }, { event, data })
+
+    const indicator = page.locator('.composer-context-usage')
+    const tooltip = page.locator('.composer-actions .git-hover-tooltip')
+    await expect(indicator).toHaveText('84%')
+    await send('继续处理', 1)
+    await emit('session', { sessionId: card.sessionId })
+    await emit('context_usage', { reset: true, compaction: 'cli-auto' })
+    await expect(indicator).toHaveText('—')
+    await indicator.hover()
+    await expect(tooltip).toContainText('CLI 自动压缩：84% → 等待新读数')
+    await expect(tooltip).not.toContainText('0%')
+
+    await emit('context_usage', { used: 26000, size: 200000 })
+    await expect(indicator).toHaveText('13%')
+    await expect(tooltip).toContainText('CLI 自动压缩：84% → 13%')
+    await emit('delta', { content: '处理完了。' })
+    await emit('done', { stopped: false })
+    await expect(indicator).toHaveText('13%')
+    await indicator.hover()
+    await expect(tooltip).toContainText('CLI 自动压缩：84% → 13%')
+
+    await send('下一项', 2)
+    await emit('session', { sessionId: 'replacement-session' })
+    await expect(indicator).toBeHidden()
+    await emit('context_usage', { used: 10000, size: 200000 })
+    await expect(indicator).toHaveText('5%')
+    await indicator.hover()
+    await expect(tooltip).toContainText('上下文已用 10k / 200k（5%）')
+    await expect(tooltip.locator('.composer-context-usage-comparison')).toHaveCount(0)
+  })
+
   const levels = [
     { level: 'normal', used: 80_000, label: '40%' },
     { level: 'warning', used: 144_000, label: '72%' },
@@ -529,6 +587,48 @@ test.describe('composer context usage indicator', () => {
         })
       })
     }
+
+    test(`shows the latest confirmed context drop in ${theme} theme`, async ({ page }, testInfo) => {
+      const state = createContextUsageState(theme, 26000)
+      const card = state.columns[0]!.cards[0]!
+      const message = card.messages.find((item) => item.meta?.kind === 'run-duration')!
+      Object.assign(message.meta!, {
+        contextUsageSessionId: card.sessionId,
+        contextUsageBefore: '168000',
+        contextUsageBeforeSize: '200000',
+        contextUsageAfter: '26000',
+        contextUsageAfterSize: '200000',
+        contextUsageCompactionReason: 'before-send',
+      })
+      await mockAppApis(page, { state })
+      await page.setViewportSize({ width: 900, height: 720 })
+      await page.goto(appUrl)
+
+      const indicator = page.locator('.composer-context-usage')
+      const tooltip = page.locator('.composer-actions .git-hover-tooltip')
+      const comparison = tooltip.locator('.composer-context-usage-comparison')
+      await expect(indicator).toHaveText('13%')
+      await expect(tooltip).toBeHidden()
+      await indicator.hover()
+      await expect(comparison).toHaveText('发送前自动压缩：84% → 13%')
+      await expect(tooltip).toContainText('上下文已用 26k / 200k（13%）')
+      await expect(tooltip).toHaveScreenshot(`composer-context-usage-drop-${theme}.png`, { animations: 'disabled' })
+
+      // 键盘查看窄卡；原有圆环位置不动，提示不出卡片。
+      await page.mouse.move(0, 0)
+      await expect(tooltip).toBeHidden()
+      await page.setViewportSize({ width: 360, height: 720 })
+      await indicator.focus()
+      await expect(comparison).toBeVisible()
+      const [hintRect, cardRect] = await Promise.all([readRect(tooltip), readRect(page.locator('.card-shell').first())])
+      expect(hintRect.left).toBeGreaterThanOrEqual(cardRect.left)
+      expect(hintRect.right).toBeLessThanOrEqual(cardRect.right)
+      const actionsRect = await readRect(page.locator('.composer-actions').first())
+      await page.screenshot({
+        path: testInfo.outputPath(`context-drop-${theme}.png`), animations: 'disabled',
+        clip: { x: Math.floor(cardRect.left), y: Math.floor(hintRect.top) - 6, width: Math.floor(cardRect.right - cardRect.left), height: Math.ceil(actionsRect.bottom - hintRect.top) + 12 },
+      })
+    })
 
     test(`sits with the composer actions and explains itself on hover in ${theme} theme`, async ({ page }) => {
       await mockAppApis(page, { state: createContextUsageState(theme, 144_000) })

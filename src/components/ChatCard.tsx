@@ -5457,7 +5457,7 @@ const ChatCardView = ({
                     messages={card.messages}
                     provider={card.provider}
                     streaming={card.status === 'streaming'}
-                    hasSession={Boolean(card.sessionId)}
+                    sessionId={card.sessionId}
                     language={language}
                     autoCompactEnabled={autoCompactEnabled}
                     autoCompactThresholdPercent={autoCompactThresholdPercent}

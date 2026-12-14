@@ -115,7 +115,7 @@ test('chat stream backlog keeps a single merged context usage entry', () => {
   appendStreamEnvelopeToBacklog(backlog, { event: 'context_usage', data: { used: 51000 } })
 
   assert.deepEqual(backlog, [
-    { event: 'context_usage', data: { used: 51000, size: 200000 } },
+    { event: 'context_usage', data: { used: 51000, size: 200000, comparison: { first: { used: 44289 } } } },
     { event: 'delta', data: { content: 'hi' } },
   ])
 })
@@ -130,12 +130,29 @@ test('a merged context usage backlog entry remembers that a compaction happened'
   appendStreamEnvelopeToBacklog(backlog, { event: 'context_usage', data: { reset: true } })
 
   // 压缩之后占用未知：旧的 181234 不能在重放时复活。窗口大小不受压缩影响。
-  assert.deepEqual(backlog, [{ event: 'context_usage', data: { reset: true, size: 200000 } }])
+  const before = { used: 181234, size: 200000 }
+  assert.deepEqual(backlog, [{ event: 'context_usage', data: { reset: true, size: 200000, comparison: { reset: { before } } } }])
 
   appendStreamEnvelopeToBacklog(backlog, { event: 'context_usage', data: { used: 45261 } })
 
   assert.deepEqual(backlog, [
-    { event: 'context_usage', data: { reset: true, used: 45261, size: 200000 } },
+    { event: 'context_usage', data: { reset: true, used: 45261, size: 200000, comparison: { reset: { before, after: { used: 45261, size: 200000 } } } } },
+  ])
+})
+
+test('the backlog does not merge usage across native sessions within a stream', () => {
+  const backlog: StreamEnvelope[] = []
+  for (const entry of [
+    { event: 'session', data: { sessionId: 'old' } },
+    { event: 'context_usage', data: { used: 168000, size: 200000, retryCount: 2 } },
+    { event: 'session', data: { sessionId: 'new' } },
+    { event: 'context_usage', data: { used: 26000, size: 200000 } },
+  ] as const) appendStreamEnvelopeToBacklog(backlog, entry)
+
+  assert.deepEqual(backlog, [
+    { event: 'session', data: { sessionId: 'old' } },
+    { event: 'session', data: { sessionId: 'new' } },
+    { event: 'context_usage', data: { used: 26000, size: 200000, retryCount: 2, comparison: { first: { used: 26000, size: 200000 } } } },
   ])
 })
 

@@ -32,6 +32,12 @@
       守卫 `tests/chat-manager-backlog.test.ts`、`tests/chat-stream-tap.test.ts`、`tests/remote-monitor.test.ts`、
       `tests/remote-monitor-page.test.ts`
 
+## 最近一次回落（D3）
+
+- [x] 先红：实测回落、不确定原因、压缩后等待、跨回合/回放、会话隔离。
+- [x] 以现有用量事件、外部 store、回合收尾元数据提供比较值，不调整触发和计费。
+- [x] 用亮暗主题快照验证原组件；窄卡可读、键盘可查看、旧提示不变。
+
 ## 验证记录（2026-11-12，本机 Windows）
 
 - theme 套件 247 条：227 过、20 红。拿干净的 `HEAD` worktree 只重跑这 20 条做对照：

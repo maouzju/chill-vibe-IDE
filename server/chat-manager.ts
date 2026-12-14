@@ -284,6 +284,23 @@ export const appendStreamEnvelopeToBacklog = (
 ) => {
   const compactedPayload = compactStreamEnvelopeForBacklog(payload)
   const coalesceKey = getBacklogCoalesceKey(compactedPayload)
+  let retainedUsageTotals: StreamEnvelope | undefined
+
+  if (compactedPayload.event === 'session') {
+    const previous = backlog.findLast((entry) => entry.event === 'session')
+    if (previous && (previous.data as StreamEventMap['session']).sessionId !== (compactedPayload.data as StreamEventMap['session']).sessionId) {
+      const usageIndex = backlog.findLastIndex((entry) => entry.event === 'context_usage')
+      if (usageIndex >= 0) {
+        // D3: in-stream native reconnection can change the session. The readings belong to the old one;
+        // cumulative costs still belong to the whole stream and must survive the switch and replay.
+        const { retryCount, cacheRewriteCount, cacheRewriteTokens } = backlog[usageIndex]!.data as StreamContextUsageEvent
+        backlog.splice(usageIndex, 1)
+        if (retryCount !== undefined || cacheRewriteCount !== undefined || cacheRewriteTokens !== undefined) {
+          retainedUsageTotals = { event: 'context_usage', data: { retryCount, cacheRewriteCount, cacheRewriteTokens } }
+        }
+      }
+    }
+  }
 
   if (coalesceKey) {
     const existingIndex = backlog.findLastIndex(
@@ -298,6 +315,7 @@ export const appendStreamEnvelopeToBacklog = (
   }
 
   backlog.push(compactedPayload)
+  if (retainedUsageTotals) backlog.push(retainedUsageTotals)
   if (backlog.length > maxSize) {
     backlog.splice(0, backlog.length - maxSize)
   }

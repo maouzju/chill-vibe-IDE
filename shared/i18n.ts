@@ -1,4 +1,4 @@
-import type { AppLanguage, ChatMessage, Provider, SlashCommandSource } from './schema.js'
+import type { AppLanguage, ChatMessage, ContextCompactionReason, Provider, SlashCommandSource } from './schema.js'
 
 export const defaultAppLanguage: AppLanguage = 'zh-CN'
 
@@ -55,6 +55,8 @@ type LocaleText = {
   contextUsageAutoCompactHint: (summary: string, thresholdPercent: number) => string
   contextUsageCacheHit: (percent: number) => string
   contextUsageCacheDrop: (percent: number, previousPercent: number) => string
+  contextUsageAwaitingReading: string
+  contextUsageComparison: (reason: ContextCompactionReason | undefined, before: string, after: string | undefined) => string
   turnWasteTitle: string
   turnWasteDisconnects: (count: number) => string
   turnWasteTurnResends: (count: number) => string
@@ -729,6 +731,11 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
     contextUsageCacheHit: (percent) => `最近一轮缓存命中 ${percent}%`,
     contextUsageCacheDrop: (percent, previousPercent) =>
       `最近一轮缓存命中 ${percent}%（较上轮 ${previousPercent}% 骤降）`,
+    contextUsageAwaitingReading: '等待新的上下文占用读数',
+    contextUsageComparison: (reason, before, after) => {
+      const label = reason ? { 'before-send': '发送前自动压缩', manual: '手动压缩', 'cli-auto': 'CLI 自动压缩' }[reason] : after ? '最近回落' : '压缩前后'
+      return `${label}：${before} → ${after ?? '等待新读数'}`
+    },
     turnWasteTitle: '额外消耗',
     turnWasteDisconnects: (count) => `503/断线自动重试 ${count} 次（一般不计费）`,
     turnWasteTurnResends: (count) => `整轮重发 ${count} 次`,
@@ -1474,6 +1481,11 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
     contextUsageCacheHit: (percent) => `Last turn cache hit: ${percent}%`,
     contextUsageCacheDrop: (percent, previousPercent) =>
       `Last turn cache hit: ${percent}% (dropped from ${previousPercent}%)`,
+    contextUsageAwaitingReading: 'Waiting for a new context reading',
+    contextUsageComparison: (reason, before, after) => {
+      const label = reason ? { 'before-send': 'Auto-compacted before sending', manual: 'Manually compacted', 'cli-auto': 'Automatically compacted by the CLI' }[reason] : after ? 'Last drop' : 'Compaction'
+      return `${label}: ${before} → ${after ?? 'awaiting a new reading'}`
+    },
     turnWasteTitle: 'Extra spend',
     turnWasteDisconnects: (count) =>
       `Auto-retried after 503/disconnect ${count} ${count === 1 ? 'time' : 'times'} (usually not billed)`,

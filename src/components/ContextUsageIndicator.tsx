@@ -19,7 +19,7 @@ export type ContextUsageIndicatorProps = {
   /** 这张卡有回合在跑。 */
   streaming: boolean
   /** 这张卡还连着一个 CLI 会话。会话没了，记在对话里的旧数字就不再代表什么。 */
-  hasSession: boolean
+  sessionId?: string
   language: AppLanguage
   autoCompactEnabled: boolean
   autoCompactThresholdPercent?: number
@@ -39,7 +39,7 @@ export const ContextUsageIndicator = memo(function ContextUsageIndicator({
   messages,
   provider,
   streaming,
-  hasSession,
+  sessionId,
   language,
   autoCompactEnabled,
   autoCompactThresholdPercent,
@@ -57,12 +57,12 @@ export const ContextUsageIndicator = memo(function ContextUsageIndicator({
   const supported = supportsContextUsage(provider)
 
   const display = useMemo(() => {
-    if (!supported || (!streaming && !hasSession)) {
+    if (!supported || (!streaming && !sessionId) || (liveForTurn?.sessionId && liveForTurn.sessionId !== sessionId)) {
       return undefined
     }
 
     return describeContextUsage({
-      snapshot: liveForTurn ?? readPersistedContextUsage(messages, provider),
+      snapshot: liveForTurn ?? readPersistedContextUsage(messages, provider, sessionId),
       language,
       autoCompactEnabled: autoCompactEnabled && supportsAutoCompact(provider),
       autoCompactThresholdPercent,
@@ -72,7 +72,7 @@ export const ContextUsageIndicator = memo(function ContextUsageIndicator({
   }, [
     supported,
     streaming,
-    hasSession,
+    sessionId,
     liveForTurn,
     pendingWaste,
     messages,
@@ -87,12 +87,18 @@ export const ContextUsageIndicator = memo(function ContextUsageIndicator({
   }
 
   return (
-    <HoverTooltip content={display.tooltip}>
+    <HoverTooltip
+      content={display.tooltip}
+      detail={display.comparison ? (
+        <span className="composer-context-usage-comparison">{display.comparison}</span>
+      ) : undefined}
+    >
       <span
         className="composer-context-usage"
         data-level={display.level}
         role="img"
         aria-label={display.summary}
+        tabIndex={0}
       >
         {display.percent === undefined ? null : (
           <svg className="composer-context-usage-ring" viewBox="0 0 16 16" aria-hidden="true">

@@ -387,13 +387,13 @@ const realCompactResult = {
   },
 } satisfies Record<string, unknown>
 
-const runClaudeLines = (events: Record<string, unknown>[]) => {
+const runClaudeLines = (events: Record<string, unknown>[], origin?: ChatRequest['origin']) => {
   const timeline: string[] = []
   const contextUsage: StreamContextUsageEvent[] = []
   const activities: StreamActivity[] = []
   const errors: string[] = []
   const parser = createClaudeTurnParser({
-    request,
+    request: { ...request, origin },
     language: 'zh-CN',
     killChild: () => {},
     sink: {
@@ -508,7 +508,7 @@ test('a manual Claude /compact resets occupancy without a duplicate compaction a
 
   assert.deepEqual(errors, [])
   // 压缩后的占用是未知：post_tokens（891）不含系统提示和工具定义，下一次请求实测 45261。
-  assert.deepEqual(contextUsage, [{ reset: true }, { size: 200000 }])
+  assert.deepEqual(contextUsage, [{ reset: true, compaction: 'manual' }, { size: 200000 }])
   // 渲染端已经为用户敲的 /compact 建了边界，再发活动会重复插一条。
   assert.deepEqual(
     activities.filter((activity) => activity.kind === 'compaction'),
@@ -523,12 +523,24 @@ test('a CLI-initiated Claude compaction surfaces as an auto compaction activity'
       ...realCompactBoundary,
       compact_metadata: { trigger: 'auto', pre_tokens: 181234, post_tokens: 2100 },
     },
+    realCompactResult,
   ])
 
-  assert.deepEqual(contextUsage, [{ used: 44289 }, { reset: true }])
+  assert.deepEqual(contextUsage, [{ used: 44289 }, { reset: true, compaction: 'cli-auto' }, { size: 200000 }])
   const compactions = activities.filter((activity) => activity.kind === 'compaction')
   assert.equal(compactions.length, 1)
   assert.equal(compactions[0]?.kind === 'compaction' ? compactions[0].trigger : undefined, 'auto')
+})
+
+test('a known send-before origin and missing Claude triggers are distinguished', () => {
+  assert.deepEqual(runClaudeLines([realCompactBoundary, realCompactResult], 'auto-compact').contextUsage, [
+    { reset: true, compaction: 'before-send' },
+    { size: 200000 },
+  ])
+  assert.deepEqual(runClaudeLines([{ ...realCompactBoundary, compact_metadata: {} }, realCompactResult]).contextUsage, [
+    { reset: true },
+    { size: 200000 },
+  ])
 })
 
 // Codex 协议 0.147.0（`codex app-server generate-ts` 导出的 ThreadTokenUsageUpdatedNotification）。

@@ -48,6 +48,12 @@ type StreamContextUsageEvent = { used?: number; size?: number; reset?: true }
   被否决：改通用的 `.git-hover-tooltip`——发送按钮和 Git 卡也在用；portal 到 `body` 再手写夹紧——
   一个纯文字气泡不值得再抄一遍斜杠菜单那套定位。
 
+### 最近一次回落（D3，2026-12-14）
+
+- 只比较同一原生会话的主线程实测用量：窗口相同且百分比下降时显示百分比；窗口未知时按 token 比，窗口确定改变时不连线。没有明确原因只显示「最近回落」和数字。
+- reset 表明实际发生了压缩；CLI 声明手动/自动时才标注类型。发送前压缩还需要请求上已有的 `origin: auto-compact`，不能由看到 `/compact` 字样反推。reset 到新读数之间保留旧读数和「等待新读数」，不出百分比或阈值提示。
+- 折叠的 backlog 继续只留一条占用事件，附带最近压缩的第一对读数及之后最新的下降证据；不能用回放时的全轮最后一个值，冒充压完后第一次实测。会话身份和比较值在回合末尾跟占用一起落盘。旧档不凭聊天文本推断；复用旧会话的当前占用，但更换会话不移用它的读数。
+
 ## 自动压缩
 
 判定是纯函数 `shouldAutoCompactBeforeSend`，由 `App.tsx` 的 `sendMessage` 空闲分支调用（pitfall #351：

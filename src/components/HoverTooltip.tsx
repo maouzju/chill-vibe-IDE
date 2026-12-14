@@ -7,10 +7,12 @@ import {
   useRef,
   useState,
   type ReactElement,
+  type ReactNode,
 } from 'react'
 
 type HoverTooltipProps = {
   content: string
+  detail?: ReactNode
   children: ReactElement
 }
 
@@ -88,7 +90,7 @@ const clampTooltipToAncestors = (tooltip: HTMLElement) => {
   }
 }
 
-export const HoverTooltip = ({ content, children }: HoverTooltipProps) => {
+export const HoverTooltip = ({ content, detail, children }: HoverTooltipProps) => {
   const [open, setOpen] = useState(false)
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const tooltipRef = useRef<HTMLSpanElement | null>(null)
@@ -143,7 +145,7 @@ export const HoverTooltip = ({ content, children }: HoverTooltipProps) => {
     return () => {
       window.removeEventListener('resize', reposition)
     }
-  }, [open, content])
+  }, [open, content, detail])
 
   const child =
     isValidElement(children)
@@ -164,6 +166,7 @@ export const HoverTooltip = ({ content, children }: HoverTooltipProps) => {
       {open ? (
         <span id={tooltipId} role="tooltip" className="git-hover-tooltip" ref={tooltipRef}>
           {content}
+          {detail}
         </span>
       ) : null}
     </span>

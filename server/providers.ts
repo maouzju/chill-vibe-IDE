@@ -3275,7 +3275,12 @@ const launchCodexAppServerRun = async (
             trigger: manualCompactRequest ? 'manual' : activity.trigger,
           })
           // 压缩完的占用是未知：清掉旧值，等下一次请求报真值（docs/specs/context-usage-auto-compact）。
-          sink.onContextUsage?.({ reset: true })
+          sink.onContextUsage?.({
+            reset: true,
+            compaction: manualCompactRequest
+              ? currentRequest.origin === 'auto-compact' ? 'before-send' : 'manual'
+              : 'cli-auto',
+          })
         }
 
         if (manualCompactRequest && activity.status === 'completed') {
@@ -4222,7 +4227,12 @@ export const createClaudeTurnParser = (hooks: {
       const compactBoundary = readClaudeCompactBoundary(event)
       if (compactBoundary) {
         latestClaudeContextUsed = undefined
-        sink.onContextUsage?.({ reset: true })
+        // The activity mapper historically defaults an absent trigger to auto. That default is not evidence.
+        const trigger = readRecord(event, 'compact_metadata')?.trigger
+        const compaction = trigger === 'manual'
+          ? request.origin === 'auto-compact' ? 'before-send' : 'manual'
+          : trigger === 'auto' ? 'cli-auto' : undefined
+        sink.onContextUsage?.({ reset: true, ...(compaction ? { compaction } : {}) })
         // 手动 /compact 不发活动：渲染端已经为用户敲的那条 /compact 建了边界，再发会重复插一条。
         // CLI 回合中途自己压的才需要告诉渲染端「这里压过」。
         if (compactBoundary.trigger !== 'manual') {

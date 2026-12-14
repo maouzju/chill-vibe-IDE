@@ -196,8 +196,10 @@ export const applyContextUsageEvent = (
     compactedDuringRun.add(cardId)
   }
 
-  const previous = snapshots.get(cardId) ?? readFallback?.()
-  const next = reduceContextUsage(previous, event)
+  const live = snapshots.get(cardId)
+  const fallback = !live || event.comparison ? readFallback?.() : undefined
+  const previous = live ?? fallback
+  const next = reduceContextUsage(previous, event, event.comparison ? fallback : undefined)
 
   if (next === (previous ?? EMPTY_CONTEXT_USAGE)) {
     return
@@ -213,6 +215,24 @@ export const applyContextUsageEvent = (
 export const seedContextUsage = (cardId: string, snapshot: ContextUsageSnapshot | undefined) => {
   compactedDuringRun.delete(cardId)
   setSnapshot(cardId, snapshot ?? EMPTY_CONTEXT_USAGE)
+}
+
+/** A provider can switch native sessions while attaching a flow (including recovery). */
+export const bindContextUsageSession = (
+  cardId: string,
+  sessionId: string,
+  previousSessionId: string | undefined,
+  restore: () => ContextUsageSnapshot | undefined,
+) => {
+  const previous = snapshots.get(cardId)
+  if (previous?.sessionId === sessionId) return
+
+  // D3: an unscoped number can be from the old native session, even if the card ID is unchanged.
+  // Do not bind it to a new session, nor resurrect it through the historical fallback on the next event.
+  const snapshot = previousSessionId === sessionId && !previous?.sessionId
+    ? previous ?? restore()
+    : undefined
+  setSnapshot(cardId, { ...snapshot, sessionId })
 }
 
 /** 开了新会话：占用明确未知，也不再回落到旧会话的落盘值。 */

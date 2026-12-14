@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
+import { mergeContextUsageEvents } from '../shared/context-usage.ts'
 import {
   createDefaultSettings,
   createDefaultState,
   createMessage,
   normalizeAppSettings,
 } from '../shared/default-state.ts'
-import { appSettingsSchema, type ChatMessage } from '../shared/schema.ts'
+import { appSettingsSchema, type ChatMessage, type StreamContextUsageEvent } from '../shared/schema.ts'
 import { ideReducer } from '../src/state.ts'
 import {
   getPendingCompactBoundaryMessage,
@@ -36,6 +37,7 @@ import {
 } from '../src/components/context-usage.ts'
 import {
   applyContextUsageEvent,
+  bindContextUsageSession,
   clearContextUsage,
   forgetContextUsage,
   getContextUsageSnapshot,
@@ -103,6 +105,77 @@ test('nonsense numbers from a provider never reach the snapshot', () => {
 // ---------------------------------------------------------------------------
 // 展示
 // ---------------------------------------------------------------------------
+
+const describeDrop = (snapshot: ReturnType<typeof reduceContextUsage> | undefined) =>
+  describeContextUsage({ snapshot, language: 'zh-CN', autoCompactEnabled: true, autoCompactThresholdPercent: 80 })
+
+test('a measured drop has a comparison without guessing why it happened', () => {
+  const before = reduceContextUsage(undefined, { used: 168000, size: 200000 })
+  const drop = reduceContextUsage(before, { used: 26000 })
+  const updated = reduceContextUsage(drop, { used: 34000 })
+
+  assert.equal(describeDrop(updated)?.comparison, '最近回落：84% → 13%')
+  assert.equal(describeDrop(reduceContextUsage(before, { used: 26000, size: 100000 }))?.comparison, undefined)
+  const noWindow = reduceContextUsage(reduceContextUsage(undefined, { used: 168000 }), { used: 26000 })
+  assert.equal(describeDrop(noWindow)?.comparison, '最近回落：168k → 26k')
+})
+
+test('a confirmed reset waits for the real reading and names only its confirmed cause', () => {
+  const before = reduceContextUsage(undefined, { used: 168000, size: 200000 })
+  const waiting = reduceContextUsage(before, { reset: true, compaction: 'before-send' })
+  assert.equal(describeDrop(waiting)?.valueLabel, '—')
+  assert.equal(describeDrop(waiting)?.comparison, '发送前自动压缩：84% → 等待新读数')
+  assert.equal(describeDrop(waiting)?.percent, undefined)
+  assert.equal(describeDrop(reduceContextUsage(waiting, { used: 26000 }))?.comparison, '发送前自动压缩：84% → 13%')
+  for (const [compaction, label] of [['manual', '手动压缩'], ['cli-auto', 'CLI 自动压缩']] as const) {
+    const after = reduceContextUsage(before, { reset: true, compaction, used: 26000 })
+    assert.equal(describeDrop(after)?.comparison, `${label}：84% → 13%`)
+  }
+  const plainReset = reduceContextUsage(before, { reset: true, used: 26000 })
+  assert.equal(describeDrop(plainReset)?.comparison, '最近回落：84% → 13%')
+})
+
+test('the backlog preserves the first measured reading after a reset and the latest later drop', () => {
+  const fold = (...events: StreamContextUsageEvent[]) => events.reduce(mergeContextUsageEvents)
+  const persisted = { used: 152000, size: 200000 }
+  const first = { used: 168000, size: 200000 }
+  const reset = { reset: true, compaction: 'cli-auto' } as const
+  const after = { used: 26000 }
+  const growth = { used: 40000 }
+  const fall = { used: 28000 }
+  const backlog = fold(first, reset, after, growth)
+  assert.equal(describeDrop(reduceContextUsage(persisted, backlog))?.comparison, 'CLI 自动压缩：84% → 13%')
+  const lateWindow = fold({ used: 168000 }, reset, after, { ...growth, size: 200000 })
+  assert.equal(describeDrop(reduceContextUsage(persisted, lateWindow))?.comparison, 'CLI 自动压缩：84% → 13%')
+  assert.equal(describeDrop(reduceContextUsage(persisted, mergeContextUsageEvents(backlog, fall)))?.comparison, '最近回落：20% → 14%')
+  assert.equal(describeDrop(reduceContextUsage(persisted, fold(first, fall, growth)))?.comparison, '最近回落：84% → 14%')
+})
+
+test('a waiting comparison survives turn-end persistence and is not adopted by a different session', () => {
+  resetContextUsageStoreForTests()
+  seedContextUsage('card-a', { used: 168000, size: 200000, sessionId: 'a' })
+  applyContextUsageEvent('card-a', { reset: true, compaction: 'before-send' })
+  const { durationMessage: recorded } = settleRunEndForCard({
+    cardId: 'card-a', messages: [], provider: 'codex', isAutoCompactRun: true, boundary: undefined,
+    durationMessage: createMessage('system', 'elapsed'),
+  })
+  const restored = readPersistedContextUsage([recorded!], 'codex', 'a')
+  assert.equal(describeDrop(restored)?.comparison, '发送前自动压缩：84% → 等待新读数')
+  assert.equal(describeDrop(reduceContextUsage(restored, { used: 26000 }))?.comparison, '发送前自动压缩：84% → 13%')
+  assert.equal(readPersistedContextUsage([recorded!], 'codex', 'b'), undefined)
+})
+
+test('a new native session on the same card cannot inherit its predecessor’s drop', () => {
+  resetContextUsageStoreForTests()
+  seedContextUsage('card-a', {
+    ...reduceContextUsage({ used: 168000, size: 200000 }, { used: 26000 }), sessionId: 'a',
+  })
+  bindContextUsageSession('card-a', 'b', 'a', () => ({ used: 168000, size: 200000, sessionId: 'a' }))
+  assert.equal(describeDrop(getContextUsageSnapshot('card-a')), undefined)
+  applyContextUsageEvent('card-a', { used: 10000, size: 200000 })
+  assert.equal(describeDrop(getContextUsageSnapshot('card-a'))?.valueLabel, '5%')
+  assert.equal(describeDrop(getContextUsageSnapshot('card-a'))?.comparison, undefined)
+})
 
 test('percentage needs both occupancy and a window reported by the CLI', () => {
   assert.equal(getContextUsagePercent({ used: 100000, size: 200000 }), 50)
@@ -298,13 +371,16 @@ test('the compaction turn own record survives a restart, including the pending b
   ]
 
   const restored = readPersistedContextUsage(messages, 'claude')
-  assert.deepEqual(restored, { size: 200000, awaitingBaseline: true })
+  assert.deepEqual(restored, {
+    size: 200000, awaitingBaseline: true, comparison: { before: { used: 170000, size: 200000 } },
+  })
 
   // 重启后的第一次真实占用照样被记成基线。
   assert.deepEqual(reduceContextUsage(restored, { used: 45261 }), {
     used: 45261,
     size: 200000,
     baselineUsed: 45261,
+    comparison: { before: { used: 170000, size: 200000 }, after: { used: 45261, size: 200000 } },
   })
 })
 
@@ -457,6 +533,7 @@ test('a merged backlog entry carrying reset and occupancy still counts as a comp
     used: 45261,
     size: 200000,
     baselineUsed: 45261,
+    comparison: { before: { used: 170000, size: 200000 }, after: { used: 45261, size: 200000 } },
   })
   assert.equal(hasContextCompactedDuringRun('card-a'), true)
 })
@@ -1011,6 +1088,7 @@ test('an app compaction the CLI reported takes effect whether or not it was stop
     assert.deepEqual(readPersistedContextUsage(settled, 'claude'), {
       size: 200000,
       awaitingBaseline: true,
+      comparison: { before: { used: 170000, size: 200000 } },
     })
   }
 })

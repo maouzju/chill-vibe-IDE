@@ -2459,10 +2459,21 @@ export type ProviderTurnUsage = {
 // used = 最近一次**主线程**请求的输入侧（含缓存读写）+ 输出 token —— 不是 done.usage.used
 // 那种一回合所有请求之和（pitfall #322）。size = CLI 自报的上下文窗口。
 // reset = 刚压缩过：占用清成未知，等下一次请求的真值，不拿压缩摘要的估算冒充。
+export type ContextCompactionReason = 'before-send' | 'manual' | 'cli-auto'
+export type ContextUsageReading = { used: number; size?: number }
+export type ContextUsageDrop = { before: ContextUsageReading; after: ContextUsageReading }
+
 export type StreamContextUsageEvent = {
   used?: number
   size?: number
   reset?: true
+  compaction?: ContextCompactionReason
+  // 只给悬停比较用，不参与占用/基线/计费。回放将多次增量折叠时，保留关键的实测读数。
+  comparison?: {
+    first?: ContextUsageReading
+    reset?: { before?: ContextUsageReading; after?: ContextUsageReading; allowPrevious?: true }
+    drop?: ContextUsageDrop
+  }
   // 额外消耗（docs/specs/token-waste-indicator）：都是**这条流到目前为止的累计值**，只增不减。
   // 渲染端按 streamId 记上次见到的值、只加增量，backlog 重放同一个累计值不会重复计数。
   retryCount?: number

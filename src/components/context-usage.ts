@@ -1,5 +1,6 @@
+import { contextUsageReading, contextUsageWholePercent, isContextUsageDrop } from '../../shared/context-usage'
 import { getLocaleText } from '../../shared/i18n'
-import type { AppLanguage, ChatMessage, Provider, StreamContextUsageEvent } from '../../shared/schema'
+import type { AppLanguage, ChatMessage, ContextCompactionReason, ContextUsageReading, Provider, StreamContextUsageEvent } from '../../shared/schema'
 import { readTurnTelemetry } from '../../shared/turn-telemetry-summary'
 import {
   getPendingCompactBoundaryMessage,
@@ -28,7 +29,12 @@ export type ContextUsageSnapshot = {
   baselineUsed?: number
   /** 刚压缩过：下一次真实占用要记成基线。 */
   awaitingBaseline?: true
+  /** 原生会话身份，只用于拒绝与别的会话比较。 */
+  sessionId?: string
+  comparison?: ContextUsageComparison
 }
+
+type ContextUsageComparison = { before: ContextUsageReading; after?: ContextUsageReading; reason?: ContextCompactionReason }
 
 /** 「明确什么都不知道」。和「store 里没有这张卡」不是一回事，后者会回落到落盘值。 */
 export const EMPTY_CONTEXT_USAGE: ContextUsageSnapshot = Object.freeze({})
@@ -45,6 +51,47 @@ export const supportsAutoCompact = (provider: Provider) => provider === 'claude'
 const isValidTokenCount = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0
 
+const inheritReadingWindow = (reading: ContextUsageReading | undefined, size: number | undefined) =>
+  reading && reading.size === undefined && size !== undefined ? { ...reading, size } : reading
+
+const getNextUsageComparison = (
+  base: ContextUsageSnapshot,
+  event: StreamContextUsageEvent,
+  size: number | undefined,
+  replayBaseline: ContextUsageSnapshot | undefined,
+): ContextUsageComparison | undefined => {
+  const { comparison: history } = event
+  const start = history && replayBaseline ? replayBaseline : base
+  const previous = contextUsageReading(start.used, start.size ?? size)
+  const current = contextUsageReading(event.used, size)
+
+  if (history?.drop) {
+    const before = inheritReadingWindow(history.drop.before, start.size ?? size)!
+    const after = inheritReadingWindow(history.drop.after, before.size)!
+    if (isContextUsageDrop(before, after)) return { before, after }
+  }
+
+  if (event.reset) {
+    const before = history?.reset
+      ? inheritReadingWindow(history.reset.before, start.size ?? size) ?? (history.reset.allowPrevious ? previous : undefined)
+      : previous
+    const after = history?.reset ? inheritReadingWindow(history.reset.after, before?.size ?? size) : current
+    return before && (!after || isContextUsageDrop(before, after))
+      ? { before, ...(after ? { after } : {}), ...(event.compaction ? { reason: event.compaction } : {}) }
+      : undefined
+  }
+
+  const first = inheritReadingWindow(history?.first, start.size ?? size) ?? current
+  if (first && start.comparison && !start.comparison.after) {
+    const before = start.comparison.before
+    return isContextUsageDrop(before, first) ? { ...start.comparison, after: first } : undefined
+  }
+
+  return previous && first && isContextUsageDrop(previous, first)
+    ? { before: previous, after: first }
+    : start.comparison
+}
+
 /**
  * 把一条 context_usage 事件并进快照。没有变化时返回原对象，订阅方靠引用相等跳过重渲染。
  *
@@ -54,6 +101,7 @@ const isValidTokenCount = (value: unknown): value is number =>
 export const reduceContextUsage = (
   previous: ContextUsageSnapshot | undefined,
   event: StreamContextUsageEvent,
+  replayBaseline?: ContextUsageSnapshot,
 ): ContextUsageSnapshot => {
   const base = previous ?? EMPTY_CONTEXT_USAGE
   let used = base.used
@@ -80,11 +128,14 @@ export const reduceContextUsage = (
     size = event.size
   }
 
+  const comparison = getNextUsageComparison(base, event, size, replayBaseline)
+
   if (
     used === base.used &&
     size === base.size &&
     baselineUsed === base.baselineUsed &&
-    awaitingBaseline === (base.awaitingBaseline === true)
+    awaitingBaseline === (base.awaitingBaseline === true) &&
+    comparison === base.comparison
   ) {
     return base
   }
@@ -94,6 +145,8 @@ export const reduceContextUsage = (
     ...(size !== undefined ? { size } : {}),
     ...(baselineUsed !== undefined ? { baselineUsed } : {}),
     ...(awaitingBaseline ? { awaitingBaseline: true as const } : {}),
+    ...(base.sessionId ? { sessionId: base.sessionId } : {}),
+    ...(comparison ? { comparison } : {}),
   }
 }
 
@@ -212,6 +265,7 @@ export type ContextUsageDisplay = {
   summary: string
   /** 悬停提示：说明，外加自动压缩会在什么时候发生与最近一轮缓存命中率。 */
   tooltip: string
+  comparison?: string
   /** 这段对话里有额外消耗（docs/specs/token-waste-indicator）：圆环右上角画角标。 */
   hasWaste: boolean
 }
@@ -239,12 +293,24 @@ export const describeContextUsage = ({
   waste?: TurnWasteDescription
 }): ContextUsageDisplay | undefined => {
   const used = snapshot?.used
-
-  if (used === undefined) {
-    return undefined
+  const text = getLocaleText(language)
+  const comparison = snapshot?.comparison
+  let comparisonLine: string | undefined
+  if (comparison) {
+    const { before, after, reason } = comparison
+    const showPercent = before.size !== undefined && (!after || before.size === after.size)
+    const show = (reading: ContextUsageReading) => showPercent
+      ? `${contextUsageWholePercent(reading)}%`
+      : formatTokenCount(reading.used)
+    comparisonLine = text.contextUsageComparison(reason, show(before), after ? show(after) : undefined)
   }
 
-  const text = getLocaleText(language)
+  if (used === undefined) {
+    return comparisonLine && !comparison?.after
+      ? { valueLabel: '—', level: 'normal', summary: text.contextUsageAwaitingReading, tooltip: text.contextUsageAwaitingReading, comparison: comparisonLine, hasWaste: false }
+      : undefined
+  }
+
   const usedLabel = formatTokenCount(used)
   const percent = getContextUsagePercent(snapshot)
   const cacheLine = cacheHit
@@ -258,11 +324,12 @@ export const describeContextUsage = ({
     waste
       ? {
           ...display,
+          ...(comparisonLine ? { comparison: comparisonLine } : {}),
           summary: `${display.summary}${language === 'en' ? '. ' : '。'}${waste.spoken}`,
           tooltip: `${display.tooltip}\n${waste.tooltip}`,
           hasWaste: true,
         }
-      : { ...display, hasWaste: false }
+      : { ...display, ...(comparisonLine ? { comparison: comparisonLine } : {}), hasWaste: false }
 
   if (percent === undefined || snapshot?.size === undefined) {
     const summary = text.contextUsageSummaryUnknownWindow(usedLabel)
@@ -302,6 +369,12 @@ const sizeMetaKey = 'contextUsageSize'
 const baselineMetaKey = 'contextUsageBaseline'
 const awaitingBaselineMetaKey = 'contextUsageAwaitingBaseline'
 const providerMetaKey = 'contextUsageProvider'
+const sessionMetaKey = 'contextUsageSessionId'
+const comparisonBeforeKey = 'contextUsageBefore'
+const comparisonBeforeSizeKey = 'contextUsageBeforeSize'
+const comparisonAfterKey = 'contextUsageAfter'
+const comparisonAfterSizeKey = 'contextUsageAfterSize'
+const comparisonReasonKey = 'contextUsageCompactionReason'
 
 const readTokenMeta = (meta: Record<string, string> | undefined, key: string): number | undefined => {
   const raw = meta?.[key]
@@ -316,7 +389,7 @@ const readTokenMeta = (meta: Record<string, string> | undefined, key: string): n
 
 const hasContextUsageMeta = (meta: Record<string, string> | undefined): meta is Record<string, string> =>
   meta !== undefined &&
-  (usedMetaKey in meta || sizeMetaKey in meta || baselineMetaKey in meta || awaitingBaselineMetaKey in meta)
+  (usedMetaKey in meta || sizeMetaKey in meta || baselineMetaKey in meta || awaitingBaselineMetaKey in meta || sessionMetaKey in meta)
 
 const contextUsageMetaKeys = [
   usedMetaKey,
@@ -324,6 +397,12 @@ const contextUsageMetaKeys = [
   baselineMetaKey,
   awaitingBaselineMetaKey,
   providerMetaKey,
+  sessionMetaKey,
+  comparisonBeforeKey,
+  comparisonBeforeSizeKey,
+  comparisonAfterKey,
+  comparisonAfterSizeKey,
+  comparisonReasonKey,
 ] as const
 
 /**
@@ -362,6 +441,21 @@ export const attachContextUsageMeta = (
     additions[awaitingBaselineMetaKey] = 'true'
   }
 
+  if (snapshot.sessionId) {
+    additions[sessionMetaKey] = snapshot.sessionId
+  }
+
+  if (snapshot.comparison) {
+    const { before, after, reason } = snapshot.comparison
+    additions[comparisonBeforeKey] = String(before.used)
+    if (before.size !== undefined) additions[comparisonBeforeSizeKey] = String(before.size)
+    if (after) {
+      additions[comparisonAfterKey] = String(after.used)
+      if (after.size !== undefined) additions[comparisonAfterSizeKey] = String(after.size)
+    }
+    if (reason) additions[comparisonReasonKey] = reason
+  }
+
   if (Object.keys(additions).length === 0) {
     return message
   }
@@ -398,6 +492,7 @@ export const attachContextUsageMeta = (
 export const readPersistedContextUsage = (
   messages: readonly ChatMessage[],
   provider: Provider,
+  sessionId?: string,
 ): ContextUsageSnapshot | undefined => {
   let compacted = false
 
@@ -412,6 +507,11 @@ export const readPersistedContextUsage = (
         return compacted ? { awaitingBaseline: true } : undefined
       }
 
+      const recordedSession = meta[sessionMetaKey]
+      if (sessionId && recordedSession && sessionId !== recordedSession) {
+        return undefined
+      }
+
       const size = readTokenMeta(meta, sizeMetaKey)
 
       if (compacted) {
@@ -421,8 +521,14 @@ export const readPersistedContextUsage = (
       const used = readTokenMeta(meta, usedMetaKey)
       const baselineUsed = readTokenMeta(meta, baselineMetaKey)
       const awaitingBaseline = meta[awaitingBaselineMetaKey] === 'true'
+      const before = contextUsageReading(readTokenMeta(meta, comparisonBeforeKey), readTokenMeta(meta, comparisonBeforeSizeKey))
+      const after = contextUsageReading(readTokenMeta(meta, comparisonAfterKey), readTokenMeta(meta, comparisonAfterSizeKey))
+      const reason = meta[comparisonReasonKey]
+      const comparison: ContextUsageComparison | undefined = before && (after || awaitingBaseline)
+        ? { before, ...(after ? { after } : {}), ...(reason === 'before-send' || reason === 'manual' || reason === 'cli-auto' ? { reason } : {}) }
+        : undefined
 
-      if (used === undefined && size === undefined && baselineUsed === undefined && !awaitingBaseline) {
+      if (used === undefined && size === undefined && baselineUsed === undefined && !awaitingBaseline && !recordedSession) {
         return undefined
       }
 
@@ -431,6 +537,8 @@ export const readPersistedContextUsage = (
         ...(size !== undefined ? { size } : {}),
         ...(baselineUsed !== undefined ? { baselineUsed } : {}),
         ...(awaitingBaseline ? { awaitingBaseline: true as const } : {}),
+        ...(recordedSession ? { sessionId: recordedSession } : {}),
+        ...(comparison ? { comparison } : {}),
       }
     }
 
@@ -565,6 +673,8 @@ export const markAutoCompactNotCompleted = (
     used: snapshot.used,
     ...(snapshot.size !== undefined ? { size: snapshot.size } : {}),
     baselineUsed: snapshot.used,
+    ...(snapshot.sessionId ? { sessionId: snapshot.sessionId } : {}),
+    ...(snapshot.comparison ? { comparison: snapshot.comparison } : {}),
   }
 }
 

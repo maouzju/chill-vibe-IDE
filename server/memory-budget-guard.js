@@ -348,7 +348,7 @@ const sleep = (ms) =>
     timer.unref?.()
   })
 
-const readCpuTimes = () => {
+export const readCpuTimes = () => {
   let idle = 0
   let total = 0
   for (const cpu of os.cpus()) {

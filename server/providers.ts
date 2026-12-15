@@ -14,6 +14,7 @@ import {
 } from 'node:path'
 import readline from 'node:readline'
 import type { Readable } from 'node:stream'
+import { monitorAgentCpu } from './agent-runtime-cpu.js'
 
 import {
   defaultAppLanguage,
@@ -2180,6 +2181,7 @@ const spawnProvider = async (
       stdio: [options?.stdin ?? 'ignore', 'pipe', 'pipe'],
       windowsHide: true,
     })
+    monitorAgentCpu(child, env)
 
     return child
   } catch (error) {

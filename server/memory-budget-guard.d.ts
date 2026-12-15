@@ -34,6 +34,7 @@ export const heavyProcessMinWorkingSetBytes: number
 export const memoryProbeTimeoutMs: number
 export const cpuSampleWindowMs: number
 
+export function readCpuTimes(): { idle: number; total: number }
 export function computeCpuPercent(
   before: { idle: number; total: number },
   after: { idle: number; total: number },

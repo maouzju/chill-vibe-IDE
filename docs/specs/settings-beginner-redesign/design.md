@@ -57,7 +57,7 @@ type SettingsItemMeta = {
 ```
 loading  → 没拿到 onboardingStatus
 setup    → 环境未就绪且没跳过
-account  → 未导入 / 未跳过 / 未填 key / 没有现成 profile
+account  → 未导入 / 未跳过 / 未登录官方账号或填 key / 没有现成 profile（登录成功直接进入选模型，见 cli-login-one-click）
 model    → 用户还没确认默认模型
 complete
 ```

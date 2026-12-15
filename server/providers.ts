@@ -1090,7 +1090,7 @@ const cliLoginStrippedEnvKeys: Record<Provider, readonly string[]> = {
   gemini: ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_GEMINI_BASE_URL', 'GEMINI_CLI_AUTH_OVERRIDE'],
 }
 
-const resolveCliLoginRuntime = (provider: Provider, baseEnv: NodeJS.ProcessEnv): ProviderRuntime => {
+export const resolveCliLoginRuntime = (provider: Provider, baseEnv: NodeJS.ProcessEnv): ProviderRuntime => {
   const env = { ...baseEnv }
   for (const key of cliLoginStrippedEnvKeys[provider]) {
     delete env[key]
@@ -1104,6 +1104,8 @@ const resolveCliLoginRuntime = (provider: Provider, baseEnv: NodeJS.ProcessEnv):
     }
   }
 
+  // Google 登录可能复用本地凭据，原设置仍选着 API key；仅删除 key 不会切换认证方式。
+  if (provider === 'gemini') env.GEMINI_CLI_AUTH_OVERRIDE = 'oauth-personal'
   return {
     args: provider === 'codex' ? ['-c', 'model_provider="openai"'] : [],
     env,

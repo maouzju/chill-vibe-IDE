@@ -15,9 +15,4 @@
 3. 不影响其它 provider：Claude 用会员时 Codex 仍可走 API key 配置，反之亦然。
 4. 不修改、不删除用户的 `~/.codex/auth.json`、`~/.claude/settings.json`。
 5. 环境健康卡/新手引导把「启用了官方会员登录」视为账号可用。
-6. 没登录会员时，CLI 自己的报错（如 `Not logged in · Please run /login`）原样露出，界面提示要先在终端里登录。
-
-## 非目标
-
-- 不在 IDE 里代办 OAuth 登录流程（登录仍在终端里跑 `claude /login` / `codex login`）。
-- 不做会员额度查询。
+6. 登录入口、状态和失败处理以后续 [统一账号登录](../cli-login-one-click/requirements.md) 为准。OAuth 由官方 CLI 执行，不查询会员额度。

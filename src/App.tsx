@@ -256,10 +256,6 @@ import {
   loadCompactedCardHistory,
   discoverModels,
   fetchNativeSessionExists,
-  fetchProviderLoginStatus,
-  openExternalLink,
-  startProviderLogin,
-  type ProviderLoginStatus,
   type RemoteMonitorStartResponse,
 } from './api'
 import { findDiscoveredNewModels, type DiscoveredModel, type ProviderModelDiscovery } from '../shared/model-discovery'
@@ -489,6 +485,8 @@ import {
 import { withoutRouteSessionSyncCursor } from './route-session-sync'
 import { buildArchiveRecallSnapshot } from './archive-recall'
 import { getOnboardingText, getPanelText, getResilientProxyText, getTopTabText } from './app-panel-text'
+import { ProviderAccount } from './components/ProviderAccount'
+import { useProviderLogin } from './use-provider-login'
 import { AppButton } from './components/AppButton'
 import { ConfidentCloseNotice } from './components/ConfidentCloseNotice'
 import { playConfidentCloseExit } from './confident-close-exit'
@@ -946,10 +944,6 @@ function App() {
   )
   const [cliCompatStatus, setCliCompatStatus] = useState<CliCompatStatus | null>(null)
   const [cliCompatRefreshSignal, setCliCompatRefreshSignal] = useState(0)
-  const [providerLoginStatus, setProviderLoginStatus] = useState<
-    Partial<Record<Provider, ProviderLoginStatus>>
-  >({})
-  const [providerLoginPending, setProviderLoginPending] = useState<Provider | null>(null)
   const [healthFixPending, setHealthFixPending] = useState(false)
   const [settingsFocusRequest, setSettingsFocusRequest] = useState<{ id: string; token: number } | null>(null)
   const [profileDrafts, setProfileDrafts] = useState<Record<Provider, ProfileDraft>>({
@@ -3352,6 +3346,7 @@ function App() {
         authMode: 'cli-login' as const,
       }
       const actions: IdeAction[] = [
+        { type: 'updateSettings', patch: setProviderRouting(appStateRef.current.settings, provider, true) },
         ...(existing ? [] : [{ type: 'upsertProviderProfile' as const, provider, profile }]),
         { type: 'setActiveProviderProfile', provider, profileId: profile.id },
       ]
@@ -3361,109 +3356,14 @@ function App() {
     [applyActions, panelText.cliLoginProfileName, persistAfterActions],
   )
 
-  // 一键登录（docs/specs/cli-login-one-click）：点了按钮才拉起后端登录进程，前端每 1.5s 问一次
-  // 结果；成功后自动把该 provider 的官方登录配置设为启用，用户不用再点「当前启用」。
-  const refreshProviderLogin = useCallback(async (provider: Provider) => {
-    try {
-      const status = await fetchProviderLoginStatus(provider)
-      setProviderLoginStatus((current) => ({ ...current, [provider]: status }))
-      return status
-    } catch {
-      return null
-    }
-  }, [])
-
-  const beginProviderLogin = useCallback(async (provider: Provider) => {
-    setProviderLoginPending(provider)
-    try {
-      await startProviderLogin(provider)
-    } catch (error) {
-      // 启动失败要立刻说清楚，不能靠 3 分钟超时才给一句「重新点一次」。
-      setProviderLoginStatus((current) => ({
-        ...current,
-        [provider]: {
-          ...current[provider],
-          run: {
-            state: 'error',
-            message: error instanceof Error ? error.message : String(error),
-          },
-        },
-      }))
-      setProviderLoginPending(null)
-    }
-  }, [])
-
-  useEffect(() => {
-    if (!providerLoginPending) {
-      return
-    }
-
-    const provider = providerLoginPending
-    let cancelled = false
-    let timer = 0
-    const deadline = Date.now() + 3 * 60_000
-
-    const poll = async () => {
-      const status = await refreshProviderLogin(provider)
-      if (cancelled) {
-        return
-      }
-
-      if (status?.run.state === 'success') {
-        setProviderLoginPending(null)
-        addCliLoginProviderProfile(provider)
-        return
-      }
-
-      if (!status || status.run.state === 'error' || status.run.state === 'unsupported') {
-        setProviderLoginPending(null)
-        return
-      }
-
-      if (Date.now() > deadline) {
-        setProviderLoginStatus((current) => ({
-          ...current,
-          [provider]: {
-            ...status,
-            run: { ...status.run, state: 'error', message: panelText.cliLoginTimeout },
-          },
-        }))
-        setProviderLoginPending(null)
-        return
-      }
-
-      timer = window.setTimeout(poll, 1500)
-    }
-
-    void poll()
-
-    return () => {
-      cancelled = true
-      window.clearTimeout(timer)
-    }
-  }, [providerLoginPending, refreshProviderLogin, addCliLoginProviderProfile])
-
-  // 打开接口页时读一次登录状态，省得用户为了看「登录没有」切终端。
-  // 若后端已有登录进程在跑（例如页面刷新丢了 pending），继续轮询它。
-  useEffect(() => {
-    if (!routingOpen) {
-      return
-    }
-    void refreshProviderLogin('codex').then((status) => {
-      if (status?.run.state === 'running') {
-        setProviderLoginPending('codex')
-      }
-    })
-  }, [routingOpen, refreshProviderLogin])
-
-  // 登录进程打印了授权 URL 而浏览器没自动弹出来时，用户点这里手动打开。
-  const openProviderLoginUrl = useCallback(async (url: string) => {
-    try {
-      await openExternalLink(url)
-    } catch {
-      // 打不开就保留 URL 文本让用户自己复制
-    }
-  }, [])
+  const showAccounts = (routingOpen && routingSubTab === 'providers') || onboardingOpen
+  const accounts = {
+    claude: useProviderLogin('claude', showAccounts, appState.settings, addCliLoginProviderProfile),
+    codex: useProviderLogin('codex', showAccounts, appState.settings, addCliLoginProviderProfile),
+    gemini: useProviderLogin('gemini', showAccounts, appState.settings, addCliLoginProviderProfile),
+  }
+  const onboardingLogin = accounts[onboardingAccountDraft.provider]
+  const onboardingConnecting = onboardingLogin.busy || onboardingLogin.pending
 
   const updateProviderProfile = useCallback(
     (
@@ -11091,9 +10991,7 @@ function App() {
             ? onboardingText.missingTools(onboardingMissingTools)
             : onboardingText.runningSetup
         : onboardingStage === 'account'
-          ? onboardingStatus?.ccSwitch.available
-            ? onboardingText.importPrompt(onboardingStatus.ccSwitch.source ?? '~/.cc-switch/cc-switch.db')
-            : wizardText.accountDescription
+          ? wizardText.accountDescription
           : onboardingStage === 'model'
             ? wizardText.modelDescription
             : onboardingText.completeDescription
@@ -12235,69 +12133,7 @@ function App() {
                     />
                   </label>
 
-                  {isCliLoginProfile(profile) ? (
-                    <div className="provider-login-status">
-                      <p className="settings-note">{panelText.cliLoginNote[provider]}</p>
-                      {/* 只有 Codex 有非交互登录命令；Claude/Gemini 只留说明，不显示状态和按钮。 */}
-                      {provider !== 'codex' ? null : (() => {
-                        const loginState = providerLoginStatus[provider]
-                        const run = loginState?.run
-                        const pending = providerLoginPending === provider
-                        const loggedIn = Boolean(loginState?.login.loggedIn)
-                        const statusText = pending
-                          ? panelText.cliLoginWaiting
-                          : // 已登录时不要被上一次失败尝试的 run.message 顶掉，
-                            // 否则取消一次浏览器授权后状态行会一直挂「登录没有完成」。
-                            loggedIn
-                            ? panelText.cliLoginLoggedIn
-                            : run?.state === 'error' && run.message
-                              ? run.message
-                              : !loginState
-                                ? panelText.cliLoginChecking
-                                : loginState.login.mode === 'api-key'
-                                  ? panelText.cliLoginApiKey
-                                  : loginState.login.mode === 'none'
-                                    ? panelText.cliLoginNotLoggedIn
-                                    : panelText.cliLoginUnknown
-                        const loginUrl = run?.state === 'running' ? run.url : undefined
-
-                        return (
-                          <>
-                            <p
-                              className={`settings-note provider-login-state${loggedIn ? ' is-ok' : ''}`}
-                              data-provider-login-state={provider}
-                            >
-                              {statusText}
-                            </p>
-                            {loginState?.login.supported ? (
-                              <div className="settings-actions">
-                                <AppButton
-                                  type="button"
-                                  tone="primary"
-                                  disabled={pending}
-                                  onClick={() => void beginProviderLogin(provider)}
-                                >
-                                  {pending
-                                    ? panelText.cliLoginWaitingButton
-                                    : loggedIn
-                                      ? panelText.cliLoginAgain
-                                      : panelText.cliLoginStart}
-                                </AppButton>
-                                {pending && loginUrl ? (
-                                  <AppButton
-                                    type="button"
-                                    onClick={() => void openProviderLoginUrl(loginUrl)}
-                                  >
-                                    {panelText.cliLoginOpenUrl}
-                                  </AppButton>
-                                ) : null}
-                              </div>
-                            ) : null}
-                          </>
-                        )
-                      })()}
-                    </div>
-                  ) : (
+                  {!isCliLoginProfile(profile) && (
                   <>
                   <div className="settings-field">
                     <span>{panelText.apiKey}</span>
@@ -12360,7 +12196,12 @@ function App() {
                     <AppButton
                       tone={active ? 'primary' : 'ghost'}
                       type="button"
+                      disabled={isCliLoginProfile(profile) && !accounts[provider].login?.loggedIn}
                       onClick={() => {
+                        if (isCliLoginProfile(profile)) {
+                          accounts[provider].enable()
+                          return
+                        }
                         applyAction({
                           type: 'setActiveProviderProfile',
                           provider,
@@ -12469,11 +12310,6 @@ function App() {
                 >
                   {panelText.addProfile}
                 </AppButton>
-                {collection.profiles.some(isCliLoginProfile) ? null : (
-                  <AppButton type="button" onClick={() => addCliLoginProviderProfile(provider)}>
-                    {panelText.addCliLoginProfile}
-                  </AppButton>
-                )}
               </div>
             </div>
           </div>
@@ -12800,7 +12636,10 @@ function App() {
             )}
           </ul>
           <div className="settings-actions">
-            <AppButton type="button" onClick={() => setActiveTopTab('routing')}>
+            <AppButton type="button" onClick={() => {
+              setRoutingSubTab('providers')
+              setActiveTopTab('routing')
+            }}>
               {settingsPanelCopy.accountSummary.open}
             </AppButton>
           </div>
@@ -14668,6 +14507,22 @@ function App() {
 
             {routingSubTab === 'providers' ? (
               <div className="routing-panel-columns is-providers">
+                <div className="settings-group provider-account-group">
+                  <h3 className="settings-group-title">{panelText.accountsTitle}</h3>
+                  <div className="provider-account-list">
+                    {Object.values(accounts).map(account => (
+                      <ProviderAccount
+                        key={account.provider}
+                        account={account}
+                        language={appState.settings.language}
+                        openSetup={(section) => {
+                          setActiveTopTab('settings')
+                          focusSettingsItem(section)
+                        }}
+                      />
+                    ))}
+                  </div>
+                </div>
                 <div className="settings-group routing-group routing-group-overview">
                   <h3 className="settings-group-title">{panelText.switchTitle}</h3>
 
@@ -15266,7 +15121,6 @@ function App() {
                 <div className="onboarding-copy">
                   <div className="eyebrow">{onboardingText.eyebrow}</div>
                   <h2 id="onboarding-title">{onboardingText.title}</h2>
-                  <p className="settings-note">{onboardingText.loadingDescription}</p>
                 </div>
 
                 <div className="wizard-language-toggle" role="group" aria-label={onboardingText.languageToggle}>
@@ -15393,6 +15247,7 @@ function App() {
                         id="onboarding-account-provider"
                         className="control settings-input"
                         value={onboardingAccountDraft.provider}
+                        disabled={onboardingConnecting}
                         onChange={(event) =>
                           setOnboardingAccountDraft((prev) => ({
                             ...prev,
@@ -15408,6 +15263,7 @@ function App() {
                         <option value="gemini">Gemini</option>
                       </select>
                     </label>
+                    <ProviderAccount key={onboardingLogin.provider} account={onboardingLogin} language={onboardingLanguage} disabled={routingImportPending} />
                     <label className="settings-field" htmlFor="onboarding-account-api-key">
                       <span>{wizardText.accountApiKey}</span>
                       <input
@@ -15504,7 +15360,7 @@ function App() {
                       <AppButton
                         tone="primary"
                         type="button"
-                        disabled={routingImportPending}
+                        disabled={onboardingConnecting || routingImportPending}
                         onClick={() => void handleOnboardingImport()}
                       >
                         {onboardingText.importNow}
@@ -15513,7 +15369,7 @@ function App() {
                     <AppButton
                       tone={onboardingStatus?.ccSwitch.available ? 'ghost' : 'primary'}
                       type="button"
-                      disabled={routingImportPending || !onboardingAccountDraft.apiKey.trim()}
+                      disabled={onboardingConnecting || routingImportPending || !onboardingAccountDraft.apiKey.trim()}
                       title={!onboardingAccountDraft.apiKey.trim() ? wizardText.accountSaveDisabledReason : undefined}
                       onClick={saveOnboardingAccount}
                     >
@@ -15521,7 +15377,7 @@ function App() {
                     </AppButton>
                     <AppButton
                       type="button"
-                      disabled={routingImportPending}
+                      disabled={onboardingConnecting || routingImportPending}
                       onClick={() => {
                         setOnboardingAccountState('skipped')
                         setOnboardingImportError(null)

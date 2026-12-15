@@ -483,6 +483,9 @@ export const createDesktopBackend = (deps: DesktopBackendDependencies = {}) => {
     async startProviderLogin(provider: 'claude' | 'codex' | 'gemini') {
       return getProviderLoginManager().start(provider)
     },
+    async cancelProviderLogin(provider: 'claude' | 'codex' | 'gemini', startedAt: string) {
+      return getProviderLoginManager().cancel(provider, startedAt)
+    },
     async fetchCodexManagementPolicy() {
       return readCodexManagementPolicy()
     },

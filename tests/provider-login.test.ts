@@ -125,26 +125,104 @@ describe('inspectProviderLogin', () => {
     assert.equal(state.mode, 'unknown')
   })
 
-  it('marks claude and gemini as not one-click supported', async () => {
-    const claude = await inspectProviderLogin('claude')
-    const gemini = await inspectProviderLogin('gemini')
-    assert.equal(claude.supported, false)
-    assert.equal(gemini.supported, false)
+  it('recognizes local Claude and Google credentials without returning secrets', async () => {
+    const opts = { claudeHome: codexHome, geminiHome: codexHome }
+    for (const provider of ['claude', 'gemini'] as const) {
+      const file = path.join(codexHome, provider === 'claude' ? '.credentials.json' : 'oauth_creds.json')
+      assert.equal((await inspectProviderLogin(provider, opts)).mode, 'none')
+      await writeFile(file, '{"api_key":"not-an-account"}')
+      assert.equal((await inspectProviderLogin(provider, opts)).loggedIn, false)
+      const auth = provider === 'claude' ? { claudeAiOauth: { accessToken: 'secret' } } : { refresh_token: 'secret' }
+      await writeFile(file, JSON.stringify(auth))
+      const state = await inspectProviderLogin(provider, opts)
+      assert.ok(state.supported && state.loggedIn)
+      assert.ok(!JSON.stringify(state).includes('secret'))
+    }
+  })
+
+  it('does not enable an empty Codex auth record', async () => {
+    await writeFile(path.join(codexHome, 'auth.json'), '{"auth_mode":"chatgpt","tokens":{}}')
+    assert.equal((await inspectProviderLogin('codex')).loggedIn, false)
   })
 })
 
 describe('ProviderLoginManager', () => {
-  it('refuses providers without a non-interactive login command', async () => {
-    const manager = new ProviderLoginManager()
-    const run = await manager.start('gemini')
-    assert.equal(run.state, 'unsupported')
-    manager.dispose()
+  it('accepts only the requested platform authorization page', () => {
+    const url = 'https://claude.ai/oauth/authorize?state=test'
+    assert.equal(parseProviderLoginUrl(url, 'claude'), url)
+    assert.equal(parseProviderLoginUrl(url, 'gemini'), null)
+    assert.equal(parseProviderLoginUrl('https://claude.ai.evil.example/oauth/authorize', 'claude'), null)
+    assert.equal(parseProviderLoginUrl('https://accounts.google.com/o/oauth2/v2/auth?state=x', 'gemini'),
+      'https://accounts.google.com/o/oauth2/v2/auth?state=x')
+  })
+
+  it('isolates simultaneous providers, cancellation, late exits and retries', async () => {
+    const manager = new ProviderLoginManager(async () => ({
+      command: process.execPath, args: ['-e', 'setInterval(()=>{}, 1000)'],
+    }))
+    try {
+      const first = await manager.start('claude')
+      assert.equal(first.state, 'running')
+      assert.equal((await manager.start('claude')).startedAt, first.startedAt)
+      const second = await manager.start('gemini')
+      assert.equal(second.state, 'running')
+      manager.cancel('claude', first.startedAt!)
+      assert.equal(manager.getRun('claude').state, 'idle')
+      const retry = await manager.start('claude')
+      manager.cancel('claude', first.startedAt!)
+      await new Promise(resolve => setTimeout(resolve, 150))
+      assert.equal(manager.getRun('claude').startedAt, retry.startedAt)
+      assert.equal(manager.getRun('gemini').state, 'running')
+    } finally {
+      manager.dispose()
+    }
+  })
+
+  for (const ok of [true, false]) {
+    it('requires a matching Google ACP reply, not a clean process exit: ' + ok, async () => {
+      const script = `
+        require('readline').createInterface({input:process.stdin}).on('line', line => {
+          const req=JSON.parse(line)
+          if(req.method==='initialize') {
+            console.log(JSON.stringify({jsonrpc:'2.0',id:req.id,result:{authMethods:[{id:'oauth-personal'}]}}))
+          } else if(req.method==='authenticate' && req.params.methodId==='oauth-personal') {
+            if(${ok}) console.log(JSON.stringify({jsonrpc:'2.0',id:req.id,result:{}}))
+            else process.exit(0)
+          }
+        })`
+      const manager = new ProviderLoginManager(async () => ({ command: process.execPath, args: ['-e', script] }))
+      try {
+        await manager.start('gemini')
+        for (let i = 0; i < 100 && manager.getRun('gemini').state === 'running'; i++) {
+          await new Promise(resolve => setTimeout(resolve, 40))
+        }
+        assert.equal(manager.getRun('gemini').state, ok ? 'success' : 'error')
+      } finally {
+        manager.dispose()
+      }
+    })
+  }
+
+  it('does not disclose CLI stderr or a stale authorization link after an error', async () => {
+    const manager = new ProviderLoginManager(async () => ({
+      command: process.execPath,
+      args: ['-e', 'console.error("https://claude.ai/oauth/authorize?state=secret"); process.exitCode = 1'],
+    }))
+    try {
+      await manager.start('claude')
+      for (let i = 0; i < 100 && manager.getRun('claude').state === 'running'; i++) {
+        await new Promise(resolve => setTimeout(resolve, 40))
+      }
+      assert.equal(manager.getRun('claude').state, 'error')
+      assert.ok(!JSON.stringify(manager.getRun('claude')).includes('secret'))
+    } finally {
+      manager.dispose()
+    }
   })
 
   it('reports idle before any run', () => {
     const manager = new ProviderLoginManager()
-    const run = manager.getRun('codex')
-    assert.equal(run.state, 'idle')
+    assert.equal(manager.getRun('codex').state, 'idle')
     manager.dispose()
   })
 })

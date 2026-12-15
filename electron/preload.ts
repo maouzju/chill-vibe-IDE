@@ -137,6 +137,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('desktop:provider-login-status', provider),
   startProviderLogin: (provider: 'claude' | 'codex' | 'gemini') =>
     ipcRenderer.invoke('desktop:start-provider-login', provider),
+  cancelProviderLogin: (provider: 'claude' | 'codex' | 'gemini', startedAt: string) =>
+    ipcRenderer.invoke('desktop:cancel-provider-login', provider, startedAt),
   fetchCodexManagementPolicy: () => ipcRenderer.invoke('desktop:fetch-codex-management-policy'),
   importCcSwitchRouting: (request: unknown) =>
     ipcRenderer.invoke('desktop:import-cc-switch-routing', request),

@@ -2,327 +2,219 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { createInterface } from 'node:readline'
+import { stripVTControlCharacters } from 'node:util'
 
-import type { Provider } from '../shared/schema.js'
+import { providerSchema, type Provider, type ProviderLoginRun, type ProviderLoginState } from '../shared/schema.js'
 import { resolveProviderCommandLaunch } from './provider-command-launch.js'
 
-// 官方会员登录的一键登录（docs/specs/cli-login-one-click）。
-// 只做 Codex：`codex login` 有非交互入口，启动后自己起本地回调服务并打印授权 URL。
-// Claude / Gemini 的登录只能进各自 TUI，程序化拉不起来，这里只报 unsupported。
-
-export type ProviderLoginMode = 'chatgpt' | 'api-key' | 'none' | 'unknown'
-
-export type ProviderLoginState = {
-  provider: Provider
-  supported: boolean
-  loggedIn: boolean
-  mode: ProviderLoginMode
-  message: string
-  checkedAt: string
-}
-
-export type ProviderLoginRunState = 'idle' | 'running' | 'success' | 'error' | 'unsupported'
-
-export type ProviderLoginRun = {
-  state: ProviderLoginRunState
-  url?: string
-  message?: string
-  startedAt?: string
-  finishedAt?: string
-}
-
-export type InspectProviderLoginOptions = {
+type InspectProviderLoginOptions = {
   codexHome?: string
+  claudeHome?: string
+  geminiHome?: string
   now?: () => string
 }
 
-// 只认授权页：codex 报错里也会打印 auth.openai.com 的 API 端点，按 host 匹配会把它当登录地址。
-const codexLoginUrlPattern = /https:\/\/auth\.openai\.com\/(?:oauth\/)?authorize[^\s"'<>)\]]*/i
-
-// 输出里两种形态都要认：整行就是 URL（codex login 打印过），以及「navigate to this URL:」后面跟 URL。
-export const parseProviderLoginUrl = (text: string): string | null =>
-  text.match(codexLoginUrlPattern)?.[0] ?? null
-
-const loginHints: Record<Provider, string> = {
-  codex: '用 ChatGPT 会员账号登录 Codex。',
-  claude: '请在 Claude CLI 里完成登录（claude 后输入 /login）。',
-  gemini: '请在 Gemini CLI 里完成登录（首次启动会打开浏览器）。',
+const authorizationPages: Record<Provider, RegExp> = {
+  codex: /https:\/\/auth\.openai\.com\/(?:oauth\/)?authorize\?[^\s"'<>)\]]+/i,
+  claude: /https:\/\/(?:claude\.ai|claude\.com|platform\.claude\.com|console\.anthropic\.com)\/oauth\/authorize\?[^\s"'<>)\]]+/i,
+  gemini: /https:\/\/accounts\.google\.com\/o\/oauth2\/(?:v2\/)?auth\?[^\s"'<>)\]]+/i,
 }
 
-const resolveCodexHome = (options: InspectProviderLoginOptions) =>
-  options.codexHome?.trim() || process.env.CODEX_HOME?.trim() || path.join(os.homedir(), '.codex')
+export const parseProviderLoginUrl = (text: string, provider: Provider = 'codex'): string | null =>
+  stripVTControlCharacters(text).match(authorizationPages[provider])?.[0] ?? null
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
+
+const present = (value: unknown) => typeof value === 'string' && Boolean(value.trim())
+
+const loginMode = (provider: Provider, data: unknown): ProviderLoginState['mode'] => {
+  if (!isRecord(data)) return 'unknown'
+  if (provider === 'claude') {
+    const oauth = data.claudeAiOauth
+    return isRecord(oauth) && (present(oauth.accessToken) || present(oauth.refreshToken)) ? 'oauth' : 'none'
+  }
+  if (provider === 'gemini') {
+    return present(data.access_token) || present(data.refresh_token) ? 'oauth' : 'none'
+  }
+  // Switching to a key can leave stale tokens in auth.json. An explicit method wins.
+  if (data.auth_mode === 'apikey') return 'api-key'
+  const tokens = data.tokens
+  if (isRecord(tokens) && [tokens.access_token, tokens.refresh_token, tokens.id_token].some(present)) return 'chatgpt'
+  return present(data.OPENAI_API_KEY) ? 'api-key' : 'unknown'
+}
 
 export const inspectProviderLogin = async (
   provider: Provider,
   options: InspectProviderLoginOptions = {},
 ): Promise<ProviderLoginState> => {
-  const checkedAt = options.now?.() ?? new Date().toISOString()
-  const base = { provider, checkedAt }
-
-  if (provider !== 'codex') {
-    return {
-      ...base,
-      supported: false,
-      loggedIn: false,
-      mode: 'none',
-      message: loginHints[provider],
-    }
+  providerSchema.parse(provider)
+  const home = os.homedir()
+  const files = {
+    codex: path.join(options.codexHome || process.env.CODEX_HOME?.trim() || path.join(home, '.codex'), 'auth.json'),
+    claude: path.join(options.claudeHome || process.env.CLAUDE_CONFIG_DIR?.trim() || path.join(home, '.claude'), '.credentials.json'),
+    gemini: path.join(options.geminiHome || path.join(process.env.GEMINI_CLI_HOME?.trim() || home, '.gemini'), 'oauth_creds.json'),
   }
-
-  let raw: string
+  let mode: ProviderLoginState['mode']
   try {
-    raw = await readFile(path.join(resolveCodexHome(options), 'auth.json'), 'utf8')
+    mode = loginMode(provider, JSON.parse(await readFile(files[provider], 'utf8')))
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code
-    if (code === 'ENOENT') {
-      return { ...base, supported: true, loggedIn: false, mode: 'none', message: '还没登录过 ChatGPT 账号。' }
-    }
-    return {
-      ...base,
-      supported: true,
-      loggedIn: false,
-      mode: 'unknown',
-      message: `读取 Codex 登录状态失败：${(error as Error).message}`,
-    }
+    mode = (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'none' : 'unknown'
   }
-
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(raw)
-  } catch {
-    return {
-      ...base,
-      supported: true,
-      loggedIn: false,
-      mode: 'unknown',
-      message: 'Codex 的 auth.json 无法解析，可能在写入中断或格式已变。',
-    }
-  }
-
-  if (!isRecord(parsed)) {
-    return {
-      ...base,
-      supported: true,
-      loggedIn: false,
-      mode: 'unknown',
-      message: 'Codex 的 auth.json 格式不认识。',
-    }
-  }
-
-  const tokens = parsed.tokens
-  const authMode = typeof parsed.auth_mode === 'string' ? parsed.auth_mode : ''
-  const hasChatgptTokens = isRecord(tokens) && Object.keys(tokens).length > 0
-
-  // auth_mode 显式时以它为准：切回 API key 后 tokens 常留着上次登录的残留，
-  // 先看 tokens 会把「正在用 API key」误报成「已登录会员账号」。
-  if (authMode === 'chatgpt') {
-    return {
-      ...base,
-      supported: true,
-      loggedIn: true,
-      mode: 'chatgpt',
-      message: loginHints.codex,
-    }
-  }
-
-  if (authMode === 'apikey') {
-    return {
-      ...base,
-      supported: true,
-      loggedIn: false,
-      mode: 'api-key',
-      message: '当前用的是 API key，不是 ChatGPT 会员账号。',
-    }
-  }
-
-  if (hasChatgptTokens) {
-    return {
-      ...base,
-      supported: true,
-      loggedIn: true,
-      mode: 'chatgpt',
-      message: loginHints.codex,
-    }
-  }
-
-  if (typeof parsed.OPENAI_API_KEY === 'string') {
-    return {
-      ...base,
-      supported: true,
-      loggedIn: false,
-      mode: 'api-key',
-      message: '当前用的是 API key，不是 ChatGPT 会员账号。',
-    }
-  }
-
+  const loggedIn = mode === 'chatgpt' || mode === 'oauth'
   return {
-    ...base,
-    supported: true,
-    loggedIn: false,
-    mode: 'unknown',
-    message: 'Codex 的登录状态无法识别。',
+    provider, supported: true, loggedIn, mode,
+    message: loggedIn ? '已登录' : mode === 'api-key' ? '正在使用 API key' : mode === 'none' ? '未登录' : '无法读取登录状态',
+    checkedAt: options.now?.() ?? new Date().toISOString(),
   }
 }
 
-// 与 cli-login 运行时同口径：登录进程不能继承中转站的 key，否则 codex 会拿它打官方接口。
-const buildLoginEnv = () => {
-  const env = { ...process.env }
-  delete env.OPENAI_API_KEY
-  delete env.OPENAI_BASE_URL
-  return env
-}
-
-// 前端 3 分钟放弃等待；后端同一时长判过期，重试才能真正拉起新进程，
-// 否则 running 会永久卡住（只有重启应用能恢复）。
 export const LOGIN_RUN_TTL_MS = 3 * 60_000
 
-export const isStaleLoginRun = (
-  run: ProviderLoginRun,
-  now: number,
-  ttlMs = LOGIN_RUN_TTL_MS,
-): boolean => {
-  if (run.state !== 'running' || !run.startedAt) {
-    return false
+export const isStaleLoginRun = (run: ProviderLoginRun, now: number, ttlMs = LOGIN_RUN_TTL_MS) =>
+  run.state === 'running' && Boolean(run.startedAt) && now - Date.parse(run.startedAt!) >= ttlMs
+
+type LoginLaunch = { command: string; args: string[]; env?: NodeJS.ProcessEnv }
+const resolveLoginLaunch = async (provider: Provider): Promise<LoginLaunch | null> => {
+  const { resolveCommand, resolveCliLoginRuntime } = await import('./providers.js')
+  const command = await resolveCommand(provider)
+  if (!command) return null
+  const { args, env, claudeSettingsEnv } = resolveCliLoginRuntime(provider, process.env)
+  if (provider === 'claude') {
+    args.push('--settings', JSON.stringify({ env: claudeSettingsEnv }), 'auth', 'login', '--claudeai')
+  } else if (provider === 'codex') {
+    args.push('login')
+  } else {
+    // 在 ACP 协商之前强制 OAuth 会让部分 CLI 先弹手动验证码、把 initialize 当验证码读走。
+    // 已有凭据时保留 override：否则 ACP 从其它方式切换时会主动清除旧的 Google 登录。
+    if (!(await inspectProviderLogin(provider)).loggedIn) delete env.GEMINI_CLI_AUTH_OVERRIDE
+    args.push('--acp')
   }
-  const started = Date.parse(run.startedAt)
-  return Number.isFinite(started) && now - started > ttlMs
+  return { ...await resolveProviderCommandLaunch({ command, args }), env }
+}
+
+type Attempt = {
+  run: ProviderLoginRun
+  child?: ChildProcess
+  timer?: ReturnType<typeof setTimeout>
+}
+
+const stopChild = (child?: ChildProcess) => {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return
+  // Windows npm shims leave the callback port occupied if only the parent exits.
+  if (process.platform === 'win32' && child.pid) {
+    spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
+      windowsHide: true, stdio: 'ignore',
+    }).on('error', () => child.kill())
+  } else {
+    child.kill()
+  }
 }
 
 export class ProviderLoginManager {
-  private child: ChildProcess | null = null
+  private attempts = new Map<Provider, Attempt>()
+  private lastStart = 0
 
-  private runs = new Map<Provider, ProviderLoginRun>()
+  private readonly launch: typeof resolveLoginLaunch
 
-  getRun(provider: Provider): ProviderLoginRun {
-    const run = this.runs.get(provider) ?? { state: 'idle' }
-    if (!isStaleLoginRun(run, Date.now())) {
-      return run
-    }
-    this.killChild()
-    const expired: ProviderLoginRun = {
-      state: 'error',
-      message: '登录超时，请重新发起。',
-      url: run.url,
-      startedAt: run.startedAt,
-      finishedAt: new Date().toISOString(),
-    }
-    this.runs.set(provider, expired)
-    return expired
+  constructor(launch = resolveLoginLaunch) {
+    this.launch = launch
   }
 
-  async start(provider: Provider): Promise<ProviderLoginRun> {
-    if (provider !== 'codex') {
-      const run: ProviderLoginRun = {
-        state: 'unsupported',
-        message: loginHints[provider],
-        finishedAt: new Date().toISOString(),
-      }
-      this.runs.set(provider, run)
-      return run
-    }
+  private settle(provider: Provider, attempt: Attempt, result: ProviderLoginRun) {
+    if (this.attempts.get(provider) !== attempt || attempt.run.state !== 'running') return
+    clearTimeout(attempt.timer)
+    attempt.run = { startedAt: attempt.run.startedAt, finishedAt: new Date().toISOString(), ...result }
+    stopChild(attempt.child)
+    attempt.child = undefined
+  }
 
-    // getRun 会把过期仍 running 的 run 判杀并转成 error，这里拿到后就能重开。
-    const current = this.getRun(provider)
-    if (current.state === 'running') {
-      return current
-    }
+  getRun(provider: Provider): ProviderLoginRun {
+    const attempt = this.attempts.get(provider)
+    if (!attempt) return { state: 'idle' }
+    if (isStaleLoginRun(attempt.run, Date.now())) this.settle(provider, attempt, { state: 'error', reason: 'timeout' })
+    return attempt.run
+  }
 
-    const startedAt = new Date().toISOString()
-    this.runs.set(provider, { state: 'running', startedAt })
-
-    // error 与 close 可能先后到（spawn 失败时 error 先于 close），只认第一次结果，
-    // 否则真实原因会被「退出码 unknown」覆盖。非 0 退出时带上 CLI 最后一行输出。
-    let settled = false
-    let lastOutput = ''
-    const finish = (patch: ProviderLoginRun) => {
-      if (settled) {
-        return
-      }
-      settled = true
-      this.child = null
-      this.runs.set(provider, { ...this.getRun(provider), ...patch, finishedAt: new Date().toISOString() })
-    }
-
-    try {
-      // providers.ts 体积大且依赖多，测试只测纯函数，运行时再取命令解析。
-      const { resolveCommand } = await import('./providers.js')
-      const command = await resolveCommand(provider)
-      if (!command) {
-        finish({ state: 'error', message: '没找到 codex 命令，先在环境里把它装好。' })
-        return this.getRun(provider)
-      }
-
-      const launch = await resolveProviderCommandLaunch({ command, args: ['login'] })
-      const child = spawn(launch.command, launch.args, {
-        env: buildLoginEnv(),
-        windowsHide: true,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      })
-      this.child = child
-
-      const captureUrl = (chunk: Buffer | string) => {
-        const text = chunk.toString()
-        const lines = text
-          .split(/\r?\n/)
-          .map((line) => line.trim())
-          .filter(Boolean)
-        if (lines.length > 0) {
-          lastOutput = lines[lines.length - 1]!.slice(0, 300)
-        }
-        const url = parseProviderLoginUrl(text)
-        if (url) {
-          this.runs.set(provider, { ...this.getRun(provider), url })
-        }
-      }
-
-      child.stdout?.on('data', captureUrl)
-      child.stderr?.on('data', captureUrl)
-
-      child.on('error', (error) => {
-        finish({ state: 'error', message: `启动 codex login 失败：${error.message}` })
-      })
-
-      child.on('close', (code) => {
-        if (code === 0) {
-          finish({ state: 'success', message: '已登录 ChatGPT 账号。' })
-          return
-        }
-        const detail = lastOutput ? `：${lastOutput}` : ''
-        finish({ state: 'error', message: `登录没有完成（退出码 ${code ?? 'unknown'}）${detail}` })
-      })
-    } catch (error) {
-      finish({ state: 'error', message: `启动 codex login 失败：${(error as Error).message}` })
-    }
-
+  cancel(provider: Provider, startedAt: string): ProviderLoginRun {
+    const attempt = this.attempts.get(provider)
+    if (attempt && startedAt === attempt.run.startedAt) this.settle(provider, attempt, { state: 'idle' })
     return this.getRun(provider)
   }
 
-  // codex.js 只是包装层，真正的 codex.exe 是它的子进程；Windows 上只 kill 包装层会留下
-  // 仍然占着 1455 回调端口的孙进程，下次登录直接失败。用 taskkill /T 杀整棵树。
-  private killChild() {
-    const child = this.child
-    this.child = null
-    if (!child || child.exitCode !== null) {
-      return
-    }
-    if (process.platform === 'win32' && child.pid) {
-      try {
-        spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
-          windowsHide: true,
-          stdio: 'ignore',
-        })
-        return
-      } catch {
-        // taskkill 不可用时退回普通 kill。
+  async start(provider: Provider): Promise<ProviderLoginRun> {
+    providerSchema.parse(provider)
+    const current = this.getRun(provider)
+    if (current.state === 'running') return current
+
+    this.lastStart = Math.max(Date.now(), this.lastStart + 1)
+    const startedAt = new Date(this.lastStart).toISOString()
+    const attempt: Attempt = { run: { state: 'running', startedAt } }
+    this.attempts.set(provider, attempt)
+    const finish = (result: ProviderLoginRun) => this.settle(provider, attempt, result)
+    const fail = () => finish({ state: 'error', reason: 'failed' })
+    attempt.timer = setTimeout(() => finish({ state: 'error', reason: 'timeout' }), LOGIN_RUN_TTL_MS)
+    attempt.timer.unref()
+
+    try {
+      const launch = await this.launch(provider)
+      if (attempt.run.state !== 'running') return attempt.run
+      if (!launch) {
+        finish({ state: 'error', reason: 'missing' })
+        return attempt.run
       }
+      const acp = provider === 'gemini'
+      const child = spawn(launch.command, launch.args, {
+        cwd: os.homedir(), env: launch.env, windowsHide: true,
+        stdio: [acp ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+      })
+      attempt.child = child
+      child.once('error', fail)
+      child.stdin?.on('error', fail)
+      const capture = (line: string) => {
+        if (attempt.run.state !== 'running') return
+        const url = parseProviderLoginUrl(line, provider)
+        if (url) attempt.run = { ...attempt.run, url }
+      }
+      createInterface({ input: child.stderr! }).on('line', capture)
+      const output = createInterface({ input: child.stdout! })
+      if (acp) {
+        const send = (id: number, method: string, params: object) =>
+          child.stdin!.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n')
+        let authenticating = false
+        output.on('line', (line) => {
+          if (attempt.run.state !== 'running') return
+          capture(line)
+          let reply: unknown
+          try { reply = JSON.parse(line) } catch { return }
+          if (!isRecord(reply) || reply.jsonrpc !== '2.0' || reply.id !== (authenticating ? 2 : 1)) return
+          if (reply.error || !('result' in reply)) return fail()
+          if (authenticating) return finish({ state: 'success' })
+          const methods = isRecord(reply.result) && reply.result.authMethods
+          if (!Array.isArray(methods) || !methods.some(m => isRecord(m) && m.id === 'oauth-personal')) {
+            return finish({ state: 'unsupported', reason: 'unsupported' })
+          }
+          authenticating = true
+          send(2, 'authenticate', { methodId: 'oauth-personal' })
+        })
+        send(1, 'initialize', { protocolVersion: 1, clientCapabilities: {} })
+      } else {
+        output.on('line', capture)
+      }
+      child.once('close', (code) => {
+        if (attempt.run.state !== 'running') return
+        if (acp || code !== 0) return fail()
+        finish({ state: 'success' })
+      })
+    } catch {
+      fail()
     }
-    child.kill()
+    return attempt.run
   }
 
   dispose() {
-    this.killChild()
+    for (const [provider, attempt] of this.attempts) this.settle(provider, attempt, { state: 'idle' })
+    this.attempts.clear()
   }
 }

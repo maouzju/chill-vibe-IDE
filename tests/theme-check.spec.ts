@@ -22,6 +22,28 @@ import { revealSettingsItem, switchSettingsTheme } from './settings-panel-helper
 import { appUrl } from './playwright-app-url.ts'
 
 for (const theme of ['dark', 'light'] as const) {
+  test(`official account connections in ${theme}`, async ({ page }) => {
+    const state = createMockState()
+    state.settings.theme = theme
+    state.settings.language = 'zh-CN'
+    await mockAppApis(page, { state })
+    await page.setViewportSize({ width: 1280, height: 900 })
+    await page.goto(appUrl)
+    await page.evaluate(() => {
+      window.electronAPI!.providerLoginStatus = async provider => ({
+        login: { provider, supported: true, loggedIn: provider === 'codex', mode: provider === 'codex' ? 'chatgpt' : 'none', checkedAt: '', message: '' },
+        run: provider === 'gemini' ? { state: 'running', startedAt: 'mock' } : { state: 'idle' },
+      })
+    })
+    await page.locator('#app-tab-routing').click()
+    const group = page.locator('.provider-account-group')
+    await expect(group.getByRole('button', { name: '启用账号' })).toBeVisible()
+    await expect(group.getByRole('button', { name: '取消' })).toBeVisible()
+    await expect(group).toHaveScreenshot(`official-accounts-${theme}.png`)
+    await page.setViewportSize({ width: 560, height: 840 })
+    await expect(group).toHaveScreenshot(`official-accounts-narrow-${theme}.png`)
+  })
+
   test(`session Fast mode in ${theme}`, async ({ page }) => {
     const state = createMockState()
     state.settings.theme = theme

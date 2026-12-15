@@ -13,6 +13,35 @@ export const providerSchema = z.enum(['codex', 'claude', 'gemini'])
 export const localModelHarnessSchema = z.enum(['codex', 'claude'])
 export type Provider = z.infer<typeof providerSchema>
 
+export const providerLoginStateSchema = z.object({
+  provider: providerSchema,
+  supported: z.boolean(),
+  loggedIn: z.boolean(),
+  mode: z.enum(['chatgpt', 'oauth', 'api-key', 'none', 'unknown']),
+  message: z.string(),
+  checkedAt: z.string(),
+})
+
+export type ProviderLoginState = z.infer<typeof providerLoginStateSchema>
+
+export const providerLoginRunSchema = z.object({
+  state: z.enum(['idle', 'running', 'success', 'error', 'unsupported']),
+  reason: z.enum(['missing', 'timeout', 'failed', 'unsupported']).optional(),
+  url: z.string().optional(),
+  message: z.string().optional(),
+  startedAt: z.string().optional(),
+  finishedAt: z.string().optional(),
+})
+
+export type ProviderLoginRun = z.infer<typeof providerLoginRunSchema>
+
+export const providerLoginStatusSchema = z.object({
+  login: providerLoginStateSchema,
+  run: providerLoginRunSchema,
+})
+
+export type ProviderLoginStatus = z.infer<typeof providerLoginStatusSchema>
+
 export const streamErrorHintSchema = z.enum(['switch-config', 'env-setup'])
 export type StreamErrorHint = z.infer<typeof streamErrorHintSchema>
 

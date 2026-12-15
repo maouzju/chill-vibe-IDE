@@ -1400,6 +1400,9 @@ function registerDesktopHandlers() {
   ipcMain.handle('desktop:start-provider-login', (_event, provider) =>
     desktopBackend.startProviderLogin(provider as 'claude' | 'codex' | 'gemini'),
   )
+  ipcMain.handle('desktop:cancel-provider-login', (_event, provider, startedAt) =>
+    desktopBackend.cancelProviderLogin(provider, startedAt),
+  )
   ipcMain.handle('desktop:fetch-codex-management-policy', () =>
     desktopBackend.fetchCodexManagementPolicy(),
   )

@@ -320,6 +320,15 @@ app.post('/api/provider-login/start', async (request, response) => {
   response.status(202).json({ run: await providerLoginManager.start(provider) })
 })
 
+app.post('/api/provider-login/cancel', (request, response) => {
+  const { provider, startedAt } = request.body ?? {}
+  if (!['claude', 'codex', 'gemini'].includes(provider) || typeof startedAt !== 'string') {
+    response.status(400).json({ message: 'Invalid login attempt.' })
+    return
+  }
+  response.json({ run: providerLoginManager.cancel(provider, startedAt) })
+})
+
 app.get('/api/setup/status', (_request, response) => {
   response.json(setupManager.getStatus())
 })

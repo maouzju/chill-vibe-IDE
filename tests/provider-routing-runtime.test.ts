@@ -1215,6 +1215,7 @@ describe('official cli-login profile', () => {
       assert.deepEqual(runtime.args, [])
       assert.equal(runtime.env.GEMINI_API_KEY, undefined)
       assert.equal(runtime.env.GOOGLE_GEMINI_BASE_URL, undefined)
+      assert.equal(runtime.env.GEMINI_CLI_AUTH_OVERRIDE, 'oauth-personal')
     } finally {
       setProviderRuntimeSettingsOverride(null)
     }

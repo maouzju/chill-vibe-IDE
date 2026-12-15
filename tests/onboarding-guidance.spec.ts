@@ -199,6 +199,20 @@ for (const theme of ['dark', 'light'] as const) {
     await dialog.locator('#onboarding-account-api-key').fill('sk-test-key')
     await expect(hint).toBeHidden()
     await expect(saveButton).toBeEnabled()
+    await dialog.locator('#onboarding-account-api-key').clear()
+    await dialog.locator('#onboarding-account-provider').selectOption('gemini')
+    await page.evaluate(() => {
+      const api = window.electronAPI!
+      api.startProviderLogin = async provider => {
+        api.providerLoginStatus = async () => ({
+          login: { provider, supported: true, loggedIn: true, mode: 'oauth', message: '', checkedAt: '' },
+          run: { state: 'success', startedAt: 'google' },
+        })
+        return { state: 'running', startedAt: 'google' }
+      }
+    })
+    await dialog.getByRole('button', { name: '用 Google 登录' }).click()
+    await expect(dialog.getByTestId('onboarding-model-form')).toBeVisible()
   })
 }
 

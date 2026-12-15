@@ -20,6 +20,5 @@
 
 ## 界面（App.tsx 接口选项卡）
 
-- 草稿卡「添加配置」旁加「添加官方会员登录」按钮，生成 `{ authMode: 'cli-login', name: '官方会员登录' }` 并设为启用。
-- cli-login 卡片只显示名称 + 一行说明（登录命令）+ 启用/删除，不显示 key/地址。
+- 登录和启用入口见 [统一账号登录](../cli-login-one-click/design.md)。官方配置仍可管理，不显示 key/地址。
 - 设置「账号」摘要、环境健康账号灯、新手引导 `hasUsableAccount` 把 cli-login 视为可用。

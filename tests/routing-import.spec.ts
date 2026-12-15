@@ -317,26 +317,115 @@ test('keeps provider profile name fields inline on desktop and stacked on narrow
   await expectStacked()
 })
 
-// 官方会员登录（docs/specs/cli-official-login-profile）：一键添加并启用，卡片只留说明，不显示 key / 地址。
-test('adds an official subscription login profile without key or base url fields', async ({ page }) => {
+test('official accounts connect only after consent, survive retry and reuse local logins', async ({ page }) => {
   await mockBaseApis(page)
   await page.setViewportSize({ width: 1280, height: 900 })
   await openRoutingPanel(page)
+  await page.evaluate(() => {
+    const api = window.electronAPI!
+    let state: 'idle' | 'running' | 'success' = 'idle'
+    api.providerLoginStatus = async provider => {
+      const signed = provider === 'gemini' || state === 'success'
+      return {
+        login: { provider, loggedIn: signed, supported: true, mode: signed ? 'oauth' : 'none', message: '', checkedAt: '' },
+        run: { state: provider === 'claude' ? state : 'idle', startedAt: 'current' },
+      }
+    }
+    api.startProviderLogin = async () => {
+      state = 'running'
+      return { state, startedAt: 'current' }
+    }
+    api.cancelProviderLogin = async () => {
+      state = 'idle'
+      return { state }
+    }
+    window.addEventListener('authorize', () => { state = 'success' })
+  })
+  await page.locator('#app-tab-settings').click()
+  await page.locator('#app-tab-routing').click()
+  const claude = page.locator('#app-panel-routing [data-login-provider="claude"]')
+  const card = page.locator('.switch-provider-section').first().locator('.provider-profile-card.is-active')
+  await claude.getByRole('button', { name: '用 Claude 登录' }).click({ timeout: 5000 })
+  await claude.getByRole('button', { name: '取消' }).click()
+  await expect(card).toHaveCount(0)
+  await claude.getByRole('button', { name: '用 Claude 登录' }).click()
+  await expect(claude).toContainText('浏览器')
+  await expect(card).toHaveCount(0)
+  await page.evaluate(() => window.dispatchEvent(new Event('authorize')))
+  await expect(card).toHaveCount(1)
+  await expect(card.locator('input[type="password"]')).toHaveCount(0)
+  await page.locator('[data-login-provider="gemini"]').getByRole('button', { name: '启用账号' }).click()
+  await expect(page.locator('.switch-provider-section').last().locator('.provider-profile-card.is-active')).toHaveCount(1)
+})
 
-  const claudeSection = page.locator('#app-panel-routing .switch-provider-section').first()
-  await claudeSection.getByRole('button', { name: /用官方会员登录|Use official subscription login/ }).click()
+test('a clean CLI exit with no account must not switch routing', async ({ page }) => {
+  await mockBaseApis(page)
+  await openRoutingPanel(page)
+  await page.evaluate(() => {
+    const api = window.electronAPI!
+    let started = false
+    api.providerLoginStatus = async provider => ({
+      login: { provider, loggedIn: false, supported: true, mode: 'none', message: '', checkedAt: '' },
+      run: { state: started ? 'success' : 'idle', startedAt: 'empty' },
+    })
+    api.startProviderLogin = async () => {
+      started = true
+      return { state: 'running', startedAt: 'empty' }
+    }
+  })
+  const codex = page.locator('#app-panel-routing [data-login-provider="codex"]')
+  await codex.getByRole('button', { name: '用 ChatGPT 登录' }).click()
+  await expect(codex.getByRole('alert')).toBeVisible()
+  await expect(page.locator('.switch-provider-section .provider-profile-card.is-active')).toHaveCount(0)
+})
 
-  const loginCard = claudeSection.locator('.provider-profile-card.is-active')
-  await expect(loginCard).toHaveCount(1)
-  await expect(loginCard).toContainText('/login')
-  await expect(loginCard.locator('input[type="password"]')).toHaveCount(0)
-  await expect(
-    claudeSection.getByRole('button', { name: /用官方会员登录|Use official subscription login/ }),
-  ).toHaveCount(0)
+test('a missing CLI links directly to environment setup without changing profiles', async ({ page }) => {
+  await mockBaseApis(page, createStateWithProfiles())
+  await page.route('**/api/onboarding/status', route =>
+    route.fulfill({ json: createOnboardingStatus({ claude: false }) }))
+  await openRoutingPanel(page)
+  await page.evaluate(() => {
+    const api = window.electronAPI!
+    api.startProviderLogin = async provider => {
+      const run = { state: 'error', reason: 'missing' } as const
+      api.providerLoginStatus = async () => ({
+        login: { provider, loggedIn: false, mode: 'none', supported: true, message: '', checkedAt: '' }, run,
+      })
+      return run
+    }
+  })
+  const claude = page.locator('#app-panel-routing [data-login-provider="claude"]')
+  await claude.getByRole('button', { name: '用 Claude 登录' }).click()
+  await expect(claude.getByRole('alert')).toContainText('安装')
+  await expect(page.locator('[data-provider-profile-card="claude-profile-1"]')).toHaveClass(/is-active/)
+  await claude.getByRole('button', { name: '去设置' }).click({ timeout: 4000 })
+  await expect(page.locator('#settings-item-environment').getByRole('button', { name: installMissingToolsPattern })).toBeVisible()
+})
 
-  await claudeSection.screenshot({ path: 'test-results/cli-login-profile-dark.png' })
-  await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'light'))
-  await claudeSection.screenshot({ path: 'test-results/cli-login-profile-light.png' })
+test('changing profile during browser consent takes precedence over auto activation', async ({ page }) => {
+  await mockBaseApis(page, createStateWithProfiles())
+  await openRoutingPanel(page)
+  await page.evaluate(() => {
+    const api = window.electronAPI!
+    let done = false
+    api.startProviderLogin = async provider => {
+      api.providerLoginStatus = async other => ({
+        login: { provider: other, loggedIn: done, mode: done ? 'oauth' : 'none', supported: true, message: '', checkedAt: '' },
+        run: { state: other !== provider ? 'idle' : done ? 'success' : 'running', startedAt: 'test' },
+      })
+      return { state: 'running', startedAt: 'test' }
+    }
+    window.addEventListener('authorize', () => { done = true })
+  })
+  const claude = page.locator('#app-panel-routing [data-login-provider="claude"]')
+  await claude.getByRole('button', { name: '用 Claude 登录' }).click()
+  await expect(claude.getByRole('button', { name: '取消' })).toBeVisible()
+  const section = page.locator('.switch-provider-section').first()
+  await section.locator('.is-draft input[type=password]').fill('sk-new-test')
+  await section.locator('.is-draft .btn-primary').click()
+  await page.evaluate(() => window.dispatchEvent(new Event('authorize')))
+  await expect(claude.getByRole('button', { name: '启用账号' })).toBeVisible()
+  await expect(section.locator('.provider-profile-card.is-active input[type=password]')).toHaveValue('sk-new-test')
 })
 
 test('shows localized routing copy when the app language is zh-CN', async ({ page }) => {

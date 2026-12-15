@@ -1,6 +1,9 @@
 import type { CliCompatRequest, CliCompatStatus } from '../shared/cli-compat'
 import type { ProviderModelDiscovery } from '../shared/model-discovery'
 import type {
+  Provider,
+  ProviderLoginRun,
+  ProviderLoginStatus,
   AppSettings,
   AppState,
   AppStateLoadResponse,
@@ -132,30 +135,9 @@ declare global {
       captureRendererCrash?: (request: RendererCrashCaptureRequest) => Promise<RecentCrashRecovery | null>
       dismissRecentCrashRecovery?: () => Promise<void>
       fetchProviders?: () => Promise<ProviderStatus[]>
-      providerLoginStatus?: (provider: 'claude' | 'codex' | 'gemini') => Promise<{
-        login: {
-          provider: 'claude' | 'codex' | 'gemini'
-          supported: boolean
-          loggedIn: boolean
-          mode: 'chatgpt' | 'api-key' | 'none' | 'unknown'
-          message: string
-          checkedAt: string
-        }
-        run: {
-          state: 'idle' | 'running' | 'success' | 'error' | 'unsupported'
-          url?: string
-          message?: string
-          startedAt?: string
-          finishedAt?: string
-        }
-      }>
-      startProviderLogin?: (provider: 'claude' | 'codex' | 'gemini') => Promise<{
-        state: 'idle' | 'running' | 'success' | 'error' | 'unsupported'
-        url?: string
-        message?: string
-        startedAt?: string
-        finishedAt?: string
-      }>
+      providerLoginStatus?: (provider: Provider) => Promise<ProviderLoginStatus>
+      startProviderLogin?: (provider: Provider) => Promise<ProviderLoginRun>
+      cancelProviderLogin?: (provider: Provider, startedAt: string) => Promise<ProviderLoginRun>
       fetchCodexManagementPolicy?: () => Promise<{
         supported: boolean
         allowedSandboxModes: Array<'read-only' | 'workspace-write' | 'danger-full-access'>

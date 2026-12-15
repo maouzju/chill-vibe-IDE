@@ -191,6 +191,10 @@ export const installMockElectronBridge = async (page: Page) => {
         }),
       clearUserData: async () => undefined,
       fetchProviders: async () => jsonRequest('/api/providers'),
+      providerLoginStatus: async (provider) => ({
+        login: { provider, loggedIn: false, supported: true, mode: 'none', message: '', checkedAt: '' },
+        run: { state: 'idle' },
+      }),
       importCcSwitchRouting: async (request) =>
         jsonRequest('/api/routing/import/cc-switch', {
           method: 'POST',

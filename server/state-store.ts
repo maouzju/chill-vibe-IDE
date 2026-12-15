@@ -59,6 +59,7 @@ import {
   legacyAutomationBoardAutoTriggerSchema,
   recentCrashRecoverySchema,
   sessionUsageTotalsSchema,
+  repeatLoopBatchSchema,
   sessionHistoryPendingWakeSchema,
   wakeTimerModes,
   providerSchema,
@@ -1036,6 +1037,7 @@ const normalizePersistedCard = (
     planMode: typeof card.planMode === 'boolean' ? card.planMode : fallback.planMode,
     autoUrgeActive: typeof card.autoUrgeActive === 'boolean' ? card.autoUrgeActive : fallback.autoUrgeActive,
     autoUrgeProfileId: typeof card.autoUrgeProfileId === 'string' ? card.autoUrgeProfileId : fallback.autoUrgeProfileId,
+    repeatLoopBatch: card.repeatLoopBatch ? repeatLoopBatchSchema.safeParse(card.repeatLoopBatch).data : undefined,
     repeatLoopActive: typeof card.repeatLoopActive === 'boolean' ? card.repeatLoopActive : false,
     repeatLoopRemaining:
       typeof card.repeatLoopRemaining === 'number' && Number.isInteger(card.repeatLoopRemaining) && card.repeatLoopRemaining >= 0
@@ -1222,6 +1224,7 @@ const normalizePersistedSessionHistoryEntry = (
     //   已被裁成预览、meta 已剥离，renderSessionHistoryForRenderer 的补算分支再也救不回来。
     // 为什么不能省掉校验直接透传：这份数据来自磁盘，坏值会一路流进统计卡的除法。
     usageTotals: sessionUsageTotalsSchema.safeParse(entry.usageTotals).data,
+    repeatLoopBatch: entry.repeatLoopBatch ? repeatLoopBatchSchema.safeParse(entry.repeatLoopBatch).data : undefined,
     pendingWake: sessionHistoryPendingWakeSchema.safeParse(entry.pendingWake).data,
     workspaceCloseId: normalizeOptionalString(entry.workspaceCloseId),
     archivedAt: normalizePersistedTimestamp(entry.archivedAt),

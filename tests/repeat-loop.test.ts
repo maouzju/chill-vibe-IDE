@@ -15,7 +15,10 @@ import { appSettingsSchema, type ChatCard } from '../shared/schema.ts'
 import { WEATHER_TOOL_MODEL } from '../shared/models.ts'
 import {
   getEarliestRepeatLoopPrompt,
+  groupRepeatLoopResults,
   needsArchivedRepeatLoopPrompt,
+  planRepeatLoopRound,
+  recordRepeatLoopRound,
   resolveRepeatLoopCompletion,
 } from '../src/components/repeat-loop.ts'
 import { ideReducer, type IdeAction } from '../src/state.ts'
@@ -89,12 +92,19 @@ describe('agent repeat loop state', () => {
     assert.equal((restoredCard as ChatCard & { messageWindowTrimmed?: boolean }).messageWindowTrimmed, true)
   })
 
-  it('spawns a fresh background tab without interrupting the tab where the user is typing', () => {
+  it('starts a fresh session in place, keeps the draft, archives each round once and restores the report', async () => {
     const state = createDefaultState('D:/repeat-loop')
     const column = state.columns[0]!
     const pane = getFirstPane(column.layout)
     const sourceCard = column.cards[pane.activeTabId]!
+    state.settings.repeatLoopEnabled = true
     Object.assign(sourceCard, {
+      title: 'Verification',
+      tabPinned: true,
+      draft: 'Still typing',
+      providerSessions: { claude: 'older-provider-session' },
+      messageCount: 343,
+      messageWindowTrimmed: true,
       repeatLoopActive: true,
       repeatLoopRemaining: 2,
       sessionId: 'source-session',
@@ -103,27 +113,32 @@ describe('agent repeat loop state', () => {
       planMode: true,
       messages: [
         { id: 'user-1', role: 'user', content: 'repeat this task', createdAt: timestamp },
-        { id: 'assistant-1', role: 'assistant', content: 'done', createdAt: timestamp },
+        { id: 'assistant-1', role: 'assistant', content: 'done\n<chill-vibe-confident-close>done</chill-vibe-confident-close>', createdAt: timestamp },
+        { id: 'tool', role: 'assistant', content: 'not a result', meta: { kind: 'command' }, createdAt: timestamp },
       ],
     })
 
-    const spawnAction = {
-      type: 'spawnRepeatLoopTab',
+    const advance: IdeAction = {
+      type: 'completeRepeatLoopRound',
       columnId: column.id,
-      sourceCardId: sourceCard.id,
-      cardId: 'repeat-card-2',
-    } as IdeAction
-    const next = ideReducer(state, spawnAction)
-
-    const nextColumn = next.columns.find((entry) => entry.id === column.id)!
-    const nextPane = getFirstPane(nextColumn.layout)
-    const repeatedCard = nextColumn.cards['repeat-card-2'] as
-      | (ChatCard & { repeatLoopActive?: boolean })
-      | undefined
-
-    assert.ok(repeatedCard)
-    assert.deepEqual(nextPane.tabs, [...pane.tabs, 'repeat-card-2'])
-    assert.equal(nextPane.activeTabId, pane.activeTabId)
+      cardId: sourceCard.id,
+      expectedHistoryKey: sourceCard.id,
+      archiveEntryId: 'archive-1',
+    }
+    const next = ideReducer(state, advance)
+    const nextColumn = next.columns[0]!
+    assert.equal(nextColumn.layout, column.layout)
+    assert.deepEqual(Object.keys(nextColumn.cards), [sourceCard.id])
+    const repeatedCard = nextColumn.cards[sourceCard.id]!
+    assert.equal(repeatedCard.title, 'Verification')
+    assert.equal(repeatedCard.draft, 'Still typing')
+    assert.equal(repeatedCard.tabPinned, true)
+    assert.equal(repeatedCard.messageWindowTrimmed, undefined)
+    assert.deepEqual(repeatedCard.providerSessions, {})
+    assert.equal(next.sessionHistory[0]?.sessionId, 'source-session')
+    assert.equal(next.sessionHistory[0]?.id, 'archive-1')
+    assert.equal(repeatedCard.repeatLoopBatch?.completed, 1)
+    assert.equal(repeatedCard.repeatLoopBatch?.results[0]?.reply, 'done')
     assert.equal(repeatedCard.provider, sourceCard.provider)
     assert.equal(repeatedCard.model, sourceCard.model)
     assert.equal(repeatedCard.reasoningEffort, sourceCard.reasoningEffort)
@@ -136,7 +151,117 @@ describe('agent repeat loop state', () => {
     assert.deepEqual(repeatedCard.messages, [])
     assert.deepEqual(repeatedCard.queuedSends, [])
     assert.deepEqual(repeatedCard.wakeTimerQueuedSends, [])
-    assert.equal(ideReducer(next, spawnAction), next)
+    assert.equal(ideReducer(next, advance), next)
+
+    repeatedCard.messages = [
+      { id: 'user-2', role: 'user', content: 'repeat this task', createdAt: timestamp },
+      { id: 'assistant-2', role: 'assistant', content: 'second', createdAt: timestamp },
+    ]
+    const last = ideReducer(next, { ...advance, expectedHistoryKey: 'archive-1', archiveEntryId: 'archive-2' })
+    const lastCard = last.columns[0]!.cards[sourceCard.id]!
+    assert.equal(lastCard.repeatLoopRemaining, 0)
+    assert.equal(last.sessionHistory[0]?.repeatLoopBatch, undefined)
+    lastCard.messages = [
+      { id: 'user-3', role: 'user', content: 'repeat this task', createdAt: timestamp },
+      { id: 'assistant-3', role: 'assistant', content: 'third', createdAt: timestamp },
+    ]
+    const finish = { ...advance, expectedHistoryKey: 'archive-2', archiveEntryId: undefined }
+    const finished = ideReducer(last, finish)
+    assert.equal(ideReducer(finished, finish), finished)
+    const result = finished.columns[0]!.cards[sourceCard.id]!
+    assert.equal(result.repeatLoopActive, false)
+    assert.equal(result.repeatLoopBatch?.finished, true)
+    assert.deepEqual(result.repeatLoopBatch?.results.map(row => row.reply), ['done', 'second', 'third'])
+    assert.deepEqual(result.messages, lastCard.messages)
+    const { loadState, saveState } = await import('../server/state-store.ts')
+    await saveState(finished)
+    const restored = await loadState()
+    assert.deepEqual(restored.columns[0]!.cards[sourceCard.id]!.repeatLoopBatch, result.repeatLoopBatch)
+    const closed = ideReducer(finished, { type: 'closeTab', columnId: column.id, paneId: pane.id, tabId: sourceCard.id })
+    await saveState(closed)
+    const afterClose = await loadState()
+    assert.deepEqual(afterClose.sessionHistory[0]?.repeatLoopBatch, result.repeatLoopBatch)
+    const reopened = ideReducer(afterClose, {
+      type: 'importExternalSession', columnId: column.id, entry: afterClose.sessionHistory[0]!,
+    })
+    const openColumn = reopened.columns[0]!
+    const openCard = openColumn.cards[getFirstPane(openColumn.layout).activeTabId]!
+    assert.deepEqual(openCard.repeatLoopBatch, result.repeatLoopBatch)
+    assert.equal(openCard.repeatLoopActive, false)
+    const reset = ideReducer(finished, { type: 'resetCardConversation', columnId: column.id, cardId: sourceCard.id })
+    assert.equal(reset.columns[0]!.cards[sourceCard.id]!.repeatLoopBatch, undefined)
+  })
+
+  it('keeps the previous compacted prefix out of new rounds and their Codex recall', async () => {
+    const { persistCompactedCardHistories, loadCompactedCardHistorySnapshot } = await import('../server/compacted-card-history.ts')
+    const { createArchiveRecallRuntimeOverrides } = await import('../server/archive-recall.ts')
+    const state = createDefaultState('D:/repeat-loop')
+    const column = state.columns[0]!
+    const card = column.cards[getFirstPane(column.layout).activeTabId]!
+    card.messages = [{ id: 'old', role: 'user', content: 'old', createdAt: timestamp }]
+    await persistCompactedCardHistories(state, tmpDir, 0)
+    card.repeatLoopBatch = { completed: 1, finished: false, historyKey: 'round-2', results: [{ reply: 'ok' }] }
+    card.messages = [{ id: 'new', role: 'user', content: 'new', createdAt: timestamp }]
+    await persistCompactedCardHistories(state, tmpDir, 0)
+    assert.deepEqual((await loadCompactedCardHistorySnapshot(tmpDir, card.id))?.messages.map(m => m.id), ['old'])
+    assert.deepEqual((await loadCompactedCardHistorySnapshot(tmpDir, 'round-2'))?.messages.map(m => m.id), ['new'])
+    const runtime = await createArchiveRecallRuntimeOverrides({
+      provider: 'codex', cardId: card.id, archiveRecallCardId: 'round-3', workspacePath: column.workspacePath,
+      model: card.model, reasoningEffort: 'high', thinkingEnabled: true, planMode: false, language: 'zh-CN',
+      systemPrompt: '', modelPromptRules: [], crossProviderSkillReuseEnabled: false, prompt: 'retry', attachments: [],
+    })
+    assert.equal(runtime, null)
+  })
+
+  it('groups only consecutive equal replies, never similar excerpts that may differ at the end', () => {
+    const groups = groupRepeatLoopResults({
+      historyKey: 'current',
+      completed: 56,
+      finished: true,
+      results: [
+        { reply: 'ok' }, { reply: 'ok' }, { reply: 'changed' }, { reply: 'ok' },
+        { reply: 'same prefix', truncated: true }, { reply: 'same prefix', truncated: true },
+      ],
+    })
+    assert.deepEqual(groups.map(group => [group.first, group.last]), [[56, 56], [55, 55], [54, 54], [53, 53], [51, 52]])
+  })
+
+  it('bounds long-running summaries without changing the total or including tool output', () => {
+    const card = createCard()
+    for (let run = 1; run <= 65; run++) {
+      card.messages = [
+        { id: 'q', role: 'user', content: 'check', createdAt: timestamp },
+        { id: 'a', role: 'assistant', content: 'result ' + run + ': ' + 'x'.repeat(4000), createdAt: timestamp },
+        { id: 't', role: 'assistant', content: 'tool output', meta: { kind: 'tool' }, createdAt: timestamp },
+      ]
+      card.repeatLoopBatch = recordRepeatLoopRound(card, 'entry-' + run)
+    }
+    assert.equal(card.repeatLoopBatch?.completed, 65)
+    assert.equal(card.repeatLoopBatch?.results.length, 50)
+    assert.equal(card.repeatLoopBatch?.results[0]?.archiveEntryId, 'entry-16')
+    assert.equal(card.repeatLoopBatch?.results[0]?.reply.length, 600)
+    assert.equal(card.repeatLoopBatch?.results[0]?.truncated, true)
+    card.messages.push({ id: 'new', role: 'user', content: 'again', createdAt: timestamp })
+    assert.equal(recordRepeatLoopRound(card).results.at(-1)?.reply, '')
+  })
+
+  it('finishes only at a clean terminal boundary after cancelling or reaching the limit', () => {
+    const card = createCard()
+    card.repeatLoopActive = true
+    card.repeatLoopRemaining = 0
+    card.repeatLoopBatch = { completed: 1, finished: false, historyKey: 'round-2', results: [{ reply: 'ok' }] }
+    const plan = () => planRepeatLoopRound({ card, featureEnabled: true, completionKind: 'terminal' })
+    assert.deepEqual(plan(), { kind: 'finish' })
+    assert.equal(planRepeatLoopRound({ card, featureEnabled: true, completionKind: 'background-pending' }), null)
+    assert.equal(planRepeatLoopRound({ card, featureEnabled: true, completionKind: 'stopped' }), null)
+    card.repeatLoopRemaining = 3
+    card.repeatLoopActive = false
+    card.queuedSends = [{ id: 'queued', prompt: 'check again', attachments: [] }]
+    assert.equal(plan(), null)
+    card.queuedSends = []
+    assert.deepEqual(plan(), { kind: 'finish' })
+    card.repeatLoopBatch.finished = true
+    assert.equal(plan(), null)
   })
 
   it('reuses the earliest non-empty user-authored text exactly', () => {

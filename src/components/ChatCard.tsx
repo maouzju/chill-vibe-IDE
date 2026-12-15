@@ -163,6 +163,7 @@ import {
   recordAppliedActionsForForensics,
   recordMissingComposerForForensics,
 } from '../diagnostics/stuck-pane-forensics'
+import { RepeatLoopStatus } from './RepeatLoopStatus'
 import { createDraftEchoTracker, createDraftSyncScheduler, draftSyncIdleMs } from './chat-draft-sync'
 import {
   evaluateAutoUrge,
@@ -4307,7 +4308,8 @@ const ChatCardView = ({
   const shouldLoadArchivedHistory =
     (card.provider === 'codex' && hasCompactBoundary) ||
     (card.messageCount ?? card.messages.length) > card.messages.length
-  const compactedHistoryLoadKey = `${card.id}:${card.provider}`
+  const historyCardId = card.repeatLoopBatch?.historyKey ?? card.id
+  const compactedHistoryLoadKey = `${historyCardId}:${card.provider}`
 
   useEffect(() => {
     if (deferInactivePaneChatBody || !shouldLoadArchivedHistory) {
@@ -4324,7 +4326,7 @@ const ChatCardView = ({
     compactedHistoryLoadCardIdRef.current = compactedHistoryLoadKey
     const generation = compactedHistoryLoadGenerationRef.current + 1
     compactedHistoryLoadGenerationRef.current = generation
-    void loadCompactedCardHistory({ cardId: card.id })
+    void loadCompactedCardHistory({ cardId: historyCardId })
       .then((response) => {
         if (
           generation !== compactedHistoryLoadGenerationRef.current ||
@@ -4367,8 +4369,7 @@ const ChatCardView = ({
       }
     }
   }, [
-    card.id,
-    card.provider,
+    historyCardId,
     compactedHistoryLoadKey,
     deferInactivePaneChatBody,
     messageListRef,
@@ -4728,13 +4729,13 @@ const ChatCardView = ({
     })
   }, [autoUrgeActive, card.status, card.id, runAutoUrge])
 
-  const previousGlobalUrgeAppliesRef = useRef(effectiveUrge.source === 'global')
+  // 2026-12-16 实测：循环次数耗尽时解除互斥，已有的全局鞭策变成 effective，
+  // 把两轮变成三次发送。手动激活只认开关本身从关到开，不认其他机制退出。
+  const previousGlobalUrgeRef = useRef(globalUrgeActive)
   useEffect(() => {
-    const applies = effectiveUrge.source === 'global'
-    const appliedBefore = previousGlobalUrgeAppliesRef.current
-    previousGlobalUrgeAppliesRef.current = applies
-
-    if (appliedBefore || !applies || card.status !== 'idle') {
+    const wasActive = previousGlobalUrgeRef.current
+    previousGlobalUrgeRef.current = globalUrgeActive
+    if (wasActive || !globalUrgeActive || effectiveUrge.source !== 'global' || card.status !== 'idle') {
       return
     }
 
@@ -4743,7 +4744,7 @@ const ChatCardView = ({
       status: card.status,
       source: 'global',
     })
-  }, [effectiveUrge.source, card.status, runAutoUrge])
+  }, [globalUrgeActive, effectiveUrge.source, card.status, runAutoUrge])
 
   const hasFloatingUi = gitAgentPanelOpen
   const slashMenuRef = (el: HTMLDivElement | null) => {
@@ -5283,16 +5284,13 @@ const ChatCardView = ({
         <>
           {!isToolCard && !deferInactivePaneChatBody && (
             <>
-              {repeatLoopControlsAutomation ? (
-                <div className="repeat-loop-status" role="status" aria-live="polite">
-                  <span className="repeat-loop-status-icon" aria-hidden="true">
-                    <RefreshIcon />
-                  </span>
-                  <span className="repeat-loop-status-copy">
-                    <strong>{text.repeatLoopStatusLabel}</strong>
-                    <span>{text.repeatLoopStatusHint}</span>
-                  </span>
-                </div>
+              {repeatLoopControlsAutomation || card.repeatLoopBatch ? (
+                <RepeatLoopStatus
+                  card={card}
+                  active={repeatLoopControlsAutomation}
+                  language={language}
+                  workspacePath={workspacePath}
+                />
               ) : null}
               <ChatTranscript
                 isActive={!suspendPaneRuntimeEffects}

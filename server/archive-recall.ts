@@ -50,7 +50,7 @@ export const createArchiveRecallRuntimeOverrides = async (
 
   const persistedArchiveRecall = await loadCompactedCardHistorySnapshot(
     getAppDataDir(),
-    request.cardId,
+    request.archiveRecallCardId ?? request.cardId,
   ).catch((error) => {
     console.warn('[archive-recall] Failed to load compacted card history:', error)
     return undefined

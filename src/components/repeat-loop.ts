@@ -1,5 +1,7 @@
 import { MODEL_PICKER_HIDDEN_TOOL_MODELS } from '../../shared/models'
-import type { ChatCard } from '../../shared/schema'
+import { stripAgentPendingMarkers } from '../../shared/agent-pending-marker'
+import { parseConfidentCloseMarker, stripConfidentCloseMarkers } from '../../shared/confident-close-marker'
+import { repeatLoopReplyLimit, repeatLoopResultLimit, type ChatCard, type RepeatLoopBatch } from '../../shared/schema'
 
 export type RepeatLoopCompletionKind = 'terminal' | 'background-pending' | 'stopped'
 
@@ -23,14 +25,17 @@ type RepeatLoopCompletionInput = {
   card: ChatCard
 }
 
-const isRepeatLoopRoundDue = ({ featureEnabled, completionKind, card }: RepeatLoopCompletionInput) =>
-  featureEnabled &&
+const isRoundBoundary = ({ completionKind, card }: RepeatLoopCompletionInput) =>
   completionKind === 'terminal' &&
-  card.repeatLoopActive === true &&
   !MODEL_PICKER_HIDDEN_TOOL_MODELS.has(card.model) &&
   card.queuedSends.length === 0 &&
-  (card.wakeTimerQueuedSends?.length ?? 0) === 0 &&
-  !(typeof card.repeatLoopRemaining === 'number' && card.repeatLoopRemaining <= 0)
+  (card.wakeTimerQueuedSends?.length ?? 0) === 0
+
+export const isRepeatLoopRoundDue = (input: RepeatLoopCompletionInput) =>
+  isRoundBoundary(input) &&
+  input.featureEnabled &&
+  input.card.repeatLoopActive === true &&
+  input.card.repeatLoopRemaining !== 0
 
 export const resolveRepeatLoopCompletion = (
   input: RepeatLoopCompletionInput,
@@ -64,3 +69,60 @@ export const resolveRepeatLoopCompletion = (
 export const needsArchivedRepeatLoopPrompt = (input: RepeatLoopCompletionInput) =>
   isRepeatLoopRoundDue(input) &&
   (isRepeatLoopWindowTruncated(input.card) || getEarliestRepeatLoopPrompt(input.card.messages) === null)
+
+export const planRepeatLoopRound = (input: RepeatLoopCompletionInput) => {
+  const { card } = input
+  const next = resolveRepeatLoopCompletion(input)
+  if (next) return { kind: 'repeat' as const, prompt: next.prompt }
+  if (needsArchivedRepeatLoopPrompt(input)) return { kind: 'archive' as const }
+  if (!isRoundBoundary(input)) return null
+  // 取消勾选或次数到 0 只阻止下一轮；本轮仍要进汇总。普通追问不能改写已结算的批次。
+  return card.repeatLoopBatch && !card.repeatLoopBatch.finished ? { kind: 'finish' as const } : null
+}
+
+export const getRepeatLoopReply = (messages: ChatCard['messages']) => {
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index]!
+    if (message.role === 'user') break
+    if (message.role !== 'assistant' || message.meta?.kind || message.meta?.structuredData) continue
+    const text = stripConfidentCloseMarkers(stripAgentPendingMarkers(message.content)).trim()
+      || parseConfidentCloseMarker(message.content)?.summary
+    if (text) return { reply: text, messageId: message.id }
+  }
+  return { reply: '' }
+}
+
+export const recordRepeatLoopRound = (card: ChatCard, archiveEntryId?: string): RepeatLoopBatch => {
+  const batch = card.repeatLoopBatch?.finished ? undefined : card.repeatLoopBatch
+  const result = getRepeatLoopReply(card.messages)
+  const truncated = result.reply.length > repeatLoopReplyLimit
+  return {
+    historyKey: archiveEntryId ?? batch?.historyKey ?? card.id,
+    finished: !archiveEntryId,
+    completed: (batch?.completed ?? 0) + 1,
+    results: [
+      ...(batch?.results ?? []).slice(1 - repeatLoopResultLimit),
+      {
+        ...result,
+        ...(truncated ? { reply: result.reply.slice(0, repeatLoopReplyLimit), truncated: true } : {}),
+        ...(archiveEntryId ? { archiveEntryId } : {}),
+      },
+    ],
+  }
+}
+
+export const groupRepeatLoopResults = (batch: RepeatLoopBatch) => {
+  const groups: { first: number; last: number; result: RepeatLoopBatch['results'][number] }[] = []
+  for (let index = batch.results.length - 1; index >= 0; index--) {
+    const run = batch.completed - (batch.results.length - 1 - index)
+    const result = batch.results[index]!
+    const previous = groups.at(-1)
+    // 相同开头不代表相同结论：截断的答复保留逐轮展开入口。
+    if (previous && result.reply && !result.truncated && !previous.result.truncated && previous.result.reply === result.reply) {
+      previous.first = run
+    } else {
+      groups.push({ first: run, last: run, result })
+    }
+  }
+  return groups
+}

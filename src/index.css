@@ -3981,6 +3981,129 @@ body.is-card-dragging .lane-drop-zone-top {
   overflow-wrap: anywhere;
 }
 
+.repeat-loop-report {
+  container-type: inline-size;
+  padding: 0;
+  overflow: hidden;
+  max-height: 44%;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+}
+
+.repeat-loop-heading,
+.repeat-loop-row {
+  display: flex;
+  align-items: center;
+  gap: 0.52rem;
+  width: 100%;
+  padding: 0.46rem 0.62rem;
+  border: 0;
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 0.76rem;
+  text-align: left;
+  line-height: calc(1.48 * var(--ui-line-height-scale));
+  overflow-wrap: anywhere;
+}
+
+.repeat-loop-report button {
+  cursor: pointer;
+}
+
+.repeat-loop-report button:hover {
+  background: var(--accent-soft);
+}
+
+.repeat-loop-report button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.repeat-loop-report svg {
+  width: 1rem;
+  height: 1rem;
+  flex-shrink: 0;
+}
+
+.repeat-loop-report button[aria-expanded='false'] svg:last-child {
+  transform: rotate(-90deg);
+}
+
+.repeat-loop-heading {
+  flex-shrink: 0;
+  color: var(--accent-2);
+}
+
+.repeat-loop-heading span {
+  margin-left: auto;
+  color: var(--ink-2);
+  font-size: 0.71rem;
+}
+
+.repeat-loop-results {
+  background: var(--panel-strong);
+  margin: 0;
+  padding: 0.16rem 0;
+  list-style: none;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.repeat-loop-number,
+.repeat-loop-earlier {
+  font-size: 0.7rem;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.repeat-loop-number {
+  flex: 0 0 auto;
+  min-width: 3.15rem;
+  align-self: baseline;
+}
+
+.repeat-loop-preview {
+  min-width: 0;
+  flex: 1;
+  color: var(--ink-1);
+}
+
+button .repeat-loop-preview {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
+.repeat-loop-reply.message-content,
+.repeat-loop-earlier {
+  padding: 0.32rem 0.62rem 0.58rem;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+
+.repeat-loop-reply.message-content {
+  overflow: auto;
+  font-size: 0.8rem;
+  color: var(--ink-1);
+}
+
+@container (max-width: 16rem) {
+  .repeat-loop-heading,
+  .repeat-loop-row {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 0.16rem;
+  }
+
+  .repeat-loop-heading svg:first-child { display: none; }
+  .repeat-loop-heading span, .repeat-loop-preview { grid-area: 2 / 1 / 3 / -1; margin-left: 0; }
+  .repeat-loop-report svg:last-child { grid-area: 1 / 2; }
+}
+
 .message-transcript-shell {
   --message-list-pad-top: 0.45rem;
   --message-list-pad-right: 0.55rem;

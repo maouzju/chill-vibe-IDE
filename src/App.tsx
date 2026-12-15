@@ -463,8 +463,8 @@ const resolveAutomationBoardWorkspace = (
   state.automationBoards[workspacePath] ?? getDefaultAutomationBoardWorkspace(state.settings.language)
 import {
   getEarliestRepeatLoopPrompt,
-  needsArchivedRepeatLoopPrompt,
-  resolveRepeatLoopCompletion,
+  planRepeatLoopRound,
+  type RepeatLoopCompletionKind,
 } from './components/repeat-loop'
 import { getAutoReadCardIdsForVisiblePanes, shouldMarkCardUnreadOnStreamDone } from './components/pane-read-state'
 import { clearFileTreeCacheForCard } from './components/tool-card-state'
@@ -599,6 +599,25 @@ const stopSettleFallbackGraceMs = 750
 // 左键打断的本地兜底在 stop 回执未到时按这个节奏复查，最多等到上限仍无回执才按硬杀收尾。
 const interruptFallbackPollMs = 250
 const interruptFallbackAckWaitCapMs = 5000
+
+// 正常完成和原生断线补确认共用结算。看板内部项仍遵循原先的标签边界。
+const prepareRepeatLoop = (
+  state: AppState, columnId: string, cardId: string, completionKind: RepeatLoopCompletionKind,
+) => {
+  const column = getColumnById(state.columns, columnId)
+  const card = column?.cards[cardId]
+  if (!column || !card || (!card.repeatLoopActive && !card.repeatLoopBatch)) return null
+  const step = planRepeatLoopRound({ card, featureEnabled: state.settings.repeatLoopEnabled, completionKind })
+  if (!step || !findPaneForTab(column.layout, cardId)) return null
+  const action: Extract<IdeAction, { type: 'completeRepeatLoopRound' }> = {
+    type: 'completeRepeatLoopRound',
+    columnId,
+    cardId,
+    expectedHistoryKey: card.repeatLoopBatch?.historyKey ?? cardId,
+    archiveEntryId: step.kind === 'finish' ? undefined : createId(),
+  }
+  return { step, action }
+}
 
 const normalizeWorkspaceHistoryKey = (workspacePath: string) => workspacePath.trim().toLowerCase()
 const findSessionRestoreColumnId = (state: AppState, entry: Pick<SessionHistoryEntry, 'workspacePath'>) =>
@@ -4562,40 +4581,48 @@ function App() {
     [applyAction, persistAfterAction],
   )
 
-  // 长会话的首条提示被裁进归档后，循环重复去归档里取回再开下一轮（见 repeat-loop.ts needsArchivedRepeatLoopPrompt）。
-  const spawnRepeatLoopFromArchive = useCallback(async (columnId: string, sourceCardId: string) => {
-    let archivedPrompt: string | null = null
-    try {
-      const response = await loadCompactedCardHistory({ cardId: sourceCardId })
-      archivedPrompt = getEarliestRepeatLoopPrompt(response.snapshot?.messages ?? [])
-    } catch (error) {
-      console.warn('[repeat-loop] failed to load archived first prompt', error)
+  const startNextRepeatLoopRound = useCallback(async (plan: NonNullable<ReturnType<typeof prepareRepeatLoop>>) => {
+    const { step, action } = plan
+    const { columnId, cardId, archiveEntryId, expectedHistoryKey } = action
+    if (step.kind === 'finish') return
+    const readCard = () => getColumnById(appStateRef.current.columns, columnId)?.cards[cardId]
+    let prompt: string | null
+    if (step.kind === 'archive') {
+      // 归档取回时用户可能已接手、关循环或换轮。仅 status=idle 不足以排除期间刚跑完的另一轮。
+      const tailId = readCard()?.messages.at(-1)?.id
+      let archivedPrefix: ChatMessage[] = []
+      try {
+        const response = await loadCompactedCardHistory({ cardId: expectedHistoryKey })
+        archivedPrefix = response.snapshot?.messages ?? []
+      } catch (error) {
+        console.warn('[repeat-loop] failed to load archived first prompt', error)
+      }
+      const card = readCard()
+      if (!card || card.status !== 'idle' || card.messages.at(-1)?.id !== tailId ||
+        (card.repeatLoopBatch?.historyKey ?? card.id) !== expectedHistoryKey) return
+      const current = planRepeatLoopRound({
+        card, featureEnabled: appStateRef.current.settings.repeatLoopEnabled, completionKind: 'terminal',
+      })
+      if (!current) return
+      prompt = getEarliestRepeatLoopPrompt(archivedPrefix) ?? getEarliestRepeatLoopPrompt(card.messages)
+      if (!prompt || current.kind === 'finish') {
+        if (card.repeatLoopBatch) {
+          persistAfterAction(action.type, applyAction({ ...action, archiveEntryId: undefined }))
+        }
+        return
+      }
+      persistAfterAction(action.type, applyAction({ ...action, archivedPrefix }))
+    } else {
+      prompt = step.prompt
     }
-    // 取归档期间用户可能已经接手（发消息 / 关循环 / 删卡），只在仍然闲着时开下一轮。
-    const liveCard = appStateRef.current.columns
-      .find((column) => column.id === columnId)
-      ?.cards[sourceCardId]
-    if (!liveCard || liveCard.status !== 'idle' || liveCard.repeatLoopActive !== true) {
-      return
+    // 不在旧会话上重发：reducer 必须已原子归档并切换到这一次的空白会话。
+    const next = readCard()
+    if (next?.repeatLoopBatch?.historyKey === archiveEntryId && next?.messages.length === 0) {
+      void sendMessageRef.current?.(columnId, cardId, prompt, [])
     }
-    // 归档是对话的完整前缀，它的首条才是真首条；归档缺失才退回窗口里最早的那条。
-    const prompt = archivedPrompt ?? getEarliestRepeatLoopPrompt(liveCard.messages)
-    if (!prompt) {
-      console.warn(`[repeat-loop] card ${sourceCardId} has no first prompt in window or archive; loop skipped`)
-      return
-    }
-    const repeatedCardId = createId()
-    const action: IdeAction = {
-      type: 'spawnRepeatLoopTab',
-      columnId,
-      sourceCardId,
-      cardId: repeatedCardId,
-    }
-    persistAfterAction(action.type, applyAction(action))
-    void sendMessageRef.current?.(columnId, repeatedCardId, prompt, [])
   }, [applyAction, persistAfterAction])
 
-  const scheduleStableWakeTimerCompletion = useCallback((completedCardId: string) => {
+  const scheduleStableWakeTimerCompletion = useCallback((completedCardId: string, finishedLoop = false) => {
     const previousTimer = wakeTimerCompletionTimersRef.current.get(completedCardId)
     if (previousTimer !== undefined) {
       window.clearTimeout(previousTimer)
@@ -4608,7 +4635,7 @@ function App() {
         Object.prototype.hasOwnProperty.call(column.cards, completedCardId),
       )
       const completedCard = completedColumn?.cards[completedCardId]
-      if (completedColumn && completedCard) {
+      if (completedColumn && completedCard && !finishedLoop) {
         runAutoUrgeForSettledCard(completedColumn.id, completedCard)
       }
       if (!completedCard || !shouldConfirmWakeTimerCompletion({
@@ -6625,7 +6652,11 @@ function App() {
           })
           const runSuccessCallbacks = donePlan.runSuccessCallbacks && !isAutoCompactRun
 
-          const completionSoundPlan = runSuccessCallbacks
+          const repeatLoopPlan = !isAutoCompactRun
+            ? prepareRepeatLoop(activityFlushedState, columnId, card.id, donePlan.kind)
+            : null
+          const continuesLoop = repeatLoopPlan != null && repeatLoopPlan.step.kind !== 'finish'
+          const completionSoundPlan = runSuccessCallbacks && !continuesLoop
             ? getCompletionSoundPlan({
                 stopped: false,
                 agentDoneSoundEnabled: appStateRef.current.settings.agentDoneSoundEnabled,
@@ -6639,7 +6670,7 @@ function App() {
             audio.play().catch(() => {})
           }
 
-          if (runSuccessCallbacks) {
+          if (runSuccessCallbacks && !continuesLoop) {
             void flashWindowOnce().catch(() => undefined)
           }
 
@@ -6661,21 +6692,6 @@ function App() {
               : true
 
           const liveCard = liveColumn?.cards[card.id]
-          const repeatLoopPlan = liveCard && !isAutoCompactRun
-            ? resolveRepeatLoopCompletion({
-                featureEnabled: appStateRef.current.settings.repeatLoopEnabled,
-                completionKind: donePlan.kind,
-                card: liveCard,
-              })
-            : null
-          const repeatedCardId = repeatLoopPlan ? createId() : null
-          const repeatLoopNeedsArchive = !repeatLoopPlan && liveCard && !isAutoCompactRun
-            ? needsArchivedRepeatLoopPrompt({
-                featureEnabled: appStateRef.current.settings.repeatLoopEnabled,
-                completionKind: donePlan.kind,
-                card: liveCard,
-              })
-            : false
           const actions: IdeAction[] = []
           const latestUserMessageOnDone = liveCard
             ? [...liveCard.messages].reverse().find((message) => message.role === 'user')
@@ -6864,20 +6880,11 @@ function App() {
             })
           }
 
-          if (repeatLoopPlan && repeatedCardId) {
-            // 症状：直接在旧卡重发会复用原生 session，结果并不是用户要的“全新 Tab 重跑”。
-            // 根因：2026-08-06 需求明确要求每轮创建新 Tab，并让新 Tab 继续持有循环开关。
-            // 被否决：先 addTab 再靠 React effect 发送会有渲染时序竞态；Reducer 原子建卡后复用 sendMessage。
-            actions.push({
-              type: 'spawnRepeatLoopTab',
-              columnId,
-              sourceCardId: card.id,
-              cardId: repeatedCardId,
-            })
-          }
-
           if (runSuccessCallbacks && hasPendingScheduledRun(activityFlushedState, card.id)) {
             actions.push({ type: 'finishProjectScheduleRun', columnId, cardId: card.id })
+          }
+          if (repeatLoopPlan && repeatLoopPlan.step.kind !== 'archive') {
+            actions.push(repeatLoopPlan.action)
           }
           persistAfterActions(actions, applyActions(actions))
           if (!donePlan.finalizeLogicalRun) {
@@ -6890,8 +6897,8 @@ function App() {
           cancelFallbackRetry(card.id, { resetCount: true })
           const stripAction: IdeAction = { type: 'stripDuplicateErrorMessages', columnId, cardId: card.id }
           persistAfterAction(stripAction.type, applyAction(stripAction))
-          if (runSuccessCallbacks) {
-            scheduleStableWakeTimerCompletion(card.id)
+          if (runSuccessCallbacks && !continuesLoop) {
+            scheduleStableWakeTimerCompletion(card.id, repeatLoopPlan?.step.kind === 'finish')
             // 自信关闭：这里只看「有没有资格排队」，真正关不关在稳定窗口过后按当时的卡片状态重判。
             if (
               appStateRef.current.settings.confidentCloseEnabled &&
@@ -6902,11 +6909,7 @@ function App() {
             }
           }
           dispatchNextQueuedSend(columnId, card.id)
-          if (repeatLoopPlan && repeatedCardId) {
-            void sendMessageRef.current?.(columnId, repeatedCardId, repeatLoopPlan.prompt, [])
-          } else if (repeatLoopNeedsArchive) {
-            void spawnRepeatLoopFromArchive(columnId, card.id)
-          }
+          if (repeatLoopPlan) void startNextRepeatLoopRound(repeatLoopPlan)
           if (completionSoundPlan.checkAllAgentsDone) {
             scheduleAllAgentsDoneSound()
           }
@@ -7364,7 +7367,7 @@ function App() {
       })
     },
     [
-      spawnRepeatLoopFromArchive,
+      startNextRepeatLoopRound,
       applyAction,
       applyActions,
       buildWakeTimerTargetReleaseActions,
@@ -8911,6 +8914,7 @@ function App() {
         prompt: requestPrompt,
         attachments: requestAttachments,
         archiveRecall,
+        archiveRecallCardId: card.repeatLoopBatch?.historyKey,
         // 超管权限判定放在这里，而不是让调用方带标记。
         //
         // 症状（要防的）：开了超管的会话在"唤醒发车 / 循环重复 / 队列 dispatch /
@@ -9242,6 +9246,7 @@ function App() {
         prompt: resumeRequest.prompt,
         attachments: resumeRequest.attachments,
         archiveRecall,
+        archiveRecallCardId: card.repeatLoopBatch?.historyKey,
       })
 
       if (response.streamId !== streamId) {
@@ -9491,21 +9496,7 @@ function App() {
         forceResetRecoveryStatus(cardId)
         const activityFlushedState = flushBufferedActivitiesForCard(cardId)
         const flushedCard = getColumnById(activityFlushedState.columns, columnId)?.cards[cardId]
-        const repeatLoopPlan = flushedCard
-          ? resolveRepeatLoopCompletion({
-              featureEnabled: appStateRef.current.settings.repeatLoopEnabled,
-              completionKind: 'terminal',
-              card: flushedCard,
-            })
-          : null
-        const repeatedCardId = repeatLoopPlan ? createId() : null
-        const repeatLoopNeedsArchive = !repeatLoopPlan && flushedCard
-          ? needsArchivedRepeatLoopPrompt({
-              featureEnabled: appStateRef.current.settings.repeatLoopEnabled,
-              completionKind: 'terminal',
-              card: flushedCard,
-            })
-          : false
+        const repeatLoopPlan = prepareRepeatLoop(activityFlushedState, columnId, cardId, 'terminal')
         // 事后才从 CLI 的转录确认「早就跑完了」的回合也是收尾：占用照记。挂着的压缩边界和原来
         // 一样撤掉——「压缩完成」的事件没到过这边，不能当它压成了。
         // App 自己发起的压缩到不了这里：它的续传在 onError 里就被放弃了
@@ -9542,25 +9533,18 @@ function App() {
             messages: runEnd.updates,
           })
         }
-        if (repeatLoopPlan && repeatedCardId) {
-          finalizeActions.push({
-            type: 'spawnRepeatLoopTab',
-            columnId,
-            sourceCardId: cardId,
-            cardId: repeatedCardId,
-          })
-        }
         if (hasPendingScheduledRun(activityFlushedState, cardId)) {
           finalizeActions.push({ type: 'finishProjectScheduleRun', columnId, cardId })
         }
-        persistAfterActions(finalizeActions, applyActions(finalizeActions))
-        scheduleStableWakeTimerCompletion(cardId)
-        dispatchNextQueuedSend(columnId, cardId)
-        if (repeatLoopPlan && repeatedCardId) {
-          void sendMessageRef.current?.(columnId, repeatedCardId, repeatLoopPlan.prompt, [])
-        } else if (repeatLoopNeedsArchive) {
-          void spawnRepeatLoopFromArchive(columnId, cardId)
+        if (repeatLoopPlan && repeatLoopPlan.step.kind !== 'archive') {
+          finalizeActions.push(repeatLoopPlan.action)
         }
+        persistAfterActions(finalizeActions, applyActions(finalizeActions))
+        if (!repeatLoopPlan || repeatLoopPlan.step.kind === 'finish') {
+          scheduleStableWakeTimerCompletion(cardId, Boolean(repeatLoopPlan))
+        }
+        dispatchNextQueuedSend(columnId, cardId)
+        if (repeatLoopPlan) void startNextRepeatLoopRound(repeatLoopPlan)
         return true
       }
     }
@@ -9700,6 +9684,7 @@ function App() {
         prompt: recoveryPrompt,
         attachments: recoveryAttachments,
         archiveRecall,
+        archiveRecallCardId: card.repeatLoopBatch?.historyKey,
         sendSource: 'stream-recovery',
         // Native-checkpoint recovery keeps the full conversation; a one-shot process is
         // only needed by the explicit fresh-session path. Normal turns remain pooled.
@@ -9778,7 +9763,7 @@ function App() {
       return false
     }
   }, [
-    spawnRepeatLoopFromArchive,
+    startNextRepeatLoopRound,
     applyAction,
     applyActions,
     attachStream,

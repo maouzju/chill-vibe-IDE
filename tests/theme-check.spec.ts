@@ -6284,6 +6284,46 @@ for (const theme of ['dark', 'light'] as const) {
     })
   })
 
+  test(`repeat loop results stay in one panel in ${theme} theme`, async ({ page }) => {
+    const state = createMockState()
+    state.settings.theme = theme
+    state.settings.repeatLoopEnabled = true
+    const results = [
+      { reply: '复现了登录超时。刷新令牌后，第二个请求还在用旧令牌。' },
+      { reply: '**修复了并发刷新。** 现在两个请求共用新令牌，登录测试 12 项全部通过。\n\n还需要验证断网后重试。' },
+      { reply: '断网重试通过，恢复连接后只登录了一次。' },
+    ]
+    state.columns[0]!.cards[0] = {
+      ...state.columns[0]!.cards[0]!,
+      title: '登录流程回归',
+      repeatLoopBatch: { historyKey: 'third', completed: 3, finished: true, results },
+      messages: [
+        { id: 'ask', role: 'user', content: '检查登录流程，修复问题后跑回归。', createdAt: '2026-12-15T12:00:00.000Z' },
+        { id: 'reply', role: 'assistant', content: results[2]!.reply, createdAt: '2026-12-15T12:01:00.000Z' },
+      ],
+    }
+    await mockAppApis(page, { state })
+    await page.goto(appUrl)
+    const panel = page.locator('.repeat-loop-report')
+    const toggle = panel.locator('.repeat-loop-heading')
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    await expect(panel.locator('.repeat-loop-row')).toHaveCount(3)
+    await expect(panel).toHaveScreenshot(`repeat-loop-results-${theme}.png`)
+    await panel.locator('button.repeat-loop-row').click()
+    await expect(panel.locator('.repeat-loop-reply')).toContainText('还需要验证断网后重试')
+    await toggle.click()
+    await expect(panel.locator('.repeat-loop-results')).toBeHidden()
+    await toggle.press('Enter')
+    await page.mouse.move(0, 0)
+    await toggle.blur()
+    await page.setViewportSize({ width: 420, height: 720 })
+    await expect(panel).toHaveScreenshot(`repeat-loop-results-${theme}-narrow.png`)
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await panel.evaluate(node => { node.parentElement!.style.width = '210px' })
+    await expect.poll(() => panel.evaluate(node => node.scrollWidth <= node.clientWidth &&
+      [...node.querySelectorAll('.repeat-loop-row')].every(row => row.scrollWidth <= row.clientWidth))).toBe(true)
+  })
+
   test(`repeat loop status and composer setting stay clear in ${theme} theme`, async ({ page }) => {
     const state = createMockState()
     state.settings.theme = theme
@@ -6306,7 +6346,7 @@ for (const theme of ['dark', 'light'] as const) {
     await expect(repeatStatus).toBeVisible()
     await expect(repeatStatus).toContainText('Repeat loop is on')
     await expect(repeatStatus).toContainText(
-      'A new tab will open and rerun the first user prompt when this run finishes.',
+      'Each run starts fresh with the first prompt. Results appear here.',
     )
     await expect(settingsTrigger).toHaveClass(/has-repeat-loop/)
     await expect(repeatStatus).toHaveScreenshot(`repeat-loop-status-${theme}.png`, {
@@ -6329,7 +6369,7 @@ for (const theme of ['dark', 'light'] as const) {
     // 说明不再常驻在菜单里，改挂在行上等悬停（见 .composer-settings-hint）。
     await expect(settingsMenu.locator('.repeat-loop-settings-row')).toHaveAttribute(
       'data-hint',
-      'After this run completes, open a new tab and rerun this chat’s earliest user prompt.',
+      'Rerun the first prompt in a fresh session each time. Results stay in this tab.',
     )
     await expect(settingsMenu).toHaveScreenshot(`repeat-loop-settings-menu-${theme}.png`, {
       animations: 'disabled',
@@ -6345,7 +6385,7 @@ for (const theme of ['dark', 'light'] as const) {
     await revealSettingsItem(page, 'repeat-loop')
     await expect(page.locator('#repeat-loop-feature-toggle')).toBeChecked()
     await expect(page.locator('#app-panel-settings')).toContainText(
-      'Adds a Repeat loop switch to the settings menu beside the agent composer.',
+      'Results stay together in the same tab.',
     )
   })
 

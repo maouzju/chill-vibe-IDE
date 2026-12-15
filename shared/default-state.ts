@@ -1540,6 +1540,7 @@ export const createCard = (
     autoUrgeProfileId: defaultAutoUrgeProfileId,
     repeatLoopActive: false,
     repeatLoopRemaining: undefined,
+    repeatLoopBatch: undefined,
     collapsed: false,
     unread: false,
     draft: '',
@@ -2088,6 +2089,7 @@ const createSessionHistoryEntry = (
       (pendingWake ? (language === 'en' ? 'Pending wake message' : '待唤醒消息') : '') ||
       getLocaleText(language).newChat,
     pendingWake,
+    ...(card.repeatLoopBatch ? { repeatLoopBatch: card.repeatLoopBatch } : {}),
     sessionId: card.sessionId,
     sessionModel: card.sessionModel,
     contextTransfer: card.contextTransfer,

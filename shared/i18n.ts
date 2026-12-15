@@ -105,6 +105,16 @@ type LocaleText = {
   repeatLoopCountUnlimited: string
   repeatLoopStatusLabel: string
   repeatLoopStatusHint: string
+  repeatLoopReport: string
+  repeatLoopRange: (first: number, last: number) => string
+  repeatLoopRun: (run: number, total?: number) => string
+  repeatLoopCompleted: (count: number) => string
+  repeatLoopLast: string
+  repeatLoopError: string
+  repeatLoopStopped: string
+  repeatLoopEmpty: string
+  repeatLoopRecent: (count: number) => string
+  repeatLoopUnavailable: string
   wakeTimerFeatureLabel: string
   wakeTimerFeatureHint: string
   wakeTimerLabel: string
@@ -790,14 +800,24 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
     autoUrgeJudgeModelLabel: '判定模型',
     autoUrgeJudgeModelEmpty: '暂无可用本地模型，请先在下方"本地大模型"区安装',
     repeatLoopFeatureLabel: '循环重复功能',
-    repeatLoopFeatureHint: '开启后，Agent 输入框右侧的设置菜单会出现“循环重复”开关；勾选的任务完成后会新建 Tab，并自动重跑首条用户提示。',
+    repeatLoopFeatureHint: '在输入框设置里开启循环后，每轮都会用新会话重跑首条提示。所有结果汇总在原标签内。',
     repeatLoopLabel: '循环重复',
-    repeatLoopHint: '本轮完成后新建 Tab，并自动重跑本会话最早的用户提示。',
+    repeatLoopHint: '每轮用新会话重跑首条提示，结果汇总在这个标签里。',
     repeatLoopCountLabel: '重复次数',
     repeatLoopCountHint: '还要再跑几轮；留空就是一直循环下去，直到你手动取消勾选。',
     repeatLoopCountUnlimited: '不限',
     repeatLoopStatusLabel: '循环重复已开启',
-    repeatLoopStatusHint: '本轮完成后会自动新建 Tab，并重跑首条用户提示。',
+    repeatLoopStatusHint: '下一轮会用新会话重跑首条提示，结果汇总在这里。',
+    repeatLoopReport: '循环汇总',
+    repeatLoopRange: (first, last) => `第 ${first}–${last} 轮`,
+    repeatLoopRun: (run, total) => total ? `第 ${run} / ${total} 轮` : `第 ${run} 轮`,
+    repeatLoopCompleted: count => `已完成 ${count} 轮`,
+    repeatLoopLast: '最后一轮',
+    repeatLoopError: '本轮出错',
+    repeatLoopStopped: '本轮已停止',
+    repeatLoopEmpty: '本轮没有文字答复',
+    repeatLoopRecent: count => `仅显示最近 ${count} 轮，更早的对话可在会话历史查看。`,
+    repeatLoopUnavailable: '暂时无法读取完整答复，请在会话历史查看。',
     wakeTimerFeatureLabel: '计划唤醒',
     wakeTimerFeatureHint: '开启后，每个 Agent 会话的输入设置中会出现计划唤醒模块，可先写好消息，等其他 Agent、左侧 Tab 完成或到时后整批激活。',
     wakeTimerLabel: '计划唤醒',
@@ -1559,14 +1579,24 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
     autoUrgeJudgeModelLabel: 'Judge model',
     autoUrgeJudgeModelEmpty: 'No local models yet — install one in the Local LLM section below.',
     repeatLoopFeatureLabel: 'Repeat loop',
-    repeatLoopFeatureHint: 'Adds a Repeat loop switch to the settings menu beside the agent composer. A checked task opens a new tab and reruns its earliest user prompt after completion.',
+    repeatLoopFeatureHint: 'Enable Repeat loop in composer settings to rerun the first prompt in fresh sessions. Results stay together in the same tab.',
     repeatLoopLabel: 'Repeat loop',
-    repeatLoopHint: 'After this run completes, open a new tab and rerun this chat’s earliest user prompt.',
+    repeatLoopHint: 'Rerun the first prompt in a fresh session each time. Results stay in this tab.',
     repeatLoopCountLabel: 'Repeat count',
     repeatLoopCountHint: 'How many more runs to go. Leave it empty to keep looping until you uncheck the switch.',
     repeatLoopCountUnlimited: 'Unlimited',
     repeatLoopStatusLabel: 'Repeat loop is on',
-    repeatLoopStatusHint: 'A new tab will open and rerun the first user prompt when this run finishes.',
+    repeatLoopStatusHint: 'Each run starts fresh with the first prompt. Results appear here.',
+    repeatLoopReport: 'Loop results',
+    repeatLoopRange: (first, last) => `Runs ${first}–${last}`,
+    repeatLoopRun: (run, total) => total ? `Run ${run} of ${total}` : `Run ${run}`,
+    repeatLoopCompleted: count => `${count} run${count === 1 ? '' : 's'} completed`,
+    repeatLoopLast: 'Last run',
+    repeatLoopError: 'Run failed',
+    repeatLoopStopped: 'Run stopped',
+    repeatLoopEmpty: 'No text reply for this run',
+    repeatLoopRecent: count => `Showing the last ${count} runs. See session history for earlier runs.`,
+    repeatLoopUnavailable: 'Full reply unavailable. Check session history.',
     wakeTimerFeatureLabel: 'Wake Timer',
     wakeTimerFeatureHint: 'Adds a wake-timer module to each agent composer so messages can wait for peer agents, the tab on the left, or a duration, then activate as one batch.',
     wakeTimerLabel: 'Wake timer',

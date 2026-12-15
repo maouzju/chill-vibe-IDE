@@ -266,6 +266,22 @@ export const automationBoardSchema = z.object({
 })
 export type AutomationBoard = z.infer<typeof automationBoardSchema>
 
+export const repeatLoopResultLimit = 50
+export const repeatLoopReplyLimit = 600
+export const repeatLoopBatchSchema = z.object({
+  // 每轮更换压缩历史键，标签本身的 id 不变。
+  historyKey: z.string().min(1),
+  completed: z.number().int().positive(),
+  finished: z.boolean(),
+  results: z.array(z.object({
+    reply: z.string().max(repeatLoopReplyLimit),
+    messageId: z.string().optional(),
+    archiveEntryId: z.string().optional(),
+    truncated: z.boolean().optional(),
+  })).max(repeatLoopResultLimit),
+})
+export type RepeatLoopBatch = z.infer<typeof repeatLoopBatchSchema>
+
 export const chatCardSchema = z.object({
   id: z.string().min(1),
   title: z.string(),
@@ -286,6 +302,7 @@ export const chatCardSchema = z.object({
   planMode: z.boolean().default(false),
   autoUrgeActive: z.boolean().default(false),
   autoUrgeProfileId: z.string().default('auto-urge-default'),
+  repeatLoopBatch: repeatLoopBatchSchema.optional(),
   repeatLoopActive: z.boolean().optional(),
   repeatLoopRemaining: z.number().int().min(0).optional(),
   collapsed: z.boolean().default(false),
@@ -629,6 +646,7 @@ export const sessionHistoryEntrySchema = z.object({
   messageCount: z.number().int().nonnegative().optional(),
   messagesPreview: z.boolean().optional(),
   usageTotals: sessionUsageTotalsSchema.optional(),
+  repeatLoopBatch: repeatLoopBatchSchema.optional(),
   // 症状：关掉还挂着「待唤醒」的卡后，排队消息随卡消失，历史里找不回（误关就丢）。
   // 根因：归档只存 messages，wakeTimerQueuedSends 不在其中；零消息的卡连归档都跳过。
   // 为什么不塞进 messages：那会让没真正发出的话混进会话转录，恢复后被模型当成已说过。
@@ -1629,6 +1647,7 @@ export const chatRequestSchema = z.object({
   crossProviderSkillReuseEnabled: z.boolean().default(true),
   prompt: z.string().default(''),
   attachments: z.array(imageAttachmentSchema).default([]),
+  archiveRecallCardId: z.string().min(1).optional(),
   archiveRecall: archiveRecallSnapshotSchema.optional(),
   sandboxMode: codexSandboxModeSchema.optional(),
   // 只读回合（Git 卡 AI 分析）：各 CLI 用原生方式落实——Codex 只读沙箱、Claude dontAsk、

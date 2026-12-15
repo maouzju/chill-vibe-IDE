@@ -927,3 +927,5 @@ A living list of traps that have wasted time before. **When you hit a new pitfal
 | 557 | 模型菜单只留两个型号，新建时仍偶尔选回关掉的型号。旧列、活动卡、上次选择和设置默认都可能残留。 | 自动新建和启动初始卡共用 getNewSessionModel；看用户的 false 覆盖值，不拿旧卡当菜单 current（会临时补回隐藏项），也不改历史会话。见 pin-new-session-defaults。 |
 | 558 | Claude 原生 Agent 只有四个别名，点名 Astra 时改派 Fable。 | 跨类型应使用 chill_vibe_agents，不能扩写原生工具的枚举。令牌只在活动回合有效，常驻进程按实际 child 复用；Codex 启动后托管沙箱收窄也要撤权。见 scripts/probe-cross-provider-subagents.mjs 和 tests/cross-provider-subagents.test.ts。 |
 | 559 | Git 提交失败时换行警告盖住真实原因。2026-12-15 隔离复现：45 个文件产生 80 条提醒；只在超时分支去噪漏掉了普通非零退出，古法 Git 刷新又会冲掉报错。 | 普通失败与超时共用 gitDiagnosticText，过滤后再决定是否回退 stdout；失败后的 refreshStatus 携带原提示。守卫 git-run-timeout、git-notice-multiline、theme-check。 |
+| 560 | 循环重复跑完两轮又发了一条鞭策。解除互斥会让早已开启的全局鞭策重新生效，但用户没有重新点击开关。 | 手动激活只认 globalUrgeActive 的上升沿；稳定完成广播也要跳过本批最后一轮的鞭策。单标签重跑每轮独立换压缩历史键，避免上一轮混入 Codex 归档。守卫 tests/repeat-loop.spec.ts、tests/repeat-loop.test.ts。 |
+| 561 | 模拟断流时把 recoverable、recoveryMode 嵌到 recovery 下，原生完成测试仍绿，实际探测次数为 0。 | desktop 流事件直接读顶层字段。普通会话和循环都断言探测次数，不能只看 idle。见 tests/chat-interrupt.spec.ts、tests/repeat-loop.spec.ts。 |

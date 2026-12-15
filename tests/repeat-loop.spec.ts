@@ -6,7 +6,7 @@ import { appUrl } from './playwright-app-url.ts'
 
 const installMockApis = async (
   page: Page,
-  options: { card?: Record<string, unknown>; archivedMessages?: unknown[] } = {},
+  options: { card?: Record<string, unknown>; archivedMessages?: unknown[]; globalUrge?: boolean } = {},
 ) => {
   await installMockElectronBridge(page)
 
@@ -16,6 +16,9 @@ const installMockApis = async (
       language: 'en',
       theme: 'dark' as const,
       repeatLoopEnabled: true,
+      autoUrgeEnabled: !!options.globalUrge,
+      autoUrgeGlobalControlEnabled: !!options.globalUrge,
+      autoUrgeGlobalActive: !!options.globalUrge,
       requestModels: {
         codex: 'gpt-5.5',
         claude: 'claude-opus-4-7',
@@ -70,6 +73,7 @@ const installMockApis = async (
     await route.fulfill({ status: 204 })
   })
 
+  await page.route('**/api/provider-session/exists**', route => route.fulfill({ json: { exists: true } }))
   await page.route('**/api/providers', async (route) => {
     await route.fulfill({
       json: [
@@ -99,10 +103,11 @@ const installMockApis = async (
   })
 }
 
-const installMockChatBridge = async (page: Page) => {
-  await page.evaluate(() => {
+const installMockChatBridge = async (page: Page, loseFirstDone = false) => {
+  await page.evaluate(loseDone => {
     const win = window as Window & {
       electronAPI: NonNullable<typeof window.electronAPI>
+      __repeatLoopRequests?: unknown[]
       __repeatLoopPrompts?: string[]
       __repeatLoopPendingCompletions?: Array<() => void>
     }
@@ -118,6 +123,7 @@ const installMockChatBridge = async (page: Page) => {
     win.__repeatLoopPrompts = []
     win.__repeatLoopPendingCompletions = []
     win.electronAPI.requestChat = async (request) => {
+      win.__repeatLoopRequests = [...(win.__repeatLoopRequests ?? []), request]
       const prompts = [
         ...(win.__repeatLoopPrompts ?? []),
         typeof request.prompt === 'string' ? request.prompt : '',
@@ -128,15 +134,23 @@ const installMockChatBridge = async (page: Page) => {
     win.electronAPI.stopChat = async () => undefined
     win.electronAPI.subscribeChatStream = async (streamId, subscriptionId) => {
       const iteration = Number(streamId.split('-').at(-1) ?? '1')
-      const complete = () => {
+      dispatchStreamEvent(subscriptionId, 'session', { sessionId: `native-${iteration}` })
+      const complete = (stopped = false) => {
         dispatchStreamEvent(subscriptionId, 'delta', {
           content: `Completed repeat iteration ${iteration}.`,
         })
-        dispatchStreamEvent(subscriptionId, 'done', {})
+        if (loseDone && iteration === 1) {
+          dispatchStreamEvent(subscriptionId, 'error', {
+            message: 'Stream not found.',
+            recoverable: true,
+            recoveryMode: 'resume-session',
+            sessionId: 'native-1',
+          })
+        } else {
+          dispatchStreamEvent(subscriptionId, 'done', { stopped })
+        }
       }
-      // 症状：整套 Playwright 并发跑时本用例偶发失败，标签数涨到 11。
-      // 根因：第 2 轮 900ms 后自动完成，负载下测试还没来得及取消勾选，循环就接着开了新标签。
-      // 所以第 2 轮起不再靠定时器，改由测试在取消勾选后手动放行，与机器快慢无关。
+      // 自动结束第二轮容易和取消操作竞争，后续轮由测试显式放行。
       if (iteration === 1) {
         window.setTimeout(complete, 60)
       } else {
@@ -144,7 +158,15 @@ const installMockChatBridge = async (page: Page) => {
       }
     }
     win.electronAPI.unsubscribeChatStream = async () => undefined
-  })
+  }, loseFirstDone)
+}
+
+const finishPendingRun = async (page: Page, stopped = false) => {
+  await page.waitForFunction(() => (window as Window & { __repeatLoopPendingCompletions?: unknown[] }).__repeatLoopPendingCompletions?.length)
+  await page.evaluate(stop => {
+    const win = window as Window & { __repeatLoopPendingCompletions?: Array<(stopped: boolean) => void> }
+    win.__repeatLoopPendingCompletions!.shift()!(stop)
+  }, stopped)
 }
 
 const readPrompts = (page: Page) =>
@@ -153,7 +175,7 @@ const readPrompts = (page: Page) =>
     return win.__repeatLoopPrompts ?? []
   })
 
-test('a checked repeat loop opens a fresh tab, reruns the earliest prompt, and stops after unchecking', async ({ page }) => {
+test('a checked repeat loop uses one tab, reruns the earliest prompt, and stops after unchecking', async ({ page }) => {
   await installMockApis(page)
   await page.goto(appUrl)
   await installMockChatBridge(page)
@@ -176,14 +198,10 @@ test('a checked repeat loop opens a fresh tab, reruns the earliest prompt, and s
     'Run the same verification from scratch.',
     'Run the same verification from scratch.',
   ])
-  await expect(page.locator('.pane-tab')).toHaveCount(2)
+  await expect(page.locator('.pane-tab')).toHaveCount(1)
   await expect(activePanel.locator('.repeat-loop-status')).toBeVisible()
 
-  // The loop intentionally creates its next run in a background tab so the
-  // current composer is never stolen. Stop the chain from the running child,
-  // which is the card whose completion would otherwise schedule another run.
-  await page.locator('.pane-tab').nth(1).click()
-  await expect(activePanel.locator('.repeat-loop-status')).toBeVisible()
+  await expect(activePanel.locator('.repeat-loop-status')).toContainText('Run 2')
   await settingsTrigger.click()
   await expect(settingsMenu).toBeVisible()
   await expect(activeRepeatToggle).toBeChecked()
@@ -191,18 +209,14 @@ test('a checked repeat loop opens a fresh tab, reruns the earliest prompt, and s
 
   await activeRepeatToggle.uncheck()
   await expect(activeRepeatToggle).not.toBeChecked()
-  await expect(activePanel.locator('.repeat-loop-status')).toBeHidden()
+  await expect(activePanel.locator('.repeat-loop-status')).toContainText('Last run')
   await settingsTrigger.click()
-  // 取消勾选已生效，现在才放行第 2 轮；它完成后不应再排出第 3 轮。
-  await page.evaluate(() => {
-    const win = window as Window & { __repeatLoopPendingCompletions?: Array<() => void> }
-    const pending = win.__repeatLoopPendingCompletions ?? []
-    win.__repeatLoopPendingCompletions = []
-    pending.forEach((complete) => complete())
-  })
-  await page.waitForTimeout(1_100)
+  await finishPendingRun(page)
+  const report = activePanel.locator('.repeat-loop-results')
+  await expect(report).toContainText('Completed repeat iteration 1.')
+  await expect(report).toContainText('Completed repeat iteration 2.')
 
-  await expect(page.locator('.pane-tab')).toHaveCount(2)
+  await expect(page.locator('.pane-tab')).toHaveCount(1)
   await expect.poll(() => readPrompts(page)).toEqual([
     'Run the same verification from scratch.',
     'Run the same verification from scratch.',
@@ -236,5 +250,107 @@ test('a long repeat-loop card whose first prompt was archived still reruns the t
   await activePanel.getByRole('button', { name: 'Send message' }).click()
 
   await expect.poll(() => readPrompts(page)).toEqual(['Later follow-up', 'Original first prompt'])
-  await expect(page.locator('.pane-tab')).toHaveCount(2)
+  await expect(page.locator('.pane-tab')).toHaveCount(1)
+})
+
+test('finite runs preserve the focused composer, stop at the limit and keep a stable report after a follow-up', async ({ page }) => {
+  await installMockApis(page, { card: { repeatLoopActive: true, repeatLoopRemaining: 2 } })
+  await page.goto(appUrl)
+  await installMockChatBridge(page)
+  const input = page.locator('.composer textarea')
+  await input.fill('Check the login flow')
+  await page.getByRole('button', { name: 'Send message' }).click()
+  const heading = page.locator('.repeat-loop-heading')
+  await expect(heading).toContainText('Run 2 of 3')
+  await input.fill('Draft for later')
+  await finishPendingRun(page)
+  await expect(heading).toContainText('Run 3 of 3')
+  await expect(input).toBeFocused()
+  await expect(input).toHaveValue('Draft for later')
+  await finishPendingRun(page)
+  await expect(heading).toContainText('3 runs completed')
+  await expect(page.locator('.pane-tab')).toHaveCount(1)
+  await expect(page.locator('.repeat-loop-row')).toHaveCount(3)
+  await expect(input).toHaveValue('Draft for later')
+  const requests = await page.evaluate(() =>
+    (window as Window & { __repeatLoopRequests: { sessionId?: string; archiveRecallCardId?: string; cardId: string; prompt: string }[] }).__repeatLoopRequests)
+  expect(requests.map(r => r.sessionId)).toEqual([undefined, undefined, undefined])
+  expect(new Set(requests.map(r => r.archiveRecallCardId ?? r.cardId)).size).toBe(3)
+  expect(requests.map(r => r.prompt)).toEqual(Array(3).fill('Check the login flow'))
+  await page.getByRole('button', { name: 'Send message' }).click()
+  await finishPendingRun(page)
+  await expect(page.locator('.message-list')).toContainText('Completed repeat iteration 4.')
+  await expect(page.locator('.repeat-loop-results')).not.toContainText('iteration 4.')
+  expect(await readPrompts(page)).toHaveLength(4)
+})
+
+test('manual stop shows prior results without counting the interrupted run', async ({ page }) => {
+  await installMockApis(page, { card: { repeatLoopActive: true } })
+  await page.goto(appUrl)
+  await installMockChatBridge(page)
+  await page.locator('.composer textarea').fill('Verify')
+  await page.getByRole('button', { name: 'Send message' }).click()
+  await finishPendingRun(page, true)
+  await expect(page.locator('.repeat-loop-heading')).toContainText('Run stopped')
+  await expect(page.locator('.repeat-loop-row')).toHaveCount(1)
+  expect(await readPrompts(page)).toHaveLength(2)
+})
+
+test('finishing the batch does not activate an already enabled global urge', async ({ page }) => {
+  await installMockApis(page, { globalUrge: true, card: { repeatLoopActive: true, repeatLoopRemaining: 1 } })
+  await page.goto(appUrl)
+  await installMockChatBridge(page)
+  await page.locator('.composer textarea').fill('Verify')
+  await page.getByRole('button', { name: 'Send message' }).click()
+  await finishPendingRun(page)
+  await expect(page.locator('.repeat-loop-heading')).toContainText('2 runs completed')
+  // 跨过稳定完成定时器，既不能把恢复全局勾选当作手动激活，也不能自动追发。
+  await page.waitForTimeout(1600)
+  expect(await readPrompts(page)).toEqual(['Verify', 'Verify'])
+})
+
+test('the report groups identical answers and loads a long reply inline without opening its archive as a tab', async ({ page }) => {
+  const reply = '网络恢复后重试成功，登录测试全部通过。'
+  const long = '已修复并发登录。' + '检查缓存和令牌。'.repeat(90) + '原始答复结尾'
+  await installMockApis(page, { card: {
+    title: '登录回归',
+    repeatLoopBatch: {
+      historyKey: 'round-4', completed: 4, finished: true,
+      results: [
+        { reply: long.slice(0, 600), truncated: true, archiveEntryId: 'first-run', messageId: 'full-answer' },
+        { reply }, { reply }, { reply },
+      ],
+    },
+  } })
+  await page.route('**/api/session-history/first-run', route => route.fulfill({ json: { entry: {
+    id: 'first-run', title: 'Login', provider: 'codex', model: 'gpt-5.5', workspacePath: 'D:/Git/chill-vibe',
+    archivedAt: new Date().toISOString(),
+    messages: [{ id: 'full-answer', role: 'assistant', content: long, createdAt: new Date().toISOString() }],
+  } } }))
+  await page.goto(appUrl)
+  const panel = page.locator('.repeat-loop-report')
+  await expect(panel.locator('.repeat-loop-row')).toHaveCount(2)
+  await expect(panel).toContainText('Runs 2–4')
+  await panel.locator('button.repeat-loop-row').click()
+  await expect(panel.locator('.repeat-loop-reply')).toContainText('原始答复结尾')
+  await expect(page.locator('.pane-tab')).toHaveCount(1)
+})
+
+test('native completion after losing done advances the same loop exactly once', async ({ page }) => {
+  await installMockApis(page, { card: { repeatLoopActive: true, repeatLoopRemaining: 1 } })
+  let probes = 0
+  await page.route('**/api/chat/native-turn-completion', route => {
+    probes++
+    return route.fulfill({ json: { completion: 'completed' } })
+  })
+  await page.goto(appUrl)
+  await installMockChatBridge(page, true)
+  await page.locator('.composer textarea').fill('Verify after reconnect')
+  await page.getByRole('button', { name: 'Send message' }).click()
+  await expect(page.locator('.repeat-loop-heading')).toContainText('Run 2 of 2', { timeout: 12000 })
+  await finishPendingRun(page)
+  await expect(page.locator('.repeat-loop-row')).toHaveCount(2)
+  await expect(page.locator('.pane-tab')).toHaveCount(1)
+  expect(probes).toBe(1)
+  expect(await readPrompts(page)).toEqual(['Verify after reconnect', 'Verify after reconnect'])
 })

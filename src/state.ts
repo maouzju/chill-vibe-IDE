@@ -31,6 +31,7 @@ import {
   updateStickyNoteArchiveViewState,
 } from '../shared/default-state'
 import { createDefaultBrainstormState } from '../shared/brainstorm'
+import { isRepeatLoopRoundDue, recordRepeatLoopRound } from './components/repeat-loop'
 import { automationBoardHasActiveRun } from './components/automation-board-transitions'
 import { hasRunningSubagentsCached } from './components/layout-memoization'
 import { retireUntrackedClaudeAgents } from '../shared/claude-agent-push'
@@ -672,10 +673,12 @@ export type IdeAction =
       toPath: string
     }
   | {
-      type: 'spawnRepeatLoopTab'
+      type: 'completeRepeatLoopRound'
       columnId: string
-      sourceCardId: string
       cardId: string
+      expectedHistoryKey: string
+      archiveEntryId?: string
+      archivedPrefix?: ChatMessage[]
     }
   | {
       type: 'splitPane'
@@ -1068,6 +1071,7 @@ const duplicateCardForColumn = (card: ChatCard): ChatCard => ({
   pmOwnerCardId: '',
   repeatLoopActive: false,
   repeatLoopRemaining: undefined,
+  repeatLoopBatch: undefined,
   wakeTimerActive: false,
   wakeTimerQueuedSends: [],
   wakeTimerArmedAt: undefined,
@@ -2018,6 +2022,7 @@ const buildRestoredCard = (state: AppState, entry: SessionHistoryEntry): ChatCar
   autoUrgeProfileId: defaultAutoUrgeProfileId,
   repeatLoopActive: false,
   repeatLoopRemaining: undefined,
+  repeatLoopBatch: entry.repeatLoopBatch ? { ...entry.repeatLoopBatch, finished: true } : undefined,
   collapsed: false,
   unread: false,
   // 关闭时还挂着的待唤醒消息回到输入框，由用户决定重发还是丢弃；不自动重新武装计时器。
@@ -2982,62 +2987,52 @@ const ideReducerCore = (state: AppState, action: IdeAction): AppState => {
 
       return changed ? touchState({ ...state, columns }) : state
     }
-    case 'spawnRepeatLoopTab': {
-      const targetColumn = state.columns.find((column) => column.id === action.columnId)
-      const sourceCard = targetColumn?.cards[action.sourceCardId]
-      const pane = targetColumn ? findPaneForTab(targetColumn.layout, action.sourceCardId) : null
+    case 'completeRepeatLoopRound': {
+      const column = state.columns.find((entry) => entry.id === action.columnId)
+      const card = column?.cards[action.cardId]
       if (
-        !targetColumn ||
-        !sourceCard ||
-        !pane ||
-        targetColumn.cards[action.cardId] ||
-        toolCardModels.has(sourceCard.model)
-      ) {
+        !column || !card || card.status !== 'idle' || card.backgroundWorkPending ||
+        !findPaneForTab(column.layout, card.id) || toolCardModels.has(card.model) ||
+        (card.repeatLoopBatch?.historyKey ?? card.id) !== action.expectedHistoryKey
+      ) return state
+
+      if (!action.archiveEntryId) {
+        if (!card.repeatLoopBatch || card.repeatLoopBatch.finished) return state
+        return touchState(updateCard(state, column.id, card.id, (current) => ({
+          ...current,
+          repeatLoopBatch: recordRepeatLoopRound(current),
+          repeatLoopActive: state.settings.repeatLoopEnabled ? false : current.repeatLoopActive,
+        })))
+      }
+      if (!isRepeatLoopRoundDue({ card, featureEnabled: state.settings.repeatLoopEnabled, completionKind: 'terminal' })) {
         return state
       }
 
-      const next = updateColumn(state, action.columnId, (column) => {
-        const repeatedCard: ChatCard = {
-          ...createCard(
-            undefined,
-            undefined,
-            sourceCard.provider,
-            sourceCard.model,
-            sourceCard.reasoningEffort,
-            state.settings.language,
-          ),
-          id: action.cardId,
-          thinkingEnabled: sourceCard.thinkingEnabled,
-          planMode: sourceCard.planMode,
-          ultracode: sourceCard.ultracode,
-          repeatLoopActive: true,
-          repeatLoopRemaining:
-            typeof sourceCard.repeatLoopRemaining === 'number'
-              ? Math.max(0, sourceCard.repeatLoopRemaining - 1)
-              : undefined,
-        }
-
-        return {
-          ...column,
-          cards: {
-            ...column.cards,
-            [repeatedCard.id]: repeatedCard,
-          },
-          layout: updatePaneNode(column.layout, pane.id, (currentPane) =>
-            // 症状：后台任务完成并进入下一轮时，新 Tab 会抢走用户正在编辑的输入框。
-            // 根因：2026-08-07 实测为循环 reducer 无条件改写 activeTabId；见 agent-repeat-loop SPEC。
-            // 被否决：按“当前焦点是否在 textarea”临时判断有竞态；自动化 Tab 一律后台创建更可预测。
-            createPane(
-              [...currentPane.tabs, repeatedCard.id],
-              currentPane.activeTabId,
-              currentPane.id,
-              currentPane.tabHistory,
-            ),
-          ),
-        }
-      })
-
-      return touchState(next)
+      // 标签和输入框属于整批，原生 session、消息和压缩归档只属于这一轮。
+      // 只隐藏旧标签仍会积累运行时、旧循环开关和完成提醒；换轮时直接归档旧会话。
+      const visibleIds = action.archivedPrefix && new Set(card.messages.map(message => message.id))
+      const historyCard = {
+        ...card,
+        repeatLoopBatch: card.repeatLoopBatch?.finished ? card.repeatLoopBatch : undefined,
+        messages: action.archivedPrefix
+          ? [...action.archivedPrefix.filter(message => !visibleIds?.has(message.id)), ...card.messages]
+          : card.messages,
+      }
+      const archived = archiveChat(state, historyCard, column.workspacePath, undefined, action.archiveEntryId)
+      return touchState(updateCard(archived, column.id, card.id, (current) => ({
+        ...current,
+        repeatLoopBatch: recordRepeatLoopRound(current, action.archiveEntryId),
+        repeatLoopRemaining: current.repeatLoopRemaining === undefined ? undefined : current.repeatLoopRemaining - 1,
+        sessionId: undefined,
+        sessionModel: undefined,
+        providerSessions: {},
+        contextTransfer: undefined,
+        messageCount: undefined,
+        messageWindowTrimmed: undefined,
+        messages: [],
+        completionGlow: false,
+        unread: false,
+      })))
     }
     case 'splitPane': {
       const next = updateColumn(state, action.columnId, (column) => {
@@ -3444,6 +3439,8 @@ const ideReducerCore = (state: AppState, action: IdeAction): AppState => {
         autoUrgeActive: false,
         repeatLoopActive: false,
         repeatLoopRemaining: undefined,
+        repeatLoopBatch: undefined,
+        messageWindowTrimmed: undefined,
         unread: false,
         draft: '',
         queuedSends: [],
@@ -3712,6 +3709,7 @@ const ideReducerCore = (state: AppState, action: IdeAction): AppState => {
         autoUrgeProfileId: defaultAutoUrgeProfileId,
         repeatLoopActive: false,
         repeatLoopRemaining: undefined,
+        repeatLoopBatch: action.entry.repeatLoopBatch ? { ...action.entry.repeatLoopBatch, finished: true } : undefined,
         collapsed: false,
         unread: false,
   draft: '',

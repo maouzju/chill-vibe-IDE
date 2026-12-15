@@ -229,7 +229,7 @@ test('repeat loop control is feature-gated, stays checked while streaming, and s
   const visibleMarkup = renderRepeatCard(true)
   assert.match(visibleMarkup, /repeat-loop-status/)
   assert.match(visibleMarkup, /Repeat loop is on/)
-  assert.match(visibleMarkup, /A new tab will open and rerun the first user prompt when this run finishes\./)
+  assert.match(visibleMarkup, /Each run starts fresh with the first prompt\. Results appear here\./)
   // The checkbox now lives in the closed composer settings portal, not in the
   // transcript body. This keeps the body as a clear status surface while the
   // input-side controls remain the only place to change the setting.

@@ -131,6 +131,13 @@ export const getCompactedPrefix = (card: unknown, keepCount: number): ChatMessag
   return rawMessages.slice(0, archiveEnd).filter(isChatMessage)
 }
 
+// 单窗口循环换轮不换 cardId；按标签存会把上一轮的开头交给下一轮的归档召回。
+// 这里读的是预裁剪之前的原始存档，缺字段或损坏时沿用旧卡的键。
+const historyKeyForCard = (cardId: string, card: unknown) => {
+  const key = (card as { repeatLoopBatch?: { historyKey?: unknown } } | null)?.repeatLoopBatch?.historyKey
+  return typeof key === 'string' && key ? key : cardId
+}
+
 export const persistCompactedCardHistories = async (
   rawState: unknown,
   dataDir: string,
@@ -161,13 +168,14 @@ export const persistCompactedCardHistories = async (
         continue
       }
 
-      const existing = await readHistoryFile(dataDir, cardId)
+      const historyKey = historyKeyForCard(cardId, card)
+      const existing = await readHistoryFile(dataDir, historyKey)
       const merged = mergeMessagesWithoutDowngrading(existing?.messages ?? [], compactedPrefix)
       if (existing && merged.length === existing.messages.length) {
         continue
       }
 
-      await atomicWriteHistoryFile(dataDir, cardId, merged)
+      await atomicWriteHistoryFile(dataDir, historyKey, merged)
     }
   }
 }
@@ -215,7 +223,7 @@ export const pruneResetCompactedCardHistories = async (rawState: unknown, dataDi
         continue
       }
 
-      await rm(getHistoryPath(dataDir, cardId), { force: true })
+      await rm(getHistoryPath(dataDir, historyKeyForCard(cardId, card)), { force: true })
     }
   }
 }

@@ -1642,19 +1642,22 @@ test('a completed native Codex turn finalizes locally instead of ghost-continuin
   const mock = await installMockApis(page, {
     nativeTurnCompletion: 'completed',
   })
+  let probes = 0
+  page.on('request', request => {
+    if (request.url().endsWith('/api/chat/native-turn-completion')) probes++
+  })
   await page.goto(appUrl)
 
   await emitStreamEvent(page, 'stream-1', 'error', {
     message: 'Stream not found.',
-    recovery: {
-      recoverable: true,
-      recoveryMode: 'resume-session',
-    },
+    recoverable: true,
+    recoveryMode: 'resume-session',
     sessionId: 'session-1',
   })
 
   await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.status).toBe('idle')
   await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.streamId).toBeUndefined()
+  expect(probes).toBe(1)
   await expect.poll(() => mock.readRequests()).toEqual([])
 })
 

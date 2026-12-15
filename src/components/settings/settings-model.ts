@@ -243,7 +243,7 @@ export const settingsItemCatalog: readonly SettingsItemMeta[] = [
     category: 'automation',
     tier: 'advanced',
     label: { 'zh-CN': '循环执行', en: 'Repeat loop' },
-    hint: hint('把同一条需求按次数或时间反复跑；', 'Reruns the same request a number of times or on a schedule.'),
+    hint: hint('重复执行同一条需求，在原标签查看各轮结果；', 'Repeat a task and review all runs in one tab.'),
     keywords: ['repeat', '循环', 'loop'],
   },
   {

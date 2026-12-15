@@ -45,6 +45,7 @@ import {
 import { runLocalFileTarget } from './local-file-run.js'
 import { isCopyableImageSrc, localImageProtocolScheme } from '../shared/local-image-protocol.js'
 import { resolveLocalImageRequestTarget } from './local-image-protocol.js'
+import { prepareImageCopy } from './image-clipboard.js'
 import {
   getLocalImageSnapshotKey,
   pruneImageSnapshots,
@@ -1648,7 +1649,7 @@ function registerDesktopHandlers() {
   ipcMain.handle('desktop:copy-file-to-clipboard', (_event, request) =>
     desktopBackend.copyFileToClipboard(request),
   )
-  ipcMain.handle('desktop:fetch-image-bytes', async (_event, request: { src?: unknown }) => {
+  ipcMain.handle('desktop:prepare-image-copy', async (_event, request: { src?: unknown }) => {
     const src = typeof request?.src === 'string' ? request.src.trim() : ''
 
     if (!isCopyableImageSrc(src)) {
@@ -1667,7 +1668,12 @@ function registerDesktopHandlers() {
       throw new Error('Image is too large to copy.')
     }
 
-    return { mimeType: response.headers.get('content-type') ?? '', data: bytes }
+    return prepareImageCopy(
+      bytes,
+      response.headers.get('content-type') ?? '',
+      path.join(app.getPath('userData'), 'clipboard-images'),
+      (file) => desktopBackend.copyFileToClipboard(file),
+    )
   })
   ipcMain.handle('desktop:write-file', (_event, request) =>
     desktopBackend.writeFile(request),

@@ -1,10 +1,10 @@
 // 症状：会话里 AI 回复带的图（本地路径走 chill-vibe-local-image://）右键没法复制。
 // 根因：自定义协议对渲染进程 fetch/canvas 不可读（跨源且无 CORS 头 → 画布被污染），
-// 所以字节由主进程抓，渲染进程只负责转成 PNG 写剪贴板。
+// 所以由主进程取原图，GIF 优先复制文件，其他图片交渲染进程转 PNG。
 // 为什么不在主进程直接 clipboard.writeImage：nativeImage 不认 webp/svg，转码在渲染进程才通吃。
-import { isCopyableImageSrc } from '../../shared/local-image-protocol'
+import { hasGifSignature, isCopyableImageSrc } from '../../shared/local-image-protocol'
 
-type ImageBytesBridge = (request: { src: string }) => Promise<{ mimeType: string; data: Uint8Array }>
+import { readFileAsDataUrl } from './composer-image-paste'
 
 const loadImage = (url: string) =>
   new Promise<HTMLImageElement>((resolve, reject) => {
@@ -40,16 +40,17 @@ const toPngBlob = async (blob: Blob): Promise<Blob> => {
 }
 
 export const copyImageToClipboard = async (src: string): Promise<void> => {
-  if (!isCopyableImageSrc(src)) {
+  const prepare = window.electronAPI?.prepareImageCopy
+  if (!isCopyableImageSrc(src) && (prepare || !src.startsWith('/api/attachments/'))) {
     throw new Error('This image source cannot be copied.')
   }
 
-  const fetchBytes = (window.electronAPI as { fetchImageBytes?: ImageBytesBridge } | undefined)
-    ?.fetchImageBytes
   let blob: Blob
 
-  if (fetchBytes) {
-    const { mimeType, data } = await fetchBytes({ src })
+  if (prepare) {
+    const result = await prepare({ src })
+    if ('copied' in result) return
+    const { mimeType, data } = result
     blob = new Blob([data as BlobPart], { type: mimeType.split(';')[0].trim().toLowerCase() })
   } else {
     const response = await fetch(src)
@@ -61,6 +62,12 @@ export const copyImageToClipboard = async (src: string): Promise<void> => {
     blob = await response.blob()
   }
 
+  if (hasGifSignature(new Uint8Array(await blob.slice(0, 6).arrayBuffer()))) {
+    const url = await readFileAsDataUrl(blob.slice(0, blob.size, 'image/gif'))
+    const html = new Blob([`<img src="${url}">`], { type: 'text/html' })
+    await navigator.clipboard.write([new ClipboardItem({ 'text/html': html })])
+    return
+  }
   const png = await toPngBlob(blob)
   await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })])
 }

@@ -216,6 +216,37 @@ for (const theme of ['dark', 'light'] as const) {
   })
 }
 
+test('cancelled login cannot activate after a failed cancel request and late success', async ({ page }) => {
+  await installMockElectronBridge(page)
+  await page.addInitScript(key => window.localStorage.removeItem(key), onboardingStorageKey)
+  await mockCommonRoutes(page, createDefaultState('/demo/workspace', 'zh-CN'))
+  await page.goto(appUrl)
+  const dialog = page.locator('.onboarding-dialog')
+  await dialog.locator('#onboarding-account-provider').selectOption('gemini')
+  await page.evaluate(() => {
+    const api = window.electronAPI!
+    let polls = -1
+    api.cancelProviderLogin = async () => {
+      polls = 0
+      throw new Error('offline')
+    }
+    api.startProviderLogin = async provider => {
+      api.providerLoginStatus = async () => {
+        const done = polls >= 0 && ++polls > 1
+        return {
+          login: { provider, supported: true, loggedIn: done, mode: 'oauth', message: '', checkedAt: '' },
+          run: { state: done ? 'success' : 'running', startedAt: 'cancelled' },
+        }
+      }
+      return { state: 'running', startedAt: 'cancelled' }
+    }
+  })
+  await dialog.getByRole('button', { name: '用 Google 登录' }).click()
+  await dialog.locator('.provider-account').getByRole('button', { name: '取消' }).click()
+  await expect(dialog.getByRole('button', { name: '启用账号' })).toBeVisible()
+  await expect(dialog.getByTestId('onboarding-model-form')).toBeHidden()
+})
+
 test('empty-workspace Git and Brainstorm cards offer a clickable choose-folder button', async ({ page }) => {
   await installMockElectronBridge(page)
   const state = createPlaywrightState({

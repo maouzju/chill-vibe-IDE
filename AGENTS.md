@@ -923,3 +923,4 @@ A living list of traps that have wasted time before. **When you hit a new pitfal
 | 553 | Codex 反复试听后报本机 /v1/responses 413。2026-12-15 实测：44 段 WAV 编码后共 33.4 MiB，超过旧代理的 32 MiB，单个音频并未超限。 | 检查整轮工具返回的累计字节，不要只查附件。Responses 及 compact 走独立上限并复用原始请求体；413 不能因之前的重连占位符进入续传或延迟重发。守卫见 resilient-proxy、provider-system-prompt、stream-recovery 测试。 |
 | 554 | 同一帧连滚思考度再发送，两格只升一档，原本关闭的思考还会被切回关闭。 | 原生滚轮回调不能把上次渲染当作每一格的起点。批量更新中每个动作都要走保存队列，否则每格都会即时保存全看板。见 model-reasoning-preference.spec.ts。 |
 | 555 | 发送普通消息时，空的异步斜杠检查也会让清空草稿的渲染插到请求之前。 | 先同步识别命令，只有命中时才等待本地处理。用点击到 requestChat 的耗时对照，不把模型响应时间算进去。见 app-helpers.test.ts。 |
+| 556 | 会话 GIF 走 canvas 转 PNG 会丢动画；离屏缩略图的 src 还可能只是定格帧。 | 右键和灯箱都通过 copyImageToClipboard 复制原图，优先取 data-lightbox-src，桌面按协议返回的快照字节复制 GIF 文件。用两帧样本比对剪贴板原图，不只断言写入成功。见 docs/specs/chat-gif-copy。 |

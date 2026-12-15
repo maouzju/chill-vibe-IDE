@@ -132,7 +132,7 @@ export type ImageContextMenuAction = { key: 'copy-image'; label: string }
 
 export const resolveImageContextMenuTarget = (node: unknown): ImageContextMenuTarget | null => {
   const img = (node as ClosestCapableNode | null)?.closest?.('img[src]') ?? null
-  const src = img?.getAttribute?.('src')?.trim()
+  const src = img?.getAttribute?.('data-lightbox-src')?.trim() || img?.getAttribute?.('src')?.trim()
 
   return src ? { src } : null
 }

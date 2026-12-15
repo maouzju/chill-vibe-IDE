@@ -11,6 +11,12 @@ const imageFileExtensionPattern = /\.(png|jpe?g|gif|webp|svg|bmp|ico|avif)$/i
 export const hasImageFileExtension = (value: string) =>
   imageFileExtensionPattern.test(value.trim())
 
+// 远端可能把动图标成通用二进制，或把普通图片误标成 GIF。复制格式以实际字节为准。
+export const hasGifSignature = (bytes: Uint8Array) => {
+  const signature = String.fromCharCode(...bytes.subarray(0, 6))
+  return signature === 'GIF89a' || signature === 'GIF87a'
+}
+
 export const getLocalImageProtocolUrl = (
   src: string,
   workspacePath?: string,

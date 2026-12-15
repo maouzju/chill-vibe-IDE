@@ -41,7 +41,7 @@ export const useProviderLogin = (
         setUnavailable(false)
         setRun(next)
         if (next.state === 'running') {
-          intent.current ??= { selection, startedAt: next.startedAt ?? '' }
+          // 轮询只更新状态。取消请求即使断线，也不能凭迟到的 running 恢复自动启用授权。
           timer = window.setTimeout(poll, 1200)
           return
         }

@@ -143,6 +143,60 @@ test('clicks inside the lightbox of a linked image do not trigger the outer link
 // 2026-12-01：GIF 在屏幕上就播放原图；滚出视口换首帧定格（blob: 海报），滚回来接着播。
 const twoFrameGif = 'data:image/gif;base64,R0lGODlhoABaAIEAANw8PAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQAFAAAACwAAAAAoABaAAAIwgABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJkyhTqlzJsqXLlzBjypxJs6bNmzhz6tzJs6fPn0CDCh1KtKjRo0iTKl3KtKnTp1CjSp1KtarVq1izat3KtavXr2DDih1LtqzZs2jTql3Ltq3bt3Djyp1Lt67du3jz6t3Lt6/fv4ADCx5MuLDhw4gTK17MuLHjx5AjS55MubLly5gza97MubPnz6BDix5NurTp06hTjwwIACH5BAEUAAEALAAAAACgAFoAgTyg3AAAAAAAAAAAAAjCAAEIHEiwoMGDCBMqXMiwocOHECNKnEixosWLGDNq3Mixo8ePIEOKHEmypMmTKFOqXMmypcuXMGPKnEmzps2bOHPq3Mmzp8+fQIMKHUq0qNGjSJMqXcq0qdOnUKNKnUq1qtWrWLNq3cq1q9evYMOKHUu2rNmzaNOqXcu2rdu3cOPKnUu3rt27ePPq3cu3r9+/gAMLHky4sOHDiBMrXsy4sePHkCNLnky5suXLmDNr3sy5s+fPoEOLHk26tOnTqFOPDAgAOw=='
 
+for (const [mime, data, expected] of [
+  ['application/octet-stream', twoFrameGif, 'text/html'],
+  ['image/gif', redPixel, 'image/png'],
+] as const) {
+  test(`browser copies by image signature despite Content-Type ${mime}`, async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+    await installChatWithImage(page, `![image](${appUrl}/copy-source.gif)`)
+    await page.route('**/copy-source.gif', route => route.fulfill({
+      contentType: mime,
+      body: Buffer.from(data.split(',')[1], 'base64'),
+    }))
+    await page.goto(appUrl)
+    await page.evaluate(() => navigator.clipboard.writeText('reset'))
+    await page.locator('.message-list img.message-zoomable-image').first().click({ button: 'right' })
+    await page.locator('.file-path-context-menu [role="menuitem"]').click()
+    await expect.poll(() => page.evaluate(async () => {
+      const [item] = await navigator.clipboard.read()
+      return item?.types.includes('text/html') ? (await item.getType('text/html')).text() : item?.types.join()
+    })).toContain(expected === 'text/html' ? twoFrameGif : expected)
+  })
+}
+
+test('GIF copy retains both frames in rich text and both desktop actions request the original', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await installChatWithImage(page, `![动画](${twoFrameGif})`)
+  await page.goto(appUrl)
+  const image = page.locator('.message-list img.message-zoomable-image').first()
+  const copyFromMenu = async () => {
+    await image.click({ button: 'right' })
+    await page.locator('.file-path-context-menu [role="menuitem"]').click()
+  }
+  await copyFromMenu()
+  await expect.poll(() => page.evaluate(async () => {
+    const [item] = await navigator.clipboard.read()
+    return item?.types.includes('text/html') ? (await item.getType('text/html')).text() : item?.types
+  })).toContain(twoFrameGif)
+
+  await page.evaluate(() => {
+    Object.assign(window.electronAPI!, {
+      prepareImageCopy: async ({ src }: { src: string }) => {
+        document.body.dataset.copied = src
+        return { copied: true }
+      },
+    })
+  })
+  await copyFromMenu()
+  await expect(page.locator('body')).toHaveAttribute('data-copied', twoFrameGif)
+  await page.evaluate(() => { delete document.body.dataset.copied })
+  await image.click()
+  await page.locator('.image-lightbox-copy').click()
+  await expect(page.locator('body')).toHaveAttribute('data-copied', twoFrameGif)
+  await expect(page.locator('.image-lightbox-copy')).toContainText('已复制')
+})
+
 test('chat gifs animate while on screen and freeze to a still poster once scrolled away', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 820 })
   const filler = Array.from({ length: 80 }, (_, i) => `第 ${i + 1} 行说明文字。`).join('\n\n')

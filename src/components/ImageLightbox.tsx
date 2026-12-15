@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom'
 
 import { ChevronDownIcon, CloseIcon, CopyIcon } from './Icons'
 import { useDialogFocus } from './dialog-focus'
+import { copyImageToClipboard } from './copy-image-to-clipboard'
 import { GifStillImage } from './GifStillImage'
 import {
   clampView,
@@ -52,25 +53,6 @@ const getLightboxText = () => isChineseUi()
       copyFailed: 'Copy failed',
       hint: 'Scroll to zoom · drag to pan · double-click to toggle',
     }
-
-const copyImageToClipboard = async (src: string) => {
-  const response = await fetch(src)
-  const blob = await response.blob()
-  if (blob.type === 'image/png') {
-    await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
-    return
-  }
-  // 剪贴板只稳定支持 PNG：其它格式先画到 canvas 再转。走 blob 解码，不会被跨源污染。
-  const bitmap = await createImageBitmap(blob)
-  const canvas = document.createElement('canvas')
-  canvas.width = bitmap.width
-  canvas.height = bitmap.height
-  canvas.getContext('2d')?.drawImage(bitmap, 0, 0)
-  const png = await new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob((value) => (value ? resolve(value) : reject(new Error('encode failed'))), 'image/png')
-  })
-  await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })])
-}
 
 const ZOOM_STEP = 1.25
 const DRAG_THRESHOLD_PX = 4

@@ -2,6 +2,19 @@ import type { AppLanguage, ChatMessage, ContextCompactionReason, Provider, Slash
 
 export const defaultAppLanguage: AppLanguage = 'zh-CN'
 
+export const settingsScopeText = {
+  zh: {
+    globalDefault: '全局默认',
+    currentSession: '当前会话',
+    goToSession: '去会话设置',
+  },
+  en: {
+    globalDefault: 'Global default',
+    currentSession: 'Current chat',
+    goToSession: 'Open chat settings',
+  },
+}
+
 type LocaleText = {
   paneTabPin: string
   paneTabUnpin: string
@@ -2697,4 +2710,39 @@ export const getMessageLabel = (language: AppLanguage, message: ChatMessage) => 
   }
 
   return text.system
+}
+
+export function getAccountText(language: AppLanguage, label: string, name: string) {
+  const en = language === 'en'
+  const messages = en ? {
+    missing: 'Install ' + label + ' CLI in Settings first.',
+    timeout: 'Sign-in timed out. Try again.',
+    failed: 'Sign-in failed. Check your connection and retry.',
+    unsupported: 'Update ' + label + ' CLI in Settings to sign in.',
+  } : {
+    missing: '请先在设置里安装 ' + label + ' CLI。',
+    timeout: '登录超时，请重试。',
+    failed: '登录没完成，请检查网络后重试。',
+    unsupported: '请先在设置里更新 ' + label + ' CLI。',
+  }
+  const text = {
+    unavailable: en ? 'Could not check sign-in' : '无法确认登录状态',
+    pending: en ? 'Finish in your browser' : '请在浏览器中确认',
+    checking: en ? 'Checking…' : '正在检查…',
+    active: en ? 'In use' : '已启用',
+    signed: en ? 'Signed in' : '已登录',
+    apiKey: en ? 'CLI uses an API key' : '本机使用 API key',
+    unknown: en ? 'Unknown status' : '无法读取登录状态',
+    unsigned: en ? 'Not signed in' : '未登录',
+    confirm: en ? 'Signing in replaces the local Codex CLI credentials. API keys saved in Chill Vibe will not change. Continue?' : '登录会替换本机 Codex 的登录凭据（包括 API key）。Chill Vibe 里保存的接口密钥不会变。继续登录？',
+    open: en ? 'Open sign-in page' : '打开登录页',
+    cancel: en ? 'Cancel' : '取消',
+    settings: en ? 'Open settings' : '去设置',
+    enable: en ? 'Use account' : '启用账号',
+    verify: en ? 'Verify again' : '重新验证',
+    again: en ? 'Sign in again' : '重新登录',
+    signIn: en ? 'Sign in with ' + name : '用 ' + name + ' 登录',
+    linkError: en ? 'Could not open browser' : '无法打开浏览器，请检查默认浏览器设置。',
+  }
+  return { messages, text }
 }

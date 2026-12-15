@@ -1,12 +1,11 @@
+import { settingsScopeText } from '../../../shared/i18n'
 import type { AppLanguage } from '../../../shared/schema'
 import type { SettingsCategoryId } from './settings-model'
 
 const zh = {
   navLabel: '设置分类',
   searchLabel: '搜索设置',
-  globalDefault: '全局默认',
-  currentSession: '当前会话',
-  goToSession: '去会话设置',
+  ...settingsScopeText.zh,
   searchPlaceholder: '搜索设置，例如「代理」「模型」',
   searchEmpty: '没有找到匹配的设置项。换个词试试，比如「proxy」或「主题」。',
   searchResultsTitle: (count: number) => `找到 ${count} 项`,
@@ -104,9 +103,7 @@ const zh = {
 const en: typeof zh = {
   navLabel: 'Settings categories',
   searchLabel: 'Search settings',
-  globalDefault: 'Global default',
-  currentSession: 'Current chat',
-  goToSession: 'Open chat settings',
+  ...settingsScopeText.en,
   searchPlaceholder: 'Search settings, e.g. "proxy" or "model"',
   searchEmpty: 'No settings match. Try another word, like "proxy" or "theme".',
   searchResultsTitle: (count: number) => `${count} result${count === 1 ? '' : 's'}`,

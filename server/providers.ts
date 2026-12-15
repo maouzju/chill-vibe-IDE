@@ -174,6 +174,8 @@ import { createWorkspaceAdminRuntime } from './automation-board-session.js'
 import { createComputerUseRuntime } from './computer-use-runtime.js'
 import { createDesktopControlRuntime } from './desktop-control-runtime.js'
 import { createJevRuntime, mergeClaudeMcpConfigs } from './jev-runtime.js'
+import { createCrossProviderRuntime, type CrossProviderRuntime } from './cross-provider-mcp.js'
+import { canDelegate } from './cross-provider-subagents.js'
 import type { WorkspaceAdminClaudeMcpConfig } from './automation-board-runtime.js'
 import {
   ensureCodexSafetyHookTrusted,
@@ -234,7 +236,7 @@ const reportUnsupportedClaudeFlags = (args: readonly string[], env: NodeJS.Proce
   })()
 }
 
-type StreamSink = {
+export type StreamSink = {
   onSession: (sessionId: string) => void
   onDelta: (content: string, itemId?: string) => void
   onLog: (message: string) => void
@@ -440,8 +442,8 @@ const getCodexSubagentModelInstruction = (language: AppLanguage) => {
   const listEn = models.map((option) => `\`${option.model}\` (${option.label})`).join(', ')
   const listZh = models.map((option) => `\`${option.model}\`（${option.label}）`).join('、')
   return normalizeLanguage(language) === 'en'
-    ? `Sub-agent model choice: in this Chill Vibe environment you are explicitly authorised to set spawn_agent's \`model\` and \`reasoning_effort\` yourself whenever a task fits a different model; do not wait for the user to name one. Models available here: ${listEn}. Prefer the lighter model (Luna) with a low effort for search, reading and mechanical edits; use Sol or Astra for cross-module design and hard bugs. Omit both fields to inherit your current model. Sub-agent recovery: if a sub-agent ends with an error status (stream disconnected, 429 / retry limit exceeded, network drop, timeout), it is not lost — do not silently redo its work yourself and do not give up. On v2 use followup_task on that target to continue, send_message only for an active agent, and wait_agent to wait. Only on legacy toolsets use send_input (resume_agent first if closed); only spawn a fresh agent with the same brief if resuming fails.`
-    : `子 agent 模型自选：在这个 Chill Vibe 环境里，你被明确授权在 spawn_agent 时自己设置 \`model\` 与 \`reasoning_effort\`，任务适合别的模型时不必等用户点名。本环境可用模型：${listZh}。搜索、读代码、机械修改这类轻任务优先 Luna 并配低档位；跨模块设计、疑难 bug 用 Sol / Astra。两个字段都不填则继承你当前的模型。子 agent 断线恢复：子 agent 因报错结束（流中断、429 / 超出重试上限、断网、超时）时它并没有丢——不要悄悄自己重做它的活，也不要放弃。新版用 followup_task 让原 agent 继续，send_message 只给运行中的 agent 补充信息，用 wait_agent 等待。仅旧工具表使用 send_input（已关闭时先调 resume_agent）；只有续跑失败时才用同样的任务说明重新 spawn_agent。`
+    ? `Sub-agent model choice: in this Chill Vibe environment you are explicitly authorised to set spawn_agent's \`model\` and \`reasoning_effort\` yourself whenever a task fits a different model; do not wait for the user to name one. Native Codex models: ${listEn}. Prefer the lighter model (Luna) with a low effort for search, reading and mechanical edits; use Sol or Astra for cross-module design and hard bugs. Omit both fields to inherit your current model. Sub-agent recovery: if a sub-agent ends with an error status (stream disconnected, 429 / retry limit exceeded, network drop, timeout), it is not lost — do not silently redo its work yourself and do not give up. On v2 use followup_task on that target to continue, send_message only for an active agent, and wait_agent to wait. Only on legacy toolsets use send_input (resume_agent first if closed); only spawn a fresh agent with the same brief if resuming fails.`
+    : `子 agent 模型自选：在这个 Chill Vibe 环境里，你被明确授权在 spawn_agent 时自己设置 \`model\` 与 \`reasoning_effort\`，任务适合别的模型时不必等用户点名。Codex 原生子代理可用模型：${listZh}。搜索、读代码、机械修改这类轻任务优先 Luna 并配低档位；跨模块设计、疑难 bug 用 Sol / Astra。两个字段都不填则继承你当前的模型。子 agent 断线恢复：子 agent 因报错结束（流中断、429 / 超出重试上限、断网、超时）时它并没有丢——不要悄悄自己重做它的活，也不要放弃。新版用 followup_task 让原 agent 继续，send_message 只给运行中的 agent 补充信息，用 wait_agent 等待。仅旧工具表使用 send_input（已关闭时先调 resume_agent）；只有续跑失败时才用同样的任务说明重新 spawn_agent。`
 }
 
 const getClaudeSubagentModelInstruction = (language: AppLanguage) => {
@@ -449,8 +451,8 @@ const getClaudeSubagentModelInstruction = (language: AppLanguage) => {
   const listEn = mapped.map(({ alias, option }) => `${alias} = ${option.label} (\`${option.model}\`)`).join(', ')
   const listZh = mapped.map(({ alias, option }) => `${alias} = ${option.label}（\`${option.model}\`）`).join('、')
   return normalizeLanguage(language) === 'en'
-    ? `Sub-agent model choice: the Agent tool's \`model\` accepts the aliases haiku, sonnet, opus and fable; in this Chill Vibe environment they map to ${listEn}. You are explicitly allowed to pick per task without waiting for the user to name one: haiku or sonnet for search, reading and mechanical edits, opus for substantial changes, fable for the hardest work. Omit \`model\` to inherit your current model. Sub-agent recovery: if a sub-agent ends with an error or stopped result (API error, 429 / overloaded, network drop, timeout), it is not lost — do not silently redo its work yourself and do not give up. Call SendMessage with that sub-agent's id asking it to continue from where it stopped (the CLI resumes it with its transcript); only launch a fresh Agent with the same brief if resuming fails.`
-    : `子 agent 模型自选：Agent 工具的 \`model\` 参数可填别名 haiku、sonnet、opus、fable，在这个 Chill Vibe 环境里分别对应 ${listZh}。你被明确允许按任务自己选，不必等用户点名：搜索、读文件、机械修改用 haiku 或 sonnet，实质性改动用 opus，最难的活用 fable。不填 \`model\` 则继承你当前的模型。子 agent 断线恢复：子 agent 因报错或中断结束（API 错误、429 / 过载、断网、超时）时它并没有丢——不要悄悄自己重做它的活，也不要放弃。用 SendMessage 带上该子 agent 的 id，让它从中断处继续（CLI 会带着它的转录续跑）；只有续跑失败时才用同样的任务说明重新启动 Agent。`
+    ? `Native Claude sub-agent model choice: the Agent tool's \`model\` accepts the aliases haiku, sonnet, opus and fable; in this Chill Vibe environment they map to ${listEn}. You are explicitly allowed to pick per task without waiting for the user to name one: haiku or sonnet for search, reading and mechanical edits, opus for substantial changes, fable for the hardest work. Omit \`model\` to inherit your current model. Sub-agent recovery: if a sub-agent ends with an error or stopped result (API error, 429 / overloaded, network drop, timeout), it is not lost — do not silently redo its work yourself and do not give up. Call SendMessage with that sub-agent's id asking it to continue from where it stopped (the CLI resumes it with its transcript); only launch a fresh Agent with the same brief if resuming fails.`
+    : `Claude 原生子 agent 模型自选：Agent 工具的 \`model\` 参数可填别名 haiku、sonnet、opus、fable，在这个 Chill Vibe 环境里分别对应 ${listZh}。你被明确允许按任务自己选，不必等用户点名：搜索、读文件、机械修改用 haiku 或 sonnet，实质性改动用 opus，最难的活用 fable。不填 \`model\` 则继承你当前的模型。子 agent 断线恢复：子 agent 因报错或中断结束（API 错误、429 / 过载、断网、超时）时它并没有丢——不要悄悄自己重做它的活，也不要放弃。用 SendMessage 带上该子 agent 的 id，让它从中断处继续（CLI 会带着它的转录续跑）；只有续跑失败时才用同样的任务说明重新启动 Agent。`
 }
 
 // 症状（2026-12-01 用户原话）：每个子节点返回都通知父节点，上下文反复重载，token 白花；
@@ -2603,6 +2605,7 @@ const launchCodexAppServerRun = async (
   runtime: ProviderRuntime,
   attachmentPaths: string[],
   archiveRecallCleanup?: (() => Promise<void>) | null,
+  cross?: CrossProviderRuntime,
 ) => {
   if (isManualCodexCompactRequest(request) && !request.sessionId) {
     sink.onError(formatCodexCompactRequiresSession(language))
@@ -3085,6 +3088,17 @@ const launchCodexAppServerRun = async (
     return true
   }
 
+  // Managed requirements are only known after app-server starts. A restricted
+  // turn must not be able to bypass its sandbox through another provider's CLI.
+  const applyNarrowerSandbox = (sandboxMode: CodexSandboxMode) => {
+    cross?.dispose()
+    currentRequest = {
+      ...currentRequest,
+      sandboxMode,
+      systemPrompt: cross ? currentRequest.systemPrompt.replace(cross.instruction, '').trim() : currentRequest.systemPrompt,
+    }
+  }
+
   const narrowCodexSandboxForRequirementsConflict = async (message: string) => {
     const currentSandboxMode = getCodexSandboxMode(currentRequest)
     if (!isCodexSandboxRequirementsConflict(message, currentSandboxMode)) {
@@ -3117,10 +3131,7 @@ const launchCodexAppServerRun = async (
       return false
     }
 
-    currentRequest = {
-      ...currentRequest,
-      sandboxMode: nextSandboxMode,
-    }
+    applyNarrowerSandbox(nextSandboxMode)
     sink.onLog(formatCodexSandboxRequirementsFallbackNotice(language, nextSandboxMode))
     return true
   }
@@ -3143,10 +3154,7 @@ const launchCodexAppServerRun = async (
         .find((candidate) => allowedModes.includes(candidate))
 
       if (effectiveMode && effectiveMode !== currentSandboxMode) {
-        currentRequest = {
-          ...currentRequest,
-          sandboxMode: effectiveMode,
-        }
+        applyNarrowerSandbox(effectiveMode)
       }
     } catch {
       // Older app-server builds may not expose configRequirements/read. Keep
@@ -3688,6 +3696,46 @@ export const launchProviderRun = async (
     // the request carries a cardId, Claude turns reuse a pooled CLI process.
     claudeSessionPool?: ClaudeSessionPool | null
   },
+): Promise<ChildProcess | null> => {
+  let cross: CrossProviderRuntime | null = null
+  if (canDelegate(request) && !isManualCodexCompactRequest(request)) {
+    try {
+      const settings = providerRuntimeSettingsOverride ?? (await loadStateForRenderer()).state.settings
+      // The renderer already appended the parent's model-specific rules. Start
+      // from the shared base when recomposing for a different model.
+      const composed = buildSystemPromptForModel(settings.systemPrompt, request.model, request.modelPromptRules)
+      cross = await createCrossProviderRuntime(
+        composed === request.systemPrompt ? { ...request, systemPrompt: settings.systemPrompt } : request,
+        sink, launchProviderRun, { concurrency: settings.claudeMaxConcurrentSubagents },
+      )
+    } catch (error) {
+      console.warn('[cross-provider-agents] unavailable:', error)
+    }
+  }
+  if (!cross) return launchProviderCore(request, sink, options?.claudeSessionPool)
+
+  try {
+    const child: InterruptibleChild | null = await launchProviderCore(
+      { ...request, systemPrompt: [request.systemPrompt, cross.instruction].filter(Boolean).join('\n\n') },
+      cross.sink, options?.claudeSessionPool, cross,
+    )
+    if (!child) {
+      cross.dispose()
+      return null
+    }
+    const kill = child.kill.bind(child)
+    const interrupt = child.interruptTurn?.bind(child)
+    child.kill = signal => { cross.dispose(); return kill(signal) }
+    if (interrupt) child.interruptTurn = () => { cross.dispose(); return interrupt() }
+    return child
+  } catch (error) {
+    cross.dispose()
+    throw error
+  }
+}
+
+const launchProviderCore = async (
+  request: ChatRequest, sink: StreamSink, pool?: ClaudeSessionPool | null, cross?: CrossProviderRuntime,
 ) => {
   const language = normalizeLanguage(request.language)
   let currentRequest = request
@@ -3766,6 +3814,9 @@ export const launchProviderRun = async (
     model: currentRequest.model,
     profileId: currentRequest.profileId,
   })
+  if (cross && currentRequest.provider !== 'claude') {
+    runtime.env = { ...runtime.env, ...cross.env }
+  }
 
   // 超管回合：把工作区 MCP 接进本次 provider 启动。只有 `card.adminAccess`
   // 开着的回合才走这里（请求上表现为 `request.adminAccess`）—— 普通聊天卡永远
@@ -3775,7 +3826,7 @@ export const launchProviderRun = async (
 
   try {
     adminRuntime = await createWorkspaceAdminRuntime(currentRequest, {
-      modelCatalog: await resolveWorkspaceAdminModelCatalog(),
+      modelCatalog: currentRequest.adminAccess ? await resolveWorkspaceAdminModelCatalog() : undefined,
     })
   } catch (error) {
     console.warn(
@@ -3845,6 +3896,7 @@ export const launchProviderRun = async (
         computerUseRuntime?.claudeMcpConfig,
         desktopControlRuntime?.claudeMcpConfig,
         jevRuntime?.claudeMcpConfig,
+        cross?.geminiConfig,
       ],
     )
   }
@@ -3865,6 +3917,7 @@ export const launchProviderRun = async (
       ...(computerUseRuntime?.codexRuntimeArgs ?? []),
       ...(desktopControlRuntime?.codexRuntimeArgs ?? []),
       ...(jevRuntime?.codexRuntimeArgs ?? []),
+      ...(cross?.codexArgs ?? []),
     ]
     const extraSystemPrompt = [
       ...(archiveRecallRuntime ? [getCodexArchiveRecallInstruction(language)] : []),
@@ -3895,6 +3948,7 @@ export const launchProviderRun = async (
       codexRuntime,
       attachmentPaths,
       archiveRecallRuntime?.cleanup,
+      cross,
     )
   }
 
@@ -3919,7 +3973,7 @@ export const launchProviderRun = async (
     language,
     runtime,
     attachmentPaths,
-    options?.claudeSessionPool ?? null,
+    pool ?? null,
     adminRuntime?.claudeMcpConfig,
     // 可选 MCP 共用一条槽位：浏览器、桌面操控与 JEV 合并后一起走 --mcp-config。
     mergeClaudeMcpConfigs(
@@ -3927,6 +3981,7 @@ export const launchProviderRun = async (
       desktopControlRuntime?.claudeMcpConfig,
       jevRuntime?.claudeMcpConfig,
     ),
+    cross,
   )
 }
 
@@ -4696,6 +4751,7 @@ const launchClaudeRun = async (
   pool: ClaudeSessionPool | null,
   workspaceAdminMcpConfig?: WorkspaceAdminClaudeMcpConfig,
   computerUseMcpConfig?: WorkspaceAdminClaudeMcpConfig,
+  cross?: CrossProviderRuntime,
 ) => {
   const cardId = request.cardId?.trim()
 
@@ -4736,6 +4792,7 @@ const launchClaudeRun = async (
       safetyRuntime.hookCommand,
       workspaceAdminMcpConfig,
       computerUseMcpConfig,
+      cross,
     )
   }
 
@@ -4748,6 +4805,7 @@ const launchClaudeRun = async (
     safetyRuntime.hookCommand,
     workspaceAdminMcpConfig,
     computerUseMcpConfig,
+    cross,
   )
 }
 
@@ -4758,7 +4816,7 @@ const launchGeminiRun = async (
   runtime: ProviderRuntime,
   attachmentPaths: string[] = [],
   externalSkillDirectories: string[] = [],
-  mcpConfigs: ReadonlyArray<WorkspaceAdminClaudeMcpConfig | undefined> = [],
+  mcpConfigs: Parameters<typeof applyGeminiMcpServers>[1] = [],
 ) => {
   // 危险命令防护：以 BeforeTool 钩子注入（2026-11-20 前 Gemini 卡完全绕过防护）。
   let safetyRuntime
@@ -4997,6 +5055,7 @@ const launchClaudeSingleShotRun = async (
   safetyHookCommand?: string,
   workspaceAdminMcpConfig?: WorkspaceAdminClaudeMcpConfig,
   computerUseMcpConfig?: WorkspaceAdminClaudeMcpConfig,
+  cross?: CrossProviderRuntime,
 ) => {
   const managedChild = createManagedChildHandle()
   let currentRequest = request
@@ -5011,6 +5070,7 @@ const launchClaudeSingleShotRun = async (
         safetyHookCommand,
         workspaceAdminMcpConfig,
         computerUseMcpConfig,
+        agentMcpConfig: cross?.claudeConfig,
         settingsEnvOverride: runtime.claudeSettingsEnv,
       }),
     ]
@@ -5031,7 +5091,7 @@ const launchClaudeSingleShotRun = async (
       currentRequest.workspacePath,
       sink,
       language,
-      runtime.env,
+      cross ? { ...runtime.env, ...cross.env } : runtime.env,
       { isCancelled: managedChild.isStopped },
     )
 
@@ -5285,6 +5345,7 @@ const launchClaudeKeepaliveRun = async (
   safetyHookCommand?: string,
   workspaceAdminMcpConfig?: WorkspaceAdminClaudeMcpConfig,
   computerUseMcpConfig?: WorkspaceAdminClaudeMcpConfig,
+  cross?: CrossProviderRuntime,
 ) => {
   const managedChild = createManagedChildHandle()
   let currentRequest = request
@@ -5330,6 +5391,7 @@ const launchClaudeKeepaliveRun = async (
             batchHoldHook,
             workspaceAdminMcpConfig,
             computerUseMcpConfig,
+            agentMcpConfig: cross?.claudeConfig,
             settingsEnvOverride: runtime.claudeSettingsEnv,
           }),
         ]
@@ -5344,7 +5406,7 @@ const launchClaudeKeepaliveRun = async (
           currentRequest.workspacePath,
           sink,
           language,
-          runtime.env,
+          cross ? { ...runtime.env, ...cross.env } : runtime.env,
           { stdin: 'pipe', isCancelled: managedChild.isStopped },
         )
 
@@ -5375,6 +5437,7 @@ const launchClaudeKeepaliveRun = async (
     }
 
     const child = acquired.child as ChildProcess
+    cross?.bindClaudeProcess(child)
     managedChild.setActiveChild(child)
     if (acquired.keptForLiveAgents) {
       // 句式以「设置这次没生效」开头：用户此刻真正在意的是设置为什么没跟上，
@@ -5923,6 +5986,7 @@ export const buildClaudeArgs = (
     // 浏览器控制（computer use）的 Playwright MCP；与超管配置合并进同一个 --mcp-config，
     // 但单独存在时**不**加 --strict-mcp-config（那会丢掉用户自己配置的 MCP）。
     computerUseMcpConfig?: WorkspaceAdminClaudeMcpConfig
+    agentMcpConfig?: CrossProviderRuntime['claudeConfig']
     // resolveProviderRuntime 注入的 ANTHROPIC_* 原样透传到 `--settings`，用来压住
     // 用户 `~/.claude/settings.json` 里的同名 env（后者优先级高于进程环境变量）。
     // 见 ProviderRuntime.claudeSettingsEnv 上的根因说明。
@@ -6025,6 +6089,7 @@ export const buildClaudeArgs = (
   // 路径吞掉（2026-09-21 实测，提示词直接变成 "MCP config file not found"）。这里后面永远是
   // --add-dir / --settings 这类 flag，提示词在最后；新增参数时别把位置参数排到它后面。
   const mcpServers = {
+    ...(options?.agentMcpConfig?.mcpServers ?? {}),
     ...(options?.computerUseMcpConfig?.mcpServers ?? {}),
     ...(options?.workspaceAdminMcpConfig?.mcpServers ?? {}),
   }

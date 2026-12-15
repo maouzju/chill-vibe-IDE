@@ -14,6 +14,7 @@ import {
   createDefaultState,
   resolveRecoveredColumnLayout,
   getConfiguredModel,
+  getNewSessionModel,
   getCardDefaultSize,
   getCardMinimumSize,
   getOrderedColumnCards,
@@ -171,15 +172,6 @@ const isUntouchedEmptyChatCard = (
   !card.sessionId &&
   !card.streamId &&
   !card.profileId?.trim()
-
-const getStartupPreferredModel = (settings: AppState['settings'], provider: ChatCard['provider']) => {
-  const rememberedModel =
-    settings.lastModel?.provider === provider
-      ? normalizeStoredModel(provider, settings.lastModel.model)
-      : ''
-
-  return rememberedModel || getConfiguredModel(settings, provider)
-}
 
 const getSessionHistoryMessageCount = (
   entry: Pick<SessionHistoryEntry, 'messages' | 'messageCount'>,
@@ -2264,6 +2256,16 @@ const sanitizeStateResult = (raw: unknown): SanitizedStateResult => {
   const data = raw as AppState
 
   const safeSettings = normalizePersistedStartupSettings(data.settings)
+  const startupModels = new Map<ChatCard['provider'], string>()
+  const startupModelFor = (provider: ChatCard['provider']) => {
+    const cached = startupModels.get(provider)
+    if (cached) return cached
+    const model = getNewSessionModel(safeSettings, provider, {
+      remembered: safeSettings.lastModel?.provider === provider ? safeSettings.lastModel.model : undefined,
+    })
+    startupModels.set(provider, model)
+    return model
+  }
   const safeColumns = (data.columns.length > 0 ? data.columns : defaultState.columns)
     .flatMap((column: unknown, columnIndex: number) => {
       const normalizedColumn = normalizePersistedColumn(column, columnIndex, {
@@ -2313,7 +2315,7 @@ const sanitizeStateResult = (raw: unknown): SanitizedStateResult => {
             : compactedMessages.messages
           const normalizedModel = normalizeStoredModel(card.provider, card.model)
           const configuredModel = getConfiguredModel(safeSettings, card.provider)
-          const startupPreferredModel = getStartupPreferredModel(safeSettings, card.provider)
+          const startupPreferredModel = startupModelFor(card.provider)
           const isLegacyPmCard = normalizedModel === PM_TOOL_MODEL
           const cardWithoutLegacyDream = {
             ...(card as ChatCard & { dream?: unknown }),
@@ -2372,7 +2374,7 @@ const sanitizeStateResult = (raw: unknown): SanitizedStateResult => {
           model: (() => {
             const normalizedColumnModel = normalizeStoredModel(column.provider, column.model)
             const configuredColumnModel = getConfiguredModel(safeSettings, column.provider)
-            const startupPreferredColumnModel = getStartupPreferredModel(safeSettings, column.provider)
+            const startupPreferredColumnModel = startupModelFor(column.provider)
 
             return (normalizedColumnModel === getDefaultModel(column.provider) ||
               normalizedColumnModel === configuredColumnModel) &&

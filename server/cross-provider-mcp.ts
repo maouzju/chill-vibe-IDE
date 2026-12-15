@@ -1,0 +1,130 @@
+import { randomBytes } from 'node:crypto'
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import type { ChatRequest } from '../shared/schema.js'
+import {
+  canDelegate, createAgentPanel, createDelegations, delegationInstruction, type AgentPanel, type ChildLauncher,
+} from './cross-provider-subagents.js'
+import type { StreamSink } from './providers.js'
+
+const serverName = 'chill_vibe_agents'
+export const crossProviderTokenEnv = 'CHILL_VIBE_AGENT_TOKEN'
+const active = new Map<string, ReturnType<typeof createDelegations>>()
+const pooledTokens = new WeakMap<object, string>()
+const pooledPanels = new WeakMap<object, AgentPanel>()
+
+export const registerClaudeAgentPanel = (child: object, publish: Parameters<typeof createAgentPanel>[0]) => {
+  const panel = createAgentPanel(publish)
+  pooledPanels.set(child, panel)
+  return panel.native
+}
+
+// Stateless Streamable HTTP (JSON response mode). A local web page must not be
+// able to launch a CLI. No credential, task or workspace is encoded in the URL.
+const handle = async (req: IncomingMessage, res: ServerResponse) => {
+  const auth = req.headers.authorization
+  const token = auth?.startsWith('Bearer ') ? auth.slice(7) : ''
+  const turn = active.get(token)
+  if (!turn || req.headers.origin || req.headers.host !== '127.0.0.1:' + req.socket.localPort) {
+    return res.writeHead(403).end()
+  }
+  if (req.url !== '/mcp' || req.method !== 'POST') return res.writeHead(405, { Allow: 'POST' }).end()
+  if (!req.headers['content-type']?.startsWith('application/json')) return res.writeHead(415).end()
+  const chunks: Buffer[] = []
+  let bytes = 0
+  for await (const chunk of req) {
+    bytes += chunk.length
+    if (bytes > 512 * 1024) return res.writeHead(413).end()
+    chunks.push(chunk)
+  }
+  if (turn !== active.get(token)) return res.writeHead(403).end()
+  const { id, method, params } = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+  if (id == null) return res.writeHead(202).end()
+  let result
+  let error
+  switch (method) {
+    case 'initialize':
+      result = {
+        protocolVersion: params?.protocolVersion ?? '2025-03-26',
+        capabilities: { tools: {} }, serverInfo: { name: serverName, version: '1' },
+      }
+      break
+    case 'ping': result = {}; break
+    case 'tools/list': result = { tools: turn.tools }; break
+    case 'tools/call':
+      try {
+        const reply = await turn.call(params?.name, params?.arguments)
+        result = { content: [{ type: 'text', text: JSON.stringify(reply) }] }
+      } catch (err) {
+        result = { isError: true, content: [{ type: 'text', text: String(err).slice(0, 1500) }] }
+      }
+      break
+    default: error = { code: -32601, message: 'Method not found' }
+  }
+  res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id, result, error }))
+}
+
+let listening: Promise<string> | undefined
+const listen = () => listening ??= new Promise<string>((resolve, reject) => {
+  const server = createServer((req, res) => {
+    void handle(req, res).catch(() => res.writeHead(400).end())
+  })
+  server.on('error', err => { listening = undefined; reject(err) })
+  server.listen(0, '127.0.0.1', () => {
+    server.unref()
+    const address = server.address()
+    if (address && typeof address !== 'string') resolve('http://127.0.0.1:' + address.port + '/mcp')
+  })
+})
+
+export const createCrossProviderRuntime = async (
+  request: ChatRequest, sink: StreamSink, launch: ChildLauncher, options?: { waitMs?: number; concurrency?: number },
+) => {
+  if (!canDelegate(request)) return null
+  const url = await listen()
+  const launchToken = randomBytes(32).toString('hex')
+  let token = launchToken
+  let session = request.sessionId
+  let panel = createAgentPanel(sink.onActivity)
+  const turn = createDelegations(request, launch, entries => {
+    const key = request.provider === 'codex' ? session ?? 'pending' : request.provider
+    panel.delegated(entries, 'agent-status:' + key)
+  }, options)
+  active.set(token, turn)
+  const dispose = () => {
+    if (active.get(token) === turn) active.delete(token)
+    turn.dispose()
+  }
+  const headers = { Authorization: 'Bearer ${' + crossProviderTokenEnv + '}' }
+  return {
+    url, env: { [crossProviderTokenEnv]: token }, instruction: delegationInstruction(request),
+    codexArgs: ['-c', 'mcp_servers.' + serverName + '={url="' + url + '",bearer_token_env_var="' + crossProviderTokenEnv + '"}'],
+    claudeConfig: { mcpServers: { [serverName]: { type: 'http' as const, url, headers } } },
+    geminiConfig: { mcpServers: { [serverName]: { httpUrl: url, headers } } },
+    // A pooled CLI reads its env once. Only rebind the capability of the actual
+    // acquired child, not a card ID that a replaced process could still know.
+    bindClaudeProcess(child: object) {
+      const processToken = pooledTokens.get(child) ?? launchToken
+      if (processToken !== token) {
+        if (active.get(token) !== turn) return
+        active.delete(token)
+        token = processToken
+        active.set(token, turn)
+      }
+      pooledTokens.set(child, token)
+      panel = pooledPanels.get(child) ?? panel
+    },
+    sink: {
+      ...sink,
+      onActivity(a) {
+        if (a.kind === 'agents' && a.view === 'status') panel.native(a)
+        else sink.onActivity(a)
+      },
+      onSession(id) { session = id; sink.onSession(id) },
+      onDone(...args) { dispose(); sink.onDone(...args) },
+      onError(...args) { dispose(); sink.onError(...args) },
+    } satisfies StreamSink,
+    dispose,
+  }
+}
+
+export type CrossProviderRuntime = NonNullable<Awaited<ReturnType<typeof createCrossProviderRuntime>>>

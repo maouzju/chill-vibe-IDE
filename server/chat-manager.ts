@@ -16,6 +16,7 @@ import type {
 import { mergeContextUsageEvents } from '../shared/context-usage.js'
 import { compactStreamErrorMessage } from '../shared/stream-error-text.js'
 import { createClaudeAgentRuntime } from './claude-agent-runtime.js'
+import { registerClaudeAgentPanel } from './cross-provider-mcp.js'
 import { readClaudeCompletionBoundary } from './claude-completion-boundary.js'
 import {
   ClaudeSessionPool,
@@ -422,11 +423,11 @@ export class ChatManager {
               language: entry.meta.language === 'en' ? 'en' : 'zh-CN',
               readCompletionBoundary: () => typeof entry.meta.completionBoundaryPath === 'string'
                 ? readClaudeCompletionBoundary(entry.meta.completionBoundaryPath) : 'unknown',
-              publish: (agentStatus) => {
+              publish: registerClaudeAgentPanel(entry.child, (agentStatus) => {
                 if (!this.claudePool?.isCurrentChild(entry.key, entry.child)) return
                 this.onUnsolicitedStream?.({ cardId: entry.key, streamId: runtimeId,
                   sessionId: this.claudePool.getSessionId(entry.key), agentStatus })
-              },
+              }),
             })
             this.claudePool?.observeProcess(entry.key, entry.child, runtime)
           },

@@ -11,6 +11,7 @@ import {
   defaultProviderByIndex,
   getEffectiveCardModel,
   getConfiguredModel,
+  getNewSessionModel,
   getCardPinnedProviderProfile,
   getFirstPane,
   getAutomationBoard,
@@ -39,7 +40,6 @@ import {
   AUTOMATIONBOARD_TOOL_MODEL,
   buildLocalModelToken,
   IMAGEEDITOR_TOOL_MODEL,
-  isFableModel,
   isLocalModelToken,
   normalizeStoredModel,
   STICKYNOTE_TOOL_MODEL,
@@ -2447,9 +2447,7 @@ const ideReducerCore = (state: AppState, action: IdeAction): AppState => {
       const provider =
         remembered?.provider ?? lastColumn?.provider ?? defaultProviderByIndex(state.columns.length)
       const language = state.settings.language
-      const model =
-        (state.settings.pinNewSessionDefaults ? undefined : remembered?.model) ||
-        getConfiguredModel(state.settings, provider)
+      const model = getNewSessionModel(state.settings, provider, { remembered: remembered?.model })
       const nextColumn =
         action.column ??
         createColumn(
@@ -2884,41 +2882,11 @@ const ideReducerCore = (state: AppState, action: IdeAction): AppState => {
           : state.settings.pinNewSessionDefaults
             ? (action.provider ?? column.provider)
             : (action.provider ?? activeChatProvider ?? rememberedGlobal?.provider ?? column.provider)
-        const rememberedColumnModel =
-          !hasExplicitProvider &&
-          !hasExplicitModel &&
-          provider === column.provider &&
-          !toolCardModels.has(column.model)
-            ? normalizeStoredModel(provider, column.model) || undefined
-            : undefined
-        const rememberedActiveModel =
-          !hasExplicitProvider &&
-          !hasExplicitModel &&
-          inheritedChatCard &&
-          inheritedChatCard.provider === provider
-            ? normalizeStoredModel(provider, inheritedChatCard.model) || undefined
-            : undefined
-        const rememberedGlobalModel =
-          rememberedGlobal?.provider === provider
-            ? rememberedGlobal.model
-            : undefined
-        // 判定走 isFableModel 而不是某一代的字面量：Fable 5.1 起 id 变成
-        // `claude-fable-5-1`，等值比较会让这条陈旧列保护静默失效（见 shared/models.ts）。
-        const staleFableColumnModel =
-          provider === 'claude' &&
-          isFableModel(rememberedColumnModel) &&
-          ((rememberedActiveModel !== undefined && rememberedActiveModel !== rememberedColumnModel) ||
-            (rememberedGlobalModel !== undefined && rememberedGlobalModel !== rememberedColumnModel))
-        // 开了 pinNewSessionDefaults：旁边那张卡恰恰就是被特调过的那张，
-        // 列种子 / 活动卡 / lastModel 三层继承都跳过，只认设置里的默认模型。
-        const model =
-          action.model ??
-          (state.settings.pinNewSessionDefaults
-            ? getConfiguredModel(state.settings, provider)
-            : (staleFableColumnModel ? undefined : rememberedColumnModel) ??
-              rememberedActiveModel ??
-              rememberedGlobalModel ??
-              getConfiguredModel(state.settings, provider))
+        const model = action.model ?? getNewSessionModel(state.settings, provider, {
+          column: !hasExplicitProvider && provider === column.provider ? column.model : undefined,
+          active: !hasExplicitProvider && inheritedChatCard?.provider === provider ? inheritedChatCard.model : undefined,
+          remembered: rememberedGlobal?.provider === provider ? rememberedGlobal.model : undefined,
+        })
         const newCard = {
           ...createCard(
             action.title,

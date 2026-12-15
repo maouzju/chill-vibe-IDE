@@ -39,3 +39,5 @@
 - 不改 Claude 别名的实际解析（不注入 `ANTHROPIC_DEFAULT_*_MODEL`）：别名→模型由 CLI 决定，Chill Vibe 只负责告诉 agent 对应关系。
 - 不把本地模型条目开放给 Agent / spawn_agent：子 agent 跑在父进程同一端点里，换不了 baseUrl。
 - 不在 UI 上新增任何设置项。
+
+2026-12-15 补充：上述别名和型号限制只适用于 CLI **原生**子代理。指定其他类型时走 [跨类型派发](../cross-provider-subagents/requirements.md)，由目标 CLI 执行，不把 Astra 塞给 Claude Agent 或用本家型号替代。

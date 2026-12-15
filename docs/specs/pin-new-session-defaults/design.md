@@ -17,6 +17,8 @@
 
 ## 模型清单（`shared/models.ts`）
 
+2026-12-15：自动继承按原优先级跳过可见性覆盖表中为 false 的具体型号，保留未明确关闭的旧型号及手填名。设置默认也被关闭时，只取同 provider 菜单中可见的具体型号（不能让当前卡补回隐藏项），优先仍可见的内置默认，另有普通选项时不因菜单顺序升到 Fable。模型确定后再计算思考档位。启动只在原有初始卡及列的迁移边界内应用此规则。
+
 `listReasoningDefaultModels(settings)`：对 codex / claude 两个 provider，先放设置默认模型（`isConfiguredDefault: true`），再按 `buildModelPickerOptions` 的顺序放可见内置项与自定义项（去掉「用默认」占位项、本地令牌、工具卡），按 model 去重。纯函数，Node 可测。
 
 ## UI（`src/App.tsx` 设置面板）

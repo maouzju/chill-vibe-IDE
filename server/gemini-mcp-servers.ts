@@ -3,7 +3,6 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
 import { getAppDataDir } from './app-paths.js'
-import type { WorkspaceAdminClaudeMcpConfig } from './automation-board-runtime.js'
 import { resolveGeminiSystemSettingsPath } from './codex-safety.js'
 
 // 把已开启的浏览器 / 桌面 / 超管 / JEV MCP 服务器叠进 Gemini CLI 的 system 设置层（mcpServers）。
@@ -16,7 +15,7 @@ type GeminiMcpServerEntry = {
   args?: string[]
   env?: Record<string, string>
   trust?: boolean
-}
+} | { httpUrl: string; headers: Record<string, string> }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -59,7 +58,7 @@ const readSettings = async (settingsPath: string): Promise<Record<string, unknow
 
 export const applyGeminiMcpServers = async (
   env: NodeJS.ProcessEnv,
-  configs: ReadonlyArray<WorkspaceAdminClaudeMcpConfig | undefined>,
+  configs: ReadonlyArray<{ mcpServers: Record<string, GeminiMcpServerEntry> } | undefined>,
 ) => {
   const injectedServers: Record<string, GeminiMcpServerEntry> = {}
   for (const config of configs) {

@@ -679,6 +679,21 @@ describe('state-store persistence', () => {
     assert.equal(loadedReviewColumn.cards[pinnedCardId]?.model, DEFAULT_CLAUDE_MODEL)
   })
 
+  it('skips explicitly hidden models when seeding untouched starter chats on startup', async () => {
+    const state = createDefaultState('D:/hidden-starter')
+    state.settings.lastModel = { provider: 'claude', model: 'claude-sonnet-5-5' }
+    state.settings.modelPickerVisibility = { 'claude:claude-sonnet-5-5': false }
+    const column = state.columns[1]!
+    const card = getFirstCard(state, 1)!
+    column.model = DEFAULT_CLAUDE_MODEL
+    Object.assign(card, { model: DEFAULT_CLAUDE_MODEL, title: '', messages: [] })
+    await writeFile(path.join(tmpDir, 'state.json'), JSON.stringify(state), 'utf8')
+    const { loadState } = await import('../server/state-store.ts')
+    const loaded = await loadState()
+    assert.equal(getFirstCard(loaded, 1)?.model, DEFAULT_CLAUDE_MODEL)
+    assert.equal(loaded.columns[1]?.model, DEFAULT_CLAUDE_MODEL)
+  })
+
   it('loadState prefers lastModel over provider defaults for untouched starter chats on startup', async () => {
     const stateFile = path.join(tmpDir, 'state.json')
     const state = createDefaultState('D:/remembered-last-model')

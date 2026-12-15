@@ -2051,7 +2051,7 @@ const buildFakeCodexManagedSandboxScript = (capturePath: string) =>
     'const appendMessage = (message) => fs.appendFileSync(capturePath, `${JSON.stringify(message)}\\n`, "utf8")',
     "const reply = (message) => process.stdout.write(`${JSON.stringify(message)}\\n`)",
     "const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })",
-    "rl.on('line', (line) => {",
+    "rl.on('line', async (line) => {",
     "  if (!line.trim()) return",
     "  const request = JSON.parse(line)",
     "  appendMessage(request)",
@@ -2061,6 +2061,12 @@ const buildFakeCodexManagedSandboxScript = (capturePath: string) =>
     "    return",
     "  }",
     "  if (request.method === 'thread/start' && request.id) {",
+    "    const bridge = process.argv.find(arg => arg.startsWith('mcp_servers.chill_vibe_agents='))",
+    "    if (bridge) {",
+    "      const url = bridge.split('url=\"')[1].split('\"')[0]",
+    "      const response = await fetch(url, { method: 'POST', headers: { authorization: 'Bearer ' + process.env.CHILL_VIBE_AGENT_TOKEN, 'content-type': 'application/json' }, body: JSON.stringify({ id: 1, method: 'tools/list' }) })",
+    "      appendMessage({ method: 'delegateAccess', params: { status: response.status } })",
+    "    }",
     "    if (request.params.sandbox === 'danger-full-access') {",
     "      reply({ id: request.id, error: { message: 'failed to load configuration: approval_policy = \\\"never\\\" cannot be used because requirements do not allow sandbox_mode = \\\"danger-full-access\\\"; Codex would fall back to read-only permissions with approvals disabled.' } })",
     "      return",
@@ -5492,14 +5498,15 @@ test('codex app-server applies managed sandbox requirements before starting the 
       'codex',
       buildFakeCodexManagedSandboxScript(capturePath),
       async (workspacePath) =>
-        captureProviderLogs(
-          createRequest({
+        captureProviderLogs({
+          cardId: 'managed-card',
+          ...createRequest({
             provider: 'codex',
             language: 'en',
             workspacePath,
             agentOutsideWorkspaceWriteEnabled: true,
           }),
-        ),
+        }),
     )
 
     assert.deepEqual(events.map((event) => event.kind), ['done'])
@@ -5513,6 +5520,8 @@ test('codex app-server applies managed sandbox requirements before starting the 
     const turnStart = requests.find((request) => request.method === 'turn/start')
 
     assert.deepEqual(threadStarts.map((request) => request.params?.sandbox), ['workspace-write'])
+    assert.equal(requests.find(r => r.method === 'delegateAccess')?.params?.status, 403)
+    assert.doesNotMatch(String(threadStarts[0]?.params?.baseInstructions), /chill_vibe_agents/)
     assert.equal(threadStarts[0]?.params?.approvalPolicy, 'never')
     assert.deepEqual(turnStart?.params?.sandboxPolicy, {
       type: 'workspaceWrite',

@@ -59,7 +59,10 @@ import {
   STICKYNOTE_TOOL_MODEL,
   WEATHER_TOOL_MODEL,
   WHITENOISE_TOOL_MODEL,
+  buildModelPickerOptions,
   getDefaultModel,
+  getModelPickerOptionKey,
+  isFableModel,
   isToolCardModel,
   isValidCustomPickerModelName,
   listModelUpgradeKeys,
@@ -1136,6 +1139,42 @@ export const getAvailableQuickToolModels = (
 
 export const getConfiguredModel = (settings: AppSettings, provider: Provider) =>
   normalizeModel(provider, settings.requestModels[provider])
+
+// 2026-12-15：菜单只剩两个型号，旧列、最近选择和设置默认却仍会把关掉的型号带回来。
+// 只过滤用户明确关闭的型号，不把目录下架当成用户操作，也不改已开的卡或显式选择。
+export const getNewSessionModel = (
+  settings: AppSettings,
+  provider: Provider,
+  seeds: { column?: string; active?: string; remembered?: string },
+) => {
+  const configured = getConfiguredModel(settings, provider)
+  if (settings.pinNewSessionDefaults) return configured
+
+  const visibility = settings.modelPickerVisibility
+  const eligible = (value?: string) => {
+    const model = normalizeStoredModel(provider, value)
+    if (!model || isToolCardModel(model)) return undefined
+    return visibility?.[getModelPickerOptionKey({ provider, model })] === false ? undefined : model
+  }
+  const column = eligible(seeds.column)
+  const active = eligible(seeds.active)
+  const remembered = eligible(seeds.remembered)
+  // 不让旧列的高价 Fable 覆盖后来选过的其他型号，判定不绑定具体代际。
+  const staleFable = provider === 'claude' && isFableModel(column) &&
+    ((active && active !== column) || (remembered && remembered !== column))
+  const preferred = (staleFable ? undefined : column) ?? active ?? remembered ?? eligible(configured)
+  if (preferred) return preferred
+
+  // 不能传入旧卡型号：菜单会特意补回当前项。整个 provider 都关掉时不跨服务改路由。
+  const options = buildModelPickerOptions({
+    current: { provider, model: '' },
+    customization: { visibility, customModels: settings.modelPickerCustomModels },
+  }).filter((option) => option.provider === provider && eligible(option.model))
+  // 内置默认也可能已经下架；Fable 排在菜单最前不代表要自动升到高价档。
+  return options.find((option) => option.model === getDefaultModel(provider))?.model ??
+    options.find((option) => provider !== 'claude' || !isFableModel(option.model))?.model ??
+    options[0]?.model ?? configured
+}
 
 export const getEffectiveCardModel = (
   settings: AppSettings,

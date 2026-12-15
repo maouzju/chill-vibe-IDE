@@ -8,7 +8,13 @@ import {
   createDefaultState,
   normalizeAppSettings,
 } from '../shared/default-state.ts'
-import { DEFAULT_CODEX_MODEL, listReasoningDefaultModels } from '../shared/models.ts'
+import {
+  DEFAULT_CODEX_MODEL,
+  GIT_TOOL_MODEL,
+  getModelPickerOptionKey,
+  listConfigurableModelPickerOptions,
+  listReasoningDefaultModels,
+} from '../shared/models.ts'
 import type { AppState, PaneNode } from '../shared/schema.ts'
 import { ideReducer } from '../src/state.ts'
 
@@ -44,6 +50,97 @@ const findNewCard = (state: AppState) => {
   const newId = pane.tabs.find((id) => id !== 'card-special')
   return newId ? column.cards[newId] : undefined
 }
+
+describe('explicitly hidden models in new sessions', () => {
+  const addTab = { type: 'addTab', columnId: 'col-1', paneId: 'pane-1' } as const
+  const sonnet = 'claude-sonnet-5-5'
+  const fable = 'claude-fable-5-2'
+  const hiddenState = () => {
+    const state = buildState(false)
+    state.columns[0]!.model = sonnet
+    state.settings.requestModels.claude = sonnet
+    state.settings.lastModel = { provider: 'claude', model: sonnet }
+    for (const option of listConfigurableModelPickerOptions()) {
+      if (option.provider === 'claude') {
+        state.settings.modelPickerVisibility[getModelPickerOptionKey(option)] = option.model === fable
+      }
+    }
+    return state
+  }
+
+  it('skips a hidden column seed before inheriting the active model and effort', () => {
+    const state = hiddenState()
+    state.columns[0]!.cards['card-special']!.model = fable
+    state.settings.modelReasoningEfforts.claude[fable] = 'high'
+    const next = ideReducer(state, addTab)
+    assert.equal(findNewCard(next)?.model, fable)
+    assert.equal(findNewCard(next)?.reasoningEffort, 'high')
+    assert.equal(next.settings.requestModels.claude, sonnet)
+  })
+
+  it('skips a hidden neighbour and seed in favour of the remembered choice', () => {
+    const state = hiddenState()
+    state.columns[0]!.cards['card-special']!.model = 'claude-haiku-5-5'
+    state.settings.lastModel = { provider: 'claude', model: 'my-custom-model' }
+    const next = ideReducer(state, addTab)
+    assert.equal(findNewCard(next)?.model, 'my-custom-model')
+    assert.equal(next.columns[0]!.cards['card-special']!.model, 'claude-haiku-5-5')
+  })
+
+  it('uses the remaining visible model for new tabs and columns when all seeds are hidden', () => {
+    const state = hiddenState()
+    state.columns[0]!.cards['card-special']!.model = sonnet
+    assert.equal(findNewCard(ideReducer(state, addTab))?.model, fable)
+    const column = ideReducer(state, { type: 'addColumn' }).columns.at(-1)!
+    assert.equal(column.model, fable)
+    assert.equal(Object.values(column.cards)[0]?.model, fable)
+  })
+
+  it('honours an explicit choice, pinned default and re-enabled seed', () => {
+    const state = hiddenState()
+    assert.equal(findNewCard(ideReducer(state, { ...addTab, provider: 'claude', model: sonnet }))?.model, sonnet)
+    state.settings.pinNewSessionDefaults = true
+    assert.equal(findNewCard(ideReducer(state, addTab))?.model, sonnet)
+    state.settings.pinNewSessionDefaults = false
+    state.settings.modelPickerVisibility['claude:claude-sonnet-5-5'] = true
+    assert.equal(findNewCard(ideReducer(state, addTab))?.model, sonnet)
+  })
+
+  it('does not switch providers if all its options are hidden', () => {
+    const state = hiddenState()
+    state.settings.modelPickerVisibility['claude:claude-fable-5-2'] = false
+    const card = findNewCard(ideReducer(state, { ...addTab, provider: 'claude' }))
+    assert.equal(card?.provider, 'claude')
+    assert.equal(card?.model, state.settings.requestModels.claude)
+  })
+
+  it('does not introduce a retired built-in default when the configured model is hidden', () => {
+    const state = hiddenState()
+    state.settings.requestModels.codex = 'gpt-6-luna'
+    state.settings.modelPickerVisibility['codex:gpt-6-luna'] = false
+    state.settings.modelPickerVisibility['codex:gpt-6.2-sol'] = false
+    const card = findNewCard(ideReducer(state, { ...addTab, provider: 'codex' }))
+    assert.equal(card?.model, 'gpt-6.3-astra')
+  })
+
+  it('does not promote Fable by menu order when an ordinary alternative is enabled', () => {
+    const state = hiddenState()
+    state.settings.modelPickerVisibility['claude:claude-haiku-5-5'] = true
+    const column = ideReducer(state, { type: 'addColumn' }).columns.at(-1)!
+    assert.equal(column.model, 'claude-haiku-5-5')
+  })
+
+  it('ignores a hidden seed from a different model family on a tool-only pane', () => {
+    const state = hiddenState()
+    const column = state.columns[0]!
+    column.provider = 'codex'
+    column.model = 'gpt-6.2-astra'
+    column.cards['card-special']!.model = GIT_TOOL_MODEL
+    state.settings.modelPickerVisibility['codex:gpt-6.2-astra'] = false
+    state.settings.lastModel = { provider: 'codex', model: 'gpt-6.3-astra' }
+    assert.equal(findNewCard(ideReducer(state, addTab))?.model, 'gpt-6.3-astra')
+  })
+})
 
 describe('pinNewSessionDefaults setting', () => {
   it('defaults to off for fresh and legacy settings', () => {

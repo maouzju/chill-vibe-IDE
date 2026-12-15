@@ -90,6 +90,7 @@
 | 12-06 | 高危命令防护大量误报 | 宿主 | 回放 2,673 份会话 45,225 条命令；`Remove-Item` 未查 `-Recurse` 等（Pitfall #541） |
 | 12-06 | 攻击形状规则误杀正常会话 | 宿主 | 回放 25,362 份会话；规则按实证收敛（Pitfall #542） |
 | 12-07 | 子 agent 面板「已回来 0/5」但实际 8 路在跑 | 宿主 | CLI 2.1.322 的并行派发是 async 启动，批次分母按消息重置（Pitfall #543） |
+| 12-15 | Claude 无法把子任务派给 Astra | CLI + 宿主 | 原生 Agent 只认四个别名；跨类型改用独立 MCP 调目标 CLI，见 probe-cross-provider-subagents.mjs |
 
 ## 从历史里反复出现的五个模式
 

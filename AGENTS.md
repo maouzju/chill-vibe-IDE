@@ -924,3 +924,5 @@ A living list of traps that have wasted time before. **When you hit a new pitfal
 | 554 | 同一帧连滚思考度再发送，两格只升一档，原本关闭的思考还会被切回关闭。 | 原生滚轮回调不能把上次渲染当作每一格的起点。批量更新中每个动作都要走保存队列，否则每格都会即时保存全看板。见 model-reasoning-preference.spec.ts。 |
 | 555 | 发送普通消息时，空的异步斜杠检查也会让清空草稿的渲染插到请求之前。 | 先同步识别命令，只有命中时才等待本地处理。用点击到 requestChat 的耗时对照，不把模型响应时间算进去。见 app-helpers.test.ts。 |
 | 556 | 会话 GIF 走 canvas 转 PNG 会丢动画；离屏缩略图的 src 还可能只是定格帧。 | 右键和灯箱都通过 copyImageToClipboard 复制原图，优先取 data-lightbox-src，桌面按协议返回的快照字节复制 GIF 文件。用两帧样本比对剪贴板原图，不只断言写入成功。见 docs/specs/chat-gif-copy。 |
+| 557 | 模型菜单只留两个型号，新建时仍偶尔选回关掉的型号。旧列、活动卡、上次选择和设置默认都可能残留。 | 自动新建和启动初始卡共用 getNewSessionModel；看用户的 false 覆盖值，不拿旧卡当菜单 current（会临时补回隐藏项），也不改历史会话。见 pin-new-session-defaults。 |
+| 558 | Claude 原生 Agent 只有四个别名，点名 Astra 时改派 Fable。 | 跨类型应使用 chill_vibe_agents，不能扩写原生工具的枚举。令牌只在活动回合有效，常驻进程按实际 child 复用；Codex 启动后托管沙箱收窄也要撤权。见 scripts/probe-cross-provider-subagents.mjs 和 tests/cross-provider-subagents.test.ts。 |

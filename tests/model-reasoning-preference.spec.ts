@@ -128,6 +128,46 @@ const installMockApis = async (
 }
 
 for (const theme of ['dark', 'light'] as const) {
+  test(`rapid reasoning steps followed immediately by Send use the final effort in ${theme}`, async ({ page }) => {
+    await installMockApis(page, theme, { cardOverrides: { draft: 'check effort', thinkingEnabled: false } })
+    const sent: { reasoningEffort: string; thinkingEnabled: boolean }[] = []
+    await page.route('**/api/chat/message', async (route) => {
+      const { reasoningEffort, thinkingEnabled } = route.request().postDataJSON()
+      sent.push({ reasoningEffort, thinkingEnabled })
+      await route.fulfill({ json: { streamId: 'effort-test' } })
+    })
+    await page.route('**/api/chat/stream/*', (route) => route.fulfill({ status: 204 }))
+    await page.goto(appUrl)
+    const panel = page.locator('.pane-tab-panel.is-active').first()
+    const knob = panel.locator('.composer-settings-trigger.is-reasoning-knob')
+    const send = panel.getByRole('button', { name: '发送消息', exact: true })
+    await expect(knob).toHaveAttribute('data-reasoning-effort', 'medium')
+    await expect(send).toBeEnabled()
+    // Both wheel events arrive before React paints the first step.
+    const immediateSaves = await send.evaluate((button) => {
+      const api = window.electronAPI!
+      const save = api.saveState!
+      let writes = 0
+      api.saveState = (state) => {
+        writes++
+        return save(state)
+      }
+      const dial = button.closest('.pane-tab-panel')!.querySelector('.is-reasoning-knob')!
+      for (const deltaY of [-100, -100]) {
+        dial.dispatchEvent(new WheelEvent('wheel', { deltaY, bubbles: true, cancelable: true }))
+      }
+      button.click()
+      api.saveState = save
+      return writes
+    })
+    await expect.poll(() => sent.length).toBe(1)
+    expect({ sent, immediateSaves }).toEqual({
+      sent: [{ reasoningEffort: 'xhigh', thinkingEnabled: true }],
+      immediateSaves: 0,
+    })
+    await expect(knob).toHaveAttribute('data-reasoning-effort', 'xhigh')
+  })
+
   test(`model-specific reasoning preferences persist across reloads in ${theme} theme`, async ({ page }) => {
     await installMockApis(page, theme)
     await page.goto(appUrl)

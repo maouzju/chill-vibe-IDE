@@ -29,6 +29,7 @@ modelPickerCustomModels: z.array(modelPickerCustomModelSchema).default([])
 
 - 累积器抽到 `src/components/wheel-step.ts`：`createWheelStepAccumulator()` 返回 `(event) => 1 | -1 | 0`（1 = 向上滚）。思考档位旋钮改用它，行为不变（同阈值 16、200ms 清零、deltaMode 换算）。
 - 原生 `wheel` 监听挂在 `.model-select` 按钮本身，`{ passive: false }`（React 根 wheel 监听是 passive，`preventDefault` 无效，见 pitfall #129B）。按钮在卡头和输入框两处各渲染一份，用 React 19 回调 ref（返回清理函数）各自挂监听；处理函数读 `modelWheelRef`（每次渲染刷新），所以监听不必随状态重挂。
+- 思考度和模型预览不同：每格同步更新卡片，下一格从本次已选值继续，界面提交后重新对齐。卡片与模型偏好一并进入现有保存队列，发送直接读取最新卡片，不等保存。
 - 预览 + 延迟提交：
   - `wheelPreviewKey` 本地 state；按钮显示 `wheelPreviewKey` 对应项（没有则显示真实当前项）。
   - 每格：以预览键（或当前键）为起点 `stepModelPickerOption`，更新预览、重设 450ms 计时器。

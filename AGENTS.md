@@ -919,3 +919,6 @@ A living list of traps that have wasted time before. **When you hit a new pitfal
 | 550 | 会话历史漏搜正文：独立 searchInternalSessionHistory 测试通过不代表列表可搜；目录满 2 万条后新归档还会标为 capacity。 | 回归要走 listInternalSessionHistory，覆盖正文中段、capacity 与先匹配后去重。见 tests/session-history-search.test.ts。 |
 | 551 | 点击历史命中片段一度定位正确，随后又跳到底部。 | PaneView 在激活后 720ms 内还会贴底，首次展开压缩窗口也会恢复旧锚点；仅本次显式定位让二者让行，稳定后再断言命中消息可见（tests/restore-session-flash.spec.ts）。 |
 | 552 | 断言偶尔看不到自信关闭的退场标记，或 Git 长列表截图里几行像被擦掉。 | 默认重试间隔会超过退场动画长度，标记要逐帧等；滚轮后即使 scrollTop 稳定也可能还没重绘，先按确定位置截图，再反向滚轮验证（chat-interrupt / theme-check）。 |
+| 553 | Codex 反复试听后报本机 /v1/responses 413。2026-12-15 实测：44 段 WAV 编码后共 33.4 MiB，超过旧代理的 32 MiB，单个音频并未超限。 | 检查整轮工具返回的累计字节，不要只查附件。Responses 及 compact 走独立上限并复用原始请求体；413 不能因之前的重连占位符进入续传或延迟重发。守卫见 resilient-proxy、provider-system-prompt、stream-recovery 测试。 |
+| 554 | 同一帧连滚思考度再发送，两格只升一档，原本关闭的思考还会被切回关闭。 | 原生滚轮回调不能把上次渲染当作每一格的起点。批量更新中每个动作都要走保存队列，否则每格都会即时保存全看板。见 model-reasoning-preference.spec.ts。 |
+| 555 | 发送普通消息时，空的异步斜杠检查也会让清空草稿的渲染插到请求之前。 | 先同步识别命令，只有命中时才等待本地处理。用点击到 requestChat 的耗时对照，不把模型响应时间算进去。见 app-helpers.test.ts。 |

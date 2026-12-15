@@ -1,5 +1,6 @@
 import { getChatMessageAttachments } from '../shared/chat-attachments.js'
 import { isPreviouslyRejectedUpstreamMessage } from '../shared/previously-rejected-upstream.js'
+import { isRequestTooLarge } from '../shared/request-too-large.js'
 import { providerSupportsLosslessSessionFork } from '../shared/provider-session-fork.js'
 import type {
   ChatMessage,
@@ -99,12 +100,14 @@ export const resolveManualRecoveryPlan = ({
 }
 
 export const shouldScheduleFallbackRetryAfterStreamFailure = ({
+  message = '',
   previouslyRejectedUpstream,
   lostStreamStopReason,
   sensitiveWordRejection,
   relaySessionBlocked = false,
   modelSafeguardRefusal = false,
 }: {
+  message?: string
   previouslyRejectedUpstream: boolean
   lostStreamStopReason: boolean
   sensitiveWordRejection: boolean
@@ -115,7 +118,8 @@ export const shouldScheduleFallbackRetryAfterStreamFailure = ({
   !lostStreamStopReason &&
   !sensitiveWordRejection &&
   !relaySessionBlocked &&
-  !modelSafeguardRefusal
+  !modelSafeguardRefusal &&
+  !isRequestTooLarge(message)
 
 export const resolveStreamRecoveryMode = (
   error: Pick<StreamErrorEvent, 'recoverable' | 'recoveryMode'>,

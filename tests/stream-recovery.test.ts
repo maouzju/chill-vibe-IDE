@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { attachImagesToMessageMeta } from '../shared/chat-attachments.ts'
-import { isClaudePoisonedHistoryError } from '../server/provider-stream-recovery.ts'
+import { classifyProviderStreamErrorRecovery, isClaudePoisonedHistoryError } from '../server/provider-stream-recovery.ts'
 import { forkProviderSession } from '../server/session-fork.ts'
 import { providerSupportsLosslessSessionFork } from '../shared/provider-session-fork.ts'
 import {
@@ -83,6 +83,27 @@ test('fresh Claude recovery refuses to replay a completed older turn on an empty
   })
 
   assert.equal(turn, null)
+})
+
+test('HTTP 413 stops delayed retries without confusing a port or a request id with the status', () => {
+  const retry = (message: string) => shouldScheduleFallbackRetryAfterStreamFailure({
+    message, previouslyRejectedUpstream: false, lostStreamStopReason: false, sensitiveWordRejection: false,
+  })
+  assert.equal(retry('unexpected status 413 Payload Too Large: Request body too large., url: http://127.0.0.1:51101/v1/responses'), false)
+  assert.equal(retry('HTTP 413: Content Too Large'), false)
+  assert.equal(retry('HTTP status:413'), false)
+  assert.equal(retry('HTTP status=413'), false)
+  assert.equal(retry('API Error:413'), false)
+  assert.equal(retry('HTTP4130'), true)
+  assert.equal(retry('HTTP status=4130'), true)
+  assert.equal(retry('API Error: 413 Request Entity Too Large'), false)
+  assert.equal(retry('unexpected status 503 (request id: 413), url: http://127.0.0.1:413/v1/responses'), true)
+})
+
+test('HTTP 413 overrides otherwise retryable stream diagnostics', () => {
+  assert.deepEqual(classifyProviderStreamErrorRecovery(
+    { sessionId: 'media' }, 'unexpected status 413 Payload Too Large: stream closed before completion',
+  ), {})
 })
 
 test('previously-rejected Claude errors do not enter the delayed fallback retry loop', () => {

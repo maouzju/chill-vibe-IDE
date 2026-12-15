@@ -3009,7 +3009,7 @@ const buildFakeCodexReconnectPlaceholderStallScript = () =>
     '})',
   ].join('\n')
 
-const buildFakeCodexCommandThenReconnectPlaceholderScript = () =>
+const buildFakeCodexCommandThenReconnectPlaceholderScript = (terminalError?: string) =>
   [
     "const readline = require('node:readline')",
     "const reply = (message) => process.stdout.write(`${JSON.stringify(message)}\\n`)",
@@ -3031,6 +3031,9 @@ const buildFakeCodexCommandThenReconnectPlaceholderScript = () =>
     "    reply({ id: request.id, result: { turn: { id: 'turn-1', status: 'inProgress', items: [], error: null } } })",
     "    reply({ method: 'item/started', params: { item: { id: 'cmd-1', type: 'command_execution', status: 'in_progress', command: 'pnpm test' } } })",
     "    reply({ method: 'item/agentMessage/delta', params: { itemId: 'assistant-item-1', delta: 'Reconnecting... 1/5' } })",
+    ...(terminalError ? [
+      `    reply({ method: 'error', params: { willRetry: false, error: { message: ${JSON.stringify(terminalError)} } } })`,
+    ] : []),
     '    setInterval(() => {}, 1000)',
     '    return',
     '  }',
@@ -3539,6 +3542,18 @@ test('codex native reconnect detector covers the exact screenshot placeholder', 
   assert.equal(isCodexNativeReconnectPlaceholderForTesting('Reconnecting\u2026 1/5'), true)
   assert.equal(isCodexNativeReconnectPlaceholderForTesting('Reconnecting 1/5'), true)
   assert.equal(isCodexNativeReconnectPlaceholderForTesting('Reconnecting because the network is down'), false)
+})
+
+test('codex app-server stops on HTTP 413 even after a reconnect placeholder', async () => {
+  const message = 'unexpected status 413 Payload Too Large: Request body too large.'
+  const outcome = await withFakeProviderCommand(
+    'codex',
+    buildFakeCodexCommandThenReconnectPlaceholderScript(message),
+    async (workspacePath) => captureProviderRecoveryFailureWithin(
+      createRequest({ provider: 'codex', language: 'en', workspacePath }), 5000,
+    ),
+  )
+  assert.deepEqual(outcome, { kind: 'error', message, recovery: {} })
 })
 
 test('codex app-server does not surface JSON-RPC reconnect placeholder errors as final errors', async () => {

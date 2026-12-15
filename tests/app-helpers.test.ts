@@ -460,6 +460,12 @@ test('manual and automatic stream recovery never pass clearSessionId and delegat
   )
 })
 
+test('plain sends do not yield to a redundant async slash check before dispatch', () => {
+  const source = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
+  const send = source.slice(source.indexOf('const sendMessage = async ('), source.indexOf('const sendOrigin = options.origin'))
+  assert.match(send, /if\s*\(\s*parsedSlashCommand\s*&&[^{}]*await handleLocalSlashCommand\(columnId, card, parsedSlashCommand\)/)
+})
+
 test('sendMessage only retires the fallback retry once it is really starting a new turn', () => {
   const appSource = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
   const start = appSource.indexOf('const sendMessage = async (')
@@ -470,7 +476,7 @@ test('sendMessage only retires the fallback retry once it is really starting a n
   const cancelAt = body.indexOf('cancelFallbackRetry(cardId, { resetCount: true })')
   assert.ok(cancelAt >= 0, 'sendMessage should still retire the fallback retry')
   for (const earlyReturn of [
-    'handleLocalSlashCommand(columnId, card, prompt)',
+    'handleLocalSlashCommand(columnId, card, parsedSlashCommand)',
     'enqueueWakeTimerSend(',
     'shouldDropEmptyContinuationWhileStreaming({',
   ]) {

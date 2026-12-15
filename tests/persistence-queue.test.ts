@@ -537,6 +537,7 @@ describe('persistence queue', () => {
     assert.equal(shouldUseQueuedPersistenceForAction('appendMessages'), true)
     assert.equal(shouldUseQueuedPersistenceForAction('upsertMessages'), true)
     assert.equal(shouldUseQueuedPersistenceForAction('updateCard'), true)
+    assert.equal(shouldUseQueuedPersistenceForAction('rememberModelReasoningEffort'), true)
     assert.equal(shouldUseQueuedPersistenceForAction('importExternalSession'), true)
     assert.equal(shouldUseQueuedPersistenceForAction('removeSessionHistory'), true)
     assert.equal(shouldUseQueuedPersistenceForAction('resetCardConversation'), false)

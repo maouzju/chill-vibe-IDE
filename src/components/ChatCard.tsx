@@ -4153,24 +4153,31 @@ const ChatCardView = ({
     return level >= 0 ? `${label} · ${level + 1}/${reasoningDialOptions.length}` : label
   })()
   const reasoningKnobWheelRef = useRef<(direction: 1 | -1) => void>(() => {})
-  useEffect(() => {
+  useLayoutEffect(() => {
+    // 同帧两格后立刻发送曾只升一档，还会把刚开启的思考切回关闭（2026-12-15）。
+    // 原生 wheel 可能先于下一次提交到达；在两次提交之间沿用已选档，不等重绘或保存。
+    let current = reasoningValue
+    let thinkingEnabled = card.thinkingEnabled
     reasoningKnobWheelRef.current = (direction) => {
-      const next = stepReasoningEffort(reasoningOptions, reasoningValue, direction)
+      const next = stepReasoningEffort(reasoningOptions, current, direction)
       if (next) {
+        current = next
         onChangeReasoningEffort(next)
       }
       // 到头不动也报一下当前档，让用户知道已经顶到 / 落到底了。菜单开着时菜单里已有档位，
       // 不再记气泡，否则关菜单那一刻会补播一个过期的气泡。
       if (!settingsMenuOpen) {
-        setReasoningFlash((prev) => ({ value: next ?? reasoningValue, seq: (prev?.seq ?? 0) + 1 }))
+        const value = current
+        setReasoningFlash((prev) => ({ value, seq: (prev?.seq ?? 0) + 1 }))
       }
       if (
         (next || direction === 1) &&
         shouldEnableThinkingForDepthChange(
-          card.thinkingEnabled,
+          thinkingEnabled,
           alwaysThinkingModel && !noneUnsupportedModel,
         )
       ) {
+        thinkingEnabled = true
         onToggleThinking()
       }
     }

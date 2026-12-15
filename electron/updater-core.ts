@@ -897,8 +897,18 @@ try {
     Start-Sleep -Milliseconds 500
   }
 
-  Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue
   $backupCreated = $false
+  # 2026-12-15: Windows can hold the old image past process exit. Retry only
+  # this swap's backup; a cleanup failure must not roll back a verified copy.
+  try {
+    for ($attempt = 0; $attempt -lt 11; $attempt++) {
+      if ($attempt -gt 0) { Start-Sleep -Milliseconds 100 }
+      Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue
+      if (!(Test-Path -LiteralPath $backupDir)) { break }
+    }
+  } catch {
+    Write-Log "Backup cleanup skipped: $($_.Exception.Message)"
+  }
 
   Start-Sleep -Milliseconds 250
   Write-Log "Launch new app: $executablePath"

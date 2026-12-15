@@ -16,6 +16,9 @@ const defaultFirstByteTimeoutMs = 90_000
 const defaultStallTimeoutMs = 60_000
 const defaultResponsesTailFetchTimeoutMs = 20_000
 const defaultMaxRequestBodyBytes = 32 * 1024 * 1024
+// 2026-12-15：44 段 WAV 的 data URL 就有 33.4 MiB，连压缩历史的请求也可能过不了旧上限。
+// 只给可以原样转发的 Responses 留余量；会复制、改写历史的接口仍按原上限保护内存。
+const defaultMaxResponsesBodyBytes = 128 * 1024 * 1024
 const defaultSafeResumeBodyBytes = 19 * 1024 * 1024
 
 type Logger = Pick<Console, 'info' | 'warn' | 'error'>
@@ -628,6 +631,7 @@ const resolveAttemptTarget = (requestUrl: string | undefined, upstreamBaseUrl: s
   const needsV1Prefix =
     rawPathname === '/messages' ||
     rawPathname === '/responses' ||
+    rawPathname === '/responses/compact' ||
     rawPathname === '/chat/completions'
   const logicalPathname =
     rawPathname.startsWith('/v1/') || rawPathname === '/v1'
@@ -800,7 +804,7 @@ class ResilientProxyServer {
 
   private readonly maxRecoveryRetries: number
 
-  private readonly maxRequestBodyBytes: number
+  private readonly maxRequestBodyBytes?: number
 
   private readonly safeResumeBodyBytes: number
 
@@ -824,7 +828,7 @@ class ResilientProxyServer {
       options.maxRecoveryRetries === -1
         ? Number.POSITIVE_INFINITY
         : (options.maxRecoveryRetries ?? defaultMaxRecoveryRetries)
-    this.maxRequestBodyBytes = options.maxRequestBodyBytes ?? defaultMaxRequestBodyBytes
+    this.maxRequestBodyBytes = options.maxRequestBodyBytes
     this.safeResumeBodyBytes = options.safeResumeBodyBytes ?? defaultSafeResumeBodyBytes
     this.retryDelayBaseMs = options.retryDelayBaseMs ?? retryDelayBaseMs
     this.logger = options.logger ?? console
@@ -878,18 +882,25 @@ class ResilientProxyServer {
     const clientGone = watchClientDisconnect(response)
 
     try {
-      const bodyBuffer = await readRequestBody(request, this.maxRequestBodyBytes)
       const target = resolveAttemptTarget(request.url, this.upstreamBaseUrl)
-      const body = this.tryParseJson(bodyBuffer, request.headers['content-type'])
       const endpoint = target.logicalPathname
+      const responsesPost = request.method === 'POST' &&
+        (endpoint === '/v1/responses' || endpoint === '/v1/responses/compact')
+      const limit = this.maxRequestBodyBytes ?? (responsesPost ? defaultMaxResponsesBodyBytes : defaultMaxRequestBodyBytes)
+      const bodyBuffer = await readRequestBody(request, limit)
 
-      if (request.method === 'POST' && endpoint === '/v1/messages' && isRecord(body) && isStreamingRequestBody(body)) {
-        await this.handleMessagesStream(target, request, response, body, clientGone)
+      if (responsesPost) {
+        if (endpoint === '/v1/responses' && this.isResponsesStream(bodyBuffer, request.headers['content-type'])) {
+          await this.handleResponsesStream(target, request, response, bodyBuffer, clientGone)
+        } else {
+          await this.forwardDirect(target, request, response, bodyBuffer, clientGone)
+        }
         return
       }
 
-      if (request.method === 'POST' && endpoint === '/v1/responses' && isRecord(body) && isStreamingRequestBody(body)) {
-        await this.handleResponsesStream(target, request, response, body, clientGone)
+      const body = this.tryParseJson(bodyBuffer, request.headers['content-type'])
+      if (request.method === 'POST' && endpoint === '/v1/messages' && isRecord(body) && isStreamingRequestBody(body)) {
+        await this.handleMessagesStream(target, request, response, body, clientGone)
         return
       }
 
@@ -925,6 +936,12 @@ class ResilientProxyServer {
     }
   }
 
+  // 只取流式标志，避免长连接和重试期间一直持有解析出的整份多媒体历史。
+  private isResponsesStream(body: Buffer, contentType: string | string[] | undefined) {
+    const parsed = this.tryParseJson(body, contentType)
+    return isRecord(parsed) && isStreamingRequestBody(parsed)
+  }
+
   private tryParseJson(body: Buffer, contentType: string | string[] | undefined) {
     const normalizedType = Array.isArray(contentType) ? contentType.join(', ') : contentType ?? ''
     if (!normalizedType.toLowerCase().includes('json')) {
@@ -942,14 +959,14 @@ class ResilientProxyServer {
     target: AttemptTarget,
     request: http.IncomingMessage,
     response: http.ServerResponse,
-    bodyBuffer: Buffer,
+    bodyBuffer: Buffer<ArrayBuffer>,
     clientGone: AbortSignal,
   ) {
     const headers = createForwardHeaders(request.headers)
     const upstreamResponse = await fetch(buildUpstreamUrl(this.upstreamOrigin, target.upstreamPathname, target.search), {
       method: request.method,
       headers,
-      body: bodyBuffer.length > 0 ? new Uint8Array(bodyBuffer) : undefined,
+      body: bodyBuffer.length > 0 ? bodyBuffer : undefined,
       signal: clientGone,
     })
 
@@ -1058,7 +1075,7 @@ class ResilientProxyServer {
     target: AttemptTarget,
     request: http.IncomingMessage,
     response: http.ServerResponse,
-    body: Record<string, unknown>,
+    body: Buffer<ArrayBuffer>,
     clientGone: AbortSignal,
   ) {
     const endpoint = target.logicalPathname
@@ -1066,7 +1083,6 @@ class ResilientProxyServer {
       proxyStats.record(this.provider, 'request', endpoint, { upstream: this.upstreamBaseUrl }),
     )
 
-    const originalBody = cloneJson(body)
     const headers = createForwardHeaders(request.headers)
     const writer = new SseClientWriter(response)
     const state = createStreamState()
@@ -1074,7 +1090,6 @@ class ResilientProxyServer {
 
     while (attempt <= this.maxRecoveryRetries) {
       try {
-        const attemptBody = cloneJson(originalBody)
         if (attempt > 0) {
           state.isFirstAttempt = false
           state.skipPrefix = state.accumulatedText
@@ -1082,7 +1097,7 @@ class ResilientProxyServer {
           await delay(retryDelayMs(attempt, this.retryDelayBaseMs), undefined, { signal: clientGone })
         }
 
-        const upstreamResponse = await this.fetchStream(target, headers, attemptBody, clientGone)
+        const upstreamResponse = await this.fetchStream(target, headers, body, clientGone)
         if (!writer.isStarted()) {
           writer.start(upstreamResponse.status, upstreamResponse.headers)
         }
@@ -1304,7 +1319,7 @@ class ResilientProxyServer {
   private async fetchStream(
     target: AttemptTarget,
     headers: Headers,
-    body: Record<string, unknown>,
+    body: Record<string, unknown> | Buffer<ArrayBuffer>,
     clientGone: AbortSignal,
   ) {
     const requestHeaders = new Headers(headers)
@@ -1317,7 +1332,7 @@ class ResilientProxyServer {
       {
         method: 'POST',
         headers: requestHeaders,
-        body: JSON.stringify(body),
+        body: Buffer.isBuffer(body) ? body : JSON.stringify(body),
         signal: clientGone,
       },
     )
@@ -1431,7 +1446,11 @@ class ResilientProxyServer {
       return
     }
 
-    await writer.writeError(error.bodyText || error.message)
+    // 首次连接已经发出 200，重试的 413 只能通过 SSE 传递；只发正文会让卡片再次重发。
+    const message = error.status === 413 && error.bodyText
+      ? `${error.message}: ${error.bodyText}`
+      : error.bodyText || error.message
+    await writer.writeError(message)
     await writer.close()
   }
 

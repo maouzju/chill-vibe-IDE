@@ -243,6 +243,8 @@ export const shouldUseQueuedPersistenceForAction = (actionType: IdeAction['type'
   actionType === 'upsertMessages' ||
   actionType === 'stripDuplicateErrorMessages' ||
   actionType === 'updateCard' ||
+  // 调档和 updateCard 同批提交；漏掉偏好会让整批退回每格一次全量保存。
+  actionType === 'rememberModelReasoningEffort' ||
   actionType === 'importExternalSession' ||
   actionType === 'removeSessionHistory' ||
   actionType === 'setCardDraft' ||

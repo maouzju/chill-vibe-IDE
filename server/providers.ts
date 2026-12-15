@@ -132,6 +132,7 @@ import {
   repairClaudeSessionForResume,
 } from './claude-session-repair.js'
 import { extractBlockedSensitiveWords, isSensitiveWordRejection } from '../shared/sensitive-word-rejection.js'
+import { isRequestTooLarge } from '../shared/request-too-large.js'
 import { resolveProviderCommandLaunch } from './provider-command-launch.js'
 import {
   buildGeminiArgs,
@@ -1868,8 +1869,8 @@ const classifyLiveProviderStreamRecovery = (
     hint,
   )
 
-  // 敏感词拦截重试必挂，不能被下面的「瞬时故障一律续传」兜进循环。
-  if (isSensitiveWordRejection(message)) {
+  // 明确的终态拒绝不能被此前的 Reconnecting 占位符重新归为瞬时故障。
+  if (isSensitiveWordRejection(message) || isRequestTooLarge(message)) {
     return baseRecovery
   }
 

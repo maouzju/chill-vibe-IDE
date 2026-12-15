@@ -205,3 +205,7 @@ Add/extend a `tests/theme-check.spec.ts` snapshot for `StreamingIndicator` with 
 - Recovery banners use the existing localized stream-recovery copy and include the next retry time/attempt; no error path opens Settings or Routing automatically.
 - `workflow-failure-wake.ts` derives a single parent-card wake-up from workflow counts, deferring while the parent is streaming and deduplicating by workflow identity.
 - Persisted state and schemas remain backward-compatible: the new workflow count payload is optional and is not stored as a new recovery persistence field.
+
+## 2026-12-15 Responses 请求体
+
+仅 Responses 及其 compact 的 POST 默认上限升至 128 MiB。保留显式上限、其他路径的 32 MiB 和续写增长保护。Responses 重试无需修改输入，复用原始字节，避免多次深拷贝与重新编码。服务端和卡片共用超限判定，优先级高于重连占位信号。

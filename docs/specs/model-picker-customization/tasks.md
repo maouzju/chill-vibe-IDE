@@ -9,3 +9,4 @@
 7. [x] 设置面板 `model-picker` 分组 + 文案 + settings-model 目录。
 8. [x] Playwright：`tests/model-picker-wheel.spec.ts`（滚轮预览+一次提交、滚回原样不落盘、下拉吃设置、设置开关/自定义项增删）；theme-check `model-picker-settings-{dark,light}`。
 9. [x] `pnpm test:quality`、窄测试、快照；AGENTS.md 坑位表补 #405；打包。
+10. [x] 验证同帧连滚后立即发送：最终请求档位、思考开关、即时保存次数及模型偏好恢复。

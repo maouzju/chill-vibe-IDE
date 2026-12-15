@@ -146,3 +146,9 @@ Verification record (2026-10-16): `pnpm test` passed 3245 tests with 2 skipped; 
 - [x] `watchClientDisconnect` + `ClientGoneError`: one abort signal per request for the upstream fetch, the backoff wait, and the Responses tail poll; `relaySseStream` cancels a stream it did not drain.
 - [x] Network-layer failures are labelled `network_<code>` in the disconnect stats instead of `unknown`.
 - [x] Run the focused proxy tests and `pnpm test:quality`; package the verified bug fix.
+
+## 2026-12-15 多媒体会话
+
+- [x] 隔离 Codex 0.177.3 + 44 段合成 WAV：旧版 413，新版回环收到 35,728,462 字节并完成。回归验证重试及压缩的字节摘要、显式上限。
+- [x] 修复 Responses 体积限制和 413 重发；验证 503 重试、重连占位、上游 413 只请求一次及其他路径原上限。
+- [x] 173 项定向测试通过，质量检查通过，Windows ZIP 及免解压目录已生成。

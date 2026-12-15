@@ -1234,6 +1234,41 @@ describe('windows zip update job — end-to-end PowerShell run', () => {
     }
   })
 
+  test('a backup inspection error cannot block launching the verified app', async (t) => {
+    if (process.platform !== 'win32') return t.skip()
+    const lab = await createUpdateJobLab({ completePayload: true })
+    try {
+      const script = await readFile(lab.scriptPath, 'utf8')
+      const probe = 'if (!(Test-Path -LiteralPath $backupDir)) { break }'
+      assert.ok(script.includes(probe))
+      await writeFile(lab.scriptPath, script.replace(probe, "throw 'backup access denied'"))
+      const result = runPowerShellScriptFile(lab.scriptPath)
+      assert.equal(result.status, 0, result.stderr)
+      assert.ok(await waitForFile(lab.launchLogPath, 3_000))
+    } finally {
+      await removeLabRoot(lab.root)
+    }
+  })
+
+  test('retries backup cleanup after a transient Windows file lock', async (t) => {
+    if (process.platform !== 'win32') return t.skip()
+    const lab = await createUpdateJobLab({ completePayload: true })
+    try {
+      const script = await readFile(lab.scriptPath, 'utf8')
+      const cleanup = 'Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue'
+      assert.ok(script.includes(cleanup))
+      const injected = script.replace(cleanup,
+        'if (!$global:cleanupBlocked) { $global:cleanupBlocked = $true } else { ' + cleanup + ' }')
+      await writeFile(lab.scriptPath, injected)
+      const result = runPowerShellScriptFile(lab.scriptPath)
+      assert.equal(result.status, 0, result.stderr)
+      assert.equal(existsSync(lab.backupDir), false)
+      assert.ok(await waitForFile(lab.launchLogPath, 3_000))
+    } finally {
+      await removeLabRoot(lab.root)
+    }
+  })
+
   test('replaces the install and launches the app when the payload is complete', async (t) => {
     if (process.platform !== 'win32') {
       t.skip('The Windows zip update job only runs on win32.')

@@ -69,3 +69,8 @@ The streaming indicator must not describe completed, failed, or declined command
 ## Theme / UI
 
 Must render correctly in both light and dark themes. Reuse existing `streaming-indicator` layout and token colors.
+
+## 2026-12-15 多媒体会话
+
+- Codex 的长音频、图片等历史超过 32 MiB 时，常规请求和压缩请求仍须完整送达；不得删改历史或自动换会话。
+- 明确的 HTTP 413 不能靠重发恢复。保留报错和手动操作，禁止应用自动续传及延迟重发；网络中断仍可恢复。

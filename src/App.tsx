@@ -81,7 +81,7 @@ import {
 } from '../shared/provider-profile-import'
 import { getReasoningLabel, getReasoningOptionsForModel, normalizeReasoningEffort } from '../shared/reasoning'
 import { getInterruptedSessionResumeRequest } from '../shared/interrupted-session-recovery'
-import { formatLocalSlashHelp, parseSlashCommandInput } from '../shared/slash-commands'
+import { formatLocalSlashHelp, parseSlashCommandInput, type ParsedSlashCommand } from '../shared/slash-commands'
 import {
   buildSystemPromptForModel,
   defaultSystemPrompt,
@@ -7384,6 +7384,7 @@ function App() {
           const previouslyRejectedUpstream =
             card.provider === 'claude' && isClaudePreviouslyRejectedUpstreamError(message)
           if (!shouldScheduleFallbackRetryAfterStreamFailure({
+            message,
             previouslyRejectedUpstream,
             lostStreamStopReason: Boolean(lostStreamStopReason),
             sensitiveWordRejection: isSensitiveWordRejection(message),
@@ -8276,14 +8277,9 @@ function App() {
   }, [setupStatus])
 
   const handleLocalSlashCommand = useCallback(
-    async (columnId: string, card: ChatCard, prompt: string) => {
+    async (columnId: string, card: ChatCard, parsed: ParsedSlashCommand) => {
       const column = getColumn(columnId)
       if (!column) {
-        return false
-      }
-
-      const parsed = parseSlashCommandInput(prompt)
-      if (!parsed) {
         return false
       }
 
@@ -8496,7 +8492,14 @@ function App() {
     const shouldStartFreshForModelChange = Boolean(card.sessionId?.trim()) && !resumeSessionId
     const parsedSlashCommand = parseSlashCommandInput(prompt)
 
-    if (!options.skipLocalSlashCommands && attachments.length === 0 && (await handleLocalSlashCommand(columnId, card, prompt))) {
+    // 普通消息也 await 一次空检查，会让清空草稿的重绘插到发送前。
+    // 2026-12-15 同页对照：点击到请求 149–196ms → 6–7ms。只等真正的命令。
+    if (
+      parsedSlashCommand &&
+      !options.skipLocalSlashCommands &&
+      attachments.length === 0 &&
+      (await handleLocalSlashCommand(columnId, card, parsedSlashCommand))
+    ) {
       return
     }
 

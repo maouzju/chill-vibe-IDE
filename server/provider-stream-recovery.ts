@@ -2,6 +2,7 @@ import type { ChatRequest, StreamActivity, StreamErrorEvent, StreamErrorHint } f
 import { isModelSafeguardRefusal } from '../shared/model-safeguard-refusal.js'
 import { isPreviouslyRejectedUpstreamMessage } from '../shared/previously-rejected-upstream.js'
 import { isRelaySessionBlockedMessage } from '../shared/relay-session-blocked.js'
+import { isRequestTooLarge } from '../shared/request-too-large.js'
 import { isSensitiveWordRejection } from '../shared/sensitive-word-rejection.js'
 
 // Whether a structured activity proves the turn actually produced output for the
@@ -212,7 +213,7 @@ export const classifyProviderStreamErrorRecovery = (
   // 中转站 403 屏蔽该会话时，原地 --resume 必 403，而唯一自动绕过手段是清空原会话重开，
   // 会永久毁掉原本几十万 token 的上下文；停在报错并保留原 sessionId，让用户换另一家线路
   // 继续原会话或自行 /new。
-  if (isRelaySessionBlockedMessage(message) || isModelSafeguardRefusal(message)) {
+  if (isRelaySessionBlockedMessage(message) || isModelSafeguardRefusal(message) || isRequestTooLarge(message)) {
     return {}
   }
 

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import http from 'node:http'
 import { once } from 'node:events'
 import { describe, it } from 'node:test'
@@ -175,6 +176,82 @@ const removeTempDir = async (dir: string) => {
 }
 
 describe('internal resilient proxy', () => {
+  it('forwards Responses media over 32 MiB intact on retry and compaction', async () => {
+    const received: string[] = []
+    const upstream = http.createServer(async (request, response) => {
+      const hash = createHash('sha256')
+      for await (const chunk of request) hash.update(chunk)
+      received.push(hash.digest('hex'))
+      if (received.length === 1) return response.writeHead(503).end()
+      if (request.url === '/v1/responses/compact') return response.end('compact')
+      response.setHeader('content-type', 'text/event-stream')
+      writeSseEvents(response, [{ type: 'response.completed', response: { id: 'resp_media' } }])
+      response.end()
+    })
+    const proxy = await startResilientProxyServer({
+      provider: 'codex', upstreamBaseUrl: await listenOnLoopback(upstream), maxRecoveryRetries: 1, retryDelayBaseMs: 1,
+    })
+    try {
+      const body = Buffer.from('{ "input": "data:audio/wav;base64,' + 'A'.repeat(32 * 1024 * 1024) + '", "stream": true }')
+      const digest = createHash('sha256').update(body).digest('hex')
+      const init = { method: 'POST', headers: { 'content-type': 'application/json' }, body }
+      const reply = await fetch(proxy.origin + '/responses', init)
+      assert.equal(reply.status, 200)
+      assert.ok(hasResponsesCompletedEvent(await reply.text()))
+      assert.equal(await (await fetch(proxy.origin + '/v1/responses/compact', init)).text(), 'compact')
+      assert.deepEqual(received, [digest, digest, digest])
+    } finally {
+      await proxy.stop()
+      await closeServer(upstream)
+    }
+  })
+
+  it('preserves HTTP 413 in the SSE error when an interrupted Responses stream is retried', async () => {
+    let attempts = 0
+    const upstream = http.createServer((request, response) => {
+      request.resume()
+      if (++attempts === 1) {
+        response.writeHead(200, { 'content-type': 'text/event-stream' }).end(': keepalive\n\n')
+        return
+      }
+      response.writeHead(413).end('limit exceeded')
+    })
+    const proxy = await startResilientProxyServer({
+      provider: 'codex', upstreamBaseUrl: await listenOnLoopback(upstream), maxRecoveryRetries: 2, retryDelayBaseMs: 1,
+    })
+    try {
+      const reply = await fetch(proxy.origin + '/responses', {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"stream":true}',
+      })
+      assert.equal(reply.status, 200)
+      assert.match(await reply.text(), /HTTP 413: limit exceeded/)
+      assert.equal(attempts, 2)
+    } finally {
+      await proxy.stop()
+      await closeServer(upstream)
+    }
+  })
+
+  it('still enforces an explicit Responses body limit before contacting the upstream', async () => {
+    let attempts = 0
+    const upstream = http.createServer((_request, response) => {
+      attempts++
+      response.end()
+    })
+    const proxy = await startResilientProxyServer({
+      provider: 'codex', upstreamBaseUrl: await listenOnLoopback(upstream), maxRequestBodyBytes: 8,
+    })
+    try {
+      const reply = await fetch(proxy.origin + '/v1/responses', { method: 'POST', body: '{"stream":true}' })
+      assert.equal(reply.status, 413)
+      await reply.text()
+      assert.equal(attempts, 0)
+    } finally {
+      await proxy.stop()
+      await closeServer(upstream)
+    }
+  })
+
 
   it('strips content-encoding from gzip upstream streams so clients never hit ZlibError', async () => {
     let upstreamAcceptEncoding: string | undefined

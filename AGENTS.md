@@ -926,3 +926,4 @@ A living list of traps that have wasted time before. **When you hit a new pitfal
 | 556 | 会话 GIF 走 canvas 转 PNG 会丢动画；离屏缩略图的 src 还可能只是定格帧。 | 右键和灯箱都通过 copyImageToClipboard 复制原图，优先取 data-lightbox-src，桌面按协议返回的快照字节复制 GIF 文件。用两帧样本比对剪贴板原图，不只断言写入成功。见 docs/specs/chat-gif-copy。 |
 | 557 | 模型菜单只留两个型号，新建时仍偶尔选回关掉的型号。旧列、活动卡、上次选择和设置默认都可能残留。 | 自动新建和启动初始卡共用 getNewSessionModel；看用户的 false 覆盖值，不拿旧卡当菜单 current（会临时补回隐藏项），也不改历史会话。见 pin-new-session-defaults。 |
 | 558 | Claude 原生 Agent 只有四个别名，点名 Astra 时改派 Fable。 | 跨类型应使用 chill_vibe_agents，不能扩写原生工具的枚举。令牌只在活动回合有效，常驻进程按实际 child 复用；Codex 启动后托管沙箱收窄也要撤权。见 scripts/probe-cross-provider-subagents.mjs 和 tests/cross-provider-subagents.test.ts。 |
+| 559 | Git 提交失败时换行警告盖住真实原因。2026-12-15 隔离复现：45 个文件产生 80 条提醒；只在超时分支去噪漏掉了普通非零退出，古法 Git 刷新又会冲掉报错。 | 普通失败与超时共用 gitDiagnosticText，过滤后再决定是否回退 stdout；失败后的 refreshStatus 携带原提示。守卫 git-run-timeout、git-notice-multiline、theme-check。 |

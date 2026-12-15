@@ -56,10 +56,17 @@ export type GitSyncStep =
 
 export type GitOperationNotice = {
   tone: 'info' | 'success' | 'error'
+  title?: string
   message: string
   /** true = 飘字：渲染成不占布局的浮层，并由 hub 在 TRANSIENT_NOTICE_MS 后自动清掉。 */
   transient?: boolean
 }
+
+export const commitFailureNotice = (error: unknown, language: AppLanguage): GitOperationNotice => ({
+  tone: 'error',
+  title: language === 'zh-CN' ? '提交失败' : 'Commit failed',
+  message: errorMessage(error, ''),
+})
 
 export type GitOperationSnapshot = {
   agentPanelOpen: boolean
@@ -801,7 +808,6 @@ export const createGitOperationHub = (deps: GitOperationHubDeps) => {
     const session = getSession(workspacePath)
     const blockedFiles = session.snapshot.blockedFiles
     if (!blockedFiles || blockedFiles.length === 0) return
-    const text = getGitLocaleText(language)
 
     patch(workspacePath, { commitingBlocked: true })
 
@@ -823,7 +829,7 @@ export const createGitOperationHub = (deps: GitOperationHubDeps) => {
       patch(workspacePath, {
         commitingBlocked: false,
         blockedFiles: null,
-        notice: { tone: 'error', message: errorMessage(error, text.commitError) },
+        notice: commitFailureNotice(error, language),
       })
       return
     }
@@ -901,7 +907,7 @@ export const createGitOperationHub = (deps: GitOperationHubDeps) => {
       })
     } catch (error) {
       patch(nextWorkspacePath, {
-        notice: { tone: 'error', message: errorMessage(error, text.commitError) },
+        notice: commitFailureNotice(error, language),
       })
     } finally {
       patch(nextWorkspacePath, { commitNewPending: false })

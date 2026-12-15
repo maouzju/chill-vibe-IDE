@@ -14,6 +14,8 @@ import {
 import type { AppLanguage, GitChange, GitCommit, GitStatus } from '../../shared/schema'
 import { getGitLocaleText } from '../../shared/i18n'
 import { GitDiffPreview } from './GitDiffPreview'
+import { GitNotice } from './GitFailureText'
+import { commitFailureNotice, type GitOperationNotice as NoticeState } from './git-operation-hub'
 import { useDialogFocus } from './dialog-focus'
 import { CloseIcon, IconButton, SlidersIcon } from './Icons'
 import {
@@ -40,13 +42,6 @@ import {
   resolveGitContextTarget,
   type GitChangeSelection,
 } from './git-selection'
-
-type NoticeTone = 'info' | 'success' | 'error'
-
-type NoticeState = {
-  tone: NoticeTone
-  message: string
-}
 
 type ActiveTab = 'changes' | 'history'
 export type GitFullDialogMode = 'full' | 'incremental'
@@ -218,14 +213,15 @@ export const GitFullDialog = ({
   }, [language])
 
   const refreshStatus = useCallback(async (nextNotice?: NoticeState | null) => {
+    // 操作失败后也要重新读取索引，但刷新成功不能把刚显示的失败原因清空。
+    setNotice(nextNotice ?? null)
     try {
       const nextStatus = await fetchGitStatus(workspacePath)
       startTransition(() => {
         propagateStatus(nextStatus)
-        setNotice(nextNotice ?? null)
       })
     } catch (error) {
-      setNotice({
+      setNotice(nextNotice ?? {
         tone: 'error',
         message: errorMessage(error, text.refreshError),
       })
@@ -643,11 +639,10 @@ export const GitFullDialog = ({
       })
     } catch (error) {
       clearOptimisticStageState(paths)
-      setNotice({
+      await refreshStatus({
         tone: 'error',
         message: errorMessage(error, text.stageError),
       })
-      await refreshStatus()
     } finally {
       clearStagePending(['__all__'])
     }
@@ -670,11 +665,10 @@ export const GitFullDialog = ({
       })
     } catch (error) {
       clearOptimisticStageState([change.path])
-      setNotice({
+      await refreshStatus({
         tone: 'error',
         message: errorMessage(error, text.stageError),
       })
-      await refreshStatus()
     } finally {
       clearStagePending([change.path])
     }
@@ -743,11 +737,10 @@ export const GitFullDialog = ({
         setNotice(result.message ? { tone: 'info', message: result.message } : null)
       })
     } catch (error) {
-      setNotice({
+      await refreshStatus({
         tone: 'error',
         message: errorMessage(error, text.pullError),
       })
-      await refreshStatus()
     } finally {
       setPullPending(false)
     }
@@ -765,11 +758,10 @@ export const GitFullDialog = ({
         })
       })
     } catch (error) {
-      setNotice({
+      await refreshStatus({
         tone: 'error',
         message: errorMessage(error, text.pushError),
       })
-      await refreshStatus()
     } finally {
       setPushPending(false)
     }
@@ -799,11 +791,7 @@ export const GitFullDialog = ({
         setHistoryCommits([])
       })
     } catch (error) {
-      setNotice({
-        tone: 'error',
-        message: errorMessage(error, text.commitError),
-      })
-      await refreshStatus()
+      await refreshStatus(commitFailureNotice(error, language))
     } finally {
       setCommitPending(false)
     }
@@ -951,14 +939,7 @@ export const GitFullDialog = ({
           ) : null}
 
           {/* ── Notice ──────────────────────────────────────────────────── */}
-          {notice ? (
-            <div
-              className={`git-tool-notice is-${notice.tone}`}
-              role={notice.tone === 'error' ? 'alert' : 'status'}
-            >
-              {notice.message}
-            </div>
-          ) : null}
+          {notice ? <GitNotice notice={notice} language={language} /> : null}
 
           {/* ── Conflict banner ─────────────────────────────────────────── */}
           {gitStatus.hasConflicts ? (

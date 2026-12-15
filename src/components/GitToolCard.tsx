@@ -37,6 +37,7 @@ import {
 } from './git-utils'
 import { GitFullDialog, type GitFullDialogMode } from './GitFullDialog'
 import { GitAgentPanel } from './GitAgentPanel'
+import { GitNotice } from './GitFailureText'
 import { GitSyncPanel } from './GitSyncPanel'
 import { HoverTooltip } from './HoverTooltip'
 import { useFilePathContextMenu } from './use-file-path-context-menu'
@@ -46,6 +47,7 @@ import {
   type GitAgentSessionHandle,
   type GitAgentSessionRequest,
   type GitOperationContext,
+  type GitOperationNotice as NoticeState,
 } from './git-operation-hub'
 import {
   getGitDashboardFileListWindow,
@@ -65,15 +67,6 @@ import {
   type GitStatusFidelity,
   type GitStatusRefreshTrigger,
 } from './git-status-previews'
-
-type NoticeTone = 'info' | 'success' | 'error'
-
-type NoticeState = {
-  tone: NoticeTone
-  message: string
-  /** 飘字：渲染成不占布局的浮层，由 git-operation-hub 负责自动过期。 */
-  transient?: boolean
-}
 
 export type GitInfoSummary = {
   repoName: string
@@ -895,12 +888,7 @@ export const GitToolCard = ({
             </span>
           </div>
         ) : (
-          <div
-            className={`git-tool-notice is-${displayNotice.tone}`}
-            role={displayNotice.tone === 'error' ? 'alert' : 'status'}
-          >
-            {displayNotice.message}
-          </div>
+          <GitNotice notice={displayNotice} language={language} />
         )
       ) : null}
 

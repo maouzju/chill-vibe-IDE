@@ -717,6 +717,18 @@ test('a sync after the conflict session tab was closed opens a fresh session', a
   assert.equal(fake.calls.includes('pushGitChanges'), false)
 })
 
+test('commit rejection keeps the failed action and the original diagnostic together', async () => {
+  const fake = createFakeDeps()
+  fake.deps.commitGitChanges = async () => { throw new Error('hook rejected') }
+  const hub = createGitOperationHub(fake.deps)
+  const ws = 'D:\\repo'
+  rememberGitChangeSnapshot(ws, [])
+  await hub.runCommitNew({ ...createContext(ws), language: 'zh-CN' })
+  const notice = hub.getSnapshot(ws).notice
+  assert.equal(notice?.message, 'hook rejected')
+  assert.equal(notice?.title, '提交失败')
+})
+
 test('runCommitNew finishes in the background and records a success notice', async () => {
   const fake = createFakeDeps()
   const hub = createGitOperationHub(fake.deps)

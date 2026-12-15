@@ -56,6 +56,32 @@ class SilentGitChild extends EventEmitter {
 
 const createSilentGitChild = () => new SilentGitChild() satisfies SupervisedGitChild
 
+test('nonzero git exits filter only conversion warnings before choosing diagnostic output', guardedTest, async () => {
+  const noise = [
+    "warning: in the working copy of 'x.ts', LF will be replaced by CRLF the next time Git touches it",
+    'warning: CRLF will be replaced by LF in x.ts.',
+  ].join('\r\n') + '\r\n'
+  const failure = async (stderr: string, stdout = '') => {
+    const child = createSilentGitChild()
+    const run = superviseGitChild(child, ['commit', '-m', 'private subject'])
+    child.stderr.write(noise.repeat(80) + stderr)
+    child.stdout.write(stdout)
+    child.emit('close', 1)
+    return run
+  }
+  await assert.rejects(failure('fatal: hook rejected'), { message: 'fatal: hook rejected' })
+  await assert.rejects(failure('', 'nothing to commit\n'), { message: 'nothing to commit' })
+  await assert.rejects(failure('warning: in the working copy of x: permission denied\n'), {
+    message: 'warning: in the working copy of x: permission denied',
+  })
+  await assert.rejects(failure(''), { message: 'git commit failed with exit code 1.' })
+  await assert.rejects(failure('error: blocked\n' + 'ok\n'.repeat(10_000) + 'details'), (error: Error) => {
+    assert.match(error.message, /^error: blocked[\s\S]+details$/)
+    assert.ok(error.message.length <= 16_004)
+    return true
+  })
+})
+
 const runGitCli = async (cwd: string, args: string[]) =>
   await new Promise<void>((resolve, reject) => {
     const child = spawn('git', args, { cwd, stdio: 'ignore', windowsHide: true })

@@ -171,6 +171,22 @@ const installMockApis = async (page: Page) => {
   })
 }
 
+test('full Git keeps the commit rejection after refreshing the index', async ({ page }) => {
+  await installMockApis(page)
+  const status = createGitStatus()
+  status.changes[0] = { ...status.changes[0]!, staged: true, stagedStatus: 'M', workingTreeStatus: ' ' }
+  status.summary = { ...status.summary, staged: 1, unstaged: 0 }
+  await page.route('**/api/git/status**', route => route.fulfill({ json: status }))
+  await page.goto(appUrl)
+  await page.locator('.chat-empty-tool-button').filter({ hasText: 'Git' }).first().click()
+  await page.getByRole('button', { name: '古法 Git' }).click()
+  const dialog = page.locator('.is-git-full')
+  const submit = dialog.locator('.git-commit-panel button.is-primary')
+  await submit.click()
+  await expect(submit).toBeEnabled()
+  await expect(dialog.getByRole('alert')).toContainText('gpg failed to sign the data')
+})
+
 test('a multi-line git failure keeps its line breaks in the notice', async ({ page }) => {
   await installMockApis(page)
   await page.goto(appUrl)

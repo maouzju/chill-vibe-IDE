@@ -241,14 +241,23 @@ export const decodeGitStreamChunks = (chunks: readonly Buffer[]) => {
   return Buffer.concat(chunks as Buffer[]).toString('utf8')
 }
 
+// 2026-12-15：45 个文件的 commit --only 实测产生 80 条换行提醒，盖住了 hook 失败。
+// 必须先过滤再选择输出流，否则只有提醒的 stderr 仍会挡住 stdout 中真正的原因。
+// 只匹配转换提示，不改变 Git 的安全检查，也不能丢掉其他 warning 或 fatal。
+const gitLineEndingNoisePattern = /^warning: (?:in the working copy of .+, )?(?:LF will be replaced by CRLF|CRLF will be replaced by LF)\b/
+const gitDiagnosticText = (output: string) => output
+  .split(/\r?\n/)
+  .filter((line) => !gitLineEndingNoisePattern.test(line.trim()))
+  .join('\n')
+  .trim()
+
 const formatGitFailure = (args: string[], result: GitRunResult) => {
-  const message = [result.stderr.trim(), result.stdout.trim()].find((entry) => entry.length > 0)
-
-  if (message) {
-    return message
+  const message = gitDiagnosticText(result.stderr) || gitDiagnosticText(result.stdout)
+  if (!message) {
+    return `git ${findGitSubcommand(args) ?? 'command'} failed with exit code ${result.exitCode}.`
   }
-
-  return `git ${args.join(' ')} failed with exit code ${result.exitCode}.`
+  // 兼顾开头的 fatal 和末尾的检查结果，避免将整个构建日志送入 IPC。
+  return message.length > 16_000 ? `${message.slice(0, 4_000)}\n…\n${message.slice(-12_000)}` : message
 }
 
 // 症状 — 2026-08-13 用户提交失败，全部信息就是 `... timed out after 120000ms and was
@@ -260,19 +269,12 @@ const formatGitFailure = (args: string[], result: GitRunResult) => {
 // 只取尾部 — 卡死前 git 可能已经吐了几 MB（如 LFS 进度），整段拼进 Error.message 会
 //   随异常一路传到渲染层的气泡里。
 const gitRunOutputExcerptLimit = 2_000
-// 2026-08-13 实测：一个只有 1 个文件的仓库，commit 的 stderr 里已经躺着 2 行换行符
-// 提醒；截图里那次提交是 58 个文件。它和卡死毫无关系，却会把唯一有用的那行挤出摘录
-// 窗口——留着它等于没带输出。这里只滤这一种：它的措辞由 git 固定生成，判定无歧义。
-const gitLineEndingNoisePattern = /^warning: (in the working copy of|CRLF will be replaced by|LF will be replaced by)/
 
 const withGitRunOutput = (message: string, result: GitRunResult) => {
-  const excerpt = [result.stderr.trim(), result.stdout.trim()]
-    .filter((entry) => entry.length > 0)
+  const excerpt = [result.stderr, result.stdout]
+    .map(gitDiagnosticText)
+    .filter(Boolean)
     .join('\n')
-    .split('\n')
-    .filter((line) => !gitLineEndingNoisePattern.test(line.trim()))
-    .join('\n')
-    .trim()
     .slice(-gitRunOutputExcerptLimit)
 
   return excerpt.length > 0 ? `${message}\n${excerpt}` : message
@@ -2328,7 +2330,7 @@ export const setGitWorkspaceStage = async ({
           .map((line) => line.trim())
           .filter((line) => /^(fatal|error):/i.test(line))
         if (fatalLines.length > 0 || !/paths are ignored by one of your \.gitignore files/i.test(addResult.stderr)) {
-          throw new Error(fatalLines.join('\n') || addResult.stderr.trim() || 'git add failed')
+          throw new Error(fatalLines.join('\n') || formatGitFailure(['add'], addResult))
         }
       }
     }

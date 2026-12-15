@@ -11504,6 +11504,24 @@ body,
   overflow-wrap: anywhere;
 }
 
+.git-failure-details > summary {
+  width: fit-content;
+  margin-top: 0.3rem;
+  cursor: pointer;
+  font-size: 0.9em;
+}
+
+.git-failure-details > summary:hover {
+  text-decoration: underline;
+}
+
+.git-failure-details > div {
+  max-height: min(12rem, 25vh);
+  overflow: auto;
+  margin-top: 0.35rem;
+  user-select: text;
+}
+
 .git-tool-notice.is-info,
 .git-tool-notice.is-success {
   background: var(--git-tool-notice-info-bg);

@@ -3,6 +3,7 @@ import { useMemo } from 'react'
 import type { AppLanguage } from '../../shared/schema'
 import { getGitLocaleText } from '../../shared/i18n'
 import type { GitSyncStep } from './git-operation-hub'
+import { GitFailureText } from './GitFailureText'
 
 // 纯展示组件：pull/push 的状态机由 git-operation-hub 持有，
 // 卡片切到后台或被 unmount 时同步照常进行，这里只渲染 hub 快照里的步骤。
@@ -32,7 +33,7 @@ export const GitSyncPanel = ({ step, language, onRetry, onClose }: GitSyncPanelP
 
       {step.kind === 'error' ? (
         <div className="git-tool-notice is-error" role="alert">
-          {step.message}
+          <GitFailureText message={step.message} language={language} />
           <div className="git-agent-error-actions">
             <button type="button" className="git-tool-button" onClick={onRetry}>
               {text.refresh}

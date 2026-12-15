@@ -8947,6 +8947,49 @@ test('git full dialog header stays compact on a wide light-theme card', async ({
 })
 
 for (const theme of ['dark', 'light'] as const) {
+  test(`git commit failure highlights the failed check - ${theme}`, async ({ page }) => {
+    await page.setViewportSize({ width: theme === 'dark' ? 500 : 900, height: 820 })
+    const state = createMockState()
+    state.settings.theme = theme
+    state.settings.language = 'zh-CN'
+    const column = state.columns[0]!
+    column.width = theme === 'dark' ? 460 : 720
+    column.cards = [{ ...column.cards[0]!, messages: [], draft: '', size: 720 }]
+    await mockAppApis(page, { state })
+    const status = {
+      workspacePath: column.workspacePath, isRepository: true, repoRoot: column.workspacePath,
+      branch: 'main', ahead: 0, behind: 0, hasConflicts: false, clean: false,
+      summary: { staged: 1, unstaged: 0, untracked: 0, conflicted: 0 },
+      changes: [{ path: 'engine.js', kind: 'modified', stagedStatus: 'M', workingTreeStatus: ' ', staged: true, conflicted: false }],
+    }
+    await page.route('**/api/git/status**', route => route.fulfill({ json: status }))
+    await page.route('**/api/git/stage', route => route.fulfill({ json: status }))
+    const reason = '支面带货也能跟进当拍让出的格子，堵住才抽底 5/10'
+    const message = "Error invoking remote method 'desktop:commit-git-changes': Error: "
+      + '检查通过 8/8\n'.repeat(50) + reason + '\n反例：左侧有障碍\n移动检查 4/4'
+    await page.route('**/api/git/commit', route => route.fulfill({ status: 500, json: { message } }))
+    await page.goto(appUrl)
+    await page.locator('.chat-empty-tool-button').filter({ hasText: 'Git' }).first().click()
+    await page.getByRole('button', { name: '提交新增', exact: true }).click()
+    const notice = page.locator('.git-tool-notice.is-error')
+    await expect(notice).toBeVisible()
+    await expect(notice).not.toContainText('desktop:commit-git-changes', { timeout: 2000 })
+    await expect(notice).toContainText('提交失败')
+    await page.mouse.move(1, 1)
+    await expect(notice).toHaveScreenshot(`git-commit-failure-${theme}.png`)
+    expect(await notice.innerText()).toContain(reason)
+    expect(await notice.innerText()).not.toContain('检查通过')
+    const toggle = notice.locator('summary')
+    await toggle.hover()
+    await expect(toggle).toHaveCSS('text-decoration-line', 'underline')
+    await toggle.focus()
+    await toggle.press('Enter')
+    expect(await notice.innerText()).toContain('反例：左侧有障碍')
+    expect((await notice.boundingBox())!.height).toBeLessThan(350)
+    await toggle.click()
+    expect(await notice.innerText()).not.toContain('反例')
+  })
+
   test(`git deleted file rows - ${theme}`, async ({ page }) => {
     await page.setViewportSize({ width: 850, height: 850 })
     const state = createMockState()

@@ -4,6 +4,7 @@ import type { AppLanguage } from '../../shared/schema'
 import { getGitLocaleText } from '../../shared/i18n'
 import type { GitAgentPhase } from './git-operation-hub'
 import { GitAgentStrategyList } from './GitAgentStrategyList'
+import { GitFailureText } from './GitFailureText'
 import type { CommitStrategy } from './git-agent-panel-utils'
 
 // 纯展示组件：分析/执行的生命周期由 git-operation-hub 持有，
@@ -66,7 +67,7 @@ export const GitAgentPanel = ({
 
       {phase.kind === 'done' ? (
         <div className={`git-tool-notice is-${phase.success ? 'success' : 'error'}`} role="status">
-          {phase.message}
+          {phase.success ? phase.message : <GitFailureText message={phase.message} language={language} />}
           <button type="button" className="git-tool-button" onClick={onClose}>
             {text.closeFullGit}
           </button>
@@ -75,7 +76,7 @@ export const GitAgentPanel = ({
 
       {phase.kind === 'error' ? (
         <div className="git-tool-notice is-error" role="alert">
-          {phase.message}
+          <GitFailureText message={phase.message} language={language} />
           <div className="git-agent-error-actions">
             <button type="button" className="git-tool-button" onClick={onRetry}>
               {text.refresh}

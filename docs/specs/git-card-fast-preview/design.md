@@ -88,3 +88,7 @@ Git 卡片常驻在布局中，即使 tab 不可见也不会卸载。因此刷�
 - `pullGitWorkspace` 首先成功执行 `fetch --prune`，使远端删除分支后的旧 tracking 引用失效；失败则直接报错。随后 `rev-parse --verify --quiet <upstream>^{commit}`，ref 不存在就返回 `Remote branch … does not exist yet; nothing to pull.`，让同步继续到 push。未配置 tracking 的行为不变。
 - `pushGitWorkspace` 在 `[gone]` 时读取 upstream 的真实远端名与完整目标 ref，用 `push -- <remote> HEAD:<remote-ref>` 显式创建分支。保留 tracking 配置，不强推；正常 tracking 的推送路径不变。
 - 否决的替代：把 upstream 置空会让同步按钮整个消失；按 pull 报错文案兜底会随 git 版本/语言漂移。未配 tracking 的仓库不走这条捷径。见 AGENTS.md pitfall #368。
+
+## Git 失败提示
+后端仅在构建失败消息时去掉 Git 的 LF/CRLF 转换提醒，再选用诊断输出。超时、普通非零退出、手动检查退出码共用过滤规则；不修改原始进程结果。前端在 Git 错误展示处统一去掉 IPC 包装，长日志优先提取明确报错或未通过的检查计数，详情在卡内滚动。摘要不参与提交判断。
+普通错误超过 16000 字符时保留前 4000 和后 12000 字符。古法 Git 在操作失败后仍要刷新索引，刷新不能清掉操作失败的提示。

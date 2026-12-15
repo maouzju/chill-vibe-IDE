@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
-import { createDefaultSettings } from '../shared/default-state.ts'
+import { createColumn, createDefaultSettings } from '../shared/default-state.ts'
+import { GIT_TOOL_MODEL } from '../shared/models.ts'
+import { controlSearch, findSettingControl, resolveSettingsChat, supportsSessionSetting } from '../src/components/settings/control-search.ts'
 import type { CliCompatStatus } from '../shared/cli-compat.ts'
 import type { OnboardingStatus, ProviderStatus } from '../shared/schema.ts'
 import {
@@ -130,6 +132,44 @@ describe('settings catalog', () => {
     assert.equal(item?.tier, 'basic')
     assert.ok(item?.hint?.['zh-CN'], 'auto-compact needs a zh hint')
     assert.ok(item?.hint?.en, 'auto-compact needs an en hint')
+  })
+})
+
+describe('settings control lookup', () => {
+  it('indexes the actual bilingual names and short names without stealing group queries', () => {
+    for (const control of controlSearch) {
+      assert.ok(settingsItemCatalog.some(item => item.id === control.group))
+      for (const name of control.names) assert.equal(findSettingControl(name)?.id, control.id, name)
+    }
+    assert.equal(findSettingControl(' AUTO-retry ')?.id, 'retry')
+    assert.equal(findSettingControl('思考度')?.id, 'reasoning-defaults')
+    assert.equal(findSettingControl('快速模式')?.id, 'fast')
+    for (const query of ['', '模型', '安全', 'proxy', '不存在的设置']) assert.equal(findSettingControl(query), undefined)
+  })
+
+  it('does not redirect a stale or ambiguous target to the first chat or a tool', () => {
+    const a = createColumn()
+    const b = createColumn()
+    const target = { columnId: b.id, paneId: b.layout.id }
+    assert.equal(resolveSettingsChat([a, b], null), null)
+    assert.equal(resolveSettingsChat([a], target), null)
+    assert.equal(resolveSettingsChat([a, b], { ...target, paneId: 'gone' }), null)
+    const current = resolveSettingsChat([a, b], target)
+    assert.ok(current)
+    assert.equal(resolveSettingsChat([b], null), current)
+    assert.equal(resolveSettingsChat([{ ...b, docked: true }], target), null)
+    current.model = GIT_TOOL_MODEL
+    assert.equal(resolveSettingsChat([a, b], target), null)
+  })
+
+  it('only offers session controls that exist in the current menu', () => {
+    const chat = resolveSettingsChat([createColumn()], null)
+    assert.ok(chat)
+    const settings = createDefaultSettings()
+    assert.equal(supportsSessionSetting('fast', { ...chat, provider: 'claude' }, settings), false)
+    assert.equal(supportsSessionSetting('fast', { ...chat, provider: 'codex' }, settings), true)
+    assert.equal(supportsSessionSetting('wake-timer', chat, { ...settings, wakeTimerEnabled: false }), false)
+    assert.equal(supportsSessionSetting('repeat-loop', chat, { ...settings, repeatLoopEnabled: false }), false)
   })
 })
 

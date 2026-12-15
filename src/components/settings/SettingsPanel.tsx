@@ -12,6 +12,7 @@ import {
   type SettingsItemMeta,
 } from './settings-model'
 import { getSettingsPanelText } from './settings-text'
+import { findSettingControl, isStandaloneControl, type SessionSetting, type StandaloneControl } from './control-search'
 
 export type SettingsPanelItem = {
   id: string
@@ -22,7 +23,14 @@ export type SettingsPanelProps = {
   language: AppLanguage
   heading: string
   items: readonly SettingsPanelItem[]
-  /** 常驻在内容区顶部的东西（环境健康卡）。 */
+  controls: Record<StandaloneControl, ReactNode>
+  session: {
+    title: string
+    fastStatus: string
+    supports: (setting: SessionSetting) => boolean
+    open: (setting: SessionSetting) => void
+  } | null
+  /** 搜索时环境检查移到结果之后。 */
   banner?: ReactNode
   /** 外部请求聚焦某一项（健康卡「去连接账号」）。每次变化都会跳转一次。 */
   focusRequest?: { id: string; token: number } | null
@@ -31,7 +39,7 @@ export type SettingsPanelProps = {
 type ResolvedItem = SettingsItemMeta & { node: ReactNode }
 type SettingsView = 'basics' | SettingsCategoryId
 
-export function SettingsPanel({ language, heading, items, banner, focusRequest }: SettingsPanelProps) {
+export function SettingsPanel({ language, heading, items, controls, session, banner, focusRequest }: SettingsPanelProps) {
   const text = getSettingsPanelText(language)
   // 落地页是「基础」：五个新手必看项（系统提示词置顶）。分类只在用户主动点左边导航时才切过去。
   const [activeView, setActiveView] = useState<SettingsView>('basics')
@@ -54,9 +62,15 @@ export function SettingsPanel({ language, heading, items, banner, focusRequest }
   }, [items])
 
   const trimmedQuery = query.trim()
+  const control = findSettingControl(trimmedQuery)
+  const sessionSetting = control?.session && session?.supports(control.id) ? control.id : null
   const searchResults = useMemo(() => {
     if (!trimmedQuery) {
       return null
+    }
+    if (control) {
+      const group = resolvedById.get(control.group)
+      if (group) return [group]
     }
     const present = orderSettingsItems(
       settingsCategoryIds.flatMap((category) =>
@@ -64,7 +78,11 @@ export function SettingsPanel({ language, heading, items, banner, focusRequest }
       ),
     )
     return filterSettingsItems(present, trimmedQuery).map((meta) => resolvedById.get(meta.id) as ResolvedItem)
-  }, [resolvedById, trimmedQuery])
+  }, [control, resolvedById, trimmedQuery])
+
+  useEffect(() => {
+    if (trimmedQuery) contentRef.current?.closest('.app-panel-shell')?.scrollTo({ top: 0 })
+  }, [trimmedQuery])
 
   const categoryItems = useMemo(
     () =>
@@ -201,12 +219,42 @@ export function SettingsPanel({ language, heading, items, banner, focusRequest }
         </nav>
 
         <div className="settings-content" ref={contentRef}>
-          {banner}
+          {!searchResults && banner}
 
           {searchResults ? (
             <div className="settings-search-results" role="region" aria-label={text.searchLabel}>
-              <p className="settings-note settings-search-summary">{text.searchResultsTitle(searchResults.length)}</p>
-              {searchResults.length === 0 ? (
+              <p className="settings-note settings-search-summary">
+                {text.searchResultsTitle(searchResults.length + (sessionSetting ? 1 : 0))}
+              </p>
+              {control && searchResults[0] ? (
+                <>
+                  {sessionSetting && session && (
+                    <button
+                      type="button"
+                      className="settings-session-jump"
+                      data-session-setting={sessionSetting}
+                      onClick={() => session.open(sessionSetting)}
+                    >
+                      <span>
+                        {text.currentSession} · <strong>{session.title}</strong>
+                        {sessionSetting === 'fast' && ` · ${session.fastStatus}`}
+                      </span>
+                      <span>{text.goToSession} →</span>
+                    </button>
+                  )}
+                  <div className="settings-group settings-item" data-settings-item={control.group}>
+                    <div className="settings-item-head">
+                      <h3 className="settings-group-title">
+                        {control.session ? text.globalDefault : text.categories[searchResults[0].category]}
+                        {control.id === control.group && ` · ${searchResults[0].label[language]}`}
+                      </h3>
+                    </div>
+                    {!isStandaloneControl(control) ? searchResults[0].node : (
+                      <div className="settings-section">{controls[control.id]}</div>
+                    )}
+                  </div>
+                </>
+              ) : searchResults.length === 0 ? (
                 <div className="settings-empty">
                   <span>{text.searchEmpty}</span>
                 </div>
@@ -258,6 +306,7 @@ export function SettingsPanel({ language, heading, items, banner, focusRequest }
               ) : null}
             </div>
           )}
+          {searchResults && banner}
         </div>
       </div>
     </section>

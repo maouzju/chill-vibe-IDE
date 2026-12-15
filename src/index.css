@@ -4832,6 +4832,10 @@ body.is-card-dragging .lane-drop-zone-top {
   box-shadow: none;
 }
 
+:where(.board:has(> .workspace-column ~ .workspace-column, .split-container)) .composer-input-row:has(> :where(textarea):focus) {
+  border-color: color-mix(in srgb, var(--accent) 68%, var(--line-strong));
+}
+
 /* OS file hovering over the composer: dashed accent frame, same tokens in both themes */
 .composer-input-row.is-file-drop-target {
   border-style: dashed;
@@ -5054,6 +5058,16 @@ body.is-card-dragging .lane-drop-zone-top {
   background: var(--accent);
   color: var(--accent-contrast);
   box-shadow: 0 2px 8px color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
+:where(.board:has(> .workspace-column ~ .workspace-column, .split-container)) .composer-input-row:has(> textarea:focus) .composer-actions .icon-button.is-primary:enabled:not(:hover) {
+  background: var(--accent);
+}
+
+.board:has(.composer-input-row > textarea:focus) .composer-input-row:not(:focus-within) .composer-actions .icon-button.is-primary:enabled:not(:hover) {
+  background: color-mix(in srgb, var(--accent) 9%, var(--panel-strong));
+  color: var(--accent);
+  box-shadow: none;
 }
 
 .composer-actions .icon-button.is-primary:hover:enabled,
@@ -15655,13 +15669,19 @@ body.is-pane-resizing .split-resize-handle::before {
     0 0 16px -10px var(--stream-border-active);
 }
 
-.pane-view:hover .pane-tab.is-active,
+/* A hovered pane may suggest a target only while no composer owns the next Enter. */
+:where(.board:not(:has(.composer-input-row > textarea:focus))) .pane-view:hover .pane-tab.is-active,
 .pane-view:focus-within .pane-tab.is-active {
   box-shadow:
-    inset 0 1px 0 var(--accent),
+    inset 0 var(--pane-accent-height, 1px) 0 var(--accent),
     inset 1px 0 0 var(--pane-tab-divider),
     inset -1px 0 0 var(--pane-tab-divider),
     0 1px 0 var(--pane-tab-active-bg);
+}
+
+:where(.board:has(> .workspace-column ~ .workspace-column, .split-container)) .pane-view:has(.composer-input-row > textarea:focus) .pane-tab.is-active:not(.is-streaming) {
+  --pane-accent-height: 2px;
+  color: var(--accent);
 }
 
 .pane-view:hover .pane-tab.is-active.is-streaming,
@@ -19064,6 +19084,28 @@ body.is-col-resizing .automation-board-lane-resize-handle::after {
   flex-direction: column;
   gap: 1rem;
 }
+
+.settings-session-jump {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.45rem 1rem;
+  padding: 0.9rem 1rem;
+  background: var(--panel-strong);
+  color: var(--ink-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  text-align: start;
+  font: inherit;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.settings-session-jump strong { color: var(--ink-1); }
+.settings-session-jump span:last-child { color: var(--accent); }
+.settings-session-jump:hover { background: var(--accent-soft); }
+.settings-session-jump:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .settings-search-summary {
   margin-top: 0;

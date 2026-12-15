@@ -333,6 +333,7 @@ import {
   onboardingLanguages,
   onboardingStorageKey,
   readFileAsBase64,
+  resolvePaneTabTitle,
   resolveStreamedAssistantMessageTarget,
   resolveTabMoveSideEffects,
   runWorkspaceClose,
@@ -516,6 +517,7 @@ import {
 } from './diagnostics/stuck-pane-forensics'
 import { createInterfaceDefaultsPatch } from './settings-layout'
 import { EnvironmentHealthCard } from './components/settings/EnvironmentHealthCard'
+import { openSessionSettingEvent, resolveSettingsChat, supportsSessionSetting, type SessionSettingRequest } from './components/settings/control-search'
 import { SettingsPanel, type SettingsPanelItem } from './components/settings/SettingsPanel'
 import {
   deriveEnvironmentHealth,
@@ -1305,6 +1307,7 @@ function App() {
   const runStartedAtRef = useRef(new Map<string, number>())
   const appStateRef = useRef(appState)
   const activePaneTargetRef = useRef<PaneTarget | null>(null)
+  const [settingsTarget, setSettingsTarget] = useState<PaneTarget | null>(null)
   const streamRetryCountRef = useRef(new Map<string, number>())
   // 占位符错误（不占预算）的连续次数，只用来退避；与 streamRetryCountRef 同生共死。
   const transientRetryStreakRef = useRef(new Map<string, number>())
@@ -3185,6 +3188,7 @@ function App() {
         return
       }
 
+      if (nextTab === 'settings') setSettingsTarget(activePaneTargetRef.current)
       applyAction({
         type: 'updateSettings',
         patch: { activeTopTab: nextTab },
@@ -11384,26 +11388,30 @@ function App() {
     )
   }
 
+  const renderAdminControl = (idPrefix: string) => (
+    <div className="settings-hover-detail">
+      <label className="settings-toggle" htmlFor={`${idPrefix}-default-admin-access`}>
+        <span>{text.defaultAdminAccessLabel}</span>
+        <input
+          id={`${idPrefix}-default-admin-access`}
+          type="checkbox"
+          aria-describedby={`${idPrefix}-default-admin-access-note`}
+          checked={appState.settings.defaultAdminAccess}
+          onChange={(event) => applyAction({
+            type: 'updateSettings',
+            patch: { defaultAdminAccess: event.target.checked },
+          })}
+        />
+      </label>
+      <p id={`${idPrefix}-default-admin-access-note`} className="settings-note settings-hover-note" role="tooltip">
+        {text.defaultAdminAccessHint}
+      </p>
+    </div>
+  )
+
   const renderCodexSafetySettings = (idPrefix: string) => (
     <div className="codex-safety-settings">
-      <div className="settings-hover-detail">
-        <label className="settings-toggle" htmlFor={`${idPrefix}-default-admin-access`}>
-          <span>{text.defaultAdminAccessLabel}</span>
-          <input
-            id={`${idPrefix}-default-admin-access`}
-            type="checkbox"
-            aria-describedby={`${idPrefix}-default-admin-access-note`}
-            checked={appState.settings.defaultAdminAccess}
-            onChange={(event) => applyAction({
-              type: 'updateSettings',
-              patch: { defaultAdminAccess: event.target.checked },
-            })}
-          />
-        </label>
-        <p id={`${idPrefix}-default-admin-access-note`} className="settings-note settings-hover-note" role="tooltip">
-          {text.defaultAdminAccessHint}
-        </p>
-      </div>
+      {renderAdminControl(idPrefix)}
       {codexManagementPolicy?.supported ? (
         <div className="settings-toggle codex-management-policy-row">
           <span>
@@ -12475,6 +12483,21 @@ function App() {
     </>
   )
 
+  const renderRetryToggle = (hintId?: string) => (
+    <input
+      type="checkbox"
+      aria-label={resilientProxyText.fallbackRetryLabel}
+      aria-describedby={hintId}
+      checked={appState.settings.fallbackRetryEnabled}
+      onChange={(event) =>
+        applyAction({
+          type: 'updateSettings',
+          patch: { fallbackRetryEnabled: event.target.checked },
+        })
+      }
+    />
+  )
+
   const renderResilientProxySettings = (idPrefix: string) => (
     <>
       <div className="settings-section">
@@ -12506,16 +12529,7 @@ function App() {
         <div className="settings-toggle-row">
           <label>{resilientProxyText.fallbackRetryLabel}</label>
           <label className="toggle-switch">
-            <input
-              type="checkbox"
-              checked={appState.settings.fallbackRetryEnabled}
-              onChange={(event) =>
-                applyAction({
-                  type: 'updateSettings',
-                  patch: { fallbackRetryEnabled: event.target.checked },
-                })
-              }
-            />
+            {renderRetryToggle()}
             <span className="toggle-switch-track" />
             <span className="toggle-switch-knob" />
           </label>
@@ -12651,6 +12665,114 @@ function App() {
   // 与 Git 卡真实路由同一个判据，用户填完就能看到会走哪个 CLI（2026-10-17）。
   const gitAgentModelProvider = resolveGitAgentModel(appState.settings.gitAgentModel).provider
 
+  const personalityControl = (
+    <div className="settings-hover-detail is-field">
+      <label className="settings-field">
+        <span className="settings-field-label">
+          <ModelIcon className="settings-field-icon" aria-hidden="true" />
+          <span className="settings-field-label-text">{text.codexPersonalityLabel}</span>
+        </span>
+        <select
+          className="control settings-input"
+          aria-describedby="codex-personality-note"
+          value={appState.settings.codexPersonality}
+          onChange={(event) =>
+            applyAction({
+              type: 'updateSettings',
+              patch: {
+                codexPersonality: event.target.value as AppState['settings']['codexPersonality'],
+              },
+            })
+          }
+        >
+          <option value="default">{text.codexPersonalityDefault}</option>
+          <option value="none">{text.codexPersonalityNone}</option>
+          <option value="friendly">{text.codexPersonalityFriendly}</option>
+          <option value="pragmatic">{text.codexPersonalityPragmatic}</option>
+        </select>
+      </label>
+      <p id="codex-personality-note" className="settings-note settings-hover-note" role="tooltip">
+        {text.codexPersonalityNote}
+      </p>
+    </div>
+  )
+  const fastControl = (
+    <div className="settings-hover-detail">
+      <label className="settings-toggle">
+        <span>{text.codexFastModeLabel}</span>
+        <input
+          type="checkbox"
+          aria-describedby="codex-fast-mode-note"
+          checked={appState.settings.codexFastMode}
+          onChange={(event) => handleCodexFastModeToggle(event.target.checked)}
+        />
+      </label>
+      <p id="codex-fast-mode-note" className="settings-note settings-hover-note" role="tooltip">
+        {text.codexFastModeNote}
+      </p>
+    </div>
+  )
+  const gitAgentControl = (
+    <div className="settings-hover-detail is-field">
+      <label className="settings-field" htmlFor="git-agent-model-input">
+        <span className="settings-field-label">
+          <ModelIcon className="settings-field-icon" aria-hidden="true" />
+          <span className="settings-field-label-text">{text.gitAgentModel}</span>
+          <span
+            className="settings-tag git-agent-model-provider-tag"
+            data-provider={gitAgentModelProvider}
+            title={text.gitAgentModelProviderHint}
+          >
+            {getProviderLabel(appState.settings.language, gitAgentModelProvider)} CLI
+          </span>
+        </span>
+        <input
+          id="git-agent-model-input"
+          className="control settings-input"
+          aria-describedby="git-agent-model-note"
+          value={appState.settings.gitAgentModel}
+          onChange={(event) =>
+            applyAction({
+              type: 'updateSettings',
+              patch: { gitAgentModel: event.target.value },
+            })
+          }
+          placeholder="gpt-6-luna medium"
+        />
+      </label>
+      <p id="git-agent-model-note" className="settings-note settings-hover-note" role="tooltip">
+        {text.gitAgentModelNote}
+      </p>
+    </div>
+  )
+  const skillReuseControl = (
+    <div className="settings-hover-detail is-note-above">
+      <label className="settings-toggle" htmlFor="cross-provider-skill-reuse-toggle">
+        <span>{text.crossProviderSkillReuseLabel}</span>
+        <input
+          id="cross-provider-skill-reuse-toggle"
+          type="checkbox"
+          aria-describedby="cross-provider-skill-reuse-note"
+          checked={appState.settings.crossProviderSkillReuseEnabled}
+          onChange={(event) =>
+            applyAction({
+              type: 'updateSettings',
+              patch: { crossProviderSkillReuseEnabled: event.target.checked },
+            })
+          }
+        />
+      </label>
+      <p
+        id="cross-provider-skill-reuse-note"
+        className="settings-note settings-hover-note"
+        role="tooltip"
+      >
+        {text.crossProviderSkillReuseNote}
+      </p>
+    </div>
+  )
+
+  const settingsChat = settingsOpen ? resolveSettingsChat(visibleColumns, settingsTarget) : null
   const settingsItems: SettingsPanelItem[] = [
     {
       // 接口配置本体只在「接口」选项卡；设置里只报当前在用什么 + 跳转（09-23 用户反馈重复）。
@@ -12957,107 +13079,10 @@ function App() {
       id: 'model-behavior',
       node: (
         <div className="settings-section">
-        <div className="settings-hover-detail is-field">
-          <label className="settings-field">
-            <span className="settings-field-label">
-              <ModelIcon className="settings-field-icon" aria-hidden="true" />
-              <span className="settings-field-label-text">{text.codexPersonalityLabel}</span>
-            </span>
-            <select
-              className="control settings-input"
-              aria-describedby="codex-personality-note"
-              value={appState.settings.codexPersonality}
-              onChange={(event) =>
-                applyAction({
-                  type: 'updateSettings',
-                  patch: {
-                    codexPersonality: event.target.value as AppState['settings']['codexPersonality'],
-                  },
-                })
-              }
-            >
-              <option value="default">{text.codexPersonalityDefault}</option>
-              <option value="none">{text.codexPersonalityNone}</option>
-              <option value="friendly">{text.codexPersonalityFriendly}</option>
-              <option value="pragmatic">{text.codexPersonalityPragmatic}</option>
-            </select>
-          </label>
-          <p id="codex-personality-note" className="settings-note settings-hover-note" role="tooltip">
-            {text.codexPersonalityNote}
-          </p>
-        </div>
-
-        <div className="settings-hover-detail">
-          <label className="settings-toggle">
-            <span>{text.codexFastModeLabel}</span>
-            <input
-              type="checkbox"
-              aria-describedby="codex-fast-mode-note"
-              checked={appState.settings.codexFastMode}
-              onChange={(event) => handleCodexFastModeToggle(event.target.checked)}
-            />
-          </label>
-          <p id="codex-fast-mode-note" className="settings-note settings-hover-note" role="tooltip">
-            {text.codexFastModeNote}
-          </p>
-        </div>
-
-        <div className="settings-hover-detail is-field">
-          <label className="settings-field" htmlFor="git-agent-model-input">
-            <span className="settings-field-label">
-              <ModelIcon className="settings-field-icon" aria-hidden="true" />
-              <span className="settings-field-label-text">{text.gitAgentModel}</span>
-              <span
-                className="settings-tag git-agent-model-provider-tag"
-                data-provider={gitAgentModelProvider}
-                title={text.gitAgentModelProviderHint}
-              >
-                {getProviderLabel(appState.settings.language, gitAgentModelProvider)} CLI
-              </span>
-            </span>
-            <input
-              id="git-agent-model-input"
-              className="control settings-input"
-              aria-describedby="git-agent-model-note"
-              value={appState.settings.gitAgentModel}
-              onChange={(event) =>
-                applyAction({
-                  type: 'updateSettings',
-                  patch: { gitAgentModel: event.target.value },
-                })
-              }
-              placeholder="gpt-6-luna medium"
-            />
-          </label>
-          <p id="git-agent-model-note" className="settings-note settings-hover-note" role="tooltip">
-            {text.gitAgentModelNote}
-          </p>
-        </div>
-
-        <div className="settings-hover-detail is-note-above">
-          <label className="settings-toggle" htmlFor="cross-provider-skill-reuse-toggle">
-            <span>{text.crossProviderSkillReuseLabel}</span>
-            <input
-              id="cross-provider-skill-reuse-toggle"
-              type="checkbox"
-              aria-describedby="cross-provider-skill-reuse-note"
-              checked={appState.settings.crossProviderSkillReuseEnabled}
-              onChange={(event) =>
-                applyAction({
-                  type: 'updateSettings',
-                  patch: { crossProviderSkillReuseEnabled: event.target.checked },
-                })
-              }
-            />
-          </label>
-          <p
-            id="cross-provider-skill-reuse-note"
-            className="settings-note settings-hover-note"
-            role="tooltip"
-          >
-            {text.crossProviderSkillReuseNote}
-          </p>
-        </div>
+          {personalityControl}
+          {fastControl}
+          {gitAgentControl}
+          {skillReuseControl}
 
         </div>
       ),
@@ -14707,6 +14732,42 @@ function App() {
             language={appState.settings.language}
             heading={text.settingsPanelHeading}
             items={settingsItems}
+            controls={{
+              fast: fastControl,
+              personality: personalityControl,
+              'git-agent': gitAgentControl,
+              'skill-reuse': skillReuseControl,
+              admin: renderAdminControl('modal'),
+              retry: (
+                <div className="settings-hover-detail">
+                  <label className="settings-toggle">
+                    <span>{resilientProxyText.fallbackRetryLabel}</span>
+                    {renderRetryToggle('retry-search-note')}
+                  </label>
+                  <p id="retry-search-note" className="settings-note settings-hover-note" role="tooltip">
+                    {resilientProxyText.fallbackRetryNote}
+                  </p>
+                </div>
+              ),
+            }}
+            session={settingsChat && {
+              title: resolvePaneTabTitle(settingsChat, {
+                fallbackTitle: text.newChat,
+                pendingWakeTitle: text.wakeTimerPendingStatus,
+              }),
+              supports: setting => supportsSessionSetting(setting, settingsChat, appState.settings),
+              fastStatus: settingsChat.codexFastMode === undefined
+                ? text.sessionFastGlobal(appState.settings.codexFastMode)
+                : settingsChat.codexFastMode ? text.sessionFastOn : text.sessionFastOff,
+              open: setting => {
+                const current = resolveSettingsChat(appStateRef.current.columns.filter(c => !c.docked), settingsTarget)
+                if (current?.id !== settingsChat.id || !supportsSessionSetting(setting, current, appStateRef.current.settings)) return
+                setActiveTopTab('ambience')
+                window.dispatchEvent(new CustomEvent<SessionSettingRequest>(openSessionSettingEvent, {
+                  detail: { cardId: current.id, setting },
+                }))
+              },
+            }}
             focusRequest={settingsFocusRequest}
             banner={
               <EnvironmentHealthCard

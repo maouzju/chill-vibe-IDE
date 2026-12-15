@@ -36,7 +36,7 @@ type SettingsItemMeta = {
 
 - 状态全部在内存：`activeCategory`（默认 get-started）、`query`、`advancedOpen: Partial<Record<CategoryId, boolean>>`。
 - 无搜索词：渲染当前分类的 basic 项 → `<details class="settings-advanced">`（summary = 高级设置，`open` 受控）包着 advanced 项。系统分类里实验/危险项外再套一层 `.settings-leave-alone` 标签。
-- 有搜索词：忽略分类与折叠，平铺命中项，每项头部带分类 chip；无命中显示空态。
+- 有搜索词：结果在环境检查之前。先按 `control-search.ts` 中的双语控件名/别名精确定位，复用同一个全局控件，并按能力提供当前会话跳转；未命中具体控件时仍按分类目录平铺匹配，保留分类 chip。无命中显示空态。详见 [输入焦点与设置直达](../focus-and-settings-lookup/design.md)。
 - 每一项渲染为 `.settings-group`（`id="settings-item-<id>"`）+ `h3.settings-group-title` + 可选 `.settings-item-hint`（人话提示，常驻一行——它是「这一组是什么」的组级介绍，ui-principles 第 3 条允许）。
 - 左导航是 `role="tablist"` 的按钮列；窄视口（≤720px）导航折成横向 chip 行。
 

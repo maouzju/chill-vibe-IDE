@@ -4017,6 +4017,100 @@ test('settings panel lands on the basics view with a left nav and a single colum
   })
 })
 
+for (const theme of ['light', 'dark'] as const) {
+  test(`settings control lookup and session focus in ${theme}`, async ({ page }) => {
+    test.slow()
+    const state = createMockState()
+    state.settings.theme = theme
+    const en = theme === 'dark'
+    state.settings.language = en ? 'en' : 'zh-CN'
+    const second = structuredClone(state.columns[0]!)
+    second.id = 'col-2'
+    second.title = 'Preview'
+    second.workspacePath = 'd:\\Git\\preview'
+    const card = second.cards[0]!
+    card.id = 'card-2'
+    card.title = en ? 'Mobile layout' : '手机适配'
+    card.codexFastMode = false
+    state.columns.push(second)
+    await mockAppApis(page, { state })
+    await page.setViewportSize({ width: en ? 1280 : 980, height: 800 })
+    await page.goto(appUrl)
+    await page.locator('[data-composer-card-id="card-2"]').focus()
+    const settings = page.locator('#app-tab-settings')
+    await settings.click()
+    const search = page.getByTestId('settings-search')
+    const results = page.locator('.settings-search-results')
+    const jump = results.locator('[data-session-setting]')
+    await search.fill(en ? '快速模式' : 'Fast mode')
+    await expect(results.locator('[aria-describedby="codex-fast-mode-note"]')).toBeVisible()
+    await expect(results.locator('[aria-describedby="codex-personality-note"]')).toHaveCount(0)
+    await expect(jump).toContainText(card.title)
+    await expect(page.locator('.settings-search-results + .settings-health-card')).toHaveCount(1)
+    await search.fill(en ? 'Fast mode' : '快速模式')
+    await expect(results).toHaveScreenshot(`settings-control-lookup-${theme}.png`, { animations: 'disabled' })
+    await jump.click()
+    await expect(page.locator('.session-fast-select')).toBeFocused()
+    await expect(page.locator('.session-fast-select')).toHaveValue('false')
+    await page.keyboard.press('Escape')
+    await settings.click()
+    await search.fill(en ? 'Auto retry' : '自动重试')
+    const retry = results.getByRole('checkbox', { name: /失败后自动重试|Auto-retry after failure/ })
+    await expect(retry).toBeChecked()
+    await retry.uncheck()
+    await expect(jump).toHaveCount(0)
+    await search.fill('思考度')
+    await expect(results.locator('#pin-new-session-defaults')).toBeVisible()
+    await jump.click()
+    await expect(page.locator('[data-setting="reasoning-defaults"]')).toBeFocused()
+    await page.keyboard.press('Escape')
+    await settings.click()
+    await search.fill('失败后自动重试')
+    await expect(retry).not.toBeChecked()
+    await page.setViewportSize({ width: 390, height: 780 })
+    await search.fill('思考深度')
+    await expect(jump).toBeVisible()
+    expect(await results.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+    await search.clear()
+    await expect(page.locator('.settings-health-card + .settings-category')).toBeVisible()
+  })
+}
+
+test('settings control lookup hides incompatible session targets', async ({ page }) => {
+  const state = createMockState()
+  const card = state.columns[0]!.cards[0]!
+  card.provider = 'claude'
+  card.model = 'claude-opus-4-7'
+  await mockAppApis(page, { state })
+  await page.goto(appUrl)
+  await page.locator('#app-tab-settings').click()
+  await page.getByTestId('settings-search').fill('Codex Fast 加速')
+  await expect(page.locator('.settings-search-results [aria-describedby="codex-fast-mode-note"]')).toBeVisible()
+  await expect(page.locator('[data-session-setting]')).toHaveCount(0)
+})
+
+test('settings control lookup focuses the requested control without toggling it', async ({ page }) => {
+  const state = createMockState()
+  state.settings.wakeTimerEnabled = true
+  state.settings.repeatLoopEnabled = true
+  await mockAppApis(page, { state })
+  await page.goto(appUrl)
+  for (const [query, selector] of [
+    ['计划唤醒', '.composer-wake-timer-module input[type="checkbox"]'],
+    ['循环执行', '.repeat-loop-settings-row input'],
+    ['自动鞭策', '[data-setting="auto-urge"]'],
+    ['超管权限', '.composer-admin-access-row input'],
+  ] as const) {
+    await page.locator('#app-tab-settings').click()
+    await page.getByTestId('settings-search').fill(query)
+    await page.locator('[data-session-setting]').click()
+    const target = page.locator('.composer-settings-menu').locator(selector)
+    await expect(target).toBeFocused()
+    await expect(target).not.toBeChecked()
+    await page.keyboard.press('Escape')
+  }
+})
+
 test('settings panel search flattens matches across categories with plain-language hints', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 1200 })
   await mockAppApis(page)
@@ -10938,4 +11032,64 @@ for (const theme of ['dark', 'light'] as const) {
     await page.locator('.card-shell').first().waitFor()
     await expect(notice).toHaveCount(0)
   })
+}
+
+for (const theme of ['light', 'dark'] as const) {
+  for (const layout of ['columns', 'split'] as const) {
+    test(`composer focus owns the accent across ${layout} in ${theme}`, async ({ page }) => {
+      const state = layout === 'split' ? createPaneTabsState(theme) : createColumnHeaderDropState()
+      state.settings.theme = theme
+      if (layout === 'columns') {
+        state.settings.language = 'zh-CN'
+        for (const [index, column] of state.columns.entries()) {
+          const card = column.cards[0]!
+          column.title = index ? 'website' : 'sound-lab'
+          column.workspacePath = `D:\\Git\\${column.title}`
+          column.provider = card.provider = 'codex'
+          column.model = card.model = 'gpt-6.3-astra'
+          card.title = index ? '首页动画' : '切换音轨'
+          card.messages = [
+            { id: `request-${index}`, role: 'user', content: '帮我看看这里。', createdAt: '2026-12-15T02:00:00Z' },
+            { id: `result-${index}`, role: 'assistant', content: index ? '已缩短首页淡入的时间。' : '已修复切歌时的进度跳动。', createdAt: '2026-12-15T02:01:00Z' },
+          ]
+        }
+      }
+      await mockAppApis(page, { state })
+      await page.setViewportSize({ width: layout === 'columns' ? 780 : 1280, height: 360 })
+      await page.goto(appUrl)
+
+      const panes = page.locator('.pane-view')
+      const inputs = panes.locator('.pane-tab-panel.is-active .composer-input-row > textarea')
+      const tabs = panes.locator('.pane-tab.is-active')
+      const send = panes.locator('.pane-tab-panel.is-active .composer-actions .icon-button.is-primary')
+      await expect(inputs).toHaveCount(2)
+      await inputs.first().fill('再试一下暂停后切歌。')
+      const focused = await readComputedValue(tabs.first(), 'box-shadow')
+      const resting = await readComputedValue(tabs.last(), 'box-shadow')
+      expect(focused).not.toBe(resting)
+      await panes.last().hover()
+      await expect(inputs.first()).toBeFocused()
+      await expect(tabs.last()).toHaveCSS('box-shadow', resting)
+      await expect(tabs.first()).toHaveCSS('box-shadow', focused)
+      await expect(send.last()).toBeEnabled()
+      if (layout === 'columns') {
+        await expect(page.locator('.board')).toHaveScreenshot(`composer-focus-${theme}.png`, {
+          animations: 'disabled', caret: 'hide',
+        })
+      }
+      // The dark send button transitions from its resting skin to the accent.
+      await expect.poll(() => send.first().evaluate((button) => button.getAnimations().length)).toBe(0)
+      const primary = await readComputedValue(send.first(), 'background-color')
+      await expect(tabs.first()).toHaveCSS('color', primary)
+      await expect(send.last()).not.toHaveCSS('background-color', primary)
+      await inputs.last().click()
+      await panes.first().hover()
+      await expect(inputs.last()).toBeFocused()
+      await expect(tabs.first()).toHaveCSS('box-shadow', resting)
+      await expect(tabs.last()).toHaveCSS('box-shadow', focused)
+      await expect(tabs.last()).toHaveCSS('color', primary)
+      await expect(send.last()).toHaveCSS('background-color', primary)
+      await expect(send.first()).not.toHaveCSS('background-color', primary)
+    })
+  }
 }

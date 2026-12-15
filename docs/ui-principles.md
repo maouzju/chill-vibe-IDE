@@ -55,6 +55,7 @@ It exists to reduce subjective back-and-forth. If a UI change violates these rul
 - After sending a chat, the composer should clear and keep focus so follow-up typing stays immediate unless the flow explicitly hands focus elsewhere.
 - Image attachments should stay compact inline, but both message and composer thumbnails must open a larger preview for inspection.
 - Selected state should be stronger than hover.
+- In a multi-column or split board, typing focus owns the tab accent and primary send emphasis. Hovering another pane must not suggest a second keyboard destination. Keep running, unread, disabled and drop states distinct.
 - Drag/drop state should be obvious but temporary.
 - Disabled state should reduce affordance without destroying legibility.
 

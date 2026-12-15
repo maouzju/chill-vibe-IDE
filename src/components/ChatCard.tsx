@@ -156,6 +156,7 @@ import {
   startComposerFocusAttempt,
   type ComposerFocusAttemptDeps,
 } from './composer-focus'
+import { openSessionSettingEvent, type SessionSettingRequest, type SessionSetting } from './settings/control-search'
 import { createWindowHitTestRebuildTracker } from './window-hit-test-rebuild'
 import {
   notifyForensicsRescueEvent,
@@ -1727,6 +1728,7 @@ const ChatCardView = ({
   const modelDropdownRef = useRef<HTMLDivElement>(null)
   const settingsMenuRef = useRef<HTMLDivElement>(null)
   const settingsDropdownRef = useRef<HTMLDivElement>(null)
+  const pendingSettingFocus = useRef<SessionSetting | null>(null)
   const activeSlashItemRef = useRef<HTMLButtonElement>(null)
   const slashMenuElRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -2877,6 +2879,35 @@ const ChatCardView = ({
       document.removeEventListener('keydown', handleEscape)
     }
   }, [settingsMenuOpen])
+
+  useEffect(() => {
+    if (!isActive || isToolCard) return
+    const openSetting = (event: Event) => {
+      const request = (event as CustomEvent<SessionSettingRequest>).detail
+      if (request.cardId !== card.id) return
+      pendingSettingFocus.current = request.setting
+      setSettingsMenuStyle(null)
+      setSettingsMenuOpen(true)
+    }
+    window.addEventListener(openSessionSettingEvent, openSetting)
+    return () => window.removeEventListener(openSessionSettingEvent, openSetting)
+  }, [card.id, isActive, isToolCard])
+
+  // 菜单先以 visibility:hidden 测量，定位后才能聚焦。不能模拟点击，碰思考档位会开启思考。
+  useLayoutEffect(() => {
+    const target = pendingSettingFocus.current
+    if (!target || !settingsMenuOpen || !settingsMenuStyle) return
+    pendingSettingFocus.current = null
+    const selectors: Record<SessionSetting, string> = {
+      fast: '.session-fast-select',
+      'reasoning-defaults': '[data-setting="reasoning-defaults"]',
+      admin: '.composer-admin-access-row input',
+      'repeat-loop': '.repeat-loop-settings-row input',
+      'wake-timer': '.composer-wake-timer-module input[type="checkbox"]',
+      'auto-urge': '[data-setting="auto-urge"]',
+    }
+    settingsDropdownRef.current?.querySelector<HTMLElement>(selectors[target])?.focus()
+  }, [settingsMenuOpen, settingsMenuStyle])
 
   const updateSettingsMenuPosition = useCallback(() => {
     const anchor = settingsMenuRef.current
@@ -5618,6 +5649,7 @@ const ChatCardView = ({
                                 `shouldEnableThinkingForDepthChange` 读**已更新**的 card 挡住：
                                 pointerdown 开启后 React 先重渲染，随后的 change 判出 false。 */}
                             <select
+                              data-setting="reasoning-defaults"
                               className={`reasoning-select${
                                 alwaysThinkingModel || card.thinkingEnabled !== false
                                   ? ''
@@ -5755,6 +5787,7 @@ const ChatCardView = ({
                               <input
                                 type="checkbox"
                                 className="composer-settings-checkbox"
+                                data-setting="auto-urge"
                                 checked={composerAutoUrgeChecked}
                                 onChange={() => {
                                   const nextToggle = getNextAutoUrgeToggleState({

@@ -763,7 +763,9 @@ for (const mode of ['folded', 'outside-tail', 'title'] as const) {
         total: query ? 1 : 0, maintenance: { phase: 'complete', processed: 1, skipped: 0 },
       })
       api.hideInternalSessionHistory = async () => {}
-      api.loadSessionHistoryEntry = async ({ hit }) => ({
+      api.loadSessionHistoryEntry = async ({ hit, restoreCardId }) => {
+        document.body.dataset.restoreCard = restoreCardId ?? ''
+        return ({
         entry: {
           ...entry, messagesPreview: false,
           messages: Array.from({ length: 180 }, (_, index) => {
@@ -774,6 +776,7 @@ for (const mode of ['folded', 'outside-tail', 'title'] as const) {
         },
         ...(mode === 'outside-tail' && hit ? { focusMessage: target } : {}),
       })
+      }
     }, mode)
     await openSessionHistoryMenu(page)
     await page.locator('.session-history-search').fill('窄屏')
@@ -783,6 +786,7 @@ for (const mode of ['folded', 'outside-tail', 'title'] as const) {
     const chat = page.locator('.pane-tab-panel.is-active .message-list')
     const message = chat.locator('[data-renderable-id="rebuilt"]')
     await expect(chat.locator('[data-renderable-id="turn-179"]')).toHaveCount(1)
+    await expect(page.locator('body')).toHaveAttribute('data-restore-card', /.+/, {timeout:1500})
     if (mode === 'title') {
       await expect(message).toHaveCount(0)
     } else {

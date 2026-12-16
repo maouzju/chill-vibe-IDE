@@ -90,9 +90,11 @@ export const externalHistoryFallback = (
   sessions: ExternalSessionSummary[],
   matches: SessionHistoryEntry[],
   query: string,
+  archivedSessionKeys: readonly string[] = [],
 ) => {
   if (!hasSessionHistorySearch(query)) return []
   const seen = new Set(matches.filter(entry => entry.sessionId).map(entry => `${entry.provider}:${entry.sessionId}`))
+  for (const key of archivedSessionKeys) seen.add(key)
   return filterExternalSessionHistory(sessions, query).filter(session => {
     // Claude 外部历史用 `.jsonl` 文件名当 id，Codex 带 `codex:` 前缀且可能是 rollout 文件名；
     // 内部归档存的是裸 session id，所以每种形态都要试一遍再判重。

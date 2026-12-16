@@ -4,7 +4,7 @@ import { mkdtemp, readdir, rm, readFile, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { createCard, createDefaultState, createSessionHistoryEntry } from '../shared/default-state.ts'
-import { archiveHistoryEntry, prepareIdleArchive, saveDockArchive, saveState } from '../server/state-store.ts'
+import { archiveHistoryEntry, prepareIdleArchive, publishIdleArchives, saveDockArchive, saveState } from '../server/state-store.ts'
 import { hideInternalSessionHistoryEntries } from '../server/session-history-catalog.ts'
 import { chatRequestSchema, type ChatRequest, type StreamAgentsActivity } from '../shared/schema.ts'
 import { createCrossProviderRuntime, crossProviderTokenEnv, registerClaudeAgentPanel } from '../server/cross-provider-mcp.ts'
@@ -74,7 +74,8 @@ test('project archive tools: lazy, scoped, paged, read-only and revoked after a 
   await archiveHistoryEntry(manual.id,dir)
   const auto = await prepareIdleArchive({card,workspacePath,language:'en'},dir)
   assert.ok(auto)
-  await prepareIdleArchive({card:{...card,title:'OTHER-PROJECT'},workspacePath:otherProject,language:'en'},dir)
+  const otherArchive = await prepareIdleArchive({card:{...card,title:'OTHER-PROJECT'},workspacePath:otherProject,language:'en'},dir)
+  await publishIdleArchives([auto,otherArchive!],dir)
   const file = path.join(dir, 'state.json')
   const saved = await readFile(file, 'utf8')
   const reg = path.join(dir, 'history-archive-index.json')

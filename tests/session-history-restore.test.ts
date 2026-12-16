@@ -94,3 +94,12 @@ test('loads a full transcript from disk when the renderer only has a lightweight
   assert.equal(restored.messages.length, 10)
   assert.equal(restored.messages[9]?.content, 'Full transcript message 10')
 })
+
+test('a just-closed compacted tail is not a complete local transcript', async () => {
+  const entry = {...createHistoryEntry(), compactedFromCardId:'old-card'}
+  const full = {...entry, messages:[...entry.messages,...entry.messages]}
+  const restored = await resolveSessionHistoryEntryForRestore({
+    entryId:entry.id, state:{sessionHistory:[entry]}, loadEntry:async () => ({entry:full}),
+  })
+  assert.equal(restored.messages.length,2)
+})

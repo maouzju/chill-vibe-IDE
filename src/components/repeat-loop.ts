@@ -16,7 +16,7 @@ export const getEarliestRepeatLoopPrompt = (
 }
 
 // 持久标记优先：messageCount 读档后不随追加更新，单靠 messageCount > length 会在窗口涨过它之后失效。
-const isRepeatLoopWindowTruncated = (card: Pick<ChatCard, 'messages' | 'messageCount' | 'messageWindowTrimmed'>) =>
+export const isMessageWindowTrimmed = (card: Pick<ChatCard, 'messages' | 'messageCount' | 'messageWindowTrimmed'>) =>
   card.messageWindowTrimmed === true || (card.messageCount ?? 0) > card.messages.length
 
 type RepeatLoopCompletionInput = {
@@ -46,7 +46,7 @@ export const resolveRepeatLoopCompletion = (
 
   const { card } = input
   // 窗口被裁过：窗口里最早的 user 不是真正的首条（可能是后来补发的），交给归档路径。
-  if (isRepeatLoopWindowTruncated(card)) {
+  if (isMessageWindowTrimmed(card)) {
     return null
   }
   const prompt = getEarliestRepeatLoopPrompt(card.messages)
@@ -68,7 +68,7 @@ export const resolveRepeatLoopCompletion = (
 //   窗口里没有 user 但 messageCount 没记上裁剪（回合内消息又涨过它）也去归档试一次，取不到就结束。
 export const needsArchivedRepeatLoopPrompt = (input: RepeatLoopCompletionInput) =>
   isRepeatLoopRoundDue(input) &&
-  (isRepeatLoopWindowTruncated(input.card) || getEarliestRepeatLoopPrompt(input.card.messages) === null)
+  (isMessageWindowTrimmed(input.card) || getEarliestRepeatLoopPrompt(input.card.messages) === null)
 
 export const planRepeatLoopRound = (input: RepeatLoopCompletionInput, archive?: ChatCard['messages'] | null) => {
   const { card } = input

@@ -729,6 +729,7 @@ export const listInternalSessionHistory = async ({
   dataDir?: string
 }): Promise<{
   entries: SessionHistoryResult[]
+  archivedSessionKeys?: string[]
   nextCandidateOffset?: number
   total: number
   maintenance: SessionHistoryCatalogMaintenanceStatus
@@ -881,6 +882,11 @@ export const listInternalSessionHistory = async ({
   })
 
   return {
+    ...(normalizedQuery && !candidateOffset ? {
+      archivedSessionKeys: [...new Set(catalogEntries.flatMap(({entry}) =>
+        (explicitIds.has(entry.id) || entry.id.startsWith('idle-')) && entry.sessionId &&
+        sameArchiveProject(entry.workspacePath, workspacePath) ? [sessionKey(entry.provider,entry.sessionId)] : []))],
+    } : {}),
     total: unique.length,
     entries: unique.slice(0, maxResults),
     ...(end < pending.length ? { nextCandidateOffset:end } : {}),

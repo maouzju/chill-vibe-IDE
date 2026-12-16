@@ -1,3 +1,4 @@
+import { archiveCopy } from '../../shared/i18n'
 import type { ModelPickerCustomization } from '../../shared/models'
 import {
   memo,
@@ -367,6 +368,7 @@ const WorkspaceColumnView = ({
   queuedSendSummaries,
 }: WorkspaceColumnProps) => {
   const text = getLocaleText(language)
+  const archiveText = archiveCopy[language]
   const remoteCardCount = useMemo(() => countRemoteCards(column.cards), [column.cards])
   const remoteTabsHidden = useRemoteTabsHidden(column.id)
   const toggleRemoteTabsHidden = () => {
@@ -430,11 +432,12 @@ const WorkspaceColumnView = ({
       filterCatalogSessionHistoryForWorkspace(catalogSessions.filter(visible), column.workspacePath),
     )
   }, [catalogSessions, column.workspacePath, deferredHistorySearch, sessionHistory, includeArchived])
+  const [archivedSessionKeys, setArchivedSessionKeys] = useState<string[]>([])
   const filteredExternalSessions = useMemo(
     () => historyTab === 'internal'
-      ? externalHistoryFallback(externalSessions, filteredSessionHistory, deferredHistorySearch)
+      ? externalHistoryFallback(externalSessions, filteredSessionHistory, deferredHistorySearch, archivedSessionKeys)
       : filterExternalSessionHistory(externalSessions, deferredHistorySearch),
-    [deferredHistorySearch, externalSessions, filteredSessionHistory, historyTab],
+    [archivedSessionKeys, deferredHistorySearch, externalSessions, filteredSessionHistory, historyTab],
   )
   const hasHistorySearch = hasSessionHistorySearch(deferredHistorySearch)
 
@@ -492,16 +495,16 @@ const WorkspaceColumnView = ({
       return
     }
 
-    setArchiveNote(language === 'zh-CN' ? '正在归档…' : 'Archiving…')
+    setArchiveNote(archiveText.archiving)
     try {
       await onArchiveHistoryEntry(entry)
       setCatalogSessions(current => removeSessionHistoryEntryById(current, entry.id))
       setArchiveRevision(n => n + 1)
-      setArchiveNote(language === 'zh-CN' ? '已归档。勾选「包含归档对话」可查看。' : 'Archived. Select “Include archived chats” to view it.')
+      setArchiveNote(archiveText.success)
     } catch {
-      setArchiveNote(language === 'zh-CN' ? '归档失败，原会话已保留。' : 'Archive failed. The original chat was retained.')
+      setArchiveNote(archiveText.failure)
     }
-  }, [closeHistoryEntryMenu, historyEntryMenu, onArchiveHistoryEntry, text, language])
+  }, [closeHistoryEntryMenu, historyEntryMenu, onArchiveHistoryEntry, text, archiveText])
 
   useEffect(() => {
     if (!historyEntryMenu) {
@@ -626,6 +629,7 @@ const WorkspaceColumnView = ({
             ...(offset ? { candidateOffset: offset } : {}),
           })
           if (cancelled) return
+          if (!offset) setArchivedSessionKeys(response.archivedSessionKeys ?? [])
           found = mergeSessionHistorySearchResults(found, response.entries)
           setCatalogSessions(found)
           needsMaintenance = response.maintenance.phase === 'running'
@@ -1265,7 +1269,7 @@ const WorkspaceColumnView = ({
                   setIncludeArchived(e.target.checked)
                   setArchiveNote('')
                 }} />
-                {language === 'zh-CN' ? '包含归档对话' : 'Include archived chats'}
+                {archiveText.include}
               </label>}
               {historyTab === 'internal' && archiveNote && <div role="status" className="settings-note">{archiveNote}</div>}
             </div>
@@ -1308,7 +1312,7 @@ const WorkspaceColumnView = ({
                       <span className="session-history-title-row">
                         <span className="session-history-title">{entry.title}</span>
                         <span className="session-history-status">
-                          {entry.archiveKind || entry.id.startsWith('idle-') ? (language === 'zh-CN' ? '已归档' : 'Archived') : getSessionHistoryLifecycleLabel(entry, language)}
+                          {entry.archiveKind || entry.id.startsWith('idle-') ? (archiveText.archived) : getSessionHistoryLifecycleLabel(entry, language)}
                         </span>
                       </span>
                       <span className="session-history-meta">
@@ -1346,8 +1350,8 @@ const WorkspaceColumnView = ({
             {historyTab === 'internal' && loadOlderHistory && (
               <button type="button" className="session-history-tab" onClick={loadOlderHistory.run}>
                 {loadOlderHistory.retry
-                  ? language === 'zh-CN' ? '历史加载失败，点击重试' : 'Could not load history. Retry'
-                  : language === 'zh-CN' ? '查找更早的会话' : 'Find older chats'}
+                  ? archiveText.retry
+                  : archiveText.older}
               </button>
             )}
             {historyTab === 'internal' && (externalLoading || filteredExternalSessions.length === 0) ? null : externalLoading ? (

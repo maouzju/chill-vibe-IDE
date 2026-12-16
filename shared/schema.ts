@@ -737,6 +737,7 @@ export const internalSessionHistoryListRequestSchema = z.object({
 export type InternalSessionHistoryListRequest = z.infer<typeof internalSessionHistoryListRequestSchema>
 
 export const internalSessionHistoryListResponseSchema = z.object({
+  archivedSessionKeys: z.array(z.string()).optional(),
   nextCandidateOffset: z.number().int().nonnegative().optional(),
   entries: z.array(sessionHistoryResultSchema),
   total: z.number().int().nonnegative(),

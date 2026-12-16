@@ -7,12 +7,18 @@ import { createCard, createDefaultState, createPane, createSessionHistoryEntry }
 import { appStateSchema, type AppState, type ChatCard } from '../shared/schema.ts'
 import { getIdleCandidates, runIdleArchiveBatch } from '../src/idle-auto-archive.ts'
 import { ideReducer } from '../src/state.ts'
-import { prepareIdleArchive, saveState, loadStateForRenderer, loadSessionHistoryEntry } from '../server/state-store.ts'
+import { saveState, loadStateForRenderer, loadSessionHistoryEntry } from '../server/state-store.ts'
 import { persistCompactedCardHistories, loadCompactedCardHistorySnapshot } from '../server/compacted-card-history.ts'
 import { hideInternalSessionHistoryEntries, listInternalSessionHistory } from '../server/session-history-catalog.ts'
 import * as store from '../server/state-store.ts'
 import * as idle from '../src/idle-auto-archive.ts'
 
+// Fixture for a completed archive, not just its private preparation.
+const prepareIdleArchive: typeof store.prepareIdleArchive = async (request, dir) => {
+  const row = await store.prepareIdleArchive(request, dir)
+  if (row && dir) await store.publishIdleArchives([row],dir)
+  return row
+}
 const day = 86_400_000
 const now = Date.now()
 const fixture = (count = 22) => {
@@ -301,7 +307,7 @@ test('manual and idle archives: explicit opt in, indexed body hits, verified lon
   card.messages = Array.from({ length: 550 }, (_,i) => ({...card.messages[0]!,id:'m'+i,
     content:i === 23 ? '蓝莓导出 Export[4]' : 'content '+i}))
   const idleEntry = (await prepareIdleArchive({card,workspacePath,language:'en'},dir))!
-  const other = {...idleEntry, id:'ordinary', title:'Closed manually',messages:card.messages,messagesPreview:false}
+  const other = {...idleEntry, sessionId:'manual-id', id:'ordinary', title:'Closed manually',messages:card.messages,messagesPreview:false}
   state.sessionHistory = [other]
   await saveState(state)
   await store.archiveHistoryEntry(other.id,dir)
@@ -311,6 +317,7 @@ test('manual and idle archives: explicit opt in, indexed body hits, verified lon
   })
   assert.equal((await find(false,'')).entries.length,0)
   assert.equal((await find(false,'蓝莓')).entries.length,0)
+  assert.ok((await find(false,'蓝莓')).archivedSessionKeys?.includes(card.provider + ':manual-id'))
   const found = await find(true,'蓝莓')
   assert.equal(found.entries.length,2)
   assert.ok(found.entries.every(e => e.hit?.messageId === 'm23'))
@@ -557,4 +564,39 @@ test('turning off during backup, scheduled tasks and even completed board cards 
     },
     commit: () => assert.fail('disabled during backup'),
   })
+})
+
+test('an uncommitted automatic backup is not a searchable archive', async t => {
+  const {dir, card, workspacePath, state} = await temporaryRestore(t)
+  const row = await store.prepareIdleArchive({card,workspacePath,language:'en'},dir)
+  assert.ok(row)
+  const list = () => listInternalSessionHistory({workspacePath,query:'',idleOnly:true,dataDir:dir})
+  assert.equal((await list()).entries.length,0)
+  await saveState(state)
+  assert.equal((await list()).entries.length,0)
+  await saveState({...state,sessionHistory:[row]})
+  assert.equal((await list()).entries[0]?.id,row.id)
+})
+
+test('appending after a 501-message restore does not discard the archived prefix', async t => {
+  const {dir, card, workspacePath, restore} = await temporaryRestore(t)
+  card.messages = Array.from({length:501},(_,i) => ({...card.messages[0]!,id:'test-'+i}))
+  const row = (await prepareIdleArchive({card,workspacePath,language:'en'},dir))!
+  const {live} = await restore(row.id)
+  live.messages.push({...live.messages[0]!,id:'reply'})
+  const next = await prepareIdleArchive({card:live,workspacePath,language:'en'},dir)
+  assert.equal(next?.messageCount,502)
+})
+
+test('an unavailable archive register leaves the previous active state on disk', async t => {
+  const {dir, state, card, workspacePath} = await temporaryRestore(t)
+  await saveState(state)
+  const row = await store.prepareIdleArchive({card,workspacePath,language:'en'},dir)
+  assert.ok(row)
+  const file = path.join(dir,'state.json')
+  const old = await readFile(file,'utf8')
+  await writeFile(path.join(dir,'history-archive-index.json'),'invalid')
+  await assert.rejects(saveState({...state,sessionHistory:[row]}))
+  assert.equal(await readFile(file,'utf8') === old,true)
+  assert.equal(await store.readSessionHistorySidecarEntry(row.id,dir), null)
 })

@@ -1,3 +1,4 @@
+import { archiveCopy } from '../../../shared/i18n'
 import { cliCompatNeedsAction, type CliCompatStatus } from '../../../shared/cli-compat'
 import {
   isCliLoginProfile,
@@ -250,11 +251,8 @@ export const settingsItemCatalog: readonly SettingsItemMeta[] = [
     id: 'idle-archive',
     category: 'automation',
     tier: 'basic',
-    label: { 'zh-CN': '自动归档', en: 'Auto-archive' },
-    hint: {
-      'zh-CN': '每个项目保留最近使用的 20 个会话。更早的会话闲置超过 7 天后，先备份再收起，可从「会话历史」恢复。',
-      en: 'Keep the 20 most recent chats per project. Back up older chats idle for over 7 days before closing them. Restore via Session History.',
-    },
+    label: { 'zh-CN': archiveCopy['zh-CN'].section, en: archiveCopy.en.section },
+    hint: { 'zh-CN': archiveCopy['zh-CN'].hint, en: archiveCopy.en.hint },
     keywords: ['闲置', '自动归档', '历史', '已归档', '挂起分区', '已关闭', '草稿', '未读', 'auto archive', 'idle', 'drafts', 'unread', 'docked', 'closed'],
   },
   {

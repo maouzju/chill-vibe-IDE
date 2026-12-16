@@ -181,6 +181,21 @@ test('auto archive: explicitly select a dock, review closed history and restore 
   const choice = preview.getByRole('checkbox',{name:/Dormant/})
   await expect(choice).not.toBeChecked()
   await choice.check()
+  await page.evaluate(() => {
+    const api = window.electronAPI!
+    const save = api.saveState
+    api.saveState = async state => {
+      if (state.archivedDocks?.length) throw new Error('failed to save archive registration')
+      return save(state)
+    }
+    document.addEventListener('retry-save', () => { api.saveState = save }, {once:true})
+  })
+  await preview.getByRole('button',{name:'确认并立即归档'}).click()
+  await expect(preview).toContainText('备份失败', { timeout: 3000 })
+  await preview.getByRole('button',{name:'完成',exact:true}).click()
+  await page.evaluate(() => { document.dispatchEvent(new Event('retry-save')) })
+  await page.getByRole('button',{name:'立即归档',exact:true}).click()
+  await choice.check()
   await preview.getByRole('button',{name:'确认并立即归档'}).click()
   await expect(preview).toContainText('已归档 1 个分区')
   await preview.getByRole('button',{name:'查看已归档'}).click()

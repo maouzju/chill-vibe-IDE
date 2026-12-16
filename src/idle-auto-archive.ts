@@ -1,3 +1,4 @@
+import { archiveCopy } from '../shared/i18n'
 import { createPane } from '../shared/default-state'
 import { isToolCardModel } from '../shared/models'
 import type { AppState, BoardColumn, ChatCard, IdleArchiveRequest, LayoutNode, SessionHistoryEntry } from '../shared/schema'
@@ -8,7 +9,7 @@ const batchSize = 8
 export const archiveTime = (time: number | string | undefined, zh: boolean) =>
   time && Number.isFinite(new Date(time).getTime())
     ? new Date(time).toLocaleString(zh ? 'zh-CN' : 'en', { dateStyle: 'medium', timeStyle: 'short' })
-    : zh ? '未知' : 'Unknown'
+    : archiveCopy[zh ? 'zh-CN' : 'en'].unknown
 
 export type Candidate = { columnId: string; workspacePath: string; card: ChatCard; activity: number }
 export type ArchivedTab = { columnId: string; cardId: string; entry: SessionHistoryEntry }
@@ -161,7 +162,7 @@ export const runIdleArchiveBatch = async ({ read, blocked, attempted, prepare, c
       items.push(item)
     }
   }
-  if (items.length) commit(items)
+  if (items.length) await commit(items)
   return candidates.length > batchSize
 }
 

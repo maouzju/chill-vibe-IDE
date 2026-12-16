@@ -24,7 +24,7 @@ const isCompleteSessionHistoryEntry = (entry: SessionHistoryEntry) => {
     entry.messages.length,
   )
 
-  return !entry.messagesPreview && entry.messages.length >= expectedMessageCount
+  return !entry.compactedFromCardId && !entry.messagesPreview && entry.messages.length >= expectedMessageCount
 }
 
 // App dispatches each import to two reducers; the generated card IDs can differ. The

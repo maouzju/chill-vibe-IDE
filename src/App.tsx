@@ -1,3 +1,4 @@
+import { archiveCopy } from '../shared/i18n'
 import { applyClaudeAgentStatusPush } from '../shared/claude-agent-push'
 import { CLI_MISSING_EVENT, dispatchCliMissing, getCliMissingCopy, shouldPromptCliMissing, type CliMissingEventDetail } from './cli-missing-prompt'
 import {
@@ -10439,7 +10440,13 @@ function App() {
           entryId,
           hit,
           state: appStateRef.current,
-          loadEntry: request => loadSessionHistoryEntry(restoringArchive ? { ...request, restoreCardId:cardId } : request),
+          loadEntry: async request => {
+            // 刚关闭的长会话在内存中只有尾部；先确保完整正文可供新卡移交。
+            const current = appStateRef.current
+            if (current.sessionHistory.some(e => e.id === entryId && e.compactedFromCardId) &&
+                !await persistImmediately(current)) throw new Error('History not saved')
+            return loadSessionHistoryEntry({ ...request, restoreCardId: cardId })
+          },
         })
         // Loading a deep archive is async. Don't consume it if its project closed or changed meanwhile.
         const target = getColumn(columnId)
@@ -14476,18 +14483,10 @@ function App() {
         {historyRestoreError && (
           <section className="state-recovery-banner" role="alert">
             <div className="state-recovery-banner-copy">
-              {appState.settings.language === 'zh-CN' ? {
-                load: '会话恢复失败，原记录未清理。请确认项目仍打开后重试。',
-                save: '会话已打开，但保存失败。原归档已保留，请勿关闭当前标签。',
-                cleanup: '会话已保存，但归档清理未完成。请继续使用已打开的会话，无需重复恢复。',
-              }[historyRestoreError] : {
-                load: 'Could not restore the chat. The original was not removed. Check the workspace and try again.',
-                save: 'Chat opened but could not be saved. Archive retained. Keep this tab open.',
-                cleanup: 'Chat saved, but archive cleanup did not finish. Use the open tab instead of restoring again.',
-              }[historyRestoreError]}
+              {archiveCopy[appState.settings.language][historyRestoreError]}
             </div>
             <AppButton type="button" onClick={() => setHistoryRestoreError(null)}>
-              {appState.settings.language === 'zh-CN' ? '知道了' : 'Dismiss'}
+              {archiveCopy[appState.settings.language].dismiss}
             </AppButton>
           </section>
         )}

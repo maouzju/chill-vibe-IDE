@@ -4034,6 +4034,8 @@ test('settings panel lands on the basics view with a left nav and a single colum
   await switchSettingsTheme(page, 'light')
   await settingsPanel.locator('#settings-nav-basics').click()
   await expect(visibleGroups).toHaveCount(5)
+  // 刚从自动化切回时容器还留有上一分类的滚动量，不能把顶栏截进基础页快照。
+  await page.locator('#app-panel-settings').evaluate(node => { node.scrollTop = 0 })
   await expect(settingsPanel).toHaveScreenshot('settings-panel-basics-light.png', {
     animations: 'disabled',
   })

@@ -1,5 +1,7 @@
 # Design — 右键删除历史会话
 
+> 历史方案：右键入口已由 [闲置归档](../idle-auto-archive/requirements.md) 的无损归档取代。底层删除接口仍独立保留。
+
 ## 为什么要三处一起删
 
 历史列表里的一条其实由三份数据共同决定可见性（见 `docs/specs/history-sidecar-storage/`、`docs/specs/deep-session-history-search/`）：

@@ -1,3 +1,4 @@
+import { isMessageWindowTrimmed } from './repeat-loop'
 import { memo, useCallback, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { dispatchCliMissing, getCliMissingCopy } from '../cli-missing-prompt'
 import { clearHistoryFocus, getHistoryFocus } from '../session-history-restore'
@@ -4236,15 +4237,15 @@ const ChatCardView = ({
     }
     // 输入框随折叠 / 工具卡 / 后台 tab 延迟渲染挂卸，监听要跟着重挂。
   }, [reasoningKnobEnabled, isCollapsed, isToolCard, deferInactivePaneChatBody])
+  const trimmedHistory = isMessageWindowTrimmed(card)
   const mergedDisplayHistory = useMemo(
     () => mergeCompactedHistoryForDisplay(archivedCompactedMessages, card.messages, {
       // 症状：500 条上限把 compact boundary 一并裁掉后，sidecar 与 live tail 可能零重叠。
       // 根因：sidecar 只存 boundary 之前的前缀；messageCount 是仍有缺失前缀的持久化证据。
       // 不能默认盲拼无重叠归档，否则同 cardId 重置后的旧 sidecar 会串进新会话；见对应 SPEC。
-      allowUnanchoredArchive:
-        (card.messageCount ?? card.messages.length) > card.messages.length,
+      allowUnanchoredArchive: trimmedHistory,
     }),
-    [archivedCompactedMessages, card.messageCount, card.messages],
+    [archivedCompactedMessages, card.messages, trimmedHistory],
   )
   const displayMessages = mergedDisplayHistory.messages
   const compactMessageWindow = useMemo(
@@ -4309,7 +4310,7 @@ const ChatCardView = ({
   )
   const shouldLoadArchivedHistory =
     (card.provider === 'codex' && hasCompactBoundary) ||
-    (card.messageCount ?? card.messages.length) > card.messages.length
+    trimmedHistory
   const historyCardId = card.repeatLoopBatch?.historyKey ?? card.id
   const compactedHistoryLoadKey = `${historyCardId}:${card.provider}`
 

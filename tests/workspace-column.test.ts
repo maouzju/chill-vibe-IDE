@@ -469,6 +469,7 @@ describe('WorkspaceColumn session history search', () => {
     const uuid = '01234567-89ab-cdef-0123-456789abcdef'
     const rollout = { ...sessions[0], id: `codex:rollout-2026-12-12T11-47-00-${uuid}` }
     assert.deepEqual(externalHistoryFallback([rollout], [{ ...internal, sessionId: uuid }], 'release'), [])
+    assert.deepEqual(externalHistoryFallback([rollout], [], 'release', ['codex:' + uuid]), [])
     assert.deepEqual(externalHistoryFallback([rollout], [
       { ...internal, sessionId: uuid, provider: 'claude' },
     ], 'release'), [rollout])

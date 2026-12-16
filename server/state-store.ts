@@ -3069,7 +3069,8 @@ const saveStateToDataDir = async (
     }
   }
 
-  await atomicWriteFile(getStateFilePathForDir(dataDir), content, dataDir)
+  await publishIdleArchives(safeState.sessionHistory, dataDir, () =>
+    atomicWriteFile(getStateFilePathForDir(dataDir), content, dataDir))
   // 症状：重置同一卡片后再次 /compact，会把旧会话 sidecar 拼进新会话。
   // 根因：cardId 会复用，而累计归档此前从不随显式空会话落盘清理。
   // 不能在空状态保护前删除，否则一次损坏的空保存会先删归档；详见 compacted-history-scroll-recovery SPEC。
@@ -3399,6 +3400,40 @@ export const saveDockArchive = async (column: BoardColumn, dataDir = getAppDataD
       cardCount: Object.keys(column.cards).length, lastUsedAt, archivedAt: new Date().toISOString(), position: 0 })
   })
 
+// 备份期间可能切换标签或输入草稿。只有主状态实际接纳的记录才能出现在历史和 AI 检索中。
+// 仅跟踪本进程准备的 ID，绝不从备份目录重建已删除的归档。
+const pendingIdleBackups = new Set<string>()
+export const publishIdleArchives = async (
+  entries: SessionHistoryEntry[],
+  dataDir: string,
+  commit?: () => Promise<void>,
+) => {
+  const added: string[] = []
+  try {
+    // 登记失败时不能让 state.json 先丢掉活动卡。主状态提交失败也只撤销本批新文件，保留备份。
+    if (pendingIdleBackups.size) for (const {id} of entries) {
+      if (!/^idle-[a-zA-Z0-9-]+$/.test(id) || !pendingIdleBackups.has(path.join(dataDir,id))) continue
+      const content = await readFile(path.join(idleBackupDir(dataDir), id + '.json'), 'utf8')
+      const entry: SessionHistoryEntry = JSON.parse(content)
+      if (!entry || entry.id !== id || !isFullSessionHistoryEntry(entry)) throw new Error('Incomplete idle archive')
+      await readArchiveRegister(dataDir)
+      await writeSessionHistorySidecars([entry], dataDir)
+      added.push(id)
+      await registerArchive(entry, dataDir, encodeSessionHistoryFileName(id))
+    }
+    await commit?.()
+    for (const id of added) pendingIdleBackups.delete(path.join(dataDir,id))
+  } catch (error) {
+    for (const id of added) {
+      await rm(getSessionHistoryEntryFilePath(id, dataDir), { force: true })
+      await unregisterArchive(id, dataDir)
+    }
+    throw error
+  } finally {
+    if (added.length) invalidateSessionHistoryCatalogCache(dataDir)
+  }
+}
+
 // 直接连续 closeTab 会让同项目第 51 条在首次写盘前就被挤出索引。
 // 先逐条写独立备份和正式正文，成功后才允许 renderer 收起标签。
 export const prepareIdleArchive = async (request: IdleArchiveRequest, dataDir = getAppDataDir()) =>
@@ -3412,7 +3447,9 @@ export const prepareIdleArchive = async (request: IdleArchiveRequest, dataDir = 
       const liveIds = new Set(card.messages.map(m => m.id))
       const overlap = archived.messages.findIndex(m => liveIds.has(m.id))
       const prefix = overlap < 0 ? archived.messages : archived.messages.slice(0, overlap)
-      if (overlap < 0 && prefix.length + card.messages.length !== count) return null
+      // 续聊会增加尾部长度，但读档时的 messageCount 不随追加变化。
+      // 只有明确标记被截断的卡片才允许超出旧计数，缺少前缀仍拒绝。
+      if (overlap < 0 && !card.messageWindowTrimmed && prefix.length + card.messages.length !== count) return null
       card.messages = [...prefix, ...card.messages]
       if (card.messages.length < count) return null
     }
@@ -3430,9 +3467,7 @@ export const prepareIdleArchive = async (request: IdleArchiveRequest, dataDir = 
     if (Buffer.byteLength(content) > historyCatalogMaxFileBytes) return null
     await mkdir(idleBackupDir(dataDir), { recursive: true })
     await writeSidecarFileDurably(path.join(idleBackupDir(dataDir), entry.id + '.json'), content)
-    await writeSessionHistorySidecars([entry], dataDir)
-    await registerArchive(entry, dataDir, encodeSessionHistoryFileName(entry.id))
-    invalidateSessionHistoryCatalogCache(dataDir)
+    pendingIdleBackups.add(path.join(dataDir, entry.id))
     return renderSessionHistoryForRenderer([entry])[0]!
   })
 

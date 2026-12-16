@@ -28,7 +28,8 @@ export const markViewedTabs = (before: AppState, next: AppState): AppState => {
     const updates: BoardColumn['cards'] = {}
     for (const { activeTabId: id } of panes(old.layout)) {
       const card = column.cards[id]
-      if (card && !isToolCardModel(card.model) &&
+      // 分叉也会切走标签，但仍在回复的源卡片必须保持原引用。
+      if (card && card.status !== 'streaming' && !card.streamId && !isToolCardModel(card.model) &&
           currentPanes.some(pane => pane.activeTabId !== id && pane.tabs.includes(id))) {
         updates[id] = { ...card, lastViewedAt: Date.parse(next.updatedAt) }
       }

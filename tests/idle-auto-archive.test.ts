@@ -347,6 +347,22 @@ test('manual and idle archives: explicit opt in, indexed body hits, verified lon
   assert.equal(JSON.parse(await readFile(file,'utf8')).messages.length,550)
 })
 
+test('switching tabs preserves live card identity but records idle visits', () => {
+  for (const running of [{ status: 'streaming' as const }, { streamId: 'live' }]) {
+    const state = fixture(2)
+    const col = state.columns[0]!
+    const source = Object.assign(col.cards.c0!, running)
+    const view = (current: AppState, tabId: string) => ideReducer(current, {
+      type: 'setActiveTab', columnId: col.id, paneId: col.layout.id, tabId,
+    })
+    const away = view(state, 'c1')
+    assert.equal(away.columns[0]!.cards.c0, source)
+    assert.equal(source.lastViewedAt, undefined)
+    const back = view(away, 'c0')
+    assert.equal(back.columns[0]!.cards.c1!.lastViewedAt, Date.parse(back.updatedAt))
+  }
+})
+
 test('opt in, strict age, 20 most recent across columns, active and revisited chats', () => {
   assert.equal(createDefaultState().settings.idleArchiveEnabled, false)
   const state = fixture()

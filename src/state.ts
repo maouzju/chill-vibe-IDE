@@ -1,4 +1,5 @@
 import {
+  archiveCardsToHistory,
   archiveCardToHistory,
   createAutomationBoardItemCard,
   createCard,
@@ -701,6 +702,7 @@ export type IdeAction =
       newPaneId: string
       splitId?: string
     }
+  | { type: 'closeTabs'; columnId: string; paneId: string; tabs: { tabId: string; archiveEntryId: string }[] }
   | { type: 'closeTab'; columnId: string; paneId: string; tabId: string; archiveEntryId?: string }
   | {
       type: 'moveTab'
@@ -1611,22 +1613,21 @@ const redistributeWidthsAfterColumnRemoval = (columns: BoardColumn[], removedCol
   })
 }
 
-const archiveChat = (
+const archiveChats = (
   state: AppState,
-  card: ChatCard,
+  cards: readonly { card: ChatCard; entryId?: string }[],
   workspacePath: string,
   workspaceCloseId?: string,
-  entryId?: string,
 ) => {
-  const sessionHistory = archiveCardToHistory(
-    state.sessionHistory, card, workspacePath, workspaceCloseId, state.settings.language, entryId,
+  const { sessionHistory, entryIds } = archiveCardsToHistory(
+    state.sessionHistory, cards, workspacePath, workspaceCloseId, state.settings.language,
   )
   if (sessionHistory === state.sessionHistory) return state
   // 按归档动作本身绑定。计划常常每天创建同名会话，按标题或时间找会串到另一天。
-  return mapScheduledRuns({ ...state, sessionHistory }, run =>
-    run.cardId === card.id && !run.entryId
-      ? { ...run, entryId: sessionHistory[0]!.id, outcome: run.outcome ?? 'stopped' }
-      : run)
+  return mapScheduledRuns({ ...state, sessionHistory }, run => {
+    const entryId = entryIds.get(run.cardId)
+    return entryId && !run.entryId ? { ...run, entryId, outcome: run.outcome ?? 'stopped' } : run
+  })
 }
 
 const updateColumn = (
@@ -1674,36 +1675,27 @@ const dropStaleAgentPendingDeclaration = (card: ChatCard): ChatCard => {
   return next
 }
 
-const clearPmLinksForCardId = (state: AppState, removedCardId: string) => ({
+const clearPmLinksForCardIds = (state: AppState, removed: ReadonlySet<string>) => ({
   ...state,
-  columns: state.columns.map((column) => ({
-    ...column,
-    cards: Object.fromEntries(
-      Object.entries(column.cards).map(([cardId, card]) => {
-        let nextCard = card
-
-        if ((card.pmTaskCardId ?? '') === removedCardId) {
-          nextCard = {
-            ...nextCard,
-            pmTaskCardId: '',
-          }
-        }
-
-        if ((card.pmOwnerCardId ?? '') === removedCardId) {
-          nextCard = {
-            ...nextCard,
-            pmOwnerCardId: '',
-          }
-        }
-
-        return [cardId, nextCard]
-      }),
-    ),
-  })),
+  columns: state.columns.map((column) => {
+    let cards = column.cards
+    for (const [cardId, card] of Object.entries(column.cards)) {
+      const clearTask = removed.has(card.pmTaskCardId ?? '')
+      const clearOwner = removed.has(card.pmOwnerCardId ?? '')
+      if (!clearTask && !clearOwner) continue
+      if (cards === column.cards) cards = { ...column.cards }
+      cards[cardId] = {
+        ...card,
+        ...(clearTask ? { pmTaskCardId: '' } : {}),
+        ...(clearOwner ? { pmOwnerCardId: '' } : {}),
+      }
+    }
+    return cards === column.cards ? column : { ...column, cards }
+  }),
 })
 
 const detachPmLinksForCardId = (state: AppState, cardId: string) => {
-  const nextState = clearPmLinksForCardId(state, cardId)
+  const nextState = clearPmLinksForCardIds(state, new Set([cardId]))
 
   return {
     ...nextState,
@@ -2320,6 +2312,7 @@ export const resolveForkPointMessage = (
  */
 const automationBoardMirroringActions = new Set<IdeAction['type']>([
   'closeTab',
+  'closeTabs',
   'moveTab',
   'splitMoveTab',
   'selectCardModel',
@@ -2841,8 +2834,8 @@ const ideReducerCore = (state: AppState, action: IdeAction): AppState => {
     }
     case 'removeColumn': {
       const column = state.columns.find((item) => item.id === action.columnId)
-      const archived = column ? getOrderedColumnCards(column).reduce(
-        (next, card) => archiveChat(next, card, column.workspacePath, action.workspaceCloseId), state,
+      const archived = column ? archiveChats(
+        state, getOrderedColumnCards(column).map(card => ({ card })), column.workspacePath, action.workspaceCloseId,
       ) : state
       return touchState({
         ...archived,
@@ -3018,7 +3011,7 @@ const ideReducerCore = (state: AppState, action: IdeAction): AppState => {
           ? [...action.archivedPrefix.filter(message => !visibleIds?.has(message.id)), ...card.messages]
           : card.messages,
       }
-      const archived = archiveChat(state, historyCard, column.workspacePath, undefined, action.archiveEntryId)
+      const archived = archiveChats(state, [{ card: historyCard, entryId: action.archiveEntryId }], column.workspacePath)
       return touchState(updateCard(archived, column.id, card.id, (current) => ({
         ...current,
         repeatLoopBatch: recordRepeatLoopRound(current, action.archiveEntryId),
@@ -3126,48 +3119,38 @@ const ideReducerCore = (state: AppState, action: IdeAction): AppState => {
 
       return touchState(next)
     }
-    case 'closeTab': {
+    case 'closeTab':
+    case 'closeTabs': {
       const column = state.columns.find((entry) => entry.id === action.columnId)
-      const card = column?.cards[action.tabId]
-      // 症状：用一个已经被折叠掉的旧 paneId 关闭标签时，会话历史凭空多出一条归档、PM 链接被清空，
-      //   但卡片还开着（重复点还会重复入档，prependSessionHistoryEntry 不按 cardId 去重）。
-      // 根因：2026-08-02 审计——归档与 clearPmLinks 原本在 updateColumn 之外无条件执行，
-      //   而真正删卡的 updateColumn 回调里另有 findPaneInLayout 守卫，守卫不满足时只跳过删除，副作用已经落地。
-      // 为什么不是把归档挪进 updateColumn 回调：sessionHistory 是 state 级字段，回调只能返回 column；
-      //   所以把 pane 校验提到副作用之前，让整个 case 要么全做要么原样返回。
-      if (!column || !card || !findPaneInLayout(column.layout, action.paneId)) {
-        return state
+      const pane = column && findPaneInLayout(column.layout, action.paneId)
+      if (!column || !pane) return state
+
+      // 等待确认期间，标签可能已移到别处。只归档仍在目标窗格的卡，而且只归档一次。
+      const remaining = new Set(pane.tabs)
+      const removed = new Set<string>()
+      const closing = []
+      for (const { tabId, archiveEntryId } of action.type === 'closeTab' ? [action] : action.tabs) {
+        const card = column.cards[tabId]
+        if (!card || !remaining.delete(tabId)) continue
+        removed.add(tabId)
+        closing.push({ card, entryId: archiveEntryId })
       }
+      if (!removed.size) return state
 
-      const archived = column.workspacePath.trim()
-        ? archiveChat(state, card, column.workspacePath, undefined, action.archiveEntryId)
-        : state
-      const next = updateColumn(archived, action.columnId, (currentColumn) => {
-        if (!findPaneInLayout(currentColumn.layout, action.paneId) || !currentColumn.cards[action.tabId]) {
-          return currentColumn
-        }
-
-        const cards = { ...currentColumn.cards }
-        delete cards[action.tabId]
-        const layout = collapseLayout(
-          updatePaneNode(currentColumn.layout, action.paneId, (pane) =>
-            createPane(
-              pane.tabs.filter((tabId) => tabId !== action.tabId),
-              pane.activeTabId === action.tabId ? '' : pane.activeTabId,
-              pane.id,
-              pane.tabHistory,
-            ),
-          ),
-        )
-
-        return {
-          ...currentColumn,
-          cards,
-          layout: normalizeLayoutNode(layout, cards),
-        }
-      })
-
-      return touchState(clearPmLinksForCardId(next, action.tabId))
+      const archived = column.workspacePath.trim() ? archiveChats(state, closing, column.workspacePath) : state
+      const cards = { ...column.cards }
+      for (const id of removed) delete cards[id]
+      const layout = collapseLayout(
+        updatePaneNode(column.layout, pane.id, () =>
+          createPane([...remaining], pane.activeTabId, pane.id, pane.tabHistory),
+        ),
+      )
+      const next = updateColumn(archived, column.id, () => ({
+        ...column,
+        cards,
+        layout: normalizeLayoutNode(layout, cards),
+      }))
+      return touchState(clearPmLinksForCardIds(next, removed))
     }
     case 'moveTab': {
       const sourceColumn = state.columns.find((column) => column.id === action.sourceColumnId)
@@ -3423,7 +3406,7 @@ const ideReducerCore = (state: AppState, action: IdeAction): AppState => {
       const resetCard = resetColumn?.cards[action.cardId]
       const archived =
         resetCard && resetColumn?.workspacePath
-          ? archiveChat(state, resetCard, resetColumn.workspacePath)
+          ? archiveChats(state, [{ card: resetCard }], resetColumn.workspacePath)
           : state
 
       const next = updateCard(archived, action.columnId, action.cardId, (card) => ({

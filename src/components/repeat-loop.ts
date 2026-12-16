@@ -65,16 +65,21 @@ export const resolveRepeatLoopCompletion = (
 //   首条用户提示进了 compacted-card-history 归档；窗口里一条 user 都没有，循环静默跳过。
 //   裁过之后用户再发的消息会被误当成「首条」——同一根因，同样走归档。
 // 被否决：把首条提示另存一份到卡上——已经被裁掉的旧卡救不回来；归档本来就是完整前缀，按需去取。
-//   窗口里没有 user 但 messageCount 没记上裁剪（回合内消息又涨过它）也去归档试一次，取不到再用窗口。
+//   窗口里没有 user 但 messageCount 没记上裁剪（回合内消息又涨过它）也去归档试一次，取不到就结束。
 export const needsArchivedRepeatLoopPrompt = (input: RepeatLoopCompletionInput) =>
   isRepeatLoopRoundDue(input) &&
   (isRepeatLoopWindowTruncated(input.card) || getEarliestRepeatLoopPrompt(input.card.messages) === null)
 
-export const planRepeatLoopRound = (input: RepeatLoopCompletionInput) => {
+export const planRepeatLoopRound = (input: RepeatLoopCompletionInput, archive?: ChatCard['messages'] | null) => {
   const { card } = input
   const next = resolveRepeatLoopCompletion(input)
   if (next) return { kind: 'repeat' as const, prompt: next.prompt }
-  if (needsArchivedRepeatLoopPrompt(input)) return { kind: 'archive' as const }
+  if (needsArchivedRepeatLoopPrompt(input)) {
+    if (archive === undefined) return { kind: 'archive' as const }
+    // 裁剪后的窗口可能只剩追问，不能在归档缺失时拿它代替原任务。
+    const prompt = archive && getEarliestRepeatLoopPrompt(archive)
+    return prompt ? { kind: 'repeat' as const, prompt } : { kind: 'finish' as const }
+  }
   if (!isRoundBoundary(input)) return null
   // 取消勾选或次数到 0 只阻止下一轮；本轮仍要进汇总。普通追问不能改写已结算的批次。
   return card.repeatLoopBatch && !card.repeatLoopBatch.finished ? { kind: 'finish' as const } : null

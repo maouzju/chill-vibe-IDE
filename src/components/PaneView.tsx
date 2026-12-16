@@ -128,7 +128,7 @@ type PaneViewProps = {
     placement: DropPlacement,
     newPaneId: string,
   ) => void
-  onCloseTab: (paneId: string, tabId: string) => void
+  onCloseTab: (paneId: string, tabIds: string | string[]) => void
   onMoveTab: (
     sourceColumnId: string,
     sourcePaneId: string,
@@ -1252,19 +1252,19 @@ const PaneViewView = ({
           },
           closeOthers: otherTabs.length > 0
             ? () => {
-                for (const id of otherTabs) onCloseTab(pane.id, id)
+                onCloseTab(pane.id, otherTabs)
                 setContextMenu(null)
               }
             : null,
           closeLeft: tabsBefore.length > 0
             ? () => {
-                for (const id of tabsBefore) onCloseTab(pane.id, id)
+                onCloseTab(pane.id, tabsBefore)
                 setContextMenu(null)
               }
             : null,
           closeRight: tabsAfter.length > 0
             ? () => {
-                for (const id of tabsAfter) onCloseTab(pane.id, id)
+                onCloseTab(pane.id, tabsAfter)
                 setContextMenu(null)
               }
             : null,

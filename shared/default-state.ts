@@ -2027,25 +2027,41 @@ export const archiveCardToHistory = (
   language: AppLanguage = defaultAppLanguage,
   entryId?: string,
 ): SessionHistoryEntry[] => {
-  const entry = createSessionHistoryEntry(card, workspacePath, now(), workspaceCloseId, language, entryId)
-  if (!entry) {
-    return history ?? []
-  }
-
-  return prependSessionHistoryEntry(history, entry)
+  return archiveCardsToHistory(history, [{ card, entryId }], workspacePath, workspaceCloseId, language).sessionHistory
 }
 
-const prependSessionHistoryEntry = (
+export const archiveCardsToHistory = (
   history: SessionHistoryEntry[] | undefined,
-  entry: SessionHistoryEntry,
+  cards: readonly { card: ChatCard; entryId?: string }[],
+  workspacePath: string,
+  workspaceCloseId?: string,
+  language: AppLanguage = defaultAppLanguage,
+) => {
+  const entries: SessionHistoryEntry[] = []
+  const entryIds = new Map<string, string>()
+  for (const { card, entryId } of cards) {
+    const entry = createSessionHistoryEntry(card, workspacePath, now(), workspaceCloseId, language, entryId)
+    if (!entry) continue
+    entries.push(entry)
+    entryIds.set(card.id, entry.id)
+  }
+
+  // 逐张关时最后一张在最前；整批只扫描一次旧历史，按原工作区上限截断。
+  return { sessionHistory: prependSessionHistoryEntries(history, entries.reverse()), entryIds }
+}
+
+const prependSessionHistoryEntries = (
+  history: SessionHistoryEntry[] | undefined,
+  entries: SessionHistoryEntry[],
 ) => {
   const base = history ?? []
-  const updated = [entry, ...base]
-  const workspacePath = entry.workspacePath
+  if (!entries.length) return base
+  const workspacePath = entries[0]!.workspacePath.toLowerCase()
+  const updated = [...entries, ...base]
 
   let count = 0
   return updated.filter((e) => {
-    if (e.workspacePath.toLowerCase() !== workspacePath.toLowerCase()) {
+    if (e.workspacePath.toLowerCase() !== workspacePath) {
       return true
     }
     count += 1
@@ -2178,7 +2194,7 @@ export const archiveOpenChatsForCrashRecovery = (
         continue
       }
 
-      sessionHistory = prependSessionHistoryEntry(sessionHistory, entry)
+      sessionHistory = prependSessionHistoryEntries(sessionHistory, [entry])
       sessionHistoryEntryIds.push(entry.id)
     }
   }

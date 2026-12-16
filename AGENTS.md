@@ -929,3 +929,4 @@ A living list of traps that have wasted time before. **When you hit a new pitfal
 | 559 | Git 提交失败时换行警告盖住真实原因。2026-12-15 隔离复现：45 个文件产生 80 条提醒；只在超时分支去噪漏掉了普通非零退出，古法 Git 刷新又会冲掉报错。 | 普通失败与超时共用 gitDiagnosticText，过滤后再决定是否回退 stdout；失败后的 refreshStatus 携带原提示。守卫 git-run-timeout、git-notice-multiline、theme-check。 |
 | 560 | 循环重复跑完两轮又发了一条鞭策。解除互斥会让早已开启的全局鞭策重新生效，但用户没有重新点击开关。 | 手动激活只认 globalUrgeActive 的上升沿；稳定完成广播也要跳过本批最后一轮的鞭策。单标签重跑每轮独立换压缩历史键，避免上一轮混入 Codex 归档。守卫 tests/repeat-loop.spec.ts、tests/repeat-loop.test.ts。 |
 | 561 | 模拟断流时把 recoverable、recoveryMode 嵌到 recovery 下，原生完成测试仍绿，实际探测次数为 0。 | desktop 流事件直接读顶层字段。普通会话和循环都断言探测次数，不能只看 idle。见 tests/chat-interrupt.spec.ts、tests/repeat-loop.spec.ts。 |
+| 562 | 批量关闭 80 个标签触发 81 次全看板写入：逐卡清空本来就空的队列也会立即保存。 | 删除卡片只撤销运行时队列，按窗格一次提交，不能等待最慢的停流回执再更新界面。实测隐藏窗口空闲帧间隔也有 1 秒，测帧时间需开 CHILL_VIBE_OFFSCREEN_RUNTIME_TESTS。见 pane-tab-close-left、pane-tab-runtime。 |

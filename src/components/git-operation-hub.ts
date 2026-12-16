@@ -64,7 +64,7 @@ export type GitOperationNotice = {
 
 export const commitFailureNotice = (error: unknown, language: AppLanguage): GitOperationNotice => ({
   tone: 'error',
-  title: language === 'zh-CN' ? '提交失败' : 'Commit failed',
+  title: getGitLocaleText(language).commitFailed,
   message: errorMessage(error, ''),
 })
 

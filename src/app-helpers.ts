@@ -529,7 +529,7 @@ export type WorkspaceCloseEffects<TColumn> = {
   readColumn: () => TColumn | undefined
   shouldSnapshot: (column: TColumn) => boolean
   saveSnapshot: (column: TColumn) => Promise<void>
-  clearQueuedSends: (cardId: string) => void
+  clearQueuedSends: (cardIds: readonly string[]) => void
   closeStream: (cardId: string) => Promise<void>
   removeColumn: () => void
 }
@@ -560,7 +560,7 @@ export const runWorkspaceClose = async <TColumn>(
     await effects.saveSnapshot(column)
   }
 
-  effects.cardIds.forEach((cardId) => effects.clearQueuedSends(cardId))
+  effects.clearQueuedSends(effects.cardIds)
   await Promise.all(effects.cardIds.map((cardId) => effects.closeStream(cardId)))
   effects.removeColumn()
 }

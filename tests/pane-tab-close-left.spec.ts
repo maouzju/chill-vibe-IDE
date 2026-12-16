@@ -20,8 +20,15 @@ const chatCard = (id: string, title: string) => ({
   messages: [],
 })
 
-const mockAppApis = async (page: Page) => {
+const mockAppApis = async (page: Page, extraTabs = 0) => {
   await installMockElectronBridge(page)
+  const extraCards = Array.from({ length: extraTabs }, (_, i) => ({
+    ...chatCard(`extra-${i}`, `Extra ${i}`),
+    queuedSends: i % 10 === 0 ? [{ id: `queue-${i}`, prompt: 'Later', attachments: [] }] : [],
+    messages: Array.from({ length: 32 }, (_, j) => ({
+      id: `message-${i}-${j}`, role: 'assistant' as const, content: 'x'.repeat(512), createdAt: new Date().toISOString(),
+    })),
+  }))
 
   let state = createPlaywrightState({
     version: 1 as const,
@@ -41,11 +48,11 @@ const mockAppApis = async (page: Page) => {
         provider: 'codex' as const,
         workspacePath: 'd:\\Git\\chill-vibe',
         model: 'gpt-5.5',
-        cards: [chatCard('chat-1', 'First'), chatCard('chat-2', 'Second'), chatCard('chat-3', 'Third')],
+        cards: [chatCard('chat-1', 'First'), chatCard('chat-2', 'Second'), chatCard('chat-3', 'Third'), ...extraCards],
         layout: {
           type: 'pane' as const,
           id: 'col-1-pane',
-          tabs: ['chat-1', 'chat-2', 'chat-3'],
+          tabs: ['chat-1', 'chat-2', 'chat-3', ...extraCards.map(card => card.id)],
           activeTabId: 'chat-2',
           tabHistory: ['chat-1', 'chat-3', 'chat-2'],
         },
@@ -132,4 +139,37 @@ test('the leftmost tab has nothing to close on its left', async ({ page }) => {
     .locator('.pane-tab-context-menu button', { hasText: 'Close to the Left' })
     .first()
   await expect(closeLeft).toBeDisabled()
+})
+
+test('bulk close sends only the final board across the desktop bridge', async ({ page }) => {
+  await mockAppApis(page, 80)
+  await page.goto(appUrl)
+  await page.locator('.pane-tab[data-pane-tab-id="chat-3"]').click({ button: 'right' })
+  const close = page.locator('.pane-tab-context-menu button', { hasText: 'Close to the Right' })
+  const result = await close.evaluate(async (button: HTMLButtonElement) => {
+    const api = window.electronAPI!
+    const writes: number[] = []
+    // 模拟桌面桥的结构化克隆，不受浏览器 fetch keepalive 的 64 KiB 上限影响。
+    const capture = (state: Parameters<NonNullable<typeof api.saveState>>[0]) => {
+      const snapshot = structuredClone(state)
+      writes.push(Object.keys(snapshot.columns[0].cards).length)
+      return snapshot.sessionHistory.length
+    }
+    api.saveState = async state => { capture(state) }
+    const queued = new Promise<number>(resolve => {
+      api.queueStateSave = state => resolve(capture(state))
+    })
+    const start = performance.now()
+    button.click()
+    while (document.querySelector('.pane-tab[data-pane-tab-id="extra-0"]')) {
+      await new Promise(requestAnimationFrame)
+    }
+    await new Promise(requestAnimationFrame)
+    const elapsed = Math.round(performance.now() - start)
+    return { elapsed, history: await queued, writes }
+  })
+  console.log(`Close 80 tabs: ${result.elapsed}ms to next frame, ${result.writes.length} bridge writes`)
+  expect(result.writes).toEqual([3])
+  expect(result.history).toBe(50)
+  await expect(page.locator('.pane-tab[data-pane-tab-id]')).toHaveCount(3)
 })

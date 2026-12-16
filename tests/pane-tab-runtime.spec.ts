@@ -333,6 +333,59 @@ const installMockApis = async (page: Page) => {
 }
 
 
+test('bulk close flushes the last delta without waiting for stop and confirms remote tabs together', async ({ page }) => {
+  const mock = await installMockApis(page)
+  mock.setState(state => {
+    state.settings.theme = 'light'
+    const cards = state.columns[0].cards
+    for (const card of Object.values(cards)) card.messages = card.messages.slice(0, 2)
+    for (const id of ['card-3', 'card-4']) {
+      cards[id].remoteDispatched = true
+      cards[id].queuedSends = [{ id: `queue-${id}`, prompt: 'do not discard', attachments: [] }]
+    }
+    return state
+  })
+  const stops: string[] = []
+  let release!: () => void
+  const delayed = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/api/chat/stop/*', async route => {
+    stops.push(new URL(route.request().url()).pathname)
+    await delayed
+    await route.fulfill({ json: { stopped: true } })
+  })
+  await page.goto(appUrl)
+  const first = page.locator('.pane-tab[data-pane-tab-id="card-1"]')
+  const closeOthers = page.locator('.pane-tab-context-menu button', { hasText: 'Close Others' })
+  const dialog = page.locator('.close-remote-session-dialog')
+  await first.click({ button: 'right' })
+  await emitStreamEvent(page, 'hidden-stream-1', 'delta', { content: 'last buffered reply' })
+  await closeOthers.click()
+  try {
+    await expect.poll(() => stops).toEqual(['/api/chat/stop/hidden-stream-1'])
+    await expect(page.locator('.pane-tab')).toHaveCount(3)
+    await expect(dialog.getByRole('heading')).toHaveText('Close 2 sessions someone else opened?')
+    await dialog.locator('.settings-actions').getByText('Cancel').click()
+    await expect.poll(() => mock.readState().sessionHistory.find(entry => entry.sessionId === 'hidden-session-1')
+      ?.messages.at(-1)?.content).toContain('last buffered reply')
+    for (const id of ['card-3', 'card-4']) {
+      expect(mock.readState().columns[0].cards[id].queuedSends[0].prompt).toBe('do not discard')
+    }
+    await first.click({ button: 'right' })
+    await closeOthers.click()
+    await expect(dialog.getByRole('heading')).toHaveText('Close 2 sessions someone else opened?')
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('chill-vibe:remote-command', {
+      detail: { type: 'close-tab', cardId: 'card-3' },
+    })))
+    await expect(page.locator('.pane-tab')).toHaveCount(2)
+    await expect(dialog.getByRole('heading')).toHaveText('Close a session someone else opened?')
+    await dialog.getByRole('button', { name: 'Close session', exact: true }).click()
+    await expect(page.locator('.pane-tab')).toHaveCount(1)
+    await expect(first).toBeVisible()
+  } finally {
+    release()
+  }
+})
+
 test('pane tab click still switches when pointer-up activation is missed', async ({ page }) => {
   await installMockApis(page)
   await page.goto(appUrl)

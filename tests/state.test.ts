@@ -2751,6 +2751,37 @@ describe('ideReducer pane layout', () => {
     assert.equal(sourcePane.activeTabId, 'card-2')
   })
 
+  it('closes a batch once, ignoring duplicates and moved tabs and preserving MRU and PM links', () => {
+    const state = createState()
+    const column = state.columns[0]
+    const tabs = ['keep-a', 'close-a', 'keep-b', 'close-b']
+    column.layout = createSplit('split', 'horizontal', [
+      { ...createPane('pane-1', tabs, 'close-b'), tabHistory: ['keep-b', 'keep-a', 'close-a', 'close-b'] },
+      createPane('other', ['moved']),
+    ])
+    column.cards = Object.fromEntries([...tabs, 'moved'].map(id => [id, createCard({ id })]))
+    const linked = state.columns[1].cards['card-3']
+    linked.pmTaskCardId = 'close-a'
+    linked.pmOwnerCardId = 'moved'
+    const action = {
+      type: 'closeTabs' as const, columnId: column.id, paneId: 'pane-1',
+      tabs: ['close-a', 'moved', 'close-a', 'missing', 'close-b'].map((tabId, i) => ({
+        tabId, archiveEntryId: `archive-${i}`,
+      })),
+    }
+    const next = ideReducer(state, action)
+    const pane = (next.columns[0].layout as SplitNode).children[0] as PaneNode
+    assert.deepEqual(pane.tabs, ['keep-a', 'keep-b'])
+    assert.equal(pane.activeTabId, 'keep-a')
+    assert.deepEqual(pane.tabHistory, ['keep-b', 'keep-a'])
+    assert.deepEqual(Object.keys(next.columns[0].cards), ['keep-a', 'keep-b', 'moved'])
+    assert.deepEqual(next.sessionHistory.map(entry => entry.id), ['archive-4', 'archive-0'])
+    assert.equal(next.columns[1].cards['card-3'].pmTaskCardId, '')
+    assert.equal(next.columns[1].cards['card-3'].pmOwnerCardId, 'moved')
+    assert.equal(linked.pmTaskCardId, 'close-a')
+    assert.equal(ideReducer(next, action), next)
+  })
+
   it('closes the final tab in a pane, archives it, and collapses the parent split', () => {
     const state = createState()
     state.columns[0] = createColumn({

@@ -238,7 +238,7 @@ type WorkspaceColumnProps = {
     placement: Placement,
     newPaneId: string,
   ) => void
-  onCloseTab: (paneId: string, tabId: string) => void
+  onCloseTab: (paneId: string, tabIds: string | string[]) => void
   onMoveTab: (
     sourceColumnId: string,
     sourcePaneId: string,

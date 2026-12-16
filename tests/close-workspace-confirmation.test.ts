@@ -37,7 +37,7 @@ const runCloseWithTrace = async (options: {
         throw new Error('disk full')
       }
     },
-    clearQueuedSends: (cardId) => trace.push(`clearQueuedSends:${cardId}`),
+    clearQueuedSends: (cardIds) => trace.push(`clearQueuedSends:${JSON.stringify(cardIds)}`),
     closeStream: async (cardId) => {
       trace.push(`closeStream:${cardId}`)
     },
@@ -100,6 +100,9 @@ test('workspace close persists the snapshot before any destructive teardown', as
     'the queued sends and running agents must already be durable before anything is destroyed',
   )
   assert.equal(trace.at(-1), 'removeColumn', 'the column is removed last')
+  assert.deepEqual(trace.filter(step => step.startsWith('clearQueuedSends:')), [
+    'clearQueuedSends:["card-1","card-2"]',
+  ])
 })
 
 // 快照是整条链路里唯一可能失败的一步（磁盘满 / 权限 / 桥断）。它失败时如果破坏性步骤

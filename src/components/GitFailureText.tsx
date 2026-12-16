@@ -1,3 +1,4 @@
+import { getGitLocaleText } from '../../shared/i18n'
 import type { AppLanguage } from '../../shared/schema'
 import { unwrapIpcErrorMessage } from './file-action-errors'
 import type { GitOperationNotice } from './git-operation-hub'
@@ -23,7 +24,7 @@ export const GitFailureText = ({ message, language }: { message: string; languag
     <>
       {diagnosticLine(lines.map(line => line.trim()).filter(Boolean))}
       <details key={output} className="git-failure-details">
-        <summary>{language === 'zh-CN' ? '详细输出' : 'Details'}</summary>
+        <summary>{getGitLocaleText(language).failureDetails}</summary>
         <div tabIndex={0}>{output}</div>
       </details>
     </>

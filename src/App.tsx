@@ -462,7 +462,6 @@ const resolveAutomationBoardWorkspace = (
 ): AutomationBoardWorkspaceView =>
   state.automationBoards[workspacePath] ?? getDefaultAutomationBoardWorkspace(state.settings.language)
 import {
-  getEarliestRepeatLoopPrompt,
   planRepeatLoopRound,
   type RepeatLoopCompletionKind,
 } from './components/repeat-loop'
@@ -1073,8 +1072,9 @@ function App() {
   const [closeWorkspaceError, setCloseWorkspaceError] = useState<string | null>(null)
   // 等主机确认要不要关的「对方开的会话」。一次批量关闭（关闭其他 / 左侧 / 右侧）可能带来多张，攒在一起只问一次。
   const [remoteCloseConfirmTargets, setRemoteCloseConfirmTargets] = useState<
-    Array<{ columnId: string; paneId: string; cardId: string }>
+    Array<{ columnId: string; paneId: string; cardIds: string[] }>
   >([])
+  const remoteCloseConfirmCount = remoteCloseConfirmTargets.reduce((sum, target) => sum + target.cardIds.length, 0)
   // 「自信关闭」自动关掉的会话留下的通知（docs/specs/confident-close）。只在内存里：重启即清，会话本身仍在历史。
   const [confidentCloseNotices, setConfidentCloseNotices] = useState<
     Array<{
@@ -3660,7 +3660,8 @@ function App() {
     [],
   )
 
-  const closeStream = useCallback(async (cardId: string, stopRemote = false) => {
+  // 本地冲刷和解绑必须同步完成，返回的只是后端停流回执。关标签要立刻归档最后一段输出。
+  const closeStream = useCallback((cardId: string, stopRemote = false) => {
     const active = activeStreamsRef.current.get(cardId)
     if (!active) {
       runStartedAtRef.current.delete(cardId)
@@ -3703,7 +3704,7 @@ function App() {
     }
 
     if (stopRemote) {
-      await stopChat(active.streamId, 'close-stream').catch(() => undefined)
+      return stopChat(active.streamId, 'close-stream').catch(() => undefined)
     }
   }, [clearStopCompletionFallbackTimer, flushBufferedActivitiesForCard, flushBufferedAssistantDeltaForCard])
 
@@ -3822,36 +3823,46 @@ function App() {
     ],
   )
 
+  // 关卡时队列随卡一起从状态中删除，停流前只需撤销运行时投递。
+  // 2026-12-16：逐卡提交空队列会让关 80 个标签先复制并保存 80 次尚未关闭的全看板。
+  const discardRuntimeQueues = useCallback((cardIds: readonly string[]) => {
+    let changed = false
+    for (const id of cardIds) {
+      queuedSendEdits.current.clear(id)
+      if (queuedSendRequestsRef.current.delete(id)) changed = true
+    }
+    if (changed) {
+      setQueuedSendSummaries(current => {
+        const copy = new Map(current)
+        for (const id of cardIds) copy.delete(id)
+        return copy
+      })
+    }
+  }, [])
+
   const commitQueuedSends = useCallback((cardId: string, queue: readonly QueuedSendRequest[]) => {
     const nextQueue = queue.map((request) => ({
       ...request,
       attachments: request.attachments.map((attachment) => ({ ...attachment })),
     }))
-    if (nextQueue.length > 0) {
+    const nextSummary = summarizeQueuedSends(nextQueue)
+    if (nextSummary) {
       queuedSendRequestsRef.current.set(cardId, nextQueue)
+      setQueuedSendSummaries((current) => {
+        const previousSummary = current.get(cardId)
+        if (
+          previousSummary &&
+          previousSummary.count === nextSummary.count &&
+          previousSummary.nextPreview === nextSummary.nextPreview &&
+          previousSummary.nextAttachmentCount === nextSummary.nextAttachmentCount
+        ) {
+          return current
+        }
+        return new Map(current).set(cardId, nextSummary)
+      })
     } else {
-      queuedSendRequestsRef.current.delete(cardId)
-      queuedSendEdits.current.clear(cardId)
+      discardRuntimeQueues([cardId])
     }
-
-    setQueuedSendSummaries((current) => {
-      const nextSummary = summarizeQueuedSends(nextQueue)
-      const previousSummary = current.get(cardId)
-      if (
-        previousSummary &&
-        nextSummary &&
-        previousSummary.count === nextSummary.count &&
-        previousSummary.nextPreview === nextSummary.nextPreview &&
-        previousSummary.nextAttachmentCount === nextSummary.nextAttachmentCount
-      ) {
-        return current
-      }
-
-      const copy = new Map(current)
-      if (nextSummary) copy.set(cardId, nextSummary)
-      else copy.delete(cardId)
-      return copy
-    })
 
     const owner = appStateRef.current.columns.find((column) => Boolean(column.cards[cardId]))
     if (!owner) {
@@ -3865,7 +3876,7 @@ function App() {
       patch: { queuedSends: nextQueue },
     }
     persistImmediately(applyAction(action))
-  }, [applyAction, persistImmediately])
+  }, [applyAction, discardRuntimeQueues, persistImmediately])
 
   const enqueueQueuedSend = useCallback((cardId: string, request: QueuedSendRequest) => {
     const currentQueue = queuedSendRequestsRef.current.get(cardId) ?? []
@@ -4581,7 +4592,7 @@ function App() {
     [applyAction, persistAfterAction],
   )
 
-  const startNextRepeatLoopRound = useCallback(async (plan: NonNullable<ReturnType<typeof prepareRepeatLoop>>) => {
+  const startNextRepeatLoopRound = useCallback(async (plan: NonNullable<ReturnType<typeof prepareRepeatLoop>>, onArchiveFinish: () => void) => {
     const { step, action } = plan
     const { columnId, cardId, archiveEntryId, expectedHistoryKey } = action
     if (step.kind === 'finish') return
@@ -4602,15 +4613,19 @@ function App() {
         (card.repeatLoopBatch?.historyKey ?? card.id) !== expectedHistoryKey) return
       const current = planRepeatLoopRound({
         card, featureEnabled: appStateRef.current.settings.repeatLoopEnabled, completionKind: 'terminal',
-      })
-      if (!current) return
-      prompt = getEarliestRepeatLoopPrompt(archivedPrefix) ?? getEarliestRepeatLoopPrompt(card.messages)
-      if (!prompt || current.kind === 'finish') {
+      }, archivedPrefix)
+      if (!current || current.kind === 'archive') return
+      if (current.kind === 'finish') {
         if (card.repeatLoopBatch) {
           persistAfterAction(action.type, applyAction({ ...action, archiveEntryId: undefined }))
+        } else {
+          const stop: IdeAction = { type: 'updateCard', columnId, cardId, patch: { repeatLoopActive: false } }
+          persistAfterAction(stop.type, applyAction(stop))
         }
+        onArchiveFinish()
         return
       }
+      prompt = current.prompt
       persistAfterAction(action.type, applyAction({ ...action, archivedPrefix }))
     } else {
       prompt = step.prompt
@@ -6656,22 +6671,31 @@ function App() {
             ? prepareRepeatLoop(activityFlushedState, columnId, card.id, donePlan.kind)
             : null
           const continuesLoop = repeatLoopPlan != null && repeatLoopPlan.step.kind !== 'finish'
-          const completionSoundPlan = runSuccessCallbacks && !continuesLoop
-            ? getCompletionSoundPlan({
-                stopped: false,
-                agentDoneSoundEnabled: appStateRef.current.settings.agentDoneSoundEnabled,
-                allAgentsDoneSoundEnabled: appStateRef.current.settings.allAgentsDoneSoundEnabled,
-                workspaceDoneSoundEnabled: appStateRef.current.settings.workspaceDoneSoundEnabled,
-              })
-            : { playAgentDone: false, checkAllAgentsDone: false, checkWorkspaceDone: false }
-          if (completionSoundPlan.playAgentDone) {
-            const audio = new Audio(getAgentDoneSoundUrl())
-            audio.volume = appStateRef.current.settings.agentDoneSoundVolume
-            audio.play().catch(() => {})
-          }
+          const notifyDone = () => {
+            const completionSoundPlan = runSuccessCallbacks
+              ? getCompletionSoundPlan({
+                  stopped: false,
+                  agentDoneSoundEnabled: appStateRef.current.settings.agentDoneSoundEnabled,
+                  allAgentsDoneSoundEnabled: appStateRef.current.settings.allAgentsDoneSoundEnabled,
+                  workspaceDoneSoundEnabled: appStateRef.current.settings.workspaceDoneSoundEnabled,
+                })
+              : { playAgentDone: false, checkAllAgentsDone: false, checkWorkspaceDone: false }
+            if (completionSoundPlan.playAgentDone) {
+              const audio = new Audio(getAgentDoneSoundUrl())
+              audio.volume = appStateRef.current.settings.agentDoneSoundVolume
+              audio.play().catch(() => {})
+            }
 
-          if (runSuccessCallbacks && !continuesLoop) {
-            void flashWindowOnce().catch(() => undefined)
+            if (runSuccessCallbacks) {
+              void flashWindowOnce().catch(() => undefined)
+            }
+
+            if (completionSoundPlan.checkAllAgentsDone) {
+              scheduleAllAgentsDoneSound()
+            }
+            if (completionSoundPlan.checkWorkspaceDone) {
+              scheduleWorkspaceDoneSound(columnId)
+            }
           }
 
           const liveColumn = getColumnById(activityFlushedState.columns, columnId)
@@ -6909,13 +6933,11 @@ function App() {
             }
           }
           dispatchNextQueuedSend(columnId, card.id)
-          if (repeatLoopPlan) void startNextRepeatLoopRound(repeatLoopPlan)
-          if (completionSoundPlan.checkAllAgentsDone) {
-            scheduleAllAgentsDoneSound()
-          }
-          if (completionSoundPlan.checkWorkspaceDone) {
-            scheduleWorkspaceDoneSound(columnId)
-          }
+          if (!continuesLoop) notifyDone()
+          if (repeatLoopPlan) void startNextRepeatLoopRound(repeatLoopPlan, () => {
+            notifyDone()
+            if (runSuccessCallbacks) scheduleStableWakeTimerCompletion(card.id, true)
+          })
         },
         onError: ({ message, hint, recoverable, recoveryMode, transientOnly, sessionId }) => {
           flushBufferedAssistantDeltaForCard(card.id)
@@ -7757,7 +7779,10 @@ function App() {
           const column = appStateRef.current.columns.find((entry) => Boolean(entry.cards[command.cardId]))
           const pane = column ? findPaneForTab(column.layout, command.cardId) : null
           // 对方已自行关掉：若主机的关闭确认框还开着这张卡，顺手撤掉，免得点确认变成空操作。
-          setRemoteCloseConfirmTargets((current) => current.filter((entry) => entry.cardId !== command.cardId))
+          setRemoteCloseConfirmTargets(current => current.flatMap(group => {
+            const cardIds = group.cardIds.filter(id => id !== command.cardId)
+            return cardIds.length ? [{ ...group, cardIds }] : []
+          }))
           // byOwner = 主机本人在手机监工上点了 ×（服务端按全权令牌盖的戳），主机自己的会话也照关。
           if (column && pane && (command.byOwner === true || column.cards[command.cardId]?.remoteDispatched === true)) {
             void closeTabRef.current(column.id, pane.id, command.cardId, { remoteCloseConfirmed: true })
@@ -9544,7 +9569,7 @@ function App() {
           scheduleStableWakeTimerCompletion(cardId, Boolean(repeatLoopPlan))
         }
         dispatchNextQueuedSend(columnId, cardId)
-        if (repeatLoopPlan) void startNextRepeatLoopRound(repeatLoopPlan)
+        if (repeatLoopPlan) void startNextRepeatLoopRound(repeatLoopPlan, () => scheduleStableWakeTimerCompletion(cardId, true))
         return true
       }
     }
@@ -9905,43 +9930,49 @@ function App() {
   const closeTab = async (
     columnId: string,
     paneId: string,
-    cardId: string,
+    tabIds: string | string[],
     options?: { remoteCloseConfirmed?: boolean },
   ) => {
-    // 症状：2026-12-01 用户把对方经派发链接开的会话当成自己的关了，对方那边就此用不了。
-    // 所有关闭入口（× / 中键 / 右键批量 / Ctrl+W）都汇到这里，所以确认放在这一处；
-    // 必须在停流、清排队之前拦下，取消了才是真的什么都没动。
-    if (!options?.remoteCloseConfirmed) {
-      const target = appStateRef.current.columns.find((entry) => entry.id === columnId)?.cards[cardId]
-      if (target?.remoteDispatched === true) {
-        setRemoteCloseConfirmTargets((current) =>
-          current.some((entry) => entry.cardId === cardId) ? current : [...current, { columnId, paneId, cardId }],
-        )
-        return
-      }
-    }
-
-    clearQueuedSends(cardId)
-    await closeStream(cardId, true)
-    // 卡没了：运行期的上下文占用和「刚自动压缩过」的记号一起丢掉。
-    // 回合之间认的是落在消息上的值，从会话历史里恢复出来时不靠这里。
-    forgetContextUsage(cardId)
-    autoCompactAttemptedRef.current.delete(cardId)
     const column = appStateRef.current.columns.find((entry) => entry.id === columnId)
-    const card = column?.cards[cardId]
+    const pane = column && findPaneInLayout(column.layout, paneId)
+    if (!column || !pane) return
 
-    if (card?.model === FILETREE_TOOL_MODEL) {
-      clearFileTreeCacheForCard(cardId)
+    // 派发会话必须在清队列、停流之前拦下。取消确认不能影响这些卡，其他本地卡照常关闭。
+    const available = new Set(pane.tabs)
+    const closing: string[] = []
+    const pending: string[] = []
+    for (const id of typeof tabIds === 'string' ? [tabIds] : tabIds) {
+      const card = column.cards[id]
+      if (!card || !available.delete(id)) continue
+      if (card.remoteDispatched && !options?.remoteCloseConfirmed) pending.push(id)
+      else closing.push(id)
     }
-
-    if ((card?.model === TEXTEDITOR_TOOL_MODEL || card?.model === IMAGEEDITOR_TOOL_MODEL) && column) {
-      // Closing the editor card ends the editing session; release its parked model.
-      evictTextEditorModel(column.workspacePath, card.stickyNote ?? '')
+    if (pending.length) {
+      setRemoteCloseConfirmTargets((current) => {
+        const group = current.find(target => target.columnId === columnId && target.paneId === paneId)
+        if (!group) return [...current, { columnId, paneId, cardIds: pending }]
+        const cardIds = [...new Set([...group.cardIds, ...pending])]
+        return current.map(target => target === group ? { ...group, cardIds } : target)
+      })
     }
+    if (!closing.length) return
 
-    // 归档 id 必须在 reducer 外生成：applyActions 先同步跑一遍 ideReducer，React useReducer 渲染期再跑一遍，
-    // 在 reducer 内调 createId() 会让两次产出不同 id，导致关闭后读到的 entryId 与最终落盘的 id 对不上。
-    applyAction({ type: 'closeTab', columnId, paneId, tabId: cardId, archiveEntryId: createId() })
+    discardRuntimeQueues(closing)
+    const stopping = closing.map(id => closeStream(id, true))
+    const tabs = closing.map(tabId => {
+      const card = column.cards[tabId]
+      forgetContextUsage(tabId)
+      autoCompactAttemptedRef.current.delete(tabId)
+      if (card.model === FILETREE_TOOL_MODEL) clearFileTreeCacheForCard(tabId)
+      if (card.model === TEXTEDITOR_TOOL_MODEL || card.model === IMAGEEDITOR_TOOL_MODEL) {
+        evictTextEditorModel(column.workspacePath, card.stickyNote ?? '')
+      }
+      // 归档 id 在 reducer 外生成，保证同步预计算与 React 重放一致（#521）。
+      return { tabId, archiveEntryId: createId() }
+    })
+    // 一条慢停流不应拖住整个窗格。先提交已冲刷的状态，再等回执。
+    applyAction({ type: 'closeTabs', columnId, paneId, tabs })
+    await Promise.all(stopping)
   }
 
   // Global keyboard shortcuts for tab management
@@ -10059,8 +10090,8 @@ function App() {
   const confirmRemoteSessionClose = () => {
     const targets = remoteCloseConfirmTargets
     setRemoteCloseConfirmTargets([])
-    for (const target of targets) {
-      void closeTab(target.columnId, target.paneId, target.cardId, { remoteCloseConfirmed: true })
+    for (const { columnId, paneId, cardIds } of targets) {
+      void closeTab(columnId, paneId, cardIds, { remoteCloseConfirmed: true })
     }
   }
 
@@ -10201,7 +10232,7 @@ function App() {
           column: compactedColumn,
         })
       },
-      clearQueuedSends,
+      clearQueuedSends: discardRuntimeQueues,
       closeStream: async (cardId) => {
         await closeStream(cardId, true)
         forgetContextUsage(cardId)
@@ -14820,7 +14851,7 @@ function App() {
                 newPaneId,
               })
             }
-            onCloseTab={(paneId, tabId) => void closeTab(column.id, paneId, tabId)}
+            onCloseTab={(paneId, tabIds) => void closeTab(column.id, paneId, tabIds)}
             onMoveTab={(sourceColumnId, sourcePaneId, tabId, targetColumnId, targetPaneId, index) => {
               // 跨工作区搬走的卡片会被 reducer 重绑到新列并清掉 session，旧进程留着只会继续
               // 改旧工作区、把回复投递到已经不存在的位置，所以这里必须把它停掉，并同时清掉
@@ -15794,10 +15825,10 @@ function App() {
               <div className="structured-preview-header">
                 <div className="structured-preview-copy">
                   <h3 id="close-remote-session-dialog-title">
-                    {text.closeRemoteSessionDialogTitle(remoteCloseConfirmTargets.length)}
+                    {text.closeRemoteSessionDialogTitle(remoteCloseConfirmCount)}
                   </h3>
                   <p className="settings-note">
-                    {text.closeRemoteSessionDialogBody(remoteCloseConfirmTargets.length)}
+                    {text.closeRemoteSessionDialogBody(remoteCloseConfirmCount)}
                   </p>
                 </div>
 

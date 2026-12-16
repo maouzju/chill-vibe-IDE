@@ -1503,6 +1503,18 @@ describe('automation board workspace-level survival', () => {
     )
   })
 
+  it('also preserves the board when closed in a batch alongside a chat', () => {
+    const closed = ideReducer(buildState(), {
+      type: 'closeTabs',
+      columnId: 'column-1',
+      paneId: 'pane-1',
+      tabs: ['board-1', 'chat-1'].map(tabId => ({ tabId, archiveEntryId: `entry-${tabId}` })),
+    })
+    assert.equal(closed.columns[0].cards['board-1'], undefined)
+    assert.equal(closed.columns[0].cards['chat-1'], undefined)
+    assert.deepEqual(closed.automationBoards['D:/repo/one']?.board?.items.map(item => item.cardId), ['item-a', 'item-b'])
+  })
+
   it('hands the arrangement back to the next board card in that workspace', () => {
     const closed = closeBoardTab(buildState())
     const reopened = ideReducer(closed, {

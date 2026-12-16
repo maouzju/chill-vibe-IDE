@@ -342,6 +342,11 @@ describe('agent repeat loop state', () => {
       needsArchivedRepeatLoopPrompt({ featureEnabled: true, completionKind: 'terminal', card }),
       true,
     )
+    const input = { card, featureEnabled: true, completionKind: 'terminal' as const }
+    assert.deepEqual(planRepeatLoopRound(input, null), { kind: 'finish' })
+    assert.deepEqual(planRepeatLoopRound(input, []), { kind: 'finish' })
+    assert.deepEqual(planRepeatLoopRound(input, [{ ...card.messages[0]!, content: 'original' }]),
+      { kind: 'repeat', prompt: 'original' })
     // 没被裁过、窗口里就有首条：同步路径直接用，不翻归档。
     card.messageCount = 1
     assert.equal(

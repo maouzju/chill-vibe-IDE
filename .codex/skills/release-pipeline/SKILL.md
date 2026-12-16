@@ -141,7 +141,7 @@ Reuse the verification posture from `../chill-vibe-full-regression/SKILL.md`, bu
   - bearer tokens or auth headers
   - local machine paths such as `C:\Users\...` or `D:\...`
   - temp/debug leftovers (`console.log`, `debugger`, scratch docs, throwaway fixtures)
-- **New user-visible copy must come from `shared/i18n.ts` with both a zh and an en value.** No gate catches a literal pasted into JSX: v0.20.2 shipped `<span>{text.automationBoardTitle}（实验性）</span>`, which renders "Automation Board（实验性）" in the English UI. Typecheck, lint, Node tests and every screenshot (taken in one language) stay green. Grep the diff for CJK characters inside `src/**/*.tsx` — outside `shared/i18n.ts` and code comments, a hit is almost always this bug.
+- **New user-visible copy must come from `shared/i18n.ts` with both a zh and an en value.** No gate catches a literal pasted into JSX: v0.20.2 shipped `<span>{text.automationBoardTitle}（实验性）</span>`, which renders "Automation Board（实验性）" in the English UI. Typecheck, lint, Node tests and every screenshot (taken in one language) stay green. Grep the diff for CJK characters inside both `src/**/*.tsx` and `src/**/*.ts` (notice builders can supply visible titles without JSX) — outside `shared/i18n.ts` and code comments, a hit is almost always this bug.
 - Expected test-only placeholders are acceptable when they are fake and obviously scoped to tests.
 - Review deleted files too; make sure a deletion is intentional, not accidental.
 - If unrelated files slipped in, unstage or revert them before the release commit.

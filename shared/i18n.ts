@@ -2302,6 +2302,8 @@ export const getLocaleText = (language: AppLanguage) =>
 // ── Git locale text ─────────────────────────────────────────────────────────
 
 type GitLocaleText = {
+  failureDetails: string
+  commitFailed: string
   loading: string
   refresh: string
   pull: string
@@ -2410,6 +2412,8 @@ type GitLocaleText = {
 
 const gitLocaleTextByLanguage: Record<AppLanguage, GitLocaleText> = {
   'zh-CN': {
+    failureDetails: '详细输出',
+    commitFailed: '提交失败',
     loading: '正在加载本地改动...',
     refresh: '刷新',
     pull: '拉取',
@@ -2517,6 +2521,8 @@ const gitLocaleTextByLanguage: Record<AppLanguage, GitLocaleText> = {
     syncStepCommit: '正在提交本地改动...',
   },
   en: {
+    failureDetails: 'Details',
+    commitFailed: 'Commit failed',
     loading: 'Loading local changes...',
     refresh: 'Refresh',
     pull: 'Pull',

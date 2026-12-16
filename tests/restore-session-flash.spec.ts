@@ -802,6 +802,11 @@ test('session history search filters internal entries by message content and sho
 }) => {
   await mockHistorySearchApis(page)
   await page.goto(appUrl)
+  await page.evaluate(() => {
+    window.electronAPI!.listInternalSessionHistory = async () => ({
+      entries:[], total:0, maintenance:{phase:'complete',processed:0,skipped:0},
+    })
+  })
   await page.locator('.card-shell').first().waitFor()
 
   await openSessionHistoryMenu(page)
@@ -842,22 +847,26 @@ test('session history search filters external entries by summary metadata and sh
   await expect(page.locator('.session-history-empty')).toContainText('没有匹配的外部会话')
 })
 
-test('right-clicking an archived session deletes it after confirmation', async ({ page }) => {
+test('right-click archives without deleting, opt-in search finds it and restores it', async ({ page }) => {
   await mockMultiTabHistoryApis(page)
-  await page.addInitScript(() => {
-    const deleted: unknown[] = []
-    ;(window as unknown as { __deletedHistory: unknown[] }).__deletedHistory = deleted
-    const api = window.electronAPI as (Window['electronAPI'] & {
-      deleteInternalSessionHistory?: (request: unknown) => Promise<void>
-    }) | undefined
-    if (api) {
-      api.deleteInternalSessionHistory = async (request: unknown) => {
-        deleted.push(request)
-      }
+  await page.goto(appUrl)
+  await page.evaluate(() => {
+    const api = window.electronAPI!
+    let archived = false
+    api.archiveHistoryEntry = async id => { archived = id === 'hist-new-tab' }
+    api.listInternalSessionHistory = async req => ({
+      maintenance:{phase:'idle',processed:1,skipped:0},total:1,
+      entries: archived && req.includeArchived ? [{id:'hist-new-tab',title:'History Should Open New Tab',
+        provider:'codex', model:'gpt-5.5', workspacePath:req.workspacePath,archiveKind:'manual',
+        messages:[],messagesPreview:true,archivedAt:new Date().toISOString()}] : [],
+    })
+    api.loadSessionHistoryEntry = async () => ({ entry: {id:'hist-new-tab',title:'History Should Open New Tab',
+      provider:'codex',model:'gpt-5.5',workspacePath:'d:/Git/chill-vibe',messages:[{id:'one',role:'user',
+        content:'restored archive',createdAt:new Date().toISOString()}],archivedAt:new Date().toISOString()} })
+    api.finishArchiveRestore = async receipt => {
+      if (receipt.kind === 'chat') document.body.dataset.finished = receipt.entryId
     }
   })
-  await page.goto(appUrl)
-
   await openSessionHistoryMenu(page)
 
   const doomed = page.locator('.session-history-item', { hasText: 'History Should Open New Tab' })
@@ -873,14 +882,131 @@ test('right-clicking an archived session deletes it after confirmation', async (
   page.once('dialog', (dialog) => {
     void dialog.accept()
   })
-  await contextMenu.getByRole('menuitem').click()
+  await contextMenu.getByRole('menuitem',{name:'归档此条会话'}).click({timeout:2500})
 
   await expect(doomed).toHaveCount(0)
   await expect(contextMenu).toHaveCount(0)
-  expect(await page.evaluate(() => (window as unknown as { __deletedHistory: unknown[] }).__deletedHistory)).toHaveLength(1)
+  const checkbox = page.getByRole('checkbox',{name:'包含归档对话'})
+  await expect(checkbox).not.toBeChecked()
+  await page.getByLabel('搜索会话历史').fill('history')
+  await checkbox.check()
+  await expect(doomed).toContainText('已归档')
+  await checkbox.uncheck()
+  await expect(doomed).toHaveCount(0)
+  await checkbox.check()
+  await doomed.click()
+  await expect(page.locator('body')).toHaveAttribute('data-finished','hist-new-tab')
 })
 
-test('cancelling the delete confirmation keeps the archived session', async ({ page }) => {
+for (const stage of ['load', 'save', 'cleanup'] as const) {
+  test('archive restore reports failure at ' + stage, async ({ page }) => {
+    await mockMultiTabHistoryApis(page)
+    await page.goto(appUrl)
+    await page.evaluate(stage => {
+      const api = window.electronAPI!
+      const time = new Date().toISOString()
+      const base = {id:'idle-review',title:'Archive preview',provider:'codex' as const, model:'gpt-5.5',
+        workspacePath:'d:/Git/chill-vibe', archivedAt:time}
+      api.listInternalSessionHistory = async req => ({
+        maintenance:{phase:'complete',processed:1,skipped:0},total:1,
+        entries:req.includeArchived ? [{...base,messages:[],messagesPreview:true}] : [],
+      })
+      api.loadSessionHistoryEntry = async () => {
+        if (stage === 'load') throw new Error('simulated read failure')
+        return {entry:{...base,messages:[{id:'test',role:'user',content:'restored test',createdAt:time}]}}
+      }
+      if (stage === 'save') api.saveState = async () => { throw new Error('simulated save failure') }
+      api.finishArchiveRestore = async () => {
+        document.body.dataset.cleanup = 'yes'
+        throw new Error('simulated cleanup failure')
+      }
+    }, stage)
+    await openSessionHistoryMenu(page)
+    await page.getByRole('checkbox',{name:'包含归档对话'}).check()
+    await page.locator('.session-history-item',{hasText:'Archive preview'}).click()
+    const notice = page.getByRole('alert')
+    await expect(notice).toContainText({load:'会话恢复失败',save:'会话已打开，但保存失败',cleanup:'会话已保存，但归档清理未完成'}[stage])
+    expect(await page.locator('body').getAttribute('data-cleanup')).toBe(stage === 'cleanup' ? 'yes' : null)
+    await notice.getByRole('button').click()
+    await expect(notice).toHaveCount(0)
+  })
+}
+
+test('archive search automatically continues past false candidates, then offers older matches', async ({page}) => {
+  await mockMultiTabHistoryApis(page)
+  await page.goto(appUrl)
+  await page.evaluate(() => {
+    window.electronAPI!.listInternalSessionHistory = async req => {
+      const offset = req.candidateOffset ?? 0
+      const count = !req.includeArchived || req.query !== 'abcd' || !offset ? 0 : offset === 100 ? 100 : 1
+      return {
+        entries:Array.from({length:count}, (_,i)=>({id:'idle-'+(offset+i),title:'found '+(offset+i),
+          provider:'codex' as const,model:'gpt-5.5',workspacePath:req.workspacePath,messages:[],
+          messagesPreview:true,archivedAt:new Date().toISOString()})),
+        nextCandidateOffset:req.includeArchived && req.query === 'abcd' && offset < 200 ? offset+100 : undefined,
+        total:count,maintenance:{phase:'complete',processed:1,skipped:0},
+      }
+    }
+  })
+  await openSessionHistoryMenu(page)
+  await page.getByRole('checkbox',{name:'包含归档对话'}).check()
+  await page.getByLabel('搜索会话历史').fill('abcd')
+  await expect(page.locator('.session-history-item',{hasText:'found 100'})).toHaveCount(1)
+  await page.getByRole('button',{name:'查找更早的会话'}).click()
+  await expect(page.locator('.session-history-item',{hasText:'found 200'})).toHaveCount(1)
+  await page.getByRole('checkbox',{name:'包含归档对话'}).uncheck()
+  await expect(page.locator('.session-history-item',{hasText:'found 200'})).toHaveCount(0)
+})
+
+test('archive search distinguishes an unavailable catalog from no matches and allows retry', async ({page}) => {
+  await mockHistorySearchApis(page)
+  await page.goto(appUrl)
+  await page.evaluate(() => {
+    let failed = false
+    window.electronAPI!.listInternalSessionHistory = async req => {
+      if (req.query && !failed) {
+        failed = true
+        throw new Error('simulated read error')
+      }
+      return { entries:[], total:0, maintenance:{phase:'complete',processed:0,skipped:0} }
+    }
+  })
+  await openSessionHistoryMenu(page)
+  await page.getByLabel('搜索会话历史').fill('absent-keyword')
+  const retry = page.getByRole('button',{name:'历史加载失败，点击重试'})
+  await expect(retry).toBeVisible({timeout:2500})
+  await expect(page.getByText('没有匹配的历史会话')).toHaveCount(0)
+  await retry.click()
+  await expect(page.locator('.session-history-empty')).toContainText('没有匹配的历史会话')
+})
+
+test('archive search pauses after two empty candidate batches, without reporting a false negative', async ({page}) => {
+  await mockMultiTabHistoryApis(page)
+  await page.goto(appUrl)
+  await page.evaluate(() => {
+    window.electronAPI!.listInternalSessionHistory = async req => {
+      const offset = req.candidateOffset ?? 0
+      if (req.query) document.body.dataset.offset = String(offset)
+      return {
+        entries:offset !== 200 ? [] : [{id:'idle-last',title:'Earlier chat',provider:'codex' as const,
+          model:'gpt-5.5',workspacePath:req.workspacePath,messages:[],messagesPreview:true,archivedAt:new Date().toISOString()}],
+        nextCandidateOffset:req.query && offset < 200 ? offset + 100 : undefined, total:offset === 200 ? 1 : 0,
+        maintenance:{phase:'complete',processed:1,skipped:0},
+      }
+    }
+  })
+  await openSessionHistoryMenu(page)
+  await page.getByRole('checkbox',{name:'包含归档对话'}).check()
+  await page.getByLabel('搜索会话历史').fill('long-query')
+  const more = page.getByRole('button',{name:'查找更早的会话'})
+  await expect(more).toBeVisible({ timeout:2500 })
+  await expect(page.locator('body')).toHaveAttribute('data-offset','100')
+  await expect(page.getByText('没有匹配的历史会话')).toHaveCount(0)
+  await more.click()
+  await expect(page.locator('.session-history-item',{hasText:'Earlier chat'})).toBeVisible()
+})
+
+test('cancelling the archive confirmation keeps the history session', async ({ page }) => {
   await mockMultiTabHistoryApis(page)
   await page.goto(appUrl)
 

@@ -1153,31 +1153,17 @@ const ChatTranscript = memo(
       })
     }, [isActive, syncStickyMessageId])
 
+    const scheduleHistoryRevealRef = useRef<(() => void) | null>(null)
     const handleScroll = useCallback(() => {
       onScroll()
-      const messageList = messageListRef.current
-      if (
-        isActive &&
-        compactionBannerCopy &&
-        messageList &&
-        shouldAutoRevealCompactedHistoryImmediately(
-          getCompactedHistoryAutoRevealMode(messageList, compactHistoryAutoRevealTopThresholdPx),
-        )
-      ) {
-        onRevealMoreCompactedHistory()
-      }
+      scheduleHistoryRevealRef.current?.()
       scheduleStickyMessageIdSync()
-    }, [
-      compactionBannerCopy,
-      isActive,
-      messageListRef,
-      onRevealMoreCompactedHistory,
-      onScroll,
-      scheduleStickyMessageIdSync,
-    ])
+    }, [onScroll, scheduleStickyMessageIdSync])
 
     useLayoutEffect(() => {
-      if (!isActive || !compactionBannerCopy) {
+      // 窗口外的搜索命中固定在折叠区上方。自动展开会把下方新增的高度
+      // 误算作命中上方的内容，导致跳走；此时仍可手动展开。
+      if (!isActive || !compactionBannerCopy || earlierHistoryHit) {
         return
       }
 
@@ -1186,21 +1172,37 @@ const ChatTranscript = memo(
         return
       }
 
-      if (
-        shouldAutoRevealCompactedHistoryImmediately(
-          getCompactedHistoryAutoRevealMode(
-            {
-              scrollTop: messageList.scrollTop,
-              scrollHeight: messageList.scrollHeight,
-              clientHeight: messageList.clientHeight,
-            },
-            compactHistoryAutoRevealTopThresholdPx,
-          ),
-        )
-      ) {
-        onRevealMoreCompactedHistory()
+      // 设置页下列表高度为 0。此时同步展开会反复进入 layout effect，
+      // 50 多批就触发 React #185；可见时也要等父组件恢复滚动锚点后再测量。
+      let frame: number | null = null
+      let observer: ResizeObserver | undefined
+      const schedule = () => {
+        if (frame !== null) return
+        frame = window.requestAnimationFrame(() => {
+          frame = null
+          if (messageList.clientHeight <= 0 && typeof ResizeObserver !== 'undefined') {
+            if (!observer) {
+              observer = new ResizeObserver(schedule)
+              observer.observe(messageList)
+            }
+            return
+          }
+          observer?.disconnect()
+          observer = undefined
+          const mode = getCompactedHistoryAutoRevealMode(messageList, compactHistoryAutoRevealTopThresholdPx)
+          if (shouldAutoRevealCompactedHistoryImmediately(mode)) {
+            onRevealMoreCompactedHistory()
+          }
+        })
       }
-    }, [compactionBannerCopy, isActive, messageListRef, onRevealMoreCompactedHistory])
+      scheduleHistoryRevealRef.current = schedule
+      schedule()
+      return () => {
+        scheduleHistoryRevealRef.current = null
+        if (frame !== null) window.cancelAnimationFrame(frame)
+        observer?.disconnect()
+      }
+    }, [compactionBannerCopy, earlierHistoryHit, isActive, messageListRef, onRevealMoreCompactedHistory])
 
     useLayoutEffect(() => {
       if (!isActive) {

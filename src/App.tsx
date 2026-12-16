@@ -195,7 +195,6 @@ import {
   recordProxyStatsEvent,
   recordTurnWaste,
   fetchSetupStatus,
-  deleteInternalSessionHistory,
   hideInternalSessionHistory,
   loadClosedWorkspaceSnapshot,
   loadSessionHistoryEntry,
@@ -489,6 +488,7 @@ import { useProviderLogin } from './use-provider-login'
 import { AppButton } from './components/AppButton'
 import { ConfidentCloseNotice } from './components/ConfidentCloseNotice'
 import { playConfidentCloseExit } from './confident-close-exit'
+import { useIdleArchive } from './components/useIdleArchive'
 import {
   appendConfidentCloseLog,
   loadConfidentCloseLog,
@@ -921,6 +921,7 @@ function App() {
   const [recentCrashActionError, setRecentCrashActionError] = useState<string | null>(null)
   const [interruptedSessionActionPending, setInterruptedSessionActionPending] = useState(false)
   const [interruptedSessionActionError, setInterruptedSessionActionError] = useState<string | null>(null)
+  const [historyRestoreError, setHistoryRestoreError] = useState<'load' | 'save' | 'cleanup' | null>(null)
   const [switchNotice, setSwitchNotice] = useState<string | null>(null)
   const [routingSubTab, setRoutingSubTab] = useState<'providers' | 'proxy' | 'compare'>('providers')
   const [visibleApiKeys, setVisibleApiKeys] = useState<Set<string>>(() => new Set())
@@ -10083,6 +10084,19 @@ function App() {
   }
   scheduleConfidentCloseRef.current = scheduleConfidentClose
 
+  const hasPendingChatWork = useCallback((id: string) =>
+    activeStreamsRef.current.has(id) || fallbackRetryRef.current.has(id) ||
+    streamRecoveryRetrySchedulerRef.current.isPending(id) || pendingAskUserDuringStreamRef.current.has(id) ||
+    !!queuedSendRequestsRef.current.get(id)?.length || stopCompletionFallbackTimersRef.current.has(id) ||
+    confidentCloseTimersRef.current.has(id), [])
+
+  const readIdleArchiveState = useCallback(() => appStateRef.current, [])
+  const idleArchive = useIdleArchive({
+    state: appState, read: readIdleArchiveState, blocked: hasPendingChatWork,
+    ready: loadStatus === 'ready' && !startupRecovery && !recentCrashRecovery && !interruptedSessionRecovery && !onboardingOpen,
+    apply: applyAction, persist: persistImmediately,
+  })
+
   const dismissConfidentCloseNotice = (noticeId: string) =>
     setConfidentCloseNotices((current) => current.filter((entry) => entry.id !== noticeId))
 
@@ -10412,26 +10426,31 @@ function App() {
   ])
 
   const handleRestoreSession = useCallback(
-    async (columnId: string, entryId: string, hit?: SessionHistoryHit) => {
+    async (columnId: string, entryId: string, hit?: SessionHistoryHit, archived = false) => {
+      let stage: 'load' | 'save' | 'cleanup' = 'load'
+      setHistoryRestoreError(null)
       try {
         const column = getColumn(columnId)
-        if (!column) return false
+        if (!column) throw new Error('Workspace not open')
         const paneId = resolveColumnPaneTarget(columnId) ?? getFirstPane(column.layout).id
+        const cardId = createId()
+        const restoringArchive = archived || entryId.startsWith('idle-')
         const entry = await resolveSessionHistoryEntryForRestore({
           entryId,
           hit,
           state: appStateRef.current,
-          loadEntry: loadSessionHistoryEntry,
+          loadEntry: request => loadSessionHistoryEntry(restoringArchive ? { ...request, restoreCardId:cardId } : request),
         })
         // Loading a deep archive is async. Don't consume it if its project closed or changed meanwhile.
         const target = getColumn(columnId)
         if (!target || !isSameWorkspacePath(target.workspacePath, entry.workspacePath) ||
-          !isSameWorkspacePath(column.workspacePath, target.workspacePath)) return false
+          !isSameWorkspacePath(column.workspacePath, target.workspacePath)) throw new Error('Workspace changed')
         const actions: IdeAction[] = [
           {
             type: 'importExternalSession',
             columnId,
             paneId,
+            cardId,
             entry,
           },
           {
@@ -10441,8 +10460,18 @@ function App() {
         ]
         const nextState = applyActions(actions)
 
-        persistAfterActions(actions, nextState)
         updateLatestKnownAppState(nextState)
+        if (!nextState.columns.find(c => c.id === columnId)?.cards[cardId]) throw new Error('Missing restored tab')
+        if (restoringArchive || entry.archiveKind) {
+          stage = 'save'
+          if (!await persistImmediately(nextState)) throw new Error('Save failed')
+          stage = 'cleanup'
+          const finish = window.electronAPI?.finishArchiveRestore
+          if (!finish) throw new Error('Archive cleanup unavailable')
+          await finish({kind:'chat',entryId,cardId})
+          return true
+        }
+        persistAfterActions(actions, nextState)
         void hideInternalSessionHistory({
           entryId,
           provider: entry.provider,
@@ -10450,11 +10479,12 @@ function App() {
         }).catch(error => console.error('[history] Failed to hide restored entry.', error))
         return true
       } catch (error) {
+        setHistoryRestoreError(stage)
         console.error('[history] Failed to restore archived session.', error)
         return false
       }
     },
-    [applyActions, getColumn, persistAfterActions, resolveColumnPaneTarget],
+    [applyActions, getColumn, persistImmediately, persistAfterActions, resolveColumnPaneTarget],
   )
 
   const restoreConfidentClosedSession = (notice: {
@@ -10494,27 +10524,18 @@ function App() {
     )
   }
 
-  // 删除必须两边都做：reducer 只清 renderer 索引，磁盘上的 sidecar 正文与 catalog
-  // 索引要由后端回收，否则条目会在下一次深搜或重启后原样回到列表（见
-  // docs/specs/session-history-delete/）。后端失败时不回滚 UI：用户要的是"从我眼前
-  // 消失"，一条读不到正文的残留索引比留着它更糟。
-  const handleDeleteSessionHistoryEntry = useCallback(
-    (entry: SessionHistoryEntry) => {
-      const actions: IdeAction[] = [{ type: 'removeSessionHistory', entryIds: [entry.id] }]
-      const nextState = applyActions(actions)
-
-      persistAfterActions(actions, nextState)
+  const handleArchiveHistoryEntry = useCallback(
+    async (entry: SessionHistoryEntry) => {
+      const archive = window.electronAPI?.archiveHistoryEntry
+      if (!archive) throw new Error('Archive unavailable')
+      // 刚关闭的标签可能仍在等待首次保存。正文及索引都落盘后，才移除最近列表的预览。
+      if (!await persistImmediately(appStateRef.current)) throw new Error('Save failed')
+      await archive(entry.id)
+      const nextState = applyAction({type:'removeSessionHistory', entryIds:[entry.id]})
       updateLatestKnownAppState(nextState)
-
-      void deleteInternalSessionHistory({
-        entryId: entry.id,
-        provider: entry.provider,
-        sessionId: entry.sessionId,
-      }).catch((error) => {
-        console.error('[history] Failed to delete archived session.', error)
-      })
+      await persistImmediately(nextState)
     },
-    [applyActions, persistAfterActions],
+    [applyAction, persistImmediately],
   )
 
   const handleDismissInterruptedSessions = useCallback(() => {
@@ -13665,6 +13686,7 @@ function App() {
     { id: 'auto-urge', node: <div className="settings-section">{renderAutoUrgeSettings()}</div> },
     { id: 'repeat-loop', node: <div className="settings-section">{renderRepeatLoopSettings()}</div> },
     { id: 'confident-close', node: <div className="settings-section">{renderConfidentCloseSettings()}</div> },
+    { id: 'idle-archive', node: idleArchive.settings },
     {
       id: 'tool-cards',
       node: (
@@ -14451,6 +14473,24 @@ function App() {
       </header>
 
       <div className="app-view-stack">
+        {historyRestoreError && (
+          <section className="state-recovery-banner" role="alert">
+            <div className="state-recovery-banner-copy">
+              {appState.settings.language === 'zh-CN' ? {
+                load: '会话恢复失败，原记录未清理。请确认项目仍打开后重试。',
+                save: '会话已打开，但保存失败。原归档已保留，请勿关闭当前标签。',
+                cleanup: '会话已保存，但归档清理未完成。请继续使用已打开的会话，无需重复恢复。',
+              }[historyRestoreError] : {
+                load: 'Could not restore the chat. The original was not removed. Check the workspace and try again.',
+                save: 'Chat opened but could not be saved. Archive retained. Keep this tab open.',
+                cleanup: 'Chat saved, but archive cleanup did not finish. Use the open tab instead of restoring again.',
+              }[historyRestoreError]}
+            </div>
+            <AppButton type="button" onClick={() => setHistoryRestoreError(null)}>
+              {appState.settings.language === 'zh-CN' ? '知道了' : 'Dismiss'}
+            </AppButton>
+          </section>
+        )}
         {interruptedSessionRecovery ? (
           <section className="state-recovery-banner" role="status" aria-live="polite">
             <div className="state-recovery-banner-copy">
@@ -14962,8 +15002,8 @@ function App() {
             sessionHistory={sessionHistory}
             cardRecoveryStatuses={cardRecoveryStatuses}
             queuedSendSummaries={queuedSendSummaries}
-            onRestoreSession={(entryId, hit) => handleRestoreSession(column.id, entryId, hit)}
-            onDeleteSessionHistoryEntry={handleDeleteSessionHistoryEntry}
+            onRestoreSession={(entryId, hit, archived) => handleRestoreSession(column.id, entryId, hit, archived)}
+            onArchiveHistoryEntry={handleArchiveHistoryEntry}
             onImportExternalSession={(entry) =>
               applyAction({
                 type: 'importExternalSession',
@@ -15421,6 +15461,7 @@ function App() {
         </div>
       ) : null}
 
+      {idleArchive.dialog}
       {clearUserDataDialogOpen ? (
         <div className="structured-preview-layer">
           <div className="structured-preview-backdrop" onClick={closeClearUserDataDialog} />

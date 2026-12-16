@@ -4040,6 +4040,56 @@ test('settings panel lands on the basics view with a left nav and a single colum
 })
 
 for (const theme of ['light', 'dark'] as const) {
+  test(`idle archive safety settings in ${theme}`, async ({ page }) => {
+    const state = createMockState()
+    const example = createPlaywrightState(state).columns[0]!
+    state.columns.push({ ...example, id: 'dock-1', workspacePath: 'D:/FixtureOld', docked: true,
+      cards: { saved: {...example.cards['card-1']!, id: 'saved', lastViewedAt: Date.parse('2026-10-05T03:30:00Z')} },
+      layout: createPane(['saved'], 'saved', 'saved-pane') })
+    state.archivedDocks = [{ key: 'a'.repeat(64), columnId: 'previous', workspacePath: 'D:/FixtureSandbox',
+      cardCount: 208, lastUsedAt: Date.parse('2026-11-08T03:30:00Z'), archivedAt:'2026-12-16T02:30:00Z', position: 1 }]
+    state.settings.theme = theme
+    state.settings.language = theme === 'light' ? 'zh-CN' : 'en'
+    await mockAppApis(page, { state })
+    await page.setViewportSize({ width: 980, height: 800 })
+    await page.goto(appUrl)
+    await page.locator('#app-tab-settings').click()
+    await page.getByTestId('settings-search').fill('自动归档')
+    const result = page.locator('.settings-search-results')
+    await result.locator('#settings-idle-archive').click()
+    const dialog = page.getByTestId('idle-archive-preview')
+    await expect(dialog).toHaveScreenshot(`idle-confirm-${theme}.png`, { animations: 'disabled' })
+    await dialog.getByRole('button', { name: theme === 'light' ? '确认开启' : 'Enable' }).click()
+    await expect(result.locator('#settings-idle-archive-drafts')).not.toBeChecked()
+    await page.mouse.move(0, 0)
+    await expect(result).toHaveScreenshot(`idle-archive-${theme}.png`, { animations: 'disabled' })
+    await page.evaluate(() => {
+      const entry = {
+        id: 'idle-1', title: 'Review project setup', provider: 'codex' as const,
+        model: 'gpt-5.5', workspacePath: 'D:/FixtureDemo', messageCount: 2,
+        lastUsedAt: Date.parse('2026-11-23T03:30:00Z'), archivedAt: '2026-12-16T02:30:00Z',
+        messages: [], messagesPreview: true,
+      }
+      window.electronAPI!.listInternalSessionHistory = async req => ({
+        entries: req.idleOnly ? [entry] : [{...entry, id:'closed', title:'Design notes'}],
+        total: 1, maintenance: {phase: 'idle', processed: 1, skipped: 0},
+      })
+      window.electronAPI!.loadSessionHistoryEntry = async () => ({
+        entry: { ...entry, messagesPreview: false, messages: [
+          { id: 'question', role: 'user', content: 'What changed?', createdAt: '2026-11-22T10:00:00Z' },
+          { id: 'reply', role: 'assistant', content: 'Updated project settings.', createdAt: '2026-11-22T10:01:00Z' },
+        ] },
+      })
+    })
+    await result.getByRole('button', { name: theme === 'light' ? '已归档' : 'Archived', exact: true }).click()
+    const history = page.getByTestId('idle-archive-history')
+    await expect(history).toContainText(theme === 'light' ? '上次使用' : 'Last used')
+    await expect(history).toHaveScreenshot(`idle-history-${theme}.png`, { animations: 'disabled' })
+    await history.getByRole('button', { name: /Review project/ }).click()
+    await expect(history).toContainText('Updated project settings.')
+    await expect(history).toHaveScreenshot(`idle-content-${theme}.png`, { animations: 'disabled' })
+  })
+
   test(`settings control lookup and session focus in ${theme}`, async ({ page }) => {
     test.slow()
     const state = createMockState()
@@ -4353,7 +4403,8 @@ for (const theme of ['dark', 'light'] as const) {
     await page.locator('.column-actions-main .icon-button').last().click()
     const menu = page.locator('.session-history-menu')
     await expect(menu.locator('.session-history-hit')).toHaveCount(0)
-    await menu.locator('input').fill('窄屏')
+    await menu.getByRole('searchbox').fill('窄屏')
+    await expect(menu.getByRole('checkbox', { name: '包含归档对话' })).not.toBeChecked()
     await expect(menu.locator('.session-history-hit mark')).toHaveText(['窄屏', '窄屏', '窄屏'])
     await page.mouse.move(0, 0)
     await expect(menu).toHaveScreenshot(`history-body-snippets-${theme}.png`, { animations: 'disabled', caret: 'hide' })

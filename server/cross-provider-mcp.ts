@@ -5,10 +5,11 @@ import {
   canDelegate, createAgentPanel, createDelegations, delegationInstruction, type AgentPanel, type ChildLauncher,
 } from './cross-provider-subagents.js'
 import type { StreamSink } from './providers.js'
+import { createProjectArchiveTools } from './project-archive-recall.js'
 
 const serverName = 'chill_vibe_agents'
 export const crossProviderTokenEnv = 'CHILL_VIBE_AGENT_TOKEN'
-const active = new Map<string, ReturnType<typeof createDelegations>>()
+const active = new Map<string, {tools: unknown[]; call(name: string, args: unknown): Promise<unknown>}>()
 const pooledTokens = new WeakMap<object, string>()
 const pooledPanels = new WeakMap<object, AgentPanel>()
 
@@ -53,6 +54,7 @@ const handle = async (req: IncomingMessage, res: ServerResponse) => {
     case 'tools/call':
       try {
         const reply = await turn.call(params?.name, params?.arguments)
+        if (turn !== active.get(token)) return res.writeHead(403).end()
         result = { content: [{ type: 'text', text: JSON.stringify(reply) }] }
       } catch (err) {
         result = { isError: true, content: [{ type: 'text', text: String(err).slice(0, 1500) }] }
@@ -85,14 +87,27 @@ export const createCrossProviderRuntime = async (
   let token = launchToken
   let session = request.sessionId
   let panel = createAgentPanel(sink.onActivity)
-  const turn = createDelegations(request, launch, entries => {
+  const agents = createDelegations(request, launch, entries => {
     const key = request.provider === 'codex' ? session ?? 'pending' : request.provider
     panel.delegated(entries, 'agent-status:' + key)
   }, options)
+  const archive = createProjectArchiveTools(request.workspacePath)
+  const turn = {
+    tools: [...agents.tools, ...archive.tools],
+    async call(name: string, args: unknown) {
+      if (!archive.tools.some(tool => tool.name === name)) return agents.call(name, args)
+      try {
+        return await archive.call(name, args)
+      } catch {
+        // Never send local file paths, invalid request details or another project's data.
+        throw new Error('Archive unavailable. Search again in the current project with a valid keyword.')
+      }
+    },
+  }
   active.set(token, turn)
   const dispose = () => {
     if (active.get(token) === turn) active.delete(token)
-    turn.dispose()
+    agents.dispose()
   }
   const headers = { Authorization: 'Bearer ${' + crossProviderTokenEnv + '}' }
   return {

@@ -234,6 +234,8 @@ app.get('/api/closed-workspace', async (request, response) => {
 
 app.get('/api/session-history', async (request, response) => {
   const parsed = internalSessionHistoryListRequestSchema.safeParse({
+    candidateOffset: typeof request.query.candidateOffset === 'string' ? Number(request.query.candidateOffset) : undefined,
+    includeArchived: request.query.includeArchived === 'true',
     workspacePath: request.query.workspacePath,
     query: request.query.query ?? '',
   })
@@ -242,7 +244,7 @@ app.get('/api/session-history', async (request, response) => {
     return
   }
 
-  await runSessionHistoryCatalogMaintenanceSlice().catch(() => undefined)
+  if (!parsed.data.query.trim()) await runSessionHistoryCatalogMaintenanceSlice().catch(() => undefined)
   response.json(await listInternalSessionHistory(parsed.data))
 })
 

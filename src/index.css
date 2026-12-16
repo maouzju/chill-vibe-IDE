@@ -1581,6 +1581,51 @@ body.is-card-dragging .lane-drop-zone-top {
   justify-content: flex-end;
 }
 
+.idle-archive-dialog .structured-preview-card {
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  overflow-wrap: anywhere;
+}
+
+.idle-archive-dialog .structured-preview-body {
+  max-height: 54vh;
+}
+
+.idle-archive-dialog .settings-actions {
+  flex-wrap: wrap;
+}
+
+.idle-archive-dialog .settings-actions button[aria-pressed="true"] {
+  color: var(--accent);
+  border-color: currentColor;
+  background: var(--panel-strong);
+}
+
+.idle-archive-row {
+  display: grid;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  color: var(--ink-1);
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  padding: 0.65rem 0.4rem;
+  gap: 0.25rem;
+  font: inherit;
+  overflow-wrap: anywhere;
+}
+
+button.idle-archive-row:hover,
+button.idle-archive-row:focus-visible {
+  cursor: pointer;
+  background: var(--panel-strong);
+}
+
+.idle-archive-meta {
+  color: var(--ink-2);
+  font-size: 0.83rem;
+  line-height: 1.55;
+}
+
 .model-upgrade-dialog {
   width: min(30rem, calc(100vw - 2rem));
 }
@@ -9075,6 +9120,15 @@ div.changes-summary-file[data-open-file-path]:hover {
 .session-history-search-row {
   padding: 0.45rem 0.55rem;
   border-bottom: 1px solid var(--menu-line);
+}
+.history-include-archived {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin-top: 0.4rem;
+  color: var(--ink-2);
+  font-size: 0.78rem;
+  cursor: pointer;
 }
 .session-history-search {
   width: 100%;

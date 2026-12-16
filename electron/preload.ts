@@ -105,6 +105,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
   fetchState: () => ipcRenderer.invoke('desktop:fetch-state'),
   loadSessionHistoryEntry: (request: unknown) =>
     ipcRenderer.invoke('desktop:load-session-history-entry', request),
+  prepareIdleArchive: (request: unknown) => ipcRenderer.invoke('desktop:prepare-idle-archive', request),
+  archiveHistoryEntry: (id: string) => ipcRenderer.invoke('desktop:archive-history-entry', id),
+  finishArchiveRestore: (request: unknown) => ipcRenderer.invoke('desktop:finish-archive-restore', request),
+  saveDockArchive: (column: unknown) => ipcRenderer.invoke('desktop:save-dock-archive', column),
+  loadDockArchive: (key: string) => ipcRenderer.invoke('desktop:load-dock-archive', key),
   loadCompactedCardHistory: (request: unknown) =>
     ipcRenderer.invoke('desktop:load-compacted-card-history', request),
   saveClosedWorkspaceSnapshot: (snapshot: unknown) =>

@@ -43,8 +43,10 @@ export function usePersistence(
       lastSavedState.current = nextState
       lastQueuedState.current = nextState
       setSaveStatus('saved')
+      return true
     } catch {
       setSaveStatus('error')
+      return false
     }
   }, [setSaveStatus])
 
@@ -52,7 +54,7 @@ export function usePersistence(
     (nextState: AppState) => {
       queuedSaveSchedulerRef.current?.cancel()
       setSaveStatus('saving')
-      void persistState(nextState)
+      return persistState(nextState)
     },
     [persistState, setSaveStatus],
   )

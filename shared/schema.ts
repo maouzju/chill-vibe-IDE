@@ -386,6 +386,7 @@ export const chatCardSchema = z.object({
   remoteDispatched: z.boolean().optional(),
   // tab 右键「固定」：只显示图标、不显示关闭按钮，也不会被关闭/中键/批量关闭关掉（2026-12-04 用户要求）。
   tabPinned: z.boolean().optional(),
+  lastViewedAt: z.number().int().nonnegative().optional(),
   parentCardId: z.string().min(1).optional(),
   // 症状（要防的）：监工被「拖出为独立 tab」再拖回泳道之后，每答完一轮就把自己
   //   再叫起来一轮，无限自触发烧钱。
@@ -471,6 +472,16 @@ export const boardColumnSchema = z.object({
   cards: z.record(z.string(), chatCardSchema),
 })
 export type BoardColumn = z.infer<typeof boardColumnSchema>
+export const dockArchiveSchema = z.object({
+  key: z.string().regex(/^[a-f0-9]{64}$/),
+  columnId: z.string().min(1),
+  workspacePath: z.string().min(1),
+  cardCount: z.number().int().nonnegative(),
+  archivedAt: z.string().datetime(),
+  lastUsedAt: z.number().int().nonnegative(),
+  position: z.number().int().nonnegative(),
+})
+export type DockArchive = z.infer<typeof dockArchiveSchema>
 
 export const requestModelSettingsSchema = z.object({
   codex: z.string().default(DEFAULT_CODEX_MODEL),
@@ -632,6 +643,8 @@ export const sessionHistoryPendingWakeSchema = z.object({
 })
 
 export const sessionHistoryEntrySchema = z.object({
+  compactedFromCardId: z.string().min(1).optional(),
+  archiveKind: z.enum(['manual', 'idle']).optional(),
   id: z.string().min(1),
   title: z.string().min(1),
   sessionId: z.string().optional(),
@@ -651,6 +664,8 @@ export const sessionHistoryEntrySchema = z.object({
   // 根因：归档只存 messages，wakeTimerQueuedSends 不在其中；零消息的卡连归档都跳过。
   // 为什么不塞进 messages：那会让没真正发出的话混进会话转录，恢复后被模型当成已说过。
   pendingWake: sessionHistoryPendingWakeSchema.optional(),
+  archivedDraft: sessionHistoryPendingWakeSchema.optional(),
+  lastUsedAt: z.number().int().nonnegative().optional(),
   workspaceCloseId: z.string().min(1).optional(),
   archivedAt: z.string().datetime(),
 })
@@ -688,6 +703,7 @@ export type SessionHistoryResult = z.infer<typeof sessionHistoryResultSchema>
 
 export const internalSessionHistoryLoadRequestSchema = z.object({
   entryId: z.string().min(1),
+  restoreCardId: z.string().uuid().optional(),
   hit: sessionHistoryHitSchema.optional(),
 })
 export type InternalSessionHistoryLoadRequest = z.infer<typeof internalSessionHistoryLoadRequestSchema>
@@ -711,17 +727,28 @@ export const dataMaintenanceStatusSchema = z.object({
 export type DataMaintenanceStatus = z.infer<typeof dataMaintenanceStatusSchema>
 
 export const internalSessionHistoryListRequestSchema = z.object({
+  candidateOffset: z.number().int().nonnegative().optional(),
+  includeArchived: z.boolean().optional(),
+  archiveOffset: z.number().int().nonnegative().optional(),
+  idleOnly: z.boolean().optional(),
   workspacePath: z.string().min(1),
   query: z.string().default(''),
 })
 export type InternalSessionHistoryListRequest = z.infer<typeof internalSessionHistoryListRequestSchema>
 
 export const internalSessionHistoryListResponseSchema = z.object({
+  nextCandidateOffset: z.number().int().nonnegative().optional(),
   entries: z.array(sessionHistoryResultSchema),
   total: z.number().int().nonnegative(),
   maintenance: dataMaintenanceStatusSchema,
 })
 export type InternalSessionHistoryListResponse = z.infer<typeof internalSessionHistoryListResponseSchema>
+
+export const archiveRestoreReceiptSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('chat'), entryId: z.string().min(1), cardId: z.string().min(1) }),
+  z.object({ kind: z.literal('dock'), key: dockArchiveSchema.shape.key }),
+])
+export type ArchiveRestoreReceipt = z.infer<typeof archiveRestoreReceiptSchema>
 
 export const internalSessionHistoryHideRequestSchema = z.object({
   entryId: z.string().min(1),
@@ -739,6 +766,13 @@ export const internalSessionHistoryDeleteRequestSchema = z.object({
   sessionId: z.string().optional(),
 })
 export type InternalSessionHistoryDeleteRequest = z.infer<typeof internalSessionHistoryDeleteRequestSchema>
+
+export const idleArchiveRequestSchema = z.object({
+  card: chatCardSchema,
+  workspacePath: z.string().trim().min(1),
+  language: appLanguageSchema,
+})
+export type IdleArchiveRequest = z.infer<typeof idleArchiveRequestSchema>
 
 export const archiveRecallHiddenReasonSchema = z.enum(['compact'])
 export type ArchiveRecallHiddenReason = z.infer<typeof archiveRecallHiddenReasonSchema>
@@ -1074,6 +1108,8 @@ export const appSettingsSchema = z.object({
   desktopControlEnabled: z.boolean().default(false),
   // 自信关闭（docs/specs/confident-close）：Agent 非常确定已解决时自动关会话。默认关。
   confidentCloseEnabled: z.boolean().default(false),
+  idleArchiveEnabled: z.boolean().default(false),
+  idleArchiveIncludeDrafts: z.boolean().default(false),
   // JEV 快速判断 MCP（docs/specs/jev-mcp-toggle）。默认关；key 只在服务端读，不进 ChatRequest。
   jevEnabled: z.boolean().default(false),
   jevApiKey: z.string().default(''),
@@ -1399,6 +1435,8 @@ export const appStateSchema = z.object({
     computerUseEnabled: false,
     desktopControlEnabled: false,
     confidentCloseEnabled: false,
+    idleArchiveEnabled: false,
+    idleArchiveIncludeDrafts: false,
     jevEnabled: false,
     jevApiKey: '',
     jevApiUrl: '',
@@ -1433,6 +1471,7 @@ export const appStateSchema = z.object({
     recentWorkspaces: [],
   }),
   columns: z.array(boardColumnSchema),
+  archivedDocks: z.array(dockArchiveSchema).optional(),
   sessionHistory: z.array(sessionHistoryEntrySchema).default([]),
   stickyNoteArchive: z.record(z.string(), stickyNoteArchiveEntrySchema).default({}),
   // Keyed by workspacePath, like stickyNoteArchive above.

@@ -137,6 +137,43 @@ describe('internal session history catalog search', () => {
     )
   })
 
+  it('uses persisted content signatures to skip unrelated transcripts after a restart', async () => {
+    for (let i=0;i<24;i++) await writeSidecar(createHistoryEntry({id:'index-'+i,
+      archivedAt:'2026-02-01T00:00:00Z',messages:[{id:'one',role:'user',createdAt:'2026-02-01T00:00:00Z',
+      content:i===13?'蓝莓尺寸调整':'working on other unrelated data'}]}))
+    await runSessionHistoryCatalogMaintenanceSlice({ dataDir,limits:{maxElapsedMs:60000} })
+    resetSessionHistoryCatalogCacheForTests()
+    let opened = 0
+    const result = await listInternalSessionHistory({dataDir, workspacePath:currentWorkspace,query:'蓝莓',
+      includeArchived:true, onReadBody:()=>{opened++}})
+    assert.deepEqual(result.entries.map(e=>e.id),['index-13'])
+    assert.equal(opened,1)
+  })
+
+  it('continues indexed search past 100 false candidates without reading unrelated bodies', async () => {
+    const archivedAt = '2026-05-01T00:00:00Z'
+    for (let i = 0; i < 110; i++) {
+      // 两段合起来有所有三字组合，但只有较早的那条完整命中。
+      const text = i < 100 ? 'abc bcd' : i === 100 ? 'abcd' : 'unrelated'
+      await writeSidecar(createHistoryEntry({
+        id:'idle-test-' + i, archivedAt:new Date(Date.parse(archivedAt) - i*1000).toISOString(),
+        messages:[{id:'m',role:'user',createdAt:archivedAt,content:text}],
+      }))
+    }
+    await runSessionHistoryCatalogMaintenanceSlice({dataDir,limits:{maxElapsedMs:60000,maxFilesPerSlice:150}})
+    let opened = 0
+    const search = (candidateOffset = 0) => listInternalSessionHistory({dataDir,workspacePath:currentWorkspace,
+      query:'abcd',includeArchived:true,candidateOffset,onReadBody:()=>{opened++}})
+    const page = await search()
+    assert.equal(opened, 100)
+    assert.equal(page.nextCandidateOffset, 100)
+    assert.equal(page.total, 0)
+    const later = await search(page.nextCandidateOffset)
+    assert.deepEqual(later.entries.map(e=>e.id), ['idle-test-100'])
+    assert.equal(later.nextCandidateOffset, undefined)
+    assert.equal(opened, 101)
+  })
+
   it('searches the history list before deduplication, including capacity-skipped archives', async () => {
     const entry = createHistoryEntry({
       id: 'middle', sessionId: 'same', archivedAt: '2026-12-12T03:47:00.000Z',

@@ -263,6 +263,12 @@ describe('chat scroll helpers', () => {
     assert.equal(next, 0)
   })
 
+  it('does not treat a hidden transcript as an unfilled viewport', () => {
+    for (const scrollHeight of [0, 1200]) {
+      assert.equal(getCompactedHistoryAutoRevealMode({ scrollTop: 0, scrollHeight, clientHeight: 0 }), 'none')
+    }
+  })
+
   it('marks compacted history as auto-revealable when the list has no scrollbar yet', () => {
     const mode = getCompactedHistoryAutoRevealMode({
       scrollTop: 0,

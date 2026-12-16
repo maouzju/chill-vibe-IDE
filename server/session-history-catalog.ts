@@ -20,6 +20,8 @@ import {
   type DataMaintenanceTask,
 } from './data-maintenance.js'
 
+import { buildContentIndex, possibleHit, queryHashes } from './history-content-index.js'
+
 const historyDirectoryName = 'session-history'
 const catalogFileName = 'catalog.json'
 const catalogSegmentPrefix = 'catalog-segment-'
@@ -30,9 +32,10 @@ const maxResults = 100
 const maxCatalogEntries = 20_000
 const maxSkippedRecheckPerSlice = 64
 
+export const historyCatalogMaxFileBytes = 4 * 1024 * 1024
 const defaultLimits = {
   maxFilesPerSlice: 64,
-  maxFileBytes: 4 * 1024 * 1024,
+  maxFileBytes: historyCatalogMaxFileBytes,
   maxBytesPerSlice: 8 * 1024 * 1024,
   maxElapsedMs: 35,
 }
@@ -54,6 +57,7 @@ type CatalogFileOps = {
 type HiddenCatalog = { entryIds: string[]; sessionKeys: string[] }
 
 const catalogSummarySchema = z.object({
+  signature: z.string().optional(),
   sourceFileName: z.string().min(1),
   entry: sessionHistoryEntrySchema,
 })
@@ -82,6 +86,7 @@ const catalogSkipStampSchema = z.object({
 // 为什么不把 size/mtime 塞进 sourceFingerprint：那条路径每次 GET /api/session-history 都跑，会给全部 N 个 sidecar 新增 N 次 stat；
 // 改为只给「已跳过」这份小集合存字节指纹（stat 在切片里本来就做了，零额外 syscall），下一轮只重新 stat 它。
 const catalogManifestSchema = z.object({
+  contentIndex: z.literal(1).optional(),
   version: z.literal(3),
   sourceFingerprint: z.string(),
   knownFileNames: z.array(z.string().min(1)),
@@ -104,6 +109,7 @@ type CatalogSkipReason = z.infer<typeof catalogSkipReasonSchema>
 type ResolvedCatalogLimits = typeof defaultLimits
 
 const emptyCatalogManifest = (): SessionHistoryCatalogManifest => ({
+  contentIndex: 1,
   version: 3,
   sourceFingerprint: '',
   knownFileNames: [],
@@ -220,14 +226,16 @@ const findRepairedSkippedNames = async (
   return repaired
 }
 
-const readHiddenCatalog = async (directory: string): Promise<HiddenCatalog> => {
+const readHiddenCatalog = async (directory: string, strict = false): Promise<HiddenCatalog> => {
   try {
     const parsed = JSON.parse(await readFile(path.join(directory, hiddenFileName), 'utf8')) as Partial<HiddenCatalog>
+    if (strict && (!Array.isArray(parsed.entryIds) || !Array.isArray(parsed.sessionKeys))) throw new Error('Invalid visibility data')
     return {
       entryIds: Array.isArray(parsed.entryIds) ? parsed.entryIds.filter((value): value is string => typeof value === 'string') : [],
       sessionKeys: Array.isArray(parsed.sessionKeys) ? parsed.sessionKeys.filter((value): value is string => typeof value === 'string') : [],
     }
-  } catch {
+  } catch (error) {
+    if (strict && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     return { entryIds: [], sessionKeys: [] }
   }
 }
@@ -323,7 +331,51 @@ const readCatalogEntries = async (
 }
 
 const parseCatalogSource = (content: string, sourceFileName: string) =>
-  summarizeArchive(JSON.parse(content), sourceFileName)
+  indexedSummary(JSON.parse(content), sourceFileName)
+
+const indexedSummary = (raw: Record<string, unknown>, name: string) => ({
+  ...summarizeArchive(raw, name),
+  signature: buildContentIndex(Array.isArray(raw.messages) ? raw.messages : []),
+})
+
+// 手动归档标记独立于可重建目录，新归档不必等旧记录排完队才能检索。
+const archiveRegister = (dataDir: string) => path.join(dataDir, 'history-archive-index.json')
+const archiveRows = catalogSummarySchema.array()
+let registerCache: { path: string; stamp: string; rows: z.infer<typeof archiveRows> } | undefined
+export const readArchiveRegister = async (dataDir: string) => {
+  const file = archiveRegister(dataDir)
+  try {
+    const info = await stat(file)
+    const stamp = info.size + ':' + info.mtimeMs + ':' + info.ino
+    if (registerCache?.path === file && registerCache.stamp === stamp) return registerCache.rows
+    const rows = archiveRows.parse(JSON.parse(await readFile(file, 'utf8')))
+    registerCache = {path:file, stamp, rows}
+    return rows
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+    throw error
+  }
+}
+
+// 调用者持有状态写锁。只保存摘要和哈希，不复制聊天正文。
+export const registerArchive = async (entry: SessionHistoryEntry, dataDir: string, name: string) => {
+  const rows = await readArchiveRegister(dataDir)
+  const row = indexedSummary(entry, name)
+  row.entry.archiveKind = entry.id.startsWith('idle-') ? 'idle' : 'manual'
+  row.entry.contextTransfer = undefined
+  if (row.entry.archiveKind === 'manual') row.entry.archivedAt = new Date().toISOString()
+  const last = entry.messages.at(-1)
+  row.entry.messages = last ? [{id:last.id,role:last.role,content:'',createdAt:last.createdAt}] : []
+  await writeValidatedJson(archiveRegister(dataDir), [row, ...rows.filter(r => r.entry.id !== entry.id)], archiveRows)
+  registerCache = undefined
+}
+
+export const unregisterArchive = async (id: string, dataDir: string) => {
+  const rows = await readArchiveRegister(dataDir)
+  const next = rows.filter(row => row.entry.id !== id)
+  if (next.length !== rows.length) await writeValidatedJson(archiveRegister(dataDir), next, archiveRows)
+  registerCache = undefined
+}
 
 const summarizeArchive = (raw: Record<string, unknown>, sourceFileName: string) => {
   const messages = Array.isArray(raw.messages) ? raw.messages : null
@@ -361,6 +413,8 @@ const summarizeArchive = (raw: Record<string, unknown>, sourceFileName: string) 
       model: typeof raw.model === 'string' ? raw.model : '',
       workspacePath: raw.workspacePath,
       archivedAt: raw.archivedAt,
+      lastUsedAt: typeof raw.lastUsedAt === 'number' && Number.isSafeInteger(raw.lastUsedAt) && raw.lastUsedAt > 0
+        ? raw.lastUsedAt : undefined,
       messageCount: Math.max(storedMessageCount, messages.length),
       messages: lifecycleMessages,
       messagesPreview: true,
@@ -415,7 +469,7 @@ const createSessionHistoryCatalogTask = ({
       const manifest = await readCatalogManifest(dataDir)
       const sourceFingerprint = fingerprintNames(names)
       const changed = manifest.sourceFingerprint !== sourceFingerprint
-      if (!previous || previous.phase === 'running' || changed) return true
+      if (!previous || previous.phase === 'running' || changed || !manifest.contentIndex) return true
       // Healthy catalogs have no skipped names, so the common path still ends here without extra IO.
       return (await repairedSkippedNames(manifest, new Set(names), sourceFingerprint)).length > 0
     },
@@ -424,9 +478,14 @@ const createSessionHistoryCatalogTask = ({
       const currentNames = new Set(names)
       const sourceFingerprint = fingerprintNames(names)
       const manifest = await readCatalogManifest(dataDir)
+      // 迁移期间保留原摘要供标题搜索，按原维护预算分片补建正文指纹。
+      if (!manifest.contentIndex) manifest.knownFileNames = []
       const knownFileNames = new Set(manifest.knownFileNames)
       const repairedNames = new Set(await repairedSkippedNames(manifest, currentNames, sourceFingerprint))
       const pendingNames = names.filter((name) => !knownFileNames.has(name) || repairedNames.has(name))
+      // 旧版自动归档没有独立登记表，迁移时优先让这些条目可检索。
+      const priority = (name: string) => Number(name.startsWith('aWRsZS') || name.startsWith('idle-'))
+      pendingNames.sort((a,b) => priority(b) - priority(a))
       const newPass = previous?.phase !== 'running'
       const summaries: Array<z.infer<typeof catalogSummarySchema>> = []
       const processedNames: string[] = []
@@ -532,6 +591,7 @@ const createSessionHistoryCatalogTask = ({
 
       await writeCatalogManifest(dataDir, {
         version: 3,
+        contentIndex: 1,
         sourceFingerprint,
         // Retried names are already known, so the union keeps the list from growing on every repair.
         knownFileNames: [...new Set([...manifest.knownFileNames, ...processedNames])],
@@ -561,6 +621,7 @@ export const invalidateSessionHistoryCatalogCache = (dataDir = getAppDataDir()) 
 }
 
 export const resetSessionHistoryCatalogCacheForTests = () => {
+  registerCache = undefined
   // 刻意不清 `skippedRecheckCursors`：它按 dataDir 分键，测试各自用独立临时目录不会串味，而清掉
   // 会让「连续切片轮转扫完整个 skip 集合」这条覆盖在测试里退化成永远重扫同一个前缀。
   catalogCache.clear()
@@ -620,7 +681,7 @@ const getMaintenanceStatus = async (dataDir: string): Promise<SessionHistoryCata
     : { phase: 'idle', processed: 0, skipped: 0, lastSliceProcessed: 0 }
 }
 
-const overflowSummaries = new Map<string, { size: number; mtimeMs: number; entry: SessionHistoryEntry }>()
+const overflowSummaries = new Map<string, { size: number; mtimeMs: number; entry: SessionHistoryEntry; signature: string }>()
 
 const metadataSearchText = (entry: SessionHistoryEntry) => [
   entry.title,
@@ -630,90 +691,184 @@ const metadataSearchText = (entry: SessionHistoryEntry) => [
   entry.workspacePath,
 ].join('\n').toLocaleLowerCase()
 
+// AI 回查只允许本项目已归档的会话。每次读取都重查登记、隐藏状态；
+// 不能把已恢复后遗留的旧目录摘要当成读取授权。
+export const projectArchiveRows = async (workspacePath: string, dataDir: string) => {
+  const hidden = await readHiddenCatalog(getHistoryDirectory(dataDir), true)
+  const ids = new Set(hidden.entryIds)
+  const sessions = new Set(hidden.sessionKeys)
+  const rows = new Map((await readArchiveRegister(dataDir)).map(row => [row.entry.id, row]))
+  for (const row of await readCatalogEntries(dataDir, await readCatalogManifest(dataDir))) {
+    if (row.entry.id.startsWith('idle-') && !rows.has(row.entry.id)) rows.set(row.entry.id, row)
+  }
+  return [...rows.values()].filter(({entry}) => sameArchiveProject(entry.workspacePath, workspacePath) &&
+    !ids.has(entry.id) && !sessions.has(sessionKey(entry.provider, entry.sessionId)))
+}
+
+export const sameArchiveProject = (a: string, b: string) =>
+  !!a.trim() && !!b.trim() && (process.platform === 'win32'
+    ? normalizePath(a) === normalizePath(b) : path.resolve(a) === path.resolve(b))
+
 export const listInternalSessionHistory = async ({
   workspacePath,
   query,
+  idleOnly,
+  includeArchived = false,
+  candidateOffset = 0,
+  onReadBody,
+  archiveOffset,
   dataDir = getAppDataDir(),
 }: {
   workspacePath: string
   query: string
+  includeArchived?: boolean
+  candidateOffset?: number
+  onReadBody?: () => void
+  idleOnly?: boolean
+  archiveOffset?: number
   dataDir?: string
 }): Promise<{
   entries: SessionHistoryResult[]
+  nextCandidateOffset?: number
   total: number
   maintenance: SessionHistoryCatalogMaintenanceStatus
 }> => {
   const manifest = await readCatalogManifest(dataDir)
-  const catalogEntries = await readCatalogEntries(dataDir, manifest)
+  const archived = await readArchiveRegister(dataDir)
+  const explicitIds = new Set(archived.map(row => row.entry.id))
+  const catalogEntries = [...archived, ...(await readCatalogEntries(dataDir, manifest)).filter(row => !explicitIds.has(row.entry.id))]
   const hidden = await readHiddenCatalog(getHistoryDirectory(dataDir))
   const hiddenIds = new Set(hidden.entryIds)
   const hiddenSessions = new Set(hidden.sessionKeys)
+  if (idleOnly || archiveOffset !== undefined) {
+    // 首次打开时目录维护可能还没追上新归档。按类型和页码补读，
+    // 不能把首页的 50 条当全集，也不能拿备份把已删除或已恢复的会话重新列出。
+    const byName = new Map(catalogEntries.map(row => [row.sourceFileName, row.entry]))
+    const entries: SessionHistoryResult[] = []
+    const files: { name: string; id: string; time: number }[] = []
+    const seen = new Set<string>()
+    for (const name of await listSidecarNames(dataDir)) {
+      if (!/^[\w-]+\.json$/.test(name)) continue
+      const rawName = name.slice(0, -5)
+      const indexed = byName.get(name)
+      const decoded = Buffer.from(rawName, 'base64url').toString()
+      const id = indexed?.id ?? (/^[\w-]+$/.test(decoded) ? decoded : rawName)
+      if (id.startsWith('idle-') !== !!idleOnly || hiddenIds.has(id) || seen.has(id) ||
+          (indexed && hiddenSessions.has(sessionKey(indexed.provider, indexed.sessionId)))) continue
+      seen.add(id)
+      files.push({ name, id, time: indexed ? Date.parse(indexed.archivedAt) : 0 })
+    }
+    // 历史目录可能有近千 MB 正文。索引还未追上时用文件时间辅助排序，绝不整库读入。
+    if (!idleOnly) {
+      const missing = files.filter(f => !f.time)
+      for (let i = 0; i < missing.length; i += 32) {
+        await Promise.all(missing.slice(i, i + 32).map(async f => {
+          f.time = await stat(path.join(getHistoryDirectory(dataDir), f.name)).then(s => s.mtimeMs, () => 0)
+        }))
+      }
+      files.sort((a, b) => b.time - a.time || a.id.localeCompare(b.id))
+    }
+    const page = idleOnly ? files : files.slice(archiveOffset, (archiveOffset ?? 0) + 50)
+    for (const { name, id } of page) {
+      try {
+        let entry = byName.get(name)
+        if (!entry?.lastUsedAt && !entry?.archiveKind) {
+          const file = path.join(getHistoryDirectory(dataDir), name)
+          if ((await stat(file)).size > historyCatalogMaxFileBytes) continue
+          const raw = JSON.parse(await readFile(file, 'utf8'))
+          entry = summarizeArchive(raw, name).entry
+          const last = chatMessageSchema.safeParse(raw.messages.at(-1))
+          if (!entry.lastUsedAt && last.success) {
+            entry.messages = [{ id: last.data.id, role: last.data.role, content: '', createdAt: last.data.createdAt }]
+          }
+        }
+        const key = sessionKey(entry.provider, entry.sessionId)
+        if (entry.id === id && !(key && hiddenSessions.has(key))) {
+          entries.push({ ...entry, contextTransfer: undefined, archivedDraft: undefined })
+        }
+      } catch { /* 单个坏档不能挡住其他会话。 */ }
+    }
+    entries.sort((a, b) => b.archivedAt.localeCompare(a.archivedAt))
+    return { entries, total: idleOnly ? entries.length : files.length, maintenance: await getMaintenanceStatus(dataDir) }
+  }
   const normalizedWorkspace = normalizePath(workspacePath)
   const normalizedQuery = query.trim().toLocaleLowerCase()
+  const hashes = queryHashes(normalizedQuery)
   const visible = (entry: SessionHistoryEntry) => {
     const key = sessionKey(entry.provider, entry.sessionId)
-    return normalizePath(entry.workspacePath) === normalizedWorkspace &&
+    return (includeArchived || (!entry.id.startsWith('idle-') && !explicitIds.has(entry.id))) &&
+      normalizePath(entry.workspacePath) === normalizedWorkspace &&
       !hiddenIds.has(entry.id) && !(key && hiddenSessions.has(key))
   }
   const candidates: SessionHistoryResult[] = []
-  const metadataFiles = new Map<SessionHistoryResult, string>()
-  const pending: Array<{ name: string; entry?: SessionHistoryResult }> = []
-  for (const { entry, sourceFileName } of catalogEntries) {
+  // 预算限制的是每一批的开销，不是总共能搜到的条数。字符组合可能分散在
+  // 不同消息中，前 100 个候选即使全都误中，仍必须能继续核验更早的结果。
+  type Candidate = { name: string; entry?: SessionHistoryResult; metadata?: boolean; readBody?: boolean }
+  const pending: Candidate[] = []
+  for (const { entry: original, sourceFileName, signature } of catalogEntries) {
+    const entry = original.id.startsWith('idle-') ? { ...original, archiveKind: 'idle' as const } : original
     if (!visible(entry)) continue
-    if (!normalizedQuery) candidates.push(entry)
-    else if (metadataSearchText(entry).includes(normalizedQuery)) {
-      const result = { ...entry }
-      candidates.push(result)
-      metadataFiles.set(result, sourceFileName)
-    } else pending.push({ name: sourceFileName, entry })
+    if (!normalizedQuery) {
+      candidates.push(entry)
+      continue
+    }
+    const metadata = metadataSearchText(entry).includes(normalizedQuery)
+    const readBody = possibleHit(signature, hashes)
+    if (metadata || readBody) pending.push({ name:sourceFileName, entry, metadata, readBody })
   }
 
+  pending.sort((a,b) => (b.entry?.archivedAt ?? '').localeCompare(a.entry?.archivedAt ?? '') ||
+    a.name.localeCompare(b.name))
+  const directory = getHistoryDirectory(dataDir)
   if (normalizedQuery) {
-    // The 20k catalog cap excludes even fresh archives. Retry only capacity skips,
-    // not files rejected as damaged or oversized. Cache summaries, never transcripts.
-    const directory = getHistoryDirectory(dataDir)
+    // 固定超出目录容量的记录的位置。命中缓存也不移除占位，否则翻页会错位。
+    const registered = new Set(archived.map(row => row.sourceFileName))
     for (const stamp of manifest.skippedFileStamps) {
-      if (stamp.reason !== 'capacity') continue
+      if (stamp.reason !== 'capacity' || registered.has(stamp.name)) continue
       const cached = overflowSummaries.get(path.join(directory, stamp.name))
-      const entry = cached && cached.size === stamp.size && cached.mtimeMs === stamp.mtimeMs
-        ? cached.entry
-        : undefined
-      if (!entry || visible(entry)) pending.push({ name: stamp.name, entry })
+      if (cached && cached.size === stamp.size && cached.mtimeMs === stamp.mtimeMs) {
+        const {entry, signature} = cached
+        const metadata = visible(entry) && metadataSearchText(entry).includes(normalizedQuery)
+        pending.push({name: stamp.name, entry, metadata, readBody:visible(entry) && possibleHit(signature, hashes)})
+      } else pending.push({ name:stamp.name, readBody:true })
     }
   }
-  const scanPending = async () => {
-    const directory = getHistoryDirectory(dataDir)
-    let cursor = 0
-    const scan = async () => {
-      while (cursor < pending.length) {
-        const { name, entry } = pending[cursor++]
-        if (!/^[a-zA-Z0-9_-]+\.json$/.test(name)) continue
-        try {
-          const file = path.join(directory, name)
-          const fileStat = await stat(file)
-          if (fileStat.size > defaultLimits.maxFileBytes) continue
-          const raw = JSON.parse(await readFile(file, 'utf8')) as Record<string, unknown>
-          const summary = entry ?? summarizeArchive(raw, name).entry
-          if (!entry && overflowSummaries.size < 10_000) {
-            overflowSummaries.set(file, { size: fileStat.size, mtimeMs: fileStat.mtimeMs, entry: summary })
-          }
-          if (!visible(summary) || raw.id !== summary.id || typeof raw.workspacePath !== 'string' ||
-            normalizePath(raw.workspacePath) !== normalizedWorkspace) continue
-          const hit = Array.isArray(raw.messages) ? findSessionHistoryHit(raw.messages, normalizedQuery) : undefined
-          if (entry && metadataFiles.has(entry)) {
-            if (hit) entry.hit = hit
-          } else if (hit || metadataSearchText(summary).includes(normalizedQuery)) {
-            candidates.push(hit ? { ...summary, hit } : summary)
-          }
-        } catch {
-          // One damaged archive must not discard other matches.
+  const page = pending.slice(candidateOffset, candidateOffset + maxResults)
+  const end = candidateOffset + page.length
+  let cursor = 0
+  const scan = async () => {
+    while (cursor < page.length) {
+      const { name, entry, metadata, readBody } = page[cursor++]
+      const result = metadata && entry ? { ...entry } : undefined
+      if (result) candidates.push(result)
+      if (!readBody || !/^[a-zA-Z0-9_-]+\.json$/.test(name)) continue
+      try {
+        const file = path.join(directory, name)
+        const fileStat = await stat(file)
+        if (fileStat.size > defaultLimits.maxFileBytes) continue
+        onReadBody?.()
+        const raw = JSON.parse(await readFile(file, 'utf8')) as Record<string, unknown>
+        const summary = entry ?? summarizeArchive(raw, name).entry
+        if (!entry && overflowSummaries.size < 10_000) {
+          overflowSummaries.set(file, {
+            size:fileStat.size, mtimeMs:fileStat.mtimeMs, entry:summary,
+            signature:buildContentIndex(Array.isArray(raw.messages) ? raw.messages : []),
+          })
         }
+        if (!visible(summary) || raw.id !== summary.id || typeof raw.workspacePath !== 'string' ||
+          normalizePath(raw.workspacePath) !== normalizedWorkspace) continue
+        const hit = Array.isArray(raw.messages) ? findSessionHistoryHit(raw.messages, normalizedQuery) : undefined
+        if (result) {
+          if (hit) result.hit = hit
+        } else if (hit || metadataSearchText(summary).includes(normalizedQuery)) {
+          candidates.push(hit ? { ...summary, hit } : summary)
+        }
+      } catch {
+        // One damaged archive must not discard other matches.
       }
     }
-    await Promise.all(Array.from({ length: Math.min(4, pending.length) }, scan))
-    pending.length = 0
   }
-  if (pending.length) await scanPending()
+  await Promise.all(Array.from({length:Math.min(4, page.length)}, scan))
   candidates.sort((left, right) => right.archivedAt.localeCompare(left.archivedAt))
 
   const seenSessions = new Set<string>()
@@ -725,89 +880,33 @@ export const listInternalSessionHistory = async ({
     return true
   })
 
-  // For broad metadata matches (provider, path), fetch snippets only for the visible page.
-  const entries = unique.slice(0, maxResults)
-  for (const entry of entries) {
-    const name = metadataFiles.get(entry)
-    if (name) pending.push({ name, entry })
-  }
-  if (pending.length) await scanPending()
   return {
     total: unique.length,
-    entries,
+    entries: unique.slice(0, maxResults),
+    ...(end < pending.length ? { nextCandidateOffset:end } : {}),
     maintenance: await getMaintenanceStatus(dataDir),
   }
 }
 
-const yieldToEventLoop = () => new Promise<void>((resolve) => setImmediate(resolve))
-
+// 旧入口同样走索引，不再遍历前 500 份正文。
 export const searchInternalSessionHistory = async (options: {
   workspacePath: string
   query: string
+  includeArchived?: boolean
 }): Promise<{ entries: SessionHistoryEntry[]; total: number }> => {
-  const query = options.query.trim().toLocaleLowerCase()
-  if (!query) return { entries: [], total: 0 }
-
-  const dataDir = getAppDataDir()
-  const directory = getHistoryDirectory(dataDir)
-  const names = (await listSidecarNames(dataDir)).slice(0, 500)
-  const hidden = await readHiddenCatalog(directory)
-  const hiddenIds = new Set(hidden.entryIds)
-  const hiddenSessions = new Set(hidden.sessionKeys)
-  const candidates: SessionHistoryEntry[] = []
-  const startedAt = Date.now()
-
-  for (const name of names) {
-    if (Date.now() - startedAt >= 1_000) break
-    try {
-      const filePath = path.join(directory, name)
-      if ((await stat(filePath)).size > defaultLimits.maxFileBytes) continue
-      const content = await readFile(filePath, 'utf8')
-      const summary = parseCatalogSource(content, name)
-      const raw = JSON.parse(content) as { messages?: unknown[] }
-      const entry = summary.entry
-      const key = sessionKey(entry.provider, entry.sessionId)
-      if (
-        normalizePath(entry.workspacePath) !== normalizePath(options.workspacePath) ||
-        hiddenIds.has(entry.id) ||
-        (key && hiddenSessions.has(key))
-      ) continue
-      const searchText = [
-        metadataSearchText(entry),
-        ...(Array.isArray(raw.messages)
-          ? raw.messages.flatMap((message) => {
-              if (!message || typeof message !== 'object') return []
-              const contentValue = (message as { content?: unknown }).content
-              return typeof contentValue === 'string' ? [contentValue] : []
-            })
-          : []),
-      ].join('\n').toLocaleLowerCase()
-      if (searchText.includes(query)) candidates.push(entry)
-    } catch {
-      // A damaged sidecar must not make the whole history search unavailable.
+  if (!options.query.trim()) return { entries: [], total: 0 }
+  await runSessionHistoryCatalogMaintenanceSlice()
+  const entries = new Map<string, SessionHistoryEntry>()
+  let candidateOffset: number | undefined = 0
+  do {
+    const page = await listInternalSessionHistory({...options, candidateOffset})
+    for (const entry of page.entries) {
+      const key = sessionKey(entry.provider, entry.sessionId) || entry.id
+      if (!entries.has(key)) entries.set(key, { ...entry, messages: [], messagesPreview: true })
     }
-    await yieldToEventLoop()
-  }
-
-  candidates.sort((left, right) => right.archivedAt.localeCompare(left.archivedAt))
-  const seenSessions = new Set<string>()
-  const unique = candidates.filter((entry) => {
-    const key = sessionKey(entry.provider, entry.sessionId)
-    if (!key) return true
-    if (seenSessions.has(key)) return false
-    seenSessions.add(key)
-    return true
-  })
-  const total = unique.length
-  return {
-    total,
-    entries: unique.slice(0, maxResults).map((entry) => ({
-      ...entry,
-      messageCount: entry.messageCount ?? entry.messages.length,
-      messages: [],
-      messagesPreview: true,
-    })),
-  }
+    candidateOffset = page.nextCandidateOffset
+  } while (candidateOffset !== undefined && entries.size < maxResults)
+  return {total:entries.size, entries:[...entries.values()].slice(0,maxResults)}
 }
 
 export const hideInternalSessionHistoryEntries = async (options: {

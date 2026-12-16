@@ -273,8 +273,8 @@ type WorkspaceColumnProps = {
   onRecordRecentWorkspace: (path: string) => void
   onRemoveRecentWorkspaces: (paths: string[]) => void
   sessionHistory: SessionHistoryEntry[]
-  onRestoreSession: (entryId: string, hit?: SessionHistoryHit) => void
-  onDeleteSessionHistoryEntry?: (entry: SessionHistoryEntry) => void
+  onRestoreSession: (entryId: string, hit?: SessionHistoryHit, archived?: boolean) => void
+  onArchiveHistoryEntry?: (entry: SessionHistoryEntry) => Promise<void>
   onImportExternalSession: (entry: SessionHistoryEntry) => void
   cardRecoveryStatuses?: ReadonlyMap<string, CardRecoveryStatus>
   queuedSendSummaries?: ReadonlyMap<string, QueuedSendSummary>
@@ -361,7 +361,7 @@ const WorkspaceColumnView = ({
   onRemoveRecentWorkspaces,
   sessionHistory,
   onRestoreSession,
-  onDeleteSessionHistoryEntry,
+  onArchiveHistoryEntry,
   onImportExternalSession,
   cardRecoveryStatuses,
   queuedSendSummaries,
@@ -397,9 +397,13 @@ const WorkspaceColumnView = ({
   const [historyMenuOpen, setHistoryMenuOpen] = useState(false)
   const [historyTab, setHistoryTab] = useState<'internal' | 'external'>('internal')
   const [historySearch, setHistorySearch] = useState('')
+  const [includeArchived, setIncludeArchived] = useState(false)
+  const [archiveNote, setArchiveNote] = useState('')
+  const [archiveRevision, setArchiveRevision] = useState(0)
   const [externalSessions, setExternalSessions] = useState<ExternalSessionSummary[]>([])
   const [externalLoading, setExternalLoading] = useState(false)
   const [catalogSessions, setCatalogSessions] = useState<SessionHistoryResult[]>([])
+  const [loadOlderHistory, setLoadOlderHistory] = useState<{ run: () => void; retry: boolean } | null>(null)
   const [internalMaintenance, setInternalMaintenance] = useState<DataMaintenanceStatus>({
     phase: 'idle',
     processed: 0,
@@ -419,10 +423,13 @@ const WorkspaceColumnView = ({
   const historyMenuRef = useRef<HTMLDivElement>(null)
   const historyEntryMenuRef = useRef<HTMLDivElement | null>(null)
   const deferredHistorySearch = useDeferredValue(historySearch)
-  const filteredSessionHistory = useMemo(() => mergeSessionHistorySearchResults(
-    filterSessionHistoryEntries(sessionHistory, deferredHistorySearch),
-    filterCatalogSessionHistoryForWorkspace(catalogSessions, column.workspacePath),
-  ), [catalogSessions, column.workspacePath, deferredHistorySearch, sessionHistory])
+  const filteredSessionHistory = useMemo(() => {
+    const visible = (entry: SessionHistoryEntry) => includeArchived || (!entry.archiveKind && !entry.id.startsWith('idle-'))
+    return mergeSessionHistorySearchResults(
+      filterSessionHistoryEntries(sessionHistory.filter(visible), deferredHistorySearch),
+      filterCatalogSessionHistoryForWorkspace(catalogSessions.filter(visible), column.workspacePath),
+    )
+  }, [catalogSessions, column.workspacePath, deferredHistorySearch, sessionHistory, includeArchived])
   const filteredExternalSessions = useMemo(
     () => historyTab === 'internal'
       ? externalHistoryFallback(externalSessions, filteredSessionHistory, deferredHistorySearch)
@@ -433,6 +440,7 @@ const WorkspaceColumnView = ({
 
   const closeHistoryMenu = useCallback(() => {
     setHistoryMenuOpen(false)
+    setArchiveNote('')
     setHistorySearch('')
     setHistoryEntryMenu(null)
     setHistoryEntryMenuPosition(null)
@@ -459,7 +467,8 @@ const WorkspaceColumnView = ({
 
   const handleHistoryEntryContextMenu = useCallback(
     (event: MouseEvent<HTMLElement>, entry: SessionHistoryEntry) => {
-      if (!onDeleteSessionHistoryEntry) {
+      if (!onArchiveHistoryEntry || entry.archiveKind || entry.id.startsWith('idle-')) {
+        event.preventDefault()
         return
       }
 
@@ -468,26 +477,31 @@ const WorkspaceColumnView = ({
       setHistoryEntryMenu({ entry, x: event.clientX, y: event.clientY })
       setHistoryEntryMenuPosition({ left: event.clientX, top: event.clientY })
     },
-    [onDeleteSessionHistoryEntry],
+    [onArchiveHistoryEntry],
   )
 
-  const confirmDeleteHistoryEntry = useCallback(() => {
+  const confirmArchiveHistoryEntry = useCallback(async () => {
     const entry = historyEntryMenu?.entry
     closeHistoryEntryMenu()
 
-    if (!entry || !onDeleteSessionHistoryEntry) {
+    if (!entry || !onArchiveHistoryEntry) {
       return
     }
 
-    if (!window.confirm(text.deleteSessionHistoryEntryConfirm(entry.title))) {
+    if (!window.confirm(text.archiveSessionHistoryEntryConfirm(entry.title))) {
       return
     }
 
-    // Deep-search results live in this component's own state, so the reducer
-    // update alone cannot remove them from the open menu.
-    setCatalogSessions((current) => removeSessionHistoryEntryById(current, entry.id))
-    onDeleteSessionHistoryEntry(entry)
-  }, [closeHistoryEntryMenu, historyEntryMenu, onDeleteSessionHistoryEntry, text])
+    setArchiveNote(language === 'zh-CN' ? '正在归档…' : 'Archiving…')
+    try {
+      await onArchiveHistoryEntry(entry)
+      setCatalogSessions(current => removeSessionHistoryEntryById(current, entry.id))
+      setArchiveRevision(n => n + 1)
+      setArchiveNote(language === 'zh-CN' ? '已归档。勾选「包含归档对话」可查看。' : 'Archived. Select “Include archived chats” to view it.')
+    } catch {
+      setArchiveNote(language === 'zh-CN' ? '归档失败，原会话已保留。' : 'Archive failed. The original chat was retained.')
+    }
+  }, [closeHistoryEntryMenu, historyEntryMenu, onArchiveHistoryEntry, text, language])
 
   useEffect(() => {
     if (!historyEntryMenu) {
@@ -591,47 +605,89 @@ const WorkspaceColumnView = ({
     let cancelled = false
     let timer: ReturnType<typeof setTimeout> | undefined
     setCatalogSessions([])
-    const loadCatalog = async ({ maintenanceOnly = false } = {}) => {
-      if (!maintenanceOnly) setInternalLoading(true)
+    setLoadOlderHistory(null)
+    const query = deferredHistorySearch
+    let found: SessionHistoryResult[] = []
+    let busy = false
+    let needsMaintenance = false
+    const loadCatalog = async (start = 0) => {
+      if (busy || cancelled) return
+      busy = true
+      setInternalLoading(true)
+      setLoadOlderHistory(null)
       try {
-        // 维护轮询只取进度：带查询的深度搜索会重读当前工作区的全部归档，不能每 300ms 重跑一次。
-        const response = await listInternalSessionHistory({
-          workspacePath: column.workspacePath,
-          query: maintenanceOnly ? '' : deferredHistorySearch,
-        })
-        if (cancelled) return
-        if (!maintenanceOnly) setCatalogSessions(response.entries)
-        setInternalMaintenance(response.maintenance)
-        if (response.maintenance.phase === 'running') {
-          timer = setTimeout(() => void loadCatalog({ maintenanceOnly: true }), 300)
-        } else if (maintenanceOnly) {
-          void loadCatalog()
+        let offset = start
+        let batches = 0
+        const target = start ? found.length + 100 : Math.max(100, found.length)
+        if (!start) found = []
+        for (;;) {
+          const response = await listInternalSessionHistory({
+            workspacePath: column.workspacePath, includeArchived, query,
+            ...(offset ? { candidateOffset: offset } : {}),
+          })
+          if (cancelled) return
+          found = mergeSessionHistorySearchResults(found, response.entries)
+          setCatalogSessions(found)
+          needsMaintenance = response.maintenance.phase === 'running'
+          setInternalMaintenance(response.maintenance)
+          const next = response.nextCandidateOffset
+          if (next === undefined || next <= offset || !query.trim()) break
+          // 第一批可能全是误中；自动补查一批后由用户继续，不能让常用字或
+          // 高碰撞的指纹把一次输入放大为连续读取整个历史库。
+          if (++batches >= 2 || found.length >= target) {
+            setLoadOlderHistory({ run: () => void loadCatalog(next), retry: false })
+            break
+          }
+          offset = next
         }
       } catch {
-        if (!cancelled && !maintenanceOnly) {
+        if (!cancelled) {
           setInternalMaintenance({
             phase: 'degraded',
             processed: 0,
             skipped: 0,
             lastError: 'history catalog unavailable',
           })
+          setLoadOlderHistory({ run: () => void loadCatalog(start), retry: true })
         }
       } finally {
-        if (!cancelled && !maintenanceOnly) setInternalLoading(false)
+        busy = false
+        if (!cancelled) setInternalLoading(false)
       }
     }
 
+    // 维护只推进旧索引，不在轮询时重复读取正文。索引完成后从新顺序重新定位。
+    const maintain = async () => {
+      try {
+        const { maintenance } = await listInternalSessionHistory({
+          workspacePath: column.workspacePath, includeArchived, query: '',
+        })
+        if (cancelled) return
+        setInternalMaintenance(maintenance)
+        if (maintenance.phase === 'running' || busy) {
+          timer = setTimeout(() => void maintain(), 300)
+        } else {
+          await loadCatalog()
+        }
+      } catch {
+        if (!cancelled) setInternalMaintenance({ phase: 'degraded', processed: 0, skipped: 0 })
+      }
+    }
+    const initial = async () => {
+      await loadCatalog()
+      if (!cancelled && needsMaintenance) timer = setTimeout(() => void maintain(), 300)
+    }
     if (deferredHistorySearch.trim()) {
       setInternalLoading(true)
-      timer = setTimeout(() => void loadCatalog(), 250)
+      timer = setTimeout(() => void initial(), 250)
     } else {
-      void loadCatalog()
+      void initial()
     }
     return () => {
       cancelled = true
       if (timer) clearTimeout(timer)
     }
-  }, [column.workspacePath, deferredHistorySearch, historyMenuOpen, historyTab])
+  }, [column.workspacePath, deferredHistorySearch, historyMenuOpen, historyTab, includeArchived, archiveRevision])
 
   useEffect(() => {
     if (!historyMenuOpen || (historyTab !== 'external' && !hasHistorySearch) || !column.workspacePath.trim()) {
@@ -788,10 +844,11 @@ const WorkspaceColumnView = ({
 
   const restoreSessionHistoryEntry = useCallback(
     (entryId: string, hit?: SessionHistoryHit) => {
-      onRestoreSession(entryId, hit)
+      const row = filteredSessionHistory.find(item => item.id === entryId)
+      onRestoreSession(entryId, hit, !!row?.archiveKind || entryId.startsWith('idle-'))
       closeHistoryMenu()
     },
-    [closeHistoryMenu, onRestoreSession],
+    [closeHistoryMenu, onRestoreSession, filteredSessionHistory],
   )
 
   const handleRestoreSessionHistoryPress = useCallback(
@@ -1203,6 +1260,14 @@ const WorkspaceColumnView = ({
                 autoFocus
                 onChange={(event) => setHistorySearch(event.target.value)}
               />
+              {historyTab === 'internal' && <label className="history-include-archived">
+                <input type="checkbox" checked={includeArchived} onChange={e => {
+                  setIncludeArchived(e.target.checked)
+                  setArchiveNote('')
+                }} />
+                {language === 'zh-CN' ? '包含归档对话' : 'Include archived chats'}
+              </label>}
+              {historyTab === 'internal' && archiveNote && <div role="status" className="settings-note">{archiveNote}</div>}
             </div>
 
             {historyTab === 'internal' ? (
@@ -1212,7 +1277,7 @@ const WorkspaceColumnView = ({
                     ? `正在安全整理历史 ${internalMaintenance.processed}/${internalMaintenance.total ?? '…'}`
                     : `Safely indexing history ${internalMaintenance.processed}/${internalMaintenance.total ?? '…'}`}
                 </div>
-              ) : filteredSessionHistory.length === 0 && filteredExternalSessions.length === 0 ? (
+              ) : !loadOlderHistory && filteredSessionHistory.length === 0 && filteredExternalSessions.length === 0 ? (
                 <div className="session-history-empty">
                   {hasHistorySearch ? text.noMatchingSessionHistory : text.noSessionHistory}
                   {internalMaintenance.phase === 'degraded' && internalMaintenance.skipped > 0
@@ -1243,7 +1308,7 @@ const WorkspaceColumnView = ({
                       <span className="session-history-title-row">
                         <span className="session-history-title">{entry.title}</span>
                         <span className="session-history-status">
-                          {getSessionHistoryLifecycleLabel(entry, language)}
+                          {entry.archiveKind || entry.id.startsWith('idle-') ? (language === 'zh-CN' ? '已归档' : 'Archived') : getSessionHistoryLifecycleLabel(entry, language)}
                         </span>
                       </span>
                       <span className="session-history-meta">
@@ -1278,6 +1343,13 @@ const WorkspaceColumnView = ({
                 </>
               )
             ) : null}
+            {historyTab === 'internal' && loadOlderHistory && (
+              <button type="button" className="session-history-tab" onClick={loadOlderHistory.run}>
+                {loadOlderHistory.retry
+                  ? language === 'zh-CN' ? '历史加载失败，点击重试' : 'Could not load history. Retry'
+                  : language === 'zh-CN' ? '查找更早的会话' : 'Find older chats'}
+              </button>
+            )}
             {historyTab === 'internal' && (externalLoading || filteredExternalSessions.length === 0) ? null : externalLoading ? (
               <div className="session-history-empty">{text.loadingExternalHistory}</div>
             ) : filteredExternalSessions.length === 0 ? (
@@ -1321,10 +1393,9 @@ const WorkspaceColumnView = ({
                 <button
                   type="button"
                   role="menuitem"
-                  className="is-danger"
-                  onClick={confirmDeleteHistoryEntry}
+                  onClick={confirmArchiveHistoryEntry}
                 >
-                  {text.deleteSessionHistoryEntry}
+                  {text.archiveSessionHistoryEntry}
                 </button>
               </div>,
               document.body,

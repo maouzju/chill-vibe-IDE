@@ -1,5 +1,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { mkdtemp, readdir, rm, readFile, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { createCard, createDefaultState, createSessionHistoryEntry } from '../shared/default-state.ts'
+import { archiveHistoryEntry, prepareIdleArchive, saveDockArchive, saveState } from '../server/state-store.ts'
+import { hideInternalSessionHistoryEntries } from '../server/session-history-catalog.ts'
 import { chatRequestSchema, type ChatRequest, type StreamAgentsActivity } from '../shared/schema.ts'
 import { createCrossProviderRuntime, crossProviderTokenEnv, registerClaudeAgentPanel } from '../server/cross-provider-mcp.ts'
 import type { StreamSink } from '../server/providers.ts'
@@ -28,6 +34,85 @@ const call = async (r: Runtime, name: string, args: object, error = false) => {
   return error ? text : JSON.parse(text)
 }
 const astra = { model: '6.3astra', prompt: '检查关卡一', reasoning_effort: 'high' }
+
+test('project archive tools: lazy, scoped, paged, read-only and revoked after a turn', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'project-archive-'))
+  const before = process.env.CHILL_VIBE_DATA_DIR
+  process.env.CHILL_VIBE_DATA_DIR = dir
+  t.after(async () => {
+    if (before === undefined) delete process.env.CHILL_VIBE_DATA_DIR
+    else process.env.CHILL_VIBE_DATA_DIR = before
+    await rm(dir, { recursive:true, force:true })
+  })
+  const workspacePath = path.join(dir,'project')
+  const otherProject = path.join(workspacePath,'sub')
+  const start = async (provider: ChatRequest['provider']) => {
+    const turn = await createCrossProviderRuntime(parent({provider, workspacePath}), sink(), async () => assert.fail('not a delegation'))
+    assert.ok(turn)
+    t.after(turn.dispose)
+    return turn
+  }
+  const a = await start('codex')
+  const listing = await (await rpc(a, 'tools/list')).json()
+  assert.ok(listing.result.tools.some((tool: {name:string}) => tool.name === 'search_archived_chats'))
+  assert.deepEqual(await readdir(dir), [])
+  const state = createDefaultState(workspacePath)
+  const card = createCard('archived example')
+  card.draft = 'PRIVATE-DRAFT'
+  card.messages = Array.from({length:520}, (_, i) => ({id:'m'+i, role:'user' as const, createdAt:new Date().toISOString(),
+    content:i === 2 ? '蓝莓调整' + 'x'.repeat(20000) + 'end-of-message' : 'sent '+i}))
+  const manual = createSessionHistoryEntry(card, workspacePath)!
+  card.messages[3]!.meta = {kind:'command',structuredData:JSON.stringify({
+    kind:'command', output:'y'.repeat(3000)+'ORIGINAL-COMMAND-OUTPUT'+'z'.repeat(3000),
+  })}
+  state.sessionHistory = [manual]
+  const dock = createDefaultState(workspacePath).columns[0]!
+  dock.docked = true
+  dock.cards = {[card.id]:card}
+  state.archivedDocks = [await saveDockArchive(dock, dir)]
+  await saveState(state)
+  await archiveHistoryEntry(manual.id,dir)
+  const auto = await prepareIdleArchive({card,workspacePath,language:'en'},dir)
+  assert.ok(auto)
+  await prepareIdleArchive({card:{...card,title:'OTHER-PROJECT'},workspacePath:otherProject,language:'en'},dir)
+  const file = path.join(dir, 'state.json')
+  const saved = await readFile(file, 'utf8')
+  const reg = path.join(dir, 'history-archive-index.json')
+  const registry = await readFile(reg, 'utf8')
+  await call(a,'search_archived_chats',{query:'蓝莓', workspacePath:otherProject},true)
+  await call(a,'read_archived_chat',{ref:manual.id},true)
+  const search = await call(a,'search_archived_chats',{query:'蓝莓调整'})
+  assert.deepEqual(search.matches.map((m:{kind:string})=>m.kind).sort(), ['dock','idle','manual'])
+  assert.doesNotMatch(JSON.stringify(search),/PRIVATE-DRAFT|OTHER-PROJECT|end-of-message/)
+  assert.deepEqual((await call(a,'search_archived_chats',{query:'PRIVATE-DRAFT'})).matches,[])
+  const other = await start('claude')
+  for (const match of search.matches) {
+    const result = await call(a,'read_archived_chat',{ref:match.ref})
+    assert.match(result.messages[0].content,/蓝莓调整/)
+    assert.ok(JSON.stringify(result).length < 16000)
+    assert.doesNotMatch(JSON.stringify(result),/PRIVATE-DRAFT/)
+    assert.ok(result.next)
+    const continuation = await call(a,'read_archived_chat',{ref:match.ref,...result.next})
+    assert.equal(continuation.messages[0].content,'x'.repeat(10000))
+    const tool = await call(a,'read_archived_chat',{ref:match.ref,start:3,part:'tool'})
+    assert.match(tool.messages[0].content,/ORIGINAL-COMMAND-OUTPUT/)
+    const tail = await call(a,'read_archived_chat',{ref:match.ref, start:519})
+    assert.equal(tail.messages[0].content,'sent 519')
+    await call(other,'read_archived_chat',{ref:match.ref},true)
+  }
+  assert.equal(await readFile(file, 'utf8'),saved)
+  assert.equal(await readFile(reg, 'utf8'),registry)
+  assert.equal((await readdir(path.join(dir,'auto-archive-backups'))).length,2)
+  await hideInternalSessionHistoryEntries({entryId:auto.id,provider:auto.provider,dataDir:dir})
+  await call(a,'read_archived_chat',{ref:search.matches.find((m:{kind:string})=>m.kind==='idle').ref},true)
+  const gemini = await start('gemini')
+  assert.doesNotMatch(gemini.instruction, /PRIVATE-DRAFT|archived example|蓝莓调整/)
+  assert.equal((await call(gemini,'search_archived_chats',{query:'蓝莓调整'})).matches.length,2)
+  await writeFile(reg, '[]')
+  await call(a,'read_archived_chat',{ref:search.matches.find((m:{kind:string})=>m.kind==='manual').ref},true)
+  a.dispose()
+  assert.equal((await rpc(a,'tools/list')).status,403)
+})
 
 test('Claude delegation keeps each block of the final message, except retracted blocks', async t => {
   const r = await createCrossProviderRuntime(parent({ provider: 'codex' }), sink(), async (_, child) => {
@@ -67,7 +152,8 @@ test('Claude → Astra + Gemini: validate the whole batch, isolate child context
   assert.match(r.instruction, /chill_vibe_agents/)
   assert.match(r.instruction, /gpt-6\.3-astra/)
   const listing = await (await rpc(r, 'tools/list')).json()
-  assert.deepEqual(listing.result.tools.map((x: { name: string }) => x.name), ['delegate', 'wait'])
+  assert.deepEqual(listing.result.tools.map((x: { name: string }) => x.name),
+    ['delegate', 'wait', 'search_archived_chats', 'read_archived_chat'])
   for (const invalid of [{ model: 'fake' }, { model: 'opus' }, { model: '__git_tool__' }, { model: 'gpt-6.2-astra' },
     { prompt: '   ' }, { workspacePath: 'D:/' }, { provider: 'claude' }, { reasoning_effort: 'bogus' }]) {
     await call(r, 'delegate', { tasks: [astra, { ...astra, ...invalid }] }, true)

@@ -1,3 +1,5 @@
+import { archiveIdleTabs, canArchiveDock, markViewedTabs, type ArchivedTab } from './idle-auto-archive'
+import type { DockArchive } from '../shared/schema'
 import {
   archiveCardsToHistory,
   archiveCardToHistory,
@@ -26,6 +28,7 @@ import {
   normalizeSplitRatios,
   rememberModelReasoningEffort,
   resetCardSessions,
+  restoredHistoryDraft,
   resolveAutomationBoardReasoningEffort,
   touchState,
   upsertStickyNoteArchiveEntry,
@@ -556,6 +559,8 @@ export type IdeAction =
           | 'computerUseEnabled'
           | 'desktopControlEnabled'
           | 'confidentCloseEnabled'
+          | 'idleArchiveEnabled'
+          | 'idleArchiveIncludeDrafts'
           | 'jevEnabled'
           | 'jevApiKey'
           | 'jevApiUrl'
@@ -704,6 +709,9 @@ export type IdeAction =
     }
   | { type: 'closeTabs'; columnId: string; paneId: string; tabs: { tabId: string; archiveEntryId: string }[] }
   | { type: 'closeTab'; columnId: string; paneId: string; tabId: string; archiveEntryId?: string }
+  | { type: 'archiveIdleTabs'; items: ArchivedTab[] }
+  | { type: 'archiveDock'; entry: DockArchive; column: BoardColumn }
+  | { type: 'restoreDock'; key: string; column: BoardColumn }
   | {
       type: 'moveTab'
       sourceColumnId: string
@@ -826,7 +834,7 @@ export type IdeAction =
   | { type: 'restoreSession'; columnId: string; entryId: string; paneId?: string }
   | { type: 'restoreSessionEntries'; entryIds: string[] }
   | { type: 'removeSessionHistory'; entryIds: string[] }
-  | { type: 'importExternalSession'; columnId: string; paneId?: string; entry: SessionHistoryEntry }
+  | { type: 'importExternalSession'; columnId: string; paneId?: string; entry: SessionHistoryEntry; cardId?: string }
   | {
       type: 'createAutomationBoardItem'
       columnId: string
@@ -2018,8 +2026,7 @@ const buildRestoredCard = (state: AppState, entry: SessionHistoryEntry): ChatCar
   collapsed: false,
   unread: false,
   // 关闭时还挂着的待唤醒消息回到输入框，由用户决定重发还是丢弃；不自动重新武装计时器。
-  draft: entry.pendingWake?.prompt ?? '',
-  draftAttachments: entry.pendingWake?.attachments.map((attachment) => ({ ...attachment })) ?? [],
+  ...restoredHistoryDraft(entry),
   queuedSends: [],
   wakeTimerActive: false,
   wakeTimerAutoActivated: false,
@@ -2421,6 +2428,7 @@ const restoreAutomationBoardForColumn = (
 
 export const ideReducer = (state: AppState, action: IdeAction): AppState => {
   let next = ideReducerCore(state, action)
+  if (action.type !== 'replace' && next !== state) next = markViewedTabs(state, next)
   if (next !== state && (action.type === 'finishStoppedStream' ||
     (action.type === 'updateCard' && action.patch.status === 'error'))) {
     next = settleScheduledRun(next, action.columnId, action.cardId, action.type === 'finishStoppedStream' ? 'stopped' : 'failed')
@@ -3006,6 +3014,8 @@ const ideReducerCore = (state: AppState, action: IdeAction): AppState => {
       const visibleIds = action.archivedPrefix && new Set(card.messages.map(message => message.id))
       const historyCard = {
         ...card,
+        // 换轮已经按轮次键取回前缀；不能再用共用的标签 ID 拼入第一轮。
+        messageWindowTrimmed: action.archivedPrefix ? undefined : card.messageWindowTrimmed,
         repeatLoopBatch: card.repeatLoopBatch?.finished ? card.repeatLoopBatch : undefined,
         messages: action.archivedPrefix
           ? [...action.archivedPrefix.filter(message => !visibleIds?.has(message.id)), ...card.messages]
@@ -3118,6 +3128,26 @@ const ideReducerCore = (state: AppState, action: IdeAction): AppState => {
       })
 
       return touchState(next)
+    }
+    case 'archiveDock': {
+      const { entry, column } = action
+      if (entry.columnId !== column.id || entry.workspacePath !== column.workspacePath ||
+          !canArchiveDock(state, column)) return state
+      return touchState({ ...state, columns: state.columns.filter(c => c !== column),
+        archivedDocks: [entry, ...state.archivedDocks ?? []] })
+    }
+    case 'restoreDock': {
+      const { key, column } = action
+      const entry = state.archivedDocks?.find(row => row.key === key)
+      if (!entry || !column.docked || column.id !== entry.columnId || column.workspacePath !== entry.workspacePath ||
+          state.columns.some(c => c.id === column.id || Object.keys(c.cards).some(id => Object.hasOwn(column.cards, id)))) return state
+      const columns = [...state.columns]
+      columns.splice(entry.position, 0, column)
+      return touchState({ ...state, columns, archivedDocks: state.archivedDocks?.filter(row => row.key !== key) })
+    }
+    case 'archiveIdleTabs': {
+      const next = archiveIdleTabs(state, action.items)
+      return next === state ? state : touchState(next)
     }
     case 'closeTab':
     case 'closeTabs': {
@@ -3670,7 +3700,9 @@ const ideReducerCore = (state: AppState, action: IdeAction): AppState => {
     }
     case 'importExternalSession': {
       const importedCard: ChatCard = {
-        id: createId(),
+        id: action.cardId ?? createId(),
+        ...(action.cardId && (action.entry.messageCount ?? 0) > action.entry.messages.length
+          ? { messageCount: action.entry.messageCount, messageWindowTrimmed: true } : {}),
         title: action.entry.title,
         sessionId: action.entry.sessionId,
         sessionModel: action.entry.sessionModel,
@@ -3695,16 +3727,15 @@ const ideReducerCore = (state: AppState, action: IdeAction): AppState => {
         repeatLoopBatch: action.entry.repeatLoopBatch ? { ...action.entry.repeatLoopBatch, finished: true } : undefined,
         collapsed: false,
         unread: false,
-  draft: '',
-  draftAttachments: [],
-  queuedSends: [],
-  wakeTimerActive: false,
-  wakeTimerAutoActivated: false,
-  wakeTimerMode: 'workspace-agents',
-  wakeTimerDurationMinutes: 30,
-  wakeTimerQueuedSends: [],
-  wakeTimerPendingTargetIds: [],
-  stickyNote: '',
+        ...restoredHistoryDraft(action.entry),
+        queuedSends: [],
+        wakeTimerActive: false,
+        wakeTimerAutoActivated: false,
+        wakeTimerMode: 'workspace-agents',
+        wakeTimerDurationMinutes: 30,
+        wakeTimerQueuedSends: [],
+        wakeTimerPendingTargetIds: [],
+        stickyNote: '',
         brainstorm: createDefaultBrainstormState(),
         pm: createDefaultPmState(),
         pmTaskCardId: '',

@@ -1319,6 +1319,11 @@ function registerDesktopHandlers() {
   ipcMain.handle('desktop:load-session-history-entry', (_event, request) =>
     desktopBackend.loadSessionHistoryEntry(request),
   )
+  ipcMain.handle('desktop:prepare-idle-archive', (_event, request) => desktopBackend.prepareIdleArchive(request))
+  ipcMain.handle('desktop:archive-history-entry', (_event, id) => desktopBackend.archiveHistoryEntry(id))
+  ipcMain.handle('desktop:finish-archive-restore', (_event, receipt) => desktopBackend.finishArchiveRestore(receipt))
+  ipcMain.handle('desktop:save-dock-archive', (_event, column) => desktopBackend.saveDockArchive(column))
+  ipcMain.handle('desktop:load-dock-archive', (_event, key) => desktopBackend.loadDockArchive(key))
   ipcMain.handle('desktop:load-compacted-card-history', (_event, request) =>
     desktopBackend.loadCompactedCardHistory(request),
   )

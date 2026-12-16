@@ -3,12 +3,15 @@ import { copyFile, mkdir, open, readdir, readFile, rename, rm, stat, unlink, wri
 import path from 'node:path'
 
 import { getChatMessageAttachments } from '../shared/chat-attachments.js'
+import { buildContentIndex } from './history-content-index.js'
 import { retireUntrackedClaudeAgents } from '../shared/claude-agent-push.js'
 import {
   archiveOpenChatsForCrashRecovery,
   automationBoardSupervisorTemplateId,
   collectAutomationBoardOwnedCardIds,
   createCard,
+  createSessionHistoryEntry,
+  restoredHistoryDraft,
   createDefaultAutomationBoardSupervisorTemplate,
   createPane,
   createDefaultState,
@@ -33,6 +36,10 @@ import { collectInterruptedAgents, isInterruptedSessionRecoverable } from '../sh
 import {
   hideInternalSessionHistoryEntries,
   invalidateSessionHistoryCatalogCache,
+  historyCatalogMaxFileBytes,
+  registerArchive,
+  unregisterArchive,
+  readArchiveRegister,
   revealInternalSessionHistorySession,
 } from './session-history-catalog.js'
 import {
@@ -48,6 +55,11 @@ import { normalizeReasoningEffort } from '../shared/reasoning.js'
 import { summarizeTurnUsage } from '../shared/turn-telemetry-summary.js'
 import {
   appStateSchema,
+  archiveRestoreReceiptSchema,
+  type ArchiveRestoreReceipt,
+  boardColumnSchema,
+  chatCardSchema,
+  dockArchiveSchema,
   automationBoardLanes,
   automationBoardRequirementMaxChars,
   automationBoardWorkspaceStateSchema,
@@ -82,6 +94,8 @@ import {
   type Provider,
   type RecentCrashRecovery,
   type InternalSessionHistoryDeleteRequest,
+  type IdleArchiveRequest,
+  idleArchiveRequestSchema,
   type InternalSessionHistoryLoadRequest,
   type RendererCrashCaptureRequest,
   type SessionHistoryEntry,
@@ -100,6 +114,7 @@ import {
 } from './session-history-compaction.js'
 import {
   persistCompactedCardHistories,
+  loadCompactedCardHistorySnapshot,
   pruneResetCompactedCardHistories,
 } from './compacted-card-history.js'
 
@@ -211,13 +226,14 @@ const renderSessionHistoryForRenderer = (entries: SessionHistoryEntry[]): Sessio
       ...entry,
       messageCount,
       messagesPreview: true,
+      archivedDraft: undefined,
       // 存量归档条目是在 usageTotals 存在之前落盘的，它们的用量只剩在这里的完整
       // 转录里。这是剥掉 meta 前的最后一站，顺手补一次，统计卡才看得到老会话的
       // token。刻意只在转录完整时补：预览态算出来的是残值，给个错数字比没数字更糟。
       usageTotals:
         entry.usageTotals ??
         (hasCompleteMessages ? (summarizeTurnUsage(entry.messages) ?? undefined) : undefined),
-      messages: hasCompleteMessages
+      messages: entry.id.startsWith('idle-') ? [] : hasCompleteMessages
         ? createRendererSessionHistoryMessages(entry.messages)
         : entry.messages.map(toRendererSessionHistoryMessage),
     }
@@ -225,7 +241,7 @@ const renderSessionHistoryForRenderer = (entries: SessionHistoryEntry[]): Sessio
 
 const isFullSessionHistoryEntry = (entry: SessionHistoryEntry) =>
   !entry.messagesPreview &&
-  entry.messages.length > 0 &&
+  (entry.messages.length > 0 || !!entry.pendingWake?.prompt || !!entry.pendingWake?.attachments.length) &&
   getSessionHistoryMessageCount(entry) <= entry.messages.length
 
 const writeSessionHistorySidecars = async (entries: SessionHistoryEntry[], dataDir = getAppDataDir()) => {
@@ -240,7 +256,19 @@ const writeSessionHistorySidecars = async (entries: SessionHistoryEntry[], dataD
     entries.filter(isFullSessionHistoryEntry).map(async (entry) => {
       const filePath = getSessionHistoryEntryFilePath(entry.id, dataDir)
       const existed = await stat(filePath).then(() => true).catch(() => false)
-      await writeSidecarFileDurably(filePath, `${JSON.stringify(entry, null, 2)}\n`)
+      // 长会话恢复后，原归档会清理。再次关闭时接回已转交新卡的前缀，不能只保存最后 500 条。
+      const previous = entry.compactedFromCardId
+        ? await loadCompactedCardHistorySnapshot(dataDir,entry.compactedFromCardId) : undefined
+      let body = entry
+      if (previous) {
+        const ids = new Set(entry.messages.map(m => m.id))
+        const overlap = previous.messages.findIndex(m => ids.has(m.id))
+        const prefix = overlap < 0 ? previous.messages : previous.messages.slice(0,overlap)
+        const messages = [...prefix, ...entry.messages]
+        body = { ...entry, messages, messageCount: messages.length, compactedFromCardId: undefined }
+      }
+      body = { ...body, messages: await withOriginalTools(body.messages, dataDir) }
+      await writeSidecarFileDurably(filePath, `${JSON.stringify(body, null, 2)}\n`)
       return existed ? null : entry
     }),
   )
@@ -255,7 +283,7 @@ const writeSessionHistorySidecars = async (entries: SessionHistoryEntry[], dataD
   }
 }
 
-const readSessionHistorySidecarEntry = async (
+export const readSessionHistorySidecarEntry = async (
   entryId: string,
   dataDir = getAppDataDir(),
 ): Promise<SessionHistoryEntry | null> => {
@@ -1124,6 +1152,8 @@ const normalizePersistedCard = (
     // （工具卡默认固定，见 src/components/pane-tab-pin.ts），false 是用户对工具卡
     // 显式取消固定，剥成 undefined 就会重启后又被固定回去。
     tabPinned: typeof card.tabPinned === 'boolean' ? card.tabPinned : undefined,
+    lastViewedAt: typeof card.lastViewedAt === 'number' && Number.isSafeInteger(card.lastViewedAt) && card.lastViewedAt >= 0
+      ? card.lastViewedAt : undefined,
     // 显式关闭不能当作未设置，否则重启后会继承全局的付费加速。
     codexFastMode: typeof card.codexFastMode === 'boolean' ? card.codexFastMode : undefined,
     // 模板血缘：项被拖出看板时盖在卡片上，拖回来时读回去还原 item.templateId。
@@ -1226,6 +1256,10 @@ const normalizePersistedSessionHistoryEntry = (
     usageTotals: sessionUsageTotalsSchema.safeParse(entry.usageTotals).data,
     repeatLoopBatch: entry.repeatLoopBatch ? repeatLoopBatchSchema.safeParse(entry.repeatLoopBatch).data : undefined,
     pendingWake: sessionHistoryPendingWakeSchema.safeParse(entry.pendingWake).data,
+    archivedDraft: sessionHistoryPendingWakeSchema.safeParse(entry.archivedDraft).data,
+    compactedFromCardId: normalizeOptionalString(entry.compactedFromCardId),
+    lastUsedAt: typeof entry.lastUsedAt === 'number' && Number.isSafeInteger(entry.lastUsedAt) && entry.lastUsedAt > 0
+      ? entry.lastUsedAt : undefined,
     workspaceCloseId: normalizeOptionalString(entry.workspaceCloseId),
     archivedAt: normalizePersistedTimestamp(entry.archivedAt),
   }
@@ -2243,7 +2277,7 @@ const normalizePersistedStickyNoteArchive = (raw: unknown): AppState['stickyNote
   return result
 }
 
-const sanitizeStateResult = (raw: unknown): SanitizedStateResult => {
+const sanitizeStateResult = (raw: unknown, options?: { writingHistoryFiles?: boolean }): SanitizedStateResult => {
   const defaultState = createDefaultState(getDefaultWorkspacePath())
 
   if (!isPlausibleRawState(raw)) {
@@ -2287,6 +2321,8 @@ const sanitizeStateResult = (raw: unknown): SanitizedStateResult => {
     ...data,
     version: 1,
     settings: safeSettings,
+    ...(data.archivedDocks ? { archivedDocks: Array.isArray(data.archivedDocks)
+      ? data.archivedDocks.filter(row => dockArchiveSchema.safeParse(row).success) : [] } : {}),
     stickyNoteArchive: normalizePersistedStickyNoteArchive(data.stickyNoteArchive),
     automationBoards: normalizePersistedAutomationBoardWorkspaces(
       data.automationBoards,
@@ -2395,6 +2431,9 @@ const sanitizeStateResult = (raw: unknown): SanitizedStateResult => {
       })(),
     })),
     sessionHistory: safeSessionHistory.map((entry) => {
+      // 首次关闭也必须保留原始工具输出。这里只在写独立正文文件时跳过压缩，
+      // 主状态仍由 renderSessionHistoryForRenderer 剥离元数据，恢复传输仍有上限。
+      if (options?.writingHistoryFiles && isFullSessionHistoryEntry(entry)) return entry
       const compactedMessages = compactPersistedMessages(normalizePersistedMessages(entry.messages))
       if (compactedMessages.didCompact) {
         didCompactStructuredData = true
@@ -2996,7 +3035,7 @@ const saveStateToDataDir = async (
   await persistCompactedCardHistories(state, dataDir).catch((error) => {
     console.warn('[state-store] Failed to persist compacted card history:', error)
   })
-  const sanitizedState = sanitizeStateResult(state).state
+  const sanitizedState = sanitizeStateResult(state, { writingHistoryFiles: true }).state
   const safeState = await mergePersistedSessionHistory(sanitizedState, dataDir)
   await writeSessionHistorySidecars(safeState.sessionHistory, dataDir)
   const lightweightState: AppState = {
@@ -3015,7 +3054,8 @@ const saveStateToDataDir = async (
   const hasRealContent =
     safeState.columns.some((col) =>
       Object.values(col.cards).some((card) => card.messages.length > 0),
-    ) || safeState.sessionHistory.some((entry) => getSessionHistoryMessageCount(entry) > 0)
+    ) || safeState.sessionHistory.some((entry) => getSessionHistoryMessageCount(entry) > 0) ||
+    !!safeState.archivedDocks?.length
   if (!hasRealContent && !options.allowEmptyOverwrite) {
     try {
       const existing = await readFile(getStateFilePathForDir(dataDir), 'utf8')
@@ -3129,9 +3169,11 @@ export const loadStateForRenderer = async (): Promise<AppStateLoadResponse> => {
 
   // Reuse the sanitized startup state, then trim archived session history before
   // sending it to the renderer so packaged startup does not clone extra data.
+  const manual = new Set((await readArchiveRegister(dataDir).catch(() => []))
+    .filter(row => row.entry.archiveKind === 'manual').map(row => row.entry.id))
   const trimmedRendererState = {
     ...rendererState,
-    sessionHistory: renderSessionHistoryForRenderer(rendererState.sessionHistory),
+    sessionHistory: renderSessionHistoryForRenderer(rendererState.sessionHistory.filter(row => !manual.has(row.id))),
   }
 
   return {
@@ -3145,6 +3187,255 @@ export const loadStateForRenderer = async (): Promise<AppStateLoadResponse> => {
   }
 }
 
+const idleBackupDir = (dataDir: string) => path.join(dataDir, 'auto-archive-backups')
+
+// 恢复时工具输出只把有界预览传给界面。2026-12-16 的回归用例里，消息 ID
+// 不变但补丁中段已消失；直接清理会删掉唯一原文。只移交有差异的字段，
+// 用内容摘要复用原件，不把巨大输出塞回 state.json 或 IPC。
+const toolHash = (value: string) => createHash('sha256').update(value).digest('hex')
+const toolFile = (dataDir: string, hash: string) => {
+  if (!/^[a-f0-9]{64}$/.test(hash)) throw new Error('Invalid tool reference')
+  return path.join(dataDir, 'message-payloads', hash + '.json')
+}
+
+const toolWrites = new Map<string, Promise<void>>()
+const storeOriginalTool = async (dataDir: string, original: string) => {
+  const content = JSON.stringify(original)
+  const hash = toolHash(content)
+  const file = toolFile(dataDir, hash)
+  let writing = toolWrites.get(file)
+  if (!writing) {
+    writing = (async () => {
+      await mkdir(path.dirname(file), {recursive:true})
+      if (await readFile(file, 'utf8').catch(() => null) !== content) {
+        await writeSidecarFileDurably(file, content)
+      }
+    })().finally(() => toolWrites.delete(file))
+    toolWrites.set(file, writing)
+  }
+  await writing
+  return hash
+}
+
+const linkOriginalTools = async (
+  originals: PersistedChatMessage[], previews: PersistedChatMessage[], dataDir: string,
+) => {
+  const offset = originals.length - previews.length
+  for (const [i, preview] of previews.entries()) {
+    const raw = originals[i + offset]?.meta?.structuredData
+    if (!raw || raw === preview.meta?.structuredData || preview.meta?.toolOriginalHash) continue
+    const toolOriginalHash = await storeOriginalTool(dataDir, raw)
+    previews[i] = { ...preview, meta: { ...preview.meta, toolOriginalHash } }
+  }
+}
+
+const withOriginalTools = async (messages: PersistedChatMessage[], dataDir: string) => {
+  if (!messages.some(m => m.meta?.toolOriginalHash)) return messages
+  const full = messages.slice()
+  for (const [i, message] of messages.entries()) {
+    if (!message.meta?.toolOriginalHash) continue
+    const {toolOriginalHash, ...meta} = message.meta
+    const raw = await readFile(toolFile(dataDir, toolOriginalHash), 'utf8')
+    if (toolHash(raw) !== toolOriginalHash) throw new Error('Damaged tool original')
+    const structuredData: unknown = JSON.parse(raw)
+    if (typeof structuredData !== 'string') throw new Error('Invalid tool original')
+    full[i] = { ...message, meta: { ...meta, structuredData } }
+  }
+  return full
+}
+
+export const readArchivedToolText = async (message: PersistedChatMessage, dataDir: string) =>
+  (await withOriginalTools([message], dataDir))[0]?.meta?.structuredData ?? ''
+
+const verifyRestoredMessages = async (
+  originals: PersistedChatMessage[], restored: PersistedChatMessage[], dataDir: string,
+) => {
+  const source = await withOriginalTools(originals, dataDir)
+  const saved = await withOriginalTools(restored.slice(0, originals.length), dataDir)
+  const settled = retireUntrackedClaudeAgents(source)
+  for (const [i, original] of source.entries()) {
+    const message = saved[i]
+    if (!message || original.id !== message.id || original.role !== message.role ||
+        original.content !== message.content || original.createdAt !== message.createdAt ||
+        (original.meta?.structuredData !== message.meta?.structuredData &&
+         settled[i]?.meta?.structuredData !== message.meta?.structuredData)) {
+      throw new Error('Incomplete message restore')
+    }
+  }
+}
+
+export const archiveHistoryEntry = (entryId: string, dataDir = getAppDataDir()) =>
+  withWriteLock(async () => {
+    if (typeof entryId !== 'string' || !entryId || entryId.startsWith('idle-')) throw new Error('Invalid archive ID')
+    const entry = await readSessionHistorySidecarEntry(entryId, dataDir)
+    if (!entry || entry.id !== entryId || !isFullSessionHistoryEntry(entry)) throw new Error('Incomplete session')
+    const name = encodeSessionHistoryFileName(entryId)
+    const source = await stat(path.join(getSessionHistoryDirPath(dataDir), name)).then(() => name, () => entryId + '.json')
+    await registerArchive(entry, dataDir, source)
+  })
+
+// 与前端工作区匹配规则一致，不修改旧版关闭工作区文件的哈希规则。
+const restoreWorkspaceKey = (value: string) => normalizeWorkspacePathKey(value).replace(/\/+$/, '')
+
+// 恢复不是“点开”就算成功。必须有写盘成功且仍对应当前磁盘的状态，且新卡已接住原消息。
+export const finishArchiveRestore = (receipt: ArchiveRestoreReceipt, dataDir = getAppDataDir()) =>
+  withWriteLock(async () => {
+    const request = archiveRestoreReceiptSchema.parse(receipt)
+    const cached = getCachedStateEntry(dataDir)
+    if (!cached?.diskStamp || cached.diskStamp !== await getStateDiskStamp(dataDir)) throw new Error('Restore not persisted')
+    const state = cached.state
+    if (request.kind === 'dock') {
+      if (state.archivedDocks?.some(row => row.key === request.key)) throw new Error('Workspace still archived')
+      const source = await readDockArchive(request.key, dataDir)
+      const live = state.columns.find(c => c.id === source.id &&
+        restoreWorkspaceKey(c.workspacePath) === restoreWorkspaceKey(source.workspacePath))
+      if (!live) throw new Error('Missing workspace')
+      for (const card of Object.values(source.cards)) {
+        const saved = live.cards[card.id]
+        const tail = card.messages.slice(-maxPersistedCardMessages)
+        if (!saved || saved.draft !== card.draft ||
+            saved.draftAttachments.length !== card.draftAttachments.length ||
+            card.draftAttachments.some((a, i) => a.id !== saved.draftAttachments[i]?.id)) throw new Error('Incomplete workspace restore')
+        await verifyRestoredMessages(tail, saved.messages, dataDir)
+        if (card.messages.length > tail.length) {
+          // 常规保存允许压缩历史写入失败；清理唯一的分区快照前必须确认长会话前缀也在。
+          const snapshot = await loadCompactedCardHistorySnapshot(dataDir, card.repeatLoopBatch?.historyKey ?? card.id)
+          const prefix = card.messages.slice(0, -tail.length)
+          const byId = new Map(snapshot?.messages.map(m => [m.id, m]))
+          await verifyRestoredMessages(prefix, prefix.flatMap(m => byId.get(m.id) ?? []), dataDir)
+        }
+      }
+      await rm(path.join(dataDir, 'docked-archives', request.key + '.idx'), {force:true})
+      await rm(path.join(dataDir, 'docked-archives', request.key + '.json'), {force:true})
+      return
+    }
+    const { entryId, cardId } = request
+    if (!entryId.startsWith('idle-') && !(await readArchiveRegister(dataDir)).some(r => r.entry.id === entryId)) {
+      throw new Error('Not an archive')
+    }
+    const source = await readSessionHistorySidecarEntry(entryId, dataDir)
+    const column = state.columns.find(c => c.cards[cardId])
+    const card = column?.cards[cardId]
+    if (!source || source.id !== entryId || !isFullSessionHistoryEntry(source) || !card ||
+        state.sessionHistory.some(row => row.id === entryId) || !column ||
+        restoreWorkspaceKey(column.workspacePath) !== restoreWorkspaceKey(source.workspacePath) ||
+        (source.repeatLoopBatch && card.repeatLoopBatch?.historyKey !== cardId) ||
+        source.provider !== card.provider || source.sessionId !== card.sessionId) throw new Error('Unverified restore')
+    const expected = restoredHistoryDraft(source)
+    if (expected.draft !== card.draft || expected.draftAttachments.length !== card.draftAttachments.length ||
+        expected.draftAttachments.some((a, i) => a.id !== card.draftAttachments[i]?.id)) {
+      throw new Error('Incomplete draft restore')
+    }
+    const tail = source.messages.slice(-maxPersistedCardMessages)
+    await verifyRestoredMessages(tail, card.messages, dataDir)
+    if (source.messages.length > tail.length) {
+      const full = { ...card, messages: source.messages }
+      await persistCompactedCardHistories({columns:[{cards:{[cardId]:full}}]}, dataDir)
+      const prefix = await loadCompactedCardHistorySnapshot(dataDir, cardId)
+      await verifyRestoredMessages(source.messages.slice(0,-tail.length), prefix?.messages ?? [], dataDir)
+    }
+    await deleteSessionHistoryEntry({ entryId, provider:source.provider, sessionId:source.sessionId },dataDir)
+  })
+
+const dockHash = (text: string) => createHash('sha256').update(text).digest('hex')
+
+export const readDockArchive = async (key: string, dataDir: string): Promise<BoardColumn> => {
+  dockArchiveSchema.shape.key.parse(key)
+  const text = await readFile(path.join(dataDir, 'docked-archives', key + '.json'), 'utf8')
+  if (dockHash(text) !== key) throw new Error('Invalid dock archive checksum')
+  return JSON.parse(text)
+}
+
+// 工具只在显式检索时读取已落盘的分区登记，不调用可能触发恢复或回写的启动流程。
+export const readDockRegistrations = async (dataDir: string) => {
+  const cached = getCachedStateEntry(dataDir)
+  if (cached?.diskStamp && cached.diskStamp === await getStateDiskStamp(dataDir)) return cached.state.archivedDocks ?? []
+  try {
+    const raw = JSON.parse(await readFile(getStateFilePathForDir(dataDir), 'utf8'))
+    return dockArchiveSchema.array().parse(raw.archivedDocks ?? [])
+  } catch {
+    return []
+  }
+}
+
+export const loadDockArchive = async (key: string, dataDir = getAppDataDir()) => {
+  const column = await readDockArchive(key, dataDir)
+  for (const card of Object.values(column.cards)) {
+    const previews = compactPersistedMessages(card.messages)
+    if (!previews.didCompact) continue
+    await linkOriginalTools(card.messages, previews.messages, dataDir)
+    card.messages = previews.messages
+  }
+  return column
+}
+
+export const saveDockArchive = async (column: BoardColumn, dataDir = getAppDataDir()) =>
+  withWriteLock(async () => {
+    // 一个分区可能有数百张卡片，逐卡校验而不整体深拷贝。保留原 ID 和压缩历史引用。
+    boardColumnSchema.omit({ cards: true }).parse(column)
+    if (!column.docked || !column.workspacePath.trim()) throw new Error('Not a docked workspace')
+    let lastUsedAt = 0
+    for (const [id, card] of Object.entries(column.cards)) {
+      if (id !== card.id || card.status !== 'idle' || card.streamId) throw new Error('Invalid or busy card')
+      chatCardSchema.parse(card)
+      lastUsedAt = card.messages.reduce((time, m) => Math.max(time, Date.parse(m.createdAt) || 0),
+        Math.max(lastUsedAt, card.lastViewedAt ?? 0))
+    }
+    const text = JSON.stringify(column)
+    const key = dockHash(text)
+    const folder = path.join(dataDir, 'docked-archives')
+    const file = path.join(folder, key + '.json')
+    await mkdir(folder, { recursive: true })
+    await writeSidecarFileDurably(file, text)
+    if (dockHash(await readFile(file, 'utf8')) !== key) throw new Error('Dock backup verification failed')
+    // 索引不含正文。压缩卡另有历史前缀，不能仅凭尾部指纹排除它。
+    const index = Object.values(column.cards).map(card => ({
+      id: card.id,
+      signature: card.messageWindowTrimmed || (card.messageCount ?? 0) > card.messages.length
+        ? undefined : buildContentIndex([{content:card.title}, ...card.messages]),
+    }))
+    await writeSidecarFileDurably(path.join(folder, key + '.idx'), JSON.stringify(index))
+    return dockArchiveSchema.parse({ key, columnId: column.id, workspacePath: column.workspacePath,
+      cardCount: Object.keys(column.cards).length, lastUsedAt, archivedAt: new Date().toISOString(), position: 0 })
+  })
+
+// 直接连续 closeTab 会让同项目第 51 条在首次写盘前就被挤出索引。
+// 先逐条写独立备份和正式正文，成功后才允许 renderer 收起标签。
+export const prepareIdleArchive = async (request: IdleArchiveRequest, dataDir = getAppDataDir()) =>
+  withWriteLock(async () => {
+    const { card, workspacePath, language } = idleArchiveRequestSchema.parse(request)
+    if (card.status !== 'idle' || card.tabPinned || card.streamId || !card.messages.length) return null
+    const count = card.messageCount ?? card.messages.length
+    if (count > card.messages.length || card.messageWindowTrimmed) {
+      const archived = await loadCompactedCardHistorySnapshot(dataDir, card.repeatLoopBatch?.historyKey ?? card.id)
+      if (!archived) return null
+      const liveIds = new Set(card.messages.map(m => m.id))
+      const overlap = archived.messages.findIndex(m => liveIds.has(m.id))
+      const prefix = overlap < 0 ? archived.messages : archived.messages.slice(0, overlap)
+      if (overlap < 0 && prefix.length + card.messages.length !== count) return null
+      card.messages = [...prefix, ...card.messages]
+      if (card.messages.length < count) return null
+    }
+    const entry = createSessionHistoryEntry(card, workspacePath, undefined, undefined, language)
+    if (!entry) return null
+    entry.messages = await withOriginalTools(entry.messages, dataDir)
+    entry.id = 'idle-' + entry.id
+    delete entry.compactedFromCardId
+    entry.lastUsedAt = card.messages.reduce((latest, m) => Math.max(latest, Date.parse(m.createdAt)), card.lastViewedAt ?? 0)
+    if (!Number.isFinite(entry.lastUsedAt)) return null
+    if (card.draft || card.draftAttachments.length) {
+      entry.archivedDraft = { prompt: card.draft, attachments: card.draftAttachments }
+    }
+    const content = JSON.stringify(entry, null, 2) + '\n'
+    if (Buffer.byteLength(content) > historyCatalogMaxFileBytes) return null
+    await mkdir(idleBackupDir(dataDir), { recursive: true })
+    await writeSidecarFileDurably(path.join(idleBackupDir(dataDir), entry.id + '.json'), content)
+    await writeSessionHistorySidecars([entry], dataDir)
+    await registerArchive(entry, dataDir, encodeSessionHistoryFileName(entry.id))
+    invalidateSessionHistoryCatalogCache(dataDir)
+    return renderSessionHistoryForRenderer([entry])[0]!
+  })
+
 export const loadSessionHistoryEntry = async (request: InternalSessionHistoryLoadRequest) => {
   const dataDir = getAppDataDir()
   const sidecarEntry = await readSessionHistorySidecarEntry(request.entryId, dataDir)
@@ -3152,7 +3443,13 @@ export const loadSessionHistoryEntry = async (request: InternalSessionHistoryLoa
   // archived transcripts. The state index still carries the entry metadata and
   // preview; returning that bounded fallback keeps recovery usable without
   // repeating the 974MB sidecar fan-out described above.
-  const entry = sidecarEntry ?? (await loadPersistedSessionHistoryIndex(dataDir)).find((item) => item.id === request.entryId)
+  let entry = sidecarEntry ?? (await loadPersistedSessionHistoryIndex(dataDir)).find((item) => item.id === request.entryId)
+  if (!sidecarEntry && entry && /^idle-[a-zA-Z0-9-]+$/.test(request.entryId)) {
+    const content = await readFile(path.join(idleBackupDir(dataDir), request.entryId + '.json'), 'utf8')
+    const backup = normalizePersistedSessionHistoryEntry(JSON.parse(content))
+    if (backup?.id !== request.entryId || !isFullSessionHistoryEntry(backup)) throw new Error('Incomplete idle archive')
+    entry = backup
+  }
 
   if (!entry) {
     throw new Error(`Session history entry not found: ${request.entryId}`)
@@ -3162,6 +3459,21 @@ export const loadSessionHistoryEntry = async (request: InternalSessionHistoryLoa
   // the on-disk sidecar keeps the full archive, but shipping a legacy oversized
   // transcript to the renderer can freeze or OOM the app on open.
   const compacted = compactSessionHistoryEntryForTransfer(entry)
+  if (request.restoreCardId) {
+    // 单独恢复到新标签后，不能继续向原循环那一轮的压缩历史写入。
+    if (entry.repeatLoopBatch) {
+      compacted.repeatLoopBatch = { ...entry.repeatLoopBatch, historyKey: request.restoreCardId }
+    }
+    await linkOriginalTools(entry.messages, compacted.messages, dataDir)
+  }
+  if (request.restoreCardId && entry.messages.length > compacted.messages.length && isFullSessionHistoryEntry(entry)) {
+    // 首次挂载会立即请求旧消息，因此要在返回尾部之前完成长历史移交；此时绝不清理原件。
+    const cardId = request.restoreCardId
+    if (getCachedStateEntry(dataDir)?.state.columns.some(c => c.cards[cardId]) ||
+        await loadCompactedCardHistorySnapshot(dataDir, cardId)) throw new Error('Restore card already exists')
+    const transferred = { ...entry, repeatLoopBatch: compacted.repeatLoopBatch }
+    await persistCompactedCardHistories({ columns: [{ cards: { [cardId]: transferred } }] }, dataDir)
+  }
   // Never shift the live tail to an old hit: that would drop the newest turns on the next save.
   const focus = request.hit && entry.messages.length > compacted.messages.length
     ? resolveSessionHistoryHit(entry.messages, request.hit)
@@ -3184,6 +3496,10 @@ export const deleteSessionHistoryEntry = async (
   dataDir = getAppDataDir(),
 ) => {
   const parsed = internalSessionHistoryDeleteRequestSchema.parse(request)
+  if (/^idle-[a-zA-Z0-9-]+$/.test(parsed.entryId)) {
+    await rm(path.join(idleBackupDir(dataDir), parsed.entryId + '.json'), {force:true})
+  }
+  await unregisterArchive(parsed.entryId, dataDir)
   const candidates = [getSessionHistoryEntryFilePath(parsed.entryId, dataDir)]
   if (path.basename(parsed.entryId) === parsed.entryId) {
     // Builds before the base64url naming scheme wrote `<entryId>.json`. Only a

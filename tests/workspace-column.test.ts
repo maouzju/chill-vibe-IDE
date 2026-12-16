@@ -530,7 +530,7 @@ describe('session history deletion', () => {
 })
 
 describe('session history entry context menu wiring', () => {
-  it('keeps the right-click delete entry point and lets its portal menu survive the dropdown outside-click guard', async () => {
+  it('keeps right-click archiving and lets its portal menu survive the dropdown outside-click guard', async () => {
     const source = await readFile(
       path.join(process.cwd(), 'src', 'components', 'WorkspaceColumn.tsx'),
       'utf8',
@@ -539,8 +539,10 @@ describe('session history entry context menu wiring', () => {
     assert.match(
       source,
       /className=\{`session-history-item is-\$\{getSessionHistoryLifecycle\(entry\)\}`\}[\s\S]*onContextMenu=\{\(event\) => handleHistoryEntryContextMenu\(event, entry\)\}/,
-      'internal history rows should open the delete context menu on right click',
+      'internal history rows should open the archive context menu on right click',
     )
+    assert.match(source, /onClick=\{confirmArchiveHistoryEntry\}/)
+    assert.doesNotMatch(source, /onClick=\{confirmDeleteHistoryEntry\}/)
     assert.match(
       source,
       /historyEntryMenuRef\.current\?\.contains\(event\.target as Node\)\s*\)\s*\{\s*return/,

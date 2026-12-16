@@ -247,6 +247,17 @@ export const settingsItemCatalog: readonly SettingsItemMeta[] = [
     keywords: ['repeat', '循环', 'loop'],
   },
   {
+    id: 'idle-archive',
+    category: 'automation',
+    tier: 'basic',
+    label: { 'zh-CN': '自动归档', en: 'Auto-archive' },
+    hint: {
+      'zh-CN': '每个项目保留最近使用的 20 个会话。更早的会话闲置超过 7 天后，先备份再收起，可从「会话历史」恢复。',
+      en: 'Keep the 20 most recent chats per project. Back up older chats idle for over 7 days before closing them. Restore via Session History.',
+    },
+    keywords: ['闲置', '自动归档', '历史', '已归档', '挂起分区', '已关闭', '草稿', '未读', 'auto archive', 'idle', 'drafts', 'unread', 'docked', 'closed'],
+  },
+  {
     id: 'confident-close',
     category: 'automation',
     tier: 'basic',

@@ -83,6 +83,11 @@ import { cliCompatRequestSchema } from '../shared/cli-compat.ts'
 import { discoverProviderModels } from '../server/model-discovery.ts'
 import {
   captureRendererCrash as captureRendererCrashState,
+  prepareIdleArchive,
+  archiveHistoryEntry,
+  finishArchiveRestore,
+  saveDockArchive,
+  loadDockArchive,
   deleteSessionHistoryEntry,
   dismissRecentCrashRecovery as dismissRecentCrashRecoveryState,
   loadPersistedSettings,
@@ -406,6 +411,11 @@ export const createDesktopBackend = (deps: DesktopBackendDependencies = {}) => {
     async loadSessionHistoryEntry(request: InternalSessionHistoryLoadRequest) {
       return loadInternalSessionHistoryEntry(internalSessionHistoryLoadRequestSchema.parse(request))
     },
+    prepareIdleArchive: (request: Parameters<typeof prepareIdleArchive>[0]) => prepareIdleArchive(request),
+    archiveHistoryEntry: (id: string) => archiveHistoryEntry(id),
+    finishArchiveRestore: (receipt: Parameters<typeof finishArchiveRestore>[0]) => finishArchiveRestore(receipt),
+    saveDockArchive: (column: Parameters<typeof saveDockArchive>[0]) => saveDockArchive(column),
+    loadDockArchive: (key: string) => loadDockArchive(key),
     async loadCompactedCardHistory(request: CompactedCardHistoryLoadRequest) {
       const parsed = compactedCardHistoryLoadRequestSchema.parse(request)
       return loadCompactedCardHistoryForDisplay(getAppDataDir(), parsed.cardId)
@@ -418,7 +428,7 @@ export const createDesktopBackend = (deps: DesktopBackendDependencies = {}) => {
     },
     async listInternalSessionHistory(request: InternalSessionHistoryListRequest) {
       const parsed = internalSessionHistoryListRequestSchema.parse(request)
-      await runSessionHistoryCatalogMaintenanceSlice().catch(() => undefined)
+      if (!parsed.query.trim()) await runSessionHistoryCatalogMaintenanceSlice().catch(() => undefined)
       return listInternalSessionHistory(parsed)
     },
     async hideInternalSessionHistory(request: InternalSessionHistoryHideRequest) {

@@ -712,6 +712,8 @@ export const createDefaultSettings = (language: AppLanguage = defaultAppLanguage
   computerUseEnabled: false,
   desktopControlEnabled: false,
   confidentCloseEnabled: false,
+  idleArchiveEnabled: false,
+  idleArchiveIncludeDrafts: false,
   jevEnabled: false,
   jevApiKey: '',
   jevApiUrl: '',
@@ -991,6 +993,8 @@ export const normalizeAppSettings = (settings?: Partial<AppSettings> | null): Ap
       typeof settings?.desktopControlEnabled === 'boolean'
         ? settings.desktopControlEnabled
         : defaults.desktopControlEnabled,
+    idleArchiveEnabled: settings?.idleArchiveEnabled === true,
+    idleArchiveIncludeDrafts: settings?.idleArchiveEnabled === true && settings.idleArchiveIncludeDrafts === true,
     confidentCloseEnabled:
       typeof settings?.confidentCloseEnabled === 'boolean'
         ? settings.confidentCloseEnabled
@@ -2070,6 +2074,15 @@ const prependSessionHistoryEntries = (
 }
 
 
+// 旧记录里的待唤醒消息也是未发送内容。两个恢复入口必须和清理前校验使用同一份草稿。
+export const restoredHistoryDraft = (entry: SessionHistoryEntry) => {
+  const parts = [entry.archivedDraft, entry.pendingWake]
+  return {
+    draft: parts.map(part => part?.prompt).filter(Boolean).join('\n\n'),
+    draftAttachments: parts.flatMap(part => part?.attachments.map(item => ({ ...item })) ?? []),
+  }
+}
+
 const getPendingWakeForHistory = (card: ChatCard): SessionHistoryEntry['pendingWake'] => {
   const queue = card.wakeTimerQueuedSends ?? []
   const prompt = queue.map((request) => request.prompt.trim()).filter(Boolean).join('\n\n')
@@ -2077,7 +2090,7 @@ const getPendingWakeForHistory = (card: ChatCard): SessionHistoryEntry['pendingW
   return prompt || attachments.length > 0 ? { prompt, attachments } : undefined
 }
 
-const createSessionHistoryEntry = (
+export const createSessionHistoryEntry = (
   card: ChatCard,
   workspacePath: string,
   archivedAt = now(),
@@ -2115,6 +2128,9 @@ const createSessionHistoryEntry = (
     workspacePath,
     messageCount: card.messages.length,
     messages: card.messages,
+    ...(card.messageWindowTrimmed ? { compactedFromCardId: card.repeatLoopBatch?.historyKey ?? card.id } : {}),
+    ...(card.lastViewedAt ? { lastUsedAt: card.messages.reduce((time, message) =>
+      Math.max(time, Date.parse(message.createdAt) || 0), card.lastViewedAt) } : {}),
     // 归档这一刻是最后一次能看到每条消息的 `meta`：送进渲染进程的历史条目会被裁成
     // 预览并剥掉 meta（server/state-store.ts 的 renderSessionHistoryForRenderer），
     // 不在这里汇总，这段会话的 token 与花费就再也回不到统计卡上。

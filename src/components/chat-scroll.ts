@@ -83,6 +83,10 @@ export const getCompactedHistoryAutoRevealMode = (
   metrics: MessageListMetrics,
   thresholdPx = compactHistoryAutoRevealTopThresholdPx,
 ): CompactedHistoryAutoRevealMode => {
+  if (metrics.clientHeight <= 0) {
+    return 'none'
+  }
+
   if (metrics.scrollHeight <= metrics.clientHeight + programmaticScrollInterruptTolerancePx) {
     return 'unscrollable'
   }

@@ -6,6 +6,9 @@ import type {
   ProviderLoginStatus,
   AppSettings,
   AppState,
+  BoardColumn,
+  DockArchive,
+  ArchiveRestoreReceipt,
   AppStateLoadResponse,
   AttachmentUploadRequest,
   CcSwitchImportRequest,
@@ -30,6 +33,8 @@ import type {
   InternalSessionHistoryLoadRequest,
   InternalSessionHistoryLoadResponse,
   InternalSessionHistoryDeleteRequest,
+  IdleArchiveRequest,
+  SessionHistoryEntry,
   InternalSessionHistoryHideRequest,
   InternalSessionHistoryListRequest,
   InternalSessionHistoryListResponse,
@@ -114,6 +119,11 @@ declare global {
       runLocalFile?: (href: string, workspacePath?: string) => Promise<void>
       openExternalLink?: (href: string) => Promise<void>
       fetchState?: () => Promise<AppStateLoadResponse | AppState>
+      prepareIdleArchive?: (request: IdleArchiveRequest) => Promise<SessionHistoryEntry | null>
+      archiveHistoryEntry?: (id: string) => Promise<void>
+      finishArchiveRestore?: (receipt: ArchiveRestoreReceipt) => Promise<void>
+      saveDockArchive?: (column: BoardColumn) => Promise<DockArchive>
+      loadDockArchive?: (key: string) => Promise<BoardColumn>
       loadSessionHistoryEntry?: (request: InternalSessionHistoryLoadRequest) => Promise<InternalSessionHistoryLoadResponse>
       loadCompactedCardHistory?: (request: CompactedCardHistoryLoadRequest) => Promise<CompactedCardHistoryLoadResponse>
       saveClosedWorkspaceSnapshot?: (snapshot: ClosedWorkspaceSnapshot) => Promise<ClosedWorkspaceSnapshot>

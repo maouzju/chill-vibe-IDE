@@ -119,6 +119,7 @@ for (const detached of [true, false]) {
     assert.equal(await send(0), '')
     root.stdin.write('go')
     const pid = (await lines.next()).value
+    assert.ok(pid, 'launcher exited without reporting a worker PID')
     assert.match(pid, /^\d+$/)
     await delay(400)
     process.kill(Number(pid), 0)

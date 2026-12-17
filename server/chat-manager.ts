@@ -364,7 +364,7 @@ export const buildStreamErrorPayload = (
   if (
     normalizedSessionId &&
     payload.recoverable === true &&
-    payload.recoveryMode === 'resume-session'
+    (payload.recoveryMode === 'resume-session' || payload.recoveryMode === 'replay-history')
   ) {
     payload.sessionId = normalizedSessionId
   }

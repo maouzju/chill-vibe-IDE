@@ -29,6 +29,14 @@ import {
   shouldResetStreamRecoveryAttemptsForText,
 } from '../src/stream-recovery.ts'
 
+test('lost history belongs only to the one-shot card replay, never to transport retries', () => {
+  assert.equal(resolveStreamRecoveryMode({ recoverable: true, recoveryMode: 'replay-history' }, true), null)
+  assert.equal(shouldScheduleFallbackRetryAfterStreamFailure({
+    recoveryMode: 'replay-history', previouslyRejectedUpstream: false,
+    lostStreamStopReason: false, sensitiveWordRejection: false,
+  }), false)
+})
+
 test('previously-rejected Claude relay errors require a fresh session', () => {
   assert.equal(
     isClaudePreviouslyRejectedUpstreamError(

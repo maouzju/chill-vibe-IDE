@@ -2499,7 +2499,8 @@ export type StreamStatsEvent = {
   alreadyRecorded?: boolean
 }
 
-export type StreamErrorRecoveryMode = 'reattach-stream' | 'resume-session'
+// The CLI rejected this exact thread before turn/start. Only the owning card can replay its history.
+export type StreamErrorRecoveryMode = 'reattach-stream' | 'resume-session' | 'replay-history'
 
 export type StreamErrorEvent = {
   message: string

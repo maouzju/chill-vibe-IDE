@@ -38,6 +38,7 @@ const installMockDesktopBridge = async (
     claude?: boolean
     theme?: 'light' | 'dark'
     stopUnknownStream?: boolean
+    stoppedWithHistory?: boolean
   } = {},
 ) => {
   await page.addInitScript(() => {
@@ -205,6 +206,7 @@ const installMockDesktopBridge = async (
 
   const now = new Date().toISOString()
   const requests: Array<{ prompt: string; sessionId?: string; streamId: string }> = []
+  const attachmentIds: string[][] = []
   const forkRequests: Array<{
     provider: string
     workspacePath: string
@@ -255,16 +257,25 @@ const installMockDesktopBridge = async (
           {
             id: 'card-1',
             title: 'Recoverable Chat',
-            status: 'streaming',
+            status: options.stoppedWithHistory ? 'idle' : 'streaming',
             size: 560,
             provider: options.claude ? 'claude' as const : 'codex' as const,
             model: 'gpt-5.5',
             reasoningEffort: 'medium',
             draft: '',
-            streamId: 'stream-1',
+            streamId: options.stoppedWithHistory ? undefined : 'stream-1',
             sessionId: 'session-1',
             sessionModel: 'gpt-5.5',
-            messages: [
+            messages: options.stoppedWithHistory ? [
+              {
+                id: 'task', role: 'user', content: 'Keep the original grid rule', createdAt: now,
+                meta: { imageAttachments: JSON.stringify([
+                  { id: 'rule.png', fileName: 'rule.png', mimeType: 'image/png', sizeBytes: 16 },
+                ]) },
+              },
+              { id: 'prior', role: 'assistant', content: 'Checked the boundary', createdAt: now },
+              { id: 'stop', role: 'system', content: 'Stopped', createdAt: now },
+            ] : [
               {
                 id: 'user-current',
                 role: 'user',
@@ -322,6 +333,7 @@ const installMockDesktopBridge = async (
   await page.route('**/api/chat/message', async (route) => {
     const body = JSON.parse(route.request().postData() ?? '{}')
     const streamId = `stream-${nextStreamNumber++}`
+    attachmentIds.push(body.attachments.map((image: { id: string }) => image.id))
     requests.push({
       prompt: body.prompt,
       sessionId: body.sessionId,
@@ -385,6 +397,7 @@ const installMockDesktopBridge = async (
 
   return {
     readRequests: () => requests.slice(),
+    attachmentIds,
     readForkRequests: () => forkRequests.slice(),
     readState: () => state,
     releaseNativeFork: () => {
@@ -395,6 +408,71 @@ const installMockDesktopBridge = async (
     },
   }
 }
+
+test('empty continue after a stopped Codex launch replays the card once and resumes the recovered id', async ({ page }) => {
+  const mock = await installMockDesktopBridge(page, { stoppedWithHistory: true })
+  await page.goto(appUrl)
+  const composer = page.locator('.pane-tab-panel.is-active .composer textarea').first()
+  await composer.press('Enter')
+  await expect.poll(() => hasDesktopStreamSubscription(page, 'stream-2')).toBe(true)
+  expect(mock.readRequests()[0]).toMatchObject({ sessionId: 'session-1', prompt: '' })
+  await emitDesktopStreamEvent(page, 'stream-2', 'error', {
+    message: 'No session file', recoverable: true, recoveryMode: 'replay-history', sessionId: 'session-1',
+  })
+  await expect.poll(() => hasDesktopStreamSubscription(page, 'stream-3')).toBe(true)
+  const replay = mock.readRequests()[1]!
+  expect(replay.sessionId).toBeUndefined()
+  expect(replay.prompt).toContain('Keep the original grid rule')
+  expect(replay.prompt).toContain('Checked the boundary')
+  expect(replay.prompt).toContain('Please continue.')
+  expect(mock.attachmentIds).toEqual([[], ['rule.png']])
+  expect(mock.readForkRequests()).toHaveLength(0)
+  await emitDesktopStreamEvent(page, 'stream-3', 'session', { sessionId: 'recovered' })
+  await emitDesktopStreamEvent(page, 'stream-3', 'done', {})
+  await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.status).toBe('idle')
+  await composer.fill('Check the next case')
+  await composer.press('Enter')
+  await expect.poll(() => mock.readRequests()[2]).toMatchObject({ sessionId: 'recovered', prompt: 'Check the next case' })
+  expect(mock.attachmentIds[2]).toEqual([])
+})
+
+test('manual reconnect to a missing Codex rollout does not loop on another missing id', async ({ page }) => {
+  const mock = await installMockDesktopBridge(page, { nativeFork: false })
+  await page.goto(appUrl)
+  await page.locator('.manual-stream-recovery-composer-button').first().click()
+  await expect.poll(() => hasDesktopStreamSubscription(page, 'stream-2')).toBe(true)
+  const missing = { message: 'No session file', recoverable: true, recoveryMode: 'replay-history' }
+  await emitDesktopStreamEvent(page, 'stream-2', 'error', { ...missing, sessionId: 'session-1' })
+  await expect.poll(() => hasDesktopStreamSubscription(page, 'stream-3')).toBe(true)
+  expect(mock.readRequests()[1]?.sessionId).toBeUndefined()
+  expect(mock.readRequests()[1]?.prompt.split('Finish the current repair')).toHaveLength(2)
+  await emitDesktopStreamEvent(page, 'stream-3', 'session', { sessionId: 'also-empty' })
+  await emitDesktopStreamEvent(page, 'stream-3', 'error', { ...missing, sessionId: 'also-empty' })
+  await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.status).toBe('error')
+  const failed = page.locator('.pane-tab-panel.is-active .streaming-recovery.is-failed')
+  await expect(failed).toBeVisible()
+  await expect(failed).not.toContainText(/auto-retry at|自动重试/)
+  expect(mock.readRequests()).toHaveLength(2)
+})
+
+test('automatic reconnect with a lost session replays once even after the transport budget is exhausted', async ({ page }) => {
+  const mock = await installMockDesktopBridge(page, { maxRetries: 1, theme: 'light' })
+  await page.goto(appUrl)
+  await expect.poll(() => hasDesktopStreamSubscription(page, 'stream-1')).toBe(true)
+  await emitDesktopStreamEvent(page, 'stream-1', 'error', {
+    message: '503', recoverable: true, recoveryMode: 'resume-session', sessionId: 'session-1',
+  })
+  await expect.poll(() => hasDesktopStreamSubscription(page, 'stream-2')).toBe(true)
+  await emitDesktopStreamEvent(page, 'stream-2', 'error', {
+    message: 'No session file', recoverable: true, recoveryMode: 'replay-history', sessionId: 'session-1',
+  })
+  await expect.poll(() => hasDesktopStreamSubscription(page, 'stream-3')).toBe(true)
+  expect(mock.readRequests()[1]?.sessionId).toBeUndefined()
+  expect(mock.readRequests()[1]?.prompt).toContain('Finish the current repair')
+  expect(mock.readRequests()[1]?.prompt).not.toContain('Reconnecting...')
+  await emitDesktopStreamEvent(page, 'stream-3', 'done', {})
+  await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.status).toBe('idle')
+})
 
 test('recoverable streaming errors resume the session instead of stopping immediately', async ({ page }) => {
   const mock = await installMockDesktopBridge(page)

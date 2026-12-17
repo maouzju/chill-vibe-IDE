@@ -77,7 +77,7 @@ export const shouldClearRecoveryStatusOnStreamIdle = (
    - Both the automatic two-failure escape hatch and **手动续传** call this same native-checkpoint-first recovery flow.
    - Fresh-session seeded prompts must preserve long user-authored transcript turns in full. The size budget may still omit older non-protected turns and compact structured/tool output, but it must not silently drop the middle of a pasted multi-hundred-line user prompt.
    - Claude 的 `previously rejected by the upstream provider` 400 不再进入 keepalive 池：清掉 session 后使用一次性 `claude -p` 进程发送最新用户回合，避免新 CLI 对池化 stdin 回合继续沿用被拒的请求形状；普通回合仍使用 keepalive。
-   - Treat Codex app-server stale-session resume errors (`failed to load rollout`, `no rollout found`, `no session path found`, `empty session file`) as recoverable by dropping the stale `sessionId`, logging the automatic fresh-session notice, and starting a new thread for the same prompt/attachments.
+   - A Codex card with a confirmed missing/empty rollout uses the one-shot history replay below. A standalone caller with actual input and no card can still start a fresh thread with that input.
    - Apply the native completion fact-check to Codex as well as Claude. `server/native-turn-completion.ts` reads the latest root `task_started` / `task_complete` marker from the matching rollout; `completed` finalizes locally, while `incomplete` / `unknown` remain fail-open. Both the HTTP route and packaged Electron `getNativeTurnCompletion` bridge must route Codex requests; a Claude-only bridge guard silently turns every packaged Codex result into `unknown`.
    - Drive the Codex stall timer through `resolveLocalStreamStallTimeoutMs()` for normal silence, in-progress commands, and active sub-agents. All open-work states are bounded by the absolute hard cap. On expiry, consult the native rollout before emitting a recoverable error so a lost terminal notification does not trigger a ghost continuation.
    - When `thread/resume` returns a thread in `active` or `idle` state for a recovered Codex session, always send a follow-up blank `turn/start` so the stream has a real terminal path.
@@ -209,3 +209,9 @@ Add/extend a `tests/theme-check.spec.ts` snapshot for `StreamingIndicator` with 
 ## 2026-12-15 Responses 请求体
 
 仅 Responses 及其 compact 的 POST 默认上限升至 128 MiB。保留显式上限、其他路径的 32 MiB 和续写增长保护。Responses 重试无需修改输入，复用原始字节，避免多次深拷贝与重新编码。服务端和卡片共用超限判定，优先级高于重连占位信号。
+
+## 2026-12-17 缺失的 Codex 原生记录
+
+以 app-server 的 `thread/resume` 结果为准，不在每次请求前遍历多年目录，不把孤立的文件读取错误当成丢档。确认缺失时在分配新线程前返回 `replay-history` 和失败的会话号，桌面与网页共用同一流事件。此时没有发出模型请求，不是网络断流。
+
+卡片核对流、会话及停止状态后，复用丢档时的换模型重放预算和附件去重规则。只把可归属本次的追问作为最新输入，其余按空继续处理。重放只发一次，不再携带死号；没有任务、压缩或重复失败时停止，不做延迟重试。不动其他供应商的原生记录，不向普通续聊附加备份历史。

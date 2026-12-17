@@ -1320,7 +1320,6 @@ const isCodexAppServerAgentParamsUnsupported = (message: string) => {
 const isCodexStaleResumedSession = (message: string) => {
   const normalized = message.toLowerCase()
   return (
-    normalized.includes('failed to load rollout') ||
     normalized.includes('no rollout found for thread id') ||
     normalized.includes('no session path found for thread id') ||
     normalized.includes('empty session file') ||
@@ -1329,7 +1328,8 @@ const isCodexStaleResumedSession = (message: string) => {
       normalized.includes('rollout') &&
       normalized.includes('is empty')
     ) ||
-    (normalized.includes('rollout') && normalized.includes('session file'))
+    (normalized.includes('failed to load rollout') &&
+      /no such file or directory|file not found|\(os error [23]\)/.test(normalized))
   )
 }
 
@@ -2932,7 +2932,11 @@ const launchCodexAppServerRun = async (
     child.kill()
   }
 
-  const finishWithError = (message: string, hint?: StreamErrorHint) => {
+  const finishWithError = (
+    message: string,
+    hint?: StreamErrorHint,
+    recovery?: Parameters<StreamSink['onError']>[2],
+  ) => {
     if (finished) {
       return
     }
@@ -2954,7 +2958,7 @@ const launchCodexAppServerRun = async (
     sink.onError(
       visibleMessage,
       hint,
-      classifyLiveProviderStreamRecovery(request, visibleMessage, hint, emittedSessionId, {
+      recovery ?? classifyLiveProviderStreamRecovery(request, visibleMessage, hint, emittedSessionId, {
         transientOnly: hasTransientPlaceholderWithoutDurableAssistantContent(),
         interruptedByTransientPlaceholder: emittedAssistantContent.interruptedByTransientPlaceholder,
       }),
@@ -3217,10 +3221,25 @@ const launchCodexAppServerRun = async (
         throw error
       }
 
-      sink.onLog(formatCodexStaleSessionRecoveryNotice(language))
+      // 2026-12-17：首轮 773ms 停止留下空文件。空继续在此处换号后没有 turn/start，
+      // 下一次重连又会拿着没落盘的新号回来。只有卡片持有历史，不能在空线程里发裸「继续」。
+      if (currentRequest.cardId || manualCompactRequest || (!currentRequest.prompt.trim() && !attachmentPaths.length)) {
+        const canReplay = Boolean(currentRequest.cardId) && !manualCompactRequest
+        finishWithError(
+          manualCompactRequest ? formatCodexCompactRequiresSession(language) : language === 'en'
+            ? 'Codex could not find a saved conversation for this thread. Please send the task again.'
+            : 'Codex 没有找到这段会话的记录。请重新发送任务。',
+          undefined,
+          { recoverable: canReplay, recoveryMode: 'replay-history' },
+        )
+        return null
+      }
+
       currentRequest = { ...currentRequest, sessionId: undefined }
       emittedSessionId = null
-      return await sendRequest('thread/start', buildCodexThreadStartParams(currentRequest, currentRequest.workspacePath))
+      const fresh = await sendRequest('thread/start', buildCodexThreadStartParams(currentRequest, currentRequest.workspacePath))
+      sink.onLog(formatCodexStaleSessionRecoveryNotice(language))
+      return fresh
     }
   }
 
@@ -3646,9 +3665,10 @@ const launchCodexAppServerRun = async (
       }
 
       const threadResponse = await startThread()
+      if (finished) return
 
       const threadRecord = isRecord(threadResponse) ? readRecord(threadResponse, 'thread') : null
-      const threadId = (threadRecord ? readString(threadRecord, 'id') : undefined) ?? request.sessionId
+      const threadId = (threadRecord ? readString(threadRecord, 'id') : undefined) ?? currentRequest.sessionId
 
       if (!threadId) {
         throw new Error('Codex app-server did not return a thread id.')
@@ -3665,20 +3685,7 @@ const launchCodexAppServerRun = async (
         return
       }
 
-      if (
-        request.prompt.trim().length > 0 ||
-        attachmentPaths.length > 0 ||
-        currentRequest.sessionId
-      ) {
-        await startTurnWithCompatibilityFallback(threadId)
-        return
-      }
-
-      if (currentRequest.sessionId) {
-        return
-      }
-
-      finishWithError(formatProviderUnexpectedCompletion(language, 'codex'))
+      await startTurnWithCompatibilityFallback(threadId)
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Codex run failed.'
       finishWithError(message, classifyLaunchErrorHint(message))

@@ -190,6 +190,12 @@ test('recoverable resume errors carry the latest known session id', () => {
   )
 })
 
+test('history replay carries the rejected id, not a new session id', () => {
+  const payload = buildStreamErrorPayload('Missing history', undefined,
+    { recoverable: true, recoveryMode: 'replay-history' }, ' lost-thread ')
+  assert.equal(payload.sessionId, 'lost-thread')
+})
+
 test('user prompts become user_message envelopes so remote monitors can mirror them', () => {
   // 手机监工发的需求（以及电脑端发的）都要能出现在手机详情页的消息流里：
   // createStream 必须把 prompt 作为 user_message 事件进 backlog 并广播。

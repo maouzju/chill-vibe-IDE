@@ -24,7 +24,7 @@ import {
   parseStructuredToolMessage,
   readStructuredData,
 } from './components/chat-card-parsing'
-import { shouldResetStreamRecoveryAttemptsForText } from './stream-recovery'
+import { resolveStreamRecoveryCheckpointTurn, shouldResetStreamRecoveryAttemptsForText } from './stream-recovery'
 
 const MIN_SEEDED_PROMPT_CHARS = 6_000
 // 症状：Codex 长会话切到 Claude 后模型说「更早的 138 条消息被省略、中间上下文又被截断」，
@@ -628,14 +628,16 @@ export const buildSeededChatPrompt = ({
 // 流式期间（本回合还在输出）一律不探：那正是会话号已经认领、文件还没落盘的窗口，
 // 探测必然扫不到，只会把一条仍然存活的会话号清掉（Gemini init 后 1-3 秒尤其明显）。
 export const shouldProbeNativeSessionExists = ({
+  provider,
   resumeSessionId,
   messageCount,
   streaming,
 }: {
+  provider?: Provider
   resumeSessionId: string | undefined
   messageCount: number
   streaming: boolean
-}): boolean => Boolean(resumeSessionId?.trim()) && messageCount > 0 && !streaming
+}): boolean => provider !== 'codex' && Boolean(resumeSessionId?.trim()) && messageCount > 0 && !streaming
 
 // 换模型之后、新会话的第一次重放用哪一档预算。
 //
@@ -868,4 +870,26 @@ export const resolveChatRequestPayloadForCard = ({
     seedsTranscript: false,
     usedRouteCatchUp: false,
   }
+}
+
+// thread/resume 失败发生在提交输入之前。追问已经有气泡，只当作本次输入发一次；
+// 空继续没有新气泡，不能把上一轮已处理的指令猜成新的追问。
+export const resolveMissingSessionReplay = (
+  card: Pick<ChatCard, 'provider' | 'model' | 'status' | 'messages' | 'streamId' | 'contextTransfer' | 'providerSessions'>,
+  language: AppLanguage,
+) => {
+  const messages = getSeedingWindow(card)
+  if (!messages.some(message => message.role === 'user' && isReplayableMessage(message))) return null
+  const turn = resolveStreamRecoveryCheckpointTurn({ messages, streamId: card.streamId })
+  const turnIndex = turn ? messages.lastIndexOf(turn.message) : -1
+  const current = turn && !messages.slice(turnIndex + 1).some(isReplayableMessage) ? turn : null
+  return resolveChatRequestPayloadForCard({
+    card: current ? { ...card, messages: messages.slice(0, turnIndex) } : card,
+    model: card.model,
+    language,
+    prompt: current?.prompt ?? '',
+    attachments: current?.attachments ?? [],
+    resumeSessionId: undefined,
+    lostNativeSession: true,
+  })
 }

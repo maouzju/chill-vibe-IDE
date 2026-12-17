@@ -479,6 +479,7 @@ import {
   buildSeededChatPromptForCard,
   collectSeededChatAttachments,
   resolveChatRequestPayloadForCard,
+  resolveMissingSessionReplay,
   shouldProbeNativeSessionExists,
 } from './chat-request-seeding'
 import { withoutRouteSessionSyncCursor } from './route-session-sync'
@@ -867,6 +868,7 @@ type RecoverLiveStreamOptions = {
   clearSessionId?: boolean
   preferNativeCheckpoint?: boolean
   freshSessionOnly?: boolean
+  missingSessionReplay?: NonNullable<ReturnType<typeof resolveMissingSessionReplay>>
 }
 
 const hasPendingAskUserMessage = (messages: ChatMessage[]) =>
@@ -1339,7 +1341,7 @@ function App() {
     ((columnId: string, cardId: string, reason: StoppedRunReason) => void) | null
   >(null)
   const resumeSessionLoopCountRef = useRef(new Map<string, number>())
-  const freshClaudeRecoveryAttemptRef = useRef(new Set<string>())
+  const freshRecoveryAttemptRef = useRef(new Set<string>())
   // 卡 id：会话是被断线恢复清掉的（recoverLiveStream 清会话重开），之后还没接上新会话。
   // 这期间用户再发的消息又要带着整段历史重开，同样记进「额外消耗」（docs/specs/token-waste-indicator）；
   // 换模型 / 换 provider 那种用户自己要的重开不在这里，不算。
@@ -3648,6 +3650,7 @@ function App() {
 
   // 本地冲刷和解绑必须同步完成，返回的只是后端停流回执。关标签要立刻归档最后一段输出。
   const closeStream = useCallback((cardId: string, stopRemote = false) => {
+    freshRecoveryAttemptRef.current.delete(cardId)
     const active = activeStreamsRef.current.get(cardId)
     if (!active) {
       runStartedAtRef.current.delete(cardId)
@@ -6604,7 +6607,7 @@ function App() {
           streamRetryCountRef.current.delete(card.id)
           transientRetryStreakRef.current.delete(card.id)
           resumeSessionLoopCountRef.current.delete(card.id)
-          freshClaudeRecoveryAttemptRef.current.delete(card.id)
+          freshRecoveryAttemptRef.current.delete(card.id)
           streamRecoveryTurnRef.current.delete(card.id)
           queueFollowUpDuringStreamRef.current.delete(card.id)
           pendingAskUserDuringStreamRef.current.delete(card.id)
@@ -6927,6 +6930,8 @@ function App() {
           })
         },
         onError: ({ message, hint, recoverable, recoveryMode, transientOnly, sessionId }) => {
+          const missingHistory = recoveryMode === 'replay-history'
+          if (missingHistory && getColumn(columnId)?.cards[card.id]?.streamId !== card.streamId) return
           flushBufferedAssistantDeltaForCard(card.id)
           const errorFlushedState = flushBufferedActivitiesForCard(card.id)
           streamEditsActivityCountRef.current.delete(card.id)
@@ -6959,7 +6964,24 @@ function App() {
             }
           }
 
-          if (recoverable) {
+          // 空文件没有可以原地续的回合。2026-12-17 实测 4 个新号、0 次模型请求。
+          // 只允许失效线程的所有者重放一次；不能把停流、压缩或再次丢档交给网络重试。
+          if (missingHistory) {
+            const live = getColumn(columnId)?.cards[card.id]
+            if (
+              recoverable && !lostStreamStopReason && !isAutoCompactRun &&
+              live?.provider === 'codex' && live.status === 'streaming' &&
+              sessionId && live.sessionId?.trim() === sessionId &&
+              !freshRecoveryAttemptRef.current.has(card.id)
+            ) {
+              const replay = resolveMissingSessionReplay(live, appStateRef.current.settings.language)
+              if (replay) {
+                freshRecoveryAttemptRef.current.add(card.id)
+                void recoverLiveStreamRef.current?.(columnId, card.id, { missingSessionReplay: replay })
+                return
+              }
+            }
+          } else if (recoverable) {
             if (!streamRecoveryTurnRef.current.has(card.id)) {
               const liveCard = getColumn(columnId)?.cards[card.id] ?? card
               const inferredCheckpointTurn = resolveStreamRecoveryCheckpointTurn({
@@ -7017,7 +7039,7 @@ function App() {
             // 不在这里按秒级节奏反复重放整段历史。
             const freshRecoveryAlreadyAttempted =
               (previouslyRejectedUpstream || relaySessionBlocked) &&
-              freshClaudeRecoveryAttemptRef.current.has(card.id)
+              freshRecoveryAttemptRef.current.has(card.id)
             // 自动压缩回合只有「重连同一条流」可以照常恢复；续传、换新会话都放弃
             // （原因在 shouldAbandonFailedAutoCompactRun 的注释里）。
             const abandonAutoCompactRun =
@@ -7078,7 +7100,7 @@ function App() {
                       hasSessionId: hasLiveSessionId,
                     })
                   ) {
-                    freshClaudeRecoveryAttemptRef.current.add(card.id)
+                    freshRecoveryAttemptRef.current.add(card.id)
                     resumeSessionLoopCountRef.current.delete(card.id)
                     void recoverLiveStreamRef.current?.(columnId, card.id, {
                       preferNativeCheckpoint: true,
@@ -7151,7 +7173,7 @@ function App() {
           if (isAutoCompactRun) {
             forceResetRecoveryStatus(card.id)
             streamRecoveryTurnRef.current.delete(card.id)
-            freshClaudeRecoveryAttemptRef.current.delete(card.id)
+            freshRecoveryAttemptRef.current.delete(card.id)
             const activityFlushedState = flushBufferedActivitiesForCard(card.id)
             const liveCard = getColumnById(activityFlushedState.columns, columnId)?.cards[card.id]
             const runEnd = settleRunEndForCard({
@@ -7301,6 +7323,7 @@ function App() {
             card.provider === 'claude' && isClaudePreviouslyRejectedUpstreamError(message)
           if (!shouldScheduleFallbackRetryAfterStreamFailure({
             message,
+            recoveryMode,
             previouslyRejectedUpstream,
             lostStreamStopReason: Boolean(lostStreamStopReason),
             sensitiveWordRejection: isSensitiveWordRejection(message),
@@ -8384,6 +8407,7 @@ function App() {
     let lostNativeSession = false
     if (
       shouldProbeNativeSessionExists({
+        provider: card.provider,
         resumeSessionId,
         messageCount: card.messages.length,
         streaming: card.status === 'streaming',
@@ -8703,7 +8727,7 @@ function App() {
     runStartedAtRef.current.delete(cardId)
     streamRetryCountRef.current.delete(cardId)
     transientRetryStreakRef.current.delete(cardId)
-    freshClaudeRecoveryAttemptRef.current.delete(cardId)
+    freshRecoveryAttemptRef.current.delete(cardId)
     resumeSessionLoopCountRef.current.delete(cardId)
     streamRecoveryTurnRef.current.delete(cardId)
     pendingAskUserDuringStreamRef.current.delete(cardId)
@@ -9472,11 +9496,12 @@ function App() {
       }
     }
 
-    const resumableSessionId = getResumeSessionIdForModel(card, resolvedModel)
+    const missingSessionReplay = options?.missingSessionReplay
+    const resumableSessionId = missingSessionReplay ? undefined : getResumeSessionIdForModel(card, resolvedModel)
     const recoverySessionAction = resolveRecoverySessionAction({
       hasResumableSessionId: Boolean(resumableSessionId),
       forkedSessionId,
-      requestsSessionClear,
+      requestsSessionClear: requestsSessionClear || Boolean(missingSessionReplay),
       prefersNativeCheckpoint,
       requestsFreshSessionOnly,
     })
@@ -9562,39 +9587,26 @@ function App() {
     }
 
     const language = appStateRef.current.settings.language
-    const freshSessionRecoveryPrompt = shouldClearSessionId
-      ? requestsFreshSessionOnly && freshSessionRecoveryTurn
-        ? freshSessionRecoveryTurn.prompt
-        // \u8fd9\u6761\u8def\u5fc5\u7136\u6e05\u4f1a\u8bdd\u91cd\u653e\uff1a\u5e26 contextTransfer \u7684\u5361\u5fc5\u987b\u6309\u6362\u6a21\u578b\u6863\u4f4d\u56de\u653e\uff0c
-        // \u5426\u5219\u6362\u5b8c\u6a21\u578b\u7b2c\u4e00\u8f6e\u6d41\u65ad/\u88ab\u62d2\uff0c\u6700\u65e9\u7684\u9700\u6c42\u4f1a\u88ab 6000 \u5b57\u7b26\u9884\u7b97\u6324\u6389\u3002
-        : buildSeededChatPromptForCard({
-            card,
-            resumeSessionId: undefined,
-            language,
-            prompt: language === 'en' ? 'Please continue.' : '\u8bf7\u7ee7\u7eed\u3002',
-            attachments: [],
-          })
-      : ''
-    const freshSessionRecoveryAttachments = shouldClearSessionId
-      ? requestsFreshSessionOnly && freshSessionRecoveryTurn
-        ? freshSessionRecoveryTurn.attachments
-        : collectSeededChatAttachments({
-          messages: card.messages,
-          attachments: [],
-          provider: card.provider,
-          status: card.status,
-          })
-      : []
-    const recoveryPrompt = forkedSessionId
-      ? (checkpointTurn?.prompt ?? '')
+    // 无损分叉只补本轮输入；明确丢档才用卡片重放。原地续传不重新提交旧输入。
+    const recoveryInput = forkedSessionId
+      ? checkpointTurn
       : shouldClearSessionId
-        ? freshSessionRecoveryPrompt
-        : ''
-    const recoveryAttachments = forkedSessionId
-      ? (checkpointTurn?.attachments ?? [])
-      : shouldClearSessionId
-        ? freshSessionRecoveryAttachments
-        : []
+        ? missingSessionReplay ?? freshSessionRecoveryTurn ?? {
+            prompt: buildSeededChatPromptForCard({
+              card,
+              resumeSessionId: undefined,
+              language,
+              prompt: language === 'en' ? 'Please continue.' : '请继续。',
+              attachments: [],
+            }),
+            attachments: collectSeededChatAttachments({
+              messages: card.messages,
+              attachments: [],
+              provider: card.provider,
+              status: card.status,
+            }),
+          }
+        : null
     const archiveRecall = forkedSessionId
       ? undefined
       : buildArchiveRecallSnapshot({
@@ -9654,7 +9666,7 @@ function App() {
           ? {
               sessionId: undefined,
               sessionModel: undefined,
-              providerSessions: {},
+              providerSessions: missingSessionReplay ? checkpointProviderSessions : {},
             }
           : {}),
       },
@@ -9689,12 +9701,10 @@ function App() {
         crossProviderSkillReuseEnabled:
           appStateRef.current.settings.crossProviderSkillReuseEnabled,
         streamId,
-        sessionId:
-          forkedSessionId ??
-          (shouldClearSessionId ? undefined : getResumeSessionIdForModel(card, resolvedModel)),
+        sessionId: forkedSessionId ?? (shouldClearSessionId ? undefined : resumableSessionId),
         cardId,
-        prompt: recoveryPrompt,
-        attachments: recoveryAttachments,
+        prompt: recoveryInput?.prompt ?? '',
+        attachments: recoveryInput?.attachments ?? [],
         archiveRecall,
         archiveRecallCardId: card.repeatLoopBatch?.historyKey,
         sendSource: 'stream-recovery',
@@ -9804,6 +9814,7 @@ function App() {
       }
       // 手动续传与兜底定时器是同一动作，撤掉待触发的那次；失败次数保留，这次再失败继续往上退避。
       cancelFallbackRetry(cardId)
+      if (liveCard.provider === 'codex') freshRecoveryAttemptRef.current.delete(cardId)
 
       if (!streamRecoveryTurnRef.current.has(cardId)) {
         const inferredCheckpointTurn = resolveStreamRecoveryCheckpointTurn({

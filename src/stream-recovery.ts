@@ -101,6 +101,7 @@ export const resolveManualRecoveryPlan = ({
 
 export const shouldScheduleFallbackRetryAfterStreamFailure = ({
   message = '',
+  recoveryMode,
   previouslyRejectedUpstream,
   lostStreamStopReason,
   sensitiveWordRejection,
@@ -108,12 +109,14 @@ export const shouldScheduleFallbackRetryAfterStreamFailure = ({
   modelSafeguardRefusal = false,
 }: {
   message?: string
+  recoveryMode?: StreamErrorRecoveryMode
   previouslyRejectedUpstream: boolean
   lostStreamStopReason: boolean
   sensitiveWordRejection: boolean
   relaySessionBlocked?: boolean
   modelSafeguardRefusal?: boolean
 }) =>
+  recoveryMode !== 'replay-history' &&
   !previouslyRejectedUpstream &&
   !lostStreamStopReason &&
   !sensitiveWordRejection &&
@@ -125,7 +128,7 @@ export const resolveStreamRecoveryMode = (
   error: Pick<StreamErrorEvent, 'recoverable' | 'recoveryMode'>,
   hasSessionId: boolean,
 ): StreamErrorRecoveryMode | null => {
-  if (!error.recoverable) {
+  if (!error.recoverable || error.recoveryMode === 'replay-history') {
     return null
   }
 

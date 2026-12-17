@@ -11,6 +11,7 @@ import {
   hasSeededChatTranscript,
   resolveChatReplayMode,
   resolveChatRequestPayloadForCard,
+  resolveMissingSessionReplay,
   shouldProbeNativeSessionExists,
 } from '../src/chat-request-seeding.ts'
 import { ROUTE_SYNC_FROM_START } from '../src/route-session-sync.ts'
@@ -45,6 +46,24 @@ const secondImageAttachment: ImageAttachment = {
 }
 
 describe('chat request seeding', () => {
+  it('replays a lost thread with the current question exactly once and previous images, or refuses an empty task', () => {
+    const base = { provider: 'codex' as const, model: 'gpt-6.3-astra', status: 'streaming' as const, providerSessions: {} }
+    const messages = [
+      createMessage('first', 'user', 'Original requirement', attachImagesToMessageMeta([imageAttachment])),
+      createMessage('work', 'assistant', 'Prior result: ' + 'a'.repeat(9000)),
+      createMessage('last', 'user', '/persistent new request', attachImagesToMessageMeta([secondImageAttachment])),
+    ]
+    const replay = resolveMissingSessionReplay({ ...base, messages }, 'en')
+    assert.ok(replay)
+    assert.match(replay.prompt, /^\/persistent /)
+    assert.match(replay.prompt, /Original requirement/)
+    assert.ok(replay.prompt.includes('a'.repeat(9000)))
+    assert.equal(replay.prompt.split('new request').length, 2)
+    assert.deepEqual(replay.attachments, [imageAttachment, secondImageAttachment])
+    assert.equal(resolveMissingSessionReplay({ ...base, messages: [createMessage('error', 'system', 'Error')] }, 'en'), null)
+    assert.equal(resolveMissingSessionReplay({ ...base, messages: [] }, 'en'), null)
+  })
+
   it('detects when a transcript needs to be replayed into a fresh session', () => {
     assert.equal(
       hasSeededChatTranscript({
@@ -72,6 +91,12 @@ describe('chat request seeding', () => {
   })
 
   it('never probes the native session while the card is still streaming', () => {
+    // Codex gives an authoritative answer on thread/resume. An extra HTTP existence check
+    // cannot distinguish a not-yet-flushed file, and the packaged renderer has no HTTP origin.
+    assert.equal(
+      shouldProbeNativeSessionExists({ provider: 'codex', resumeSessionId: 'sess-123', messageCount: 3, streaming: false }),
+      false,
+    )
     // 2026-12-11：Gemini 在 init 里先认领会话号、会话文件晚 1-3 秒才落盘。若本回合还在流式
     // 输出时又发一条（插话 / 延后发送），探测会扫不到文件并清掉仍然存活的会话号，
     // 之后队列 dispatch 只能按 6000 字符全量重放。流式期间一律不探测。

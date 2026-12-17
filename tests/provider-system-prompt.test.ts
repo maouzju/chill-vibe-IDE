@@ -5,7 +5,7 @@ import path from 'node:path'
 import test from 'node:test'
 
 import { createDefaultState } from '../shared/default-state.ts'
-import { chatRequestSchema, type ChatRequest, type StreamActivity } from '../shared/schema.ts'
+import { chatRequestSchema, type ChatRequest, type StreamActivity, type StreamErrorEvent } from '../shared/schema.ts'
 import { defaultSystemPrompt } from '../shared/system-prompt.ts'
 import {
   buildClaudeArgs,
@@ -1881,7 +1881,7 @@ const captureProviderStatsWithin = async (request: ChatRequest, timeoutMs = 500)
 
 const captureProviderRecoveryFailureWithin = async (request: ChatRequest, timeoutMs = 500) =>
   new Promise<
-    | { kind: 'error'; message: string; recovery: { recoverable?: boolean; recoveryMode?: 'reattach-stream' | 'resume-session'; transientOnly?: boolean } }
+    | { kind: 'error'; message: string; recovery: Pick<StreamErrorEvent, 'recoverable' | 'recoveryMode' | 'transientOnly'> }
     | { kind: 'timeout' }
   >((resolve, reject) => {
     let settled = false
@@ -1937,7 +1937,7 @@ const captureProviderRecoveryFailure = async (request: ChatRequest) =>
   new Promise<{
     kind: 'error'
     message: string
-    recovery: { recoverable?: boolean; recoveryMode?: 'reattach-stream' | 'resume-session'; transientOnly?: boolean }
+    recovery: Pick<StreamErrorEvent, 'recoverable' | 'recoveryMode' | 'transientOnly'>
   }>((resolve, reject) => {
     void launchProviderRun(request, {
       onSession: () => undefined,
@@ -6219,6 +6219,48 @@ test('codex native retry exhaustion preserves real error details and finite-budg
     assert.notEqual(recovery?.transientOnly, true, 'raw retry errors must still consume the finite retry budget')
   } finally {
     await rm(capturePath, { force: true }).catch(() => {})
+  }
+})
+
+test('codex returns the failed resume to the card before minting an empty replacement thread', async () => {
+  const capturePath = path.join(os.tmpdir(), `cv-card-resume-${crypto.randomUUID()}.jsonl`)
+  try {
+    for (const [prompt, reason] of [
+      ['', 'failed to read session metadata: rollout at saved.jsonl is empty'],
+      ['还有这里', 'no rollout found for thread id stale-session'],
+      ['/compact', 'no session path found for thread id stale-session'],
+    ] as const) {
+      const result = await withFakeProviderCommand(
+        'codex', buildFakeCodexEmptyRolloutResumeScript(capturePath, reason),
+        workspacePath => captureProviderRecoveryFailure({
+          ...createRequest({ workspacePath, sessionId: 'stale-session', prompt }), cardId: 'card-1',
+        }),
+      )
+      assert.deepEqual(result.recovery, { recoverable: prompt !== '/compact', recoveryMode: 'replay-history' })
+      assert.doesNotMatch(result.message, /已自动开启|终止完成事件/)
+    }
+    const methods = (await readFile(capturePath, 'utf8')).trim().split(/\r?\n/).map(line => JSON.parse(line).method)
+    assert.equal(methods.filter(method => method === 'thread/resume').length, 3)
+    assert.ok(!methods.includes('thread/start') && !methods.includes('turn/start'))
+  } finally {
+    await rm(capturePath, { force: true })
+  }
+})
+
+test('codex does not replace a possibly valid rollout on permission errors', async () => {
+  const capturePath = path.join(os.tmpdir(), `cv-card-permission-${crypto.randomUUID()}.jsonl`)
+  try {
+    const result = await withFakeProviderCommand(
+      'codex', buildFakeCodexEmptyRolloutResumeScript(capturePath, 'failed to load rollout: Access is denied (os error 5)'),
+      workspacePath => captureProviderRecoveryFailure({
+        ...createRequest({ workspacePath, sessionId: 'existing' }), cardId: 'card-1',
+      }),
+    )
+    assert.match(result.message, /Access is denied/)
+    assert.equal(result.recovery.recoveryMode, undefined)
+    assert.doesNotMatch(await readFile(capturePath, 'utf8'), /thread\/start/)
+  } finally {
+    await rm(capturePath, { force: true })
   }
 })
 

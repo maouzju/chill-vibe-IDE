@@ -61,7 +61,7 @@ local CLI is unavailable, the app still appends the system error notice, but it
 does not append a blank user bubble for the empty continuation attempt.
 
 - `nextTitle` is only taken when `card.messages.length === 0`, so an empty continuation (which always has history) never re-titles.
-- `requestPrompt` keeps its existing value: `''` when a `sessionId` is resumed, or the seeded transcript when the card is sessionless-with-history. The provider layer supplies the continuation nudge.
+- `requestPrompt` stays empty only on a valid native resume. A sessionless card uses a seeded transcript. If Codex confirms a missing or empty rollout before starting the turn, the owning card replays its history and images once (see `stream-recovery-feedback`); never send a bare nudge to a new thread.
 
 ## 4. Auto Urge blank-message continuation
 

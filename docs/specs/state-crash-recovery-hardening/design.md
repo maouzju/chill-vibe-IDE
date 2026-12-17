@@ -73,7 +73,7 @@ const writeFileSynced = async (target: string, content: string) => {
 
 顺序调整为：
 
-1. `writeFileSynced(wal, content)` — WAL 落盘，此时崩溃可从 WAL 恢复。
+1. 复用持久化旁文件的替换流程，先写入并同步 `state.wal.tmp`，再原子改名为 `state.wal` 并同步。中断时读者只能看到上一份完整日志或尚无日志；未发布的草稿不参与启动选档，沿用孤儿临时文件回收。不忽略已经损坏的正式日志。
 2. `writeFileSynced(tmp, content)` — 临时文件落盘。
 3. `rename(tmp, filePath)` — 原子替换。
 4. `syncPath(filePath)` — 重开目标文件 `sync()`，确保 rename 后的内容可见于物理介质。

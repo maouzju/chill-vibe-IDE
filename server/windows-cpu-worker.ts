@@ -70,7 +70,14 @@ public static class AgentCpu {
         return false;
     }
 
-    static int FindRoot(Entry entry, long born, Dictionary<int, Entry> tree, Dictionary<int, Root> roots) {
+    sealed class ProcessTree : Dictionary<int, Entry> {
+        public readonly long capturedAt = DateTime.UtcNow.Ticks;
+    }
+
+    static int FindRoot(Entry entry, long born, ProcessTree tree, Dictionary<int, Root> roots) {
+        // 2026-12-17: a recycled child PID passed the parent-age check in both scans.
+        // A live handle protects assignment only after open, not the earlier snapshot.
+        if (born > tree.capturedAt) return 0;
         for (int depth = 0; depth < 64; depth++) {
             if (!tree.TryGetValue(entry.parent, out entry)) return 0;
             using (var p = Process.GetProcessById(entry.pid)) {
@@ -89,8 +96,8 @@ public static class AgentCpu {
         return (stamp - 621355968000000000L) / 10000 <= root.registered;
     }
 
-    static Dictionary<int, Entry> Snapshot() {
-        var tree = new Dictionary<int, Entry>();
+    static ProcessTree Snapshot() {
+        var tree = new ProcessTree();
         IntPtr snapshot = CreateToolhelp32Snapshot(2, 0);
         if (snapshot == new IntPtr(-1)) return tree;
         try {

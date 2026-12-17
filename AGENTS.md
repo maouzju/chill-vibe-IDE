@@ -156,7 +156,7 @@ This section governs agents working on **this Chill Vibe IDE repository**. It is
 
 ## Test Organization
 
-- **Node tests** use the manifest in [`tests/index.test.ts`](./tests/index.test.ts), but `pnpm test` launches each registered file as an isolated Node `--test` entrypoint with bounded concurrency. Dedicated Electron runtime/performance files belong in [`scripts/run-electron-runtime-tests.ps1`](./scripts/run-electron-runtime-tests.ps1), not the Node manifest, so release verification does not execute them twice.
+- **Node tests** use the manifest in [`tests/index.test.ts`](./tests/index.test.ts), but `pnpm test` launches each registered file as an isolated Node `--test` entrypoint with bounded concurrency. Register Electron runtime files in [`scripts/run-electron-runtime-tests.ps1`](./scripts/run-electron-runtime-tests.ps1) and the separate chat performance test in [`scripts/run-electron-chat-performance.ps1`](./scripts/run-electron-chat-performance.ps1). Each test belongs to exactly one runner.
 - **Playwright specs** (`.spec.ts`) handle E2E and visual regression. Visual snapshots live alongside their spec in `*-snapshots/` dirs.
 - When updating UI that has visual regression coverage, expect snapshot diffs. Update snapshots deliberately; do not blindly accept.
 - When a failing test, fixture, or snapshot is clearly out of sync with the current intended product behavior, update that coverage in the same task instead of preserving a known-stale assertion. Confirm the live behavior first, then align the test.
@@ -184,7 +184,7 @@ This section governs agents working on **this Chill Vibe IDE repository**. It is
 | `pnpm test:playwright:full` | Full Playwright suite via PowerShell harness |
 | `pnpm test:perf` | Headless browser performance smoke: compaction + memoization + add-card freeze regression |
 | `pnpm test:perf:electron` | Hidden-window Electron responsiveness smoke for desktop-only performance issues |
-| `pnpm test:electron` | Hidden-window Electron runtime and release responsiveness tests, executed once |
+| `pnpm test:electron` | Hidden-window Electron runtime tests; release chat performance runs separately after build |
 | `pnpm test:quality` | ESLint + TypeScript type-check |
 | `pnpm test:risk` | quality → unit → Playwright smoke → electron |
 | `pnpm test:release` | Resumable exact-tree release gates: legal → quality → Node → full Playwright → Electron → build → 30s chat performance |
@@ -218,7 +218,7 @@ A living list of traps that have wasted time before. **When you hit a new pitfal
 | 1A | React effects that queue an unconditional state setter can loop under StrictMode and surface only as minified React error #185 in packaged builds | Guard the setter with an idempotent updater or skip the update when the state is already correct, especially for composer/slash-menu effects that run across many mounted chat cards. |
 | 1B | Huge live `message.meta.structuredData` can still cross the Electron IPC bridge on every queued preview save even if the server later compacts it | Compact queued renderer snapshots before `desktop:queue-state-save`; otherwise multi-session streaming can spend memory cloning giant command metadata before the server-side sanitizer ever runs. |
 | 2 | Port `5173` ≠ standalone web app | In this repo `5173` is the Vite dev server for the Electron renderer. Do not treat it as proof of a running web product. |
-| 3 | Adding a Node test file without importing it in [`tests/index.test.ts`](./tests/index.test.ts) | The manifest-driven runner only launches registered files. Dedicated Electron runtime/performance tests are the exception and must be listed in `scripts/run-electron-runtime-tests.ps1`. |
+| 3 | Adding a Node test file without importing it in [`tests/index.test.ts`](./tests/index.test.ts) | The manifest-driven runner only launches registered files. Register desktop tests only in the matching runtime or chat performance script (see Test Organization). |
 | 4 | Hard-coding colors instead of using theme tokens | Looks fine in one theme, broken in the other. Always use CSS custom properties from [`src/index.css`](./src/index.css). |
 | 5 | Forgetting normalization when adding a persisted field | Old saved state won't have the new field. Add a default in `normalizeAppSettings()` or the relevant restore path, or the app crashes on existing installs. |
 | 6 | Editing `shared/schema.ts` without updating `default-state.ts` | Zod schema and factory functions must stay in sync. A schema-only change breaks `createCard` / `createColumn` / `createDefaultSettings`. |
@@ -932,3 +932,4 @@ A living list of traps that have wasted time before. **When you hit a new pitfal
 | 562 | 批量关闭 80 个标签触发 81 次全看板写入：逐卡清空本来就空的队列也会立即保存。 | 删除卡片只撤销运行时队列，按窗格一次提交，不能等待最慢的停流回执再更新界面。实测隐藏窗口空闲帧间隔也有 1 秒，测帧时间需开 CHILL_VIBE_OFFSCREEN_RUNTIME_TESTS。见 pane-tab-close-left、pane-tab-runtime。 |
 | 563 | 恢复会话后立即退出，下一次启动遇到 0 字节 state.wal。直接用 w 打开会在写入前创建或截断正式日志。 | WAL 也要用同目录临时文件刷盘后原子替换，不要跳过损坏日志告警。守卫 state-store-crash-recovery。 |
 | 564 | Windows PowerShell 5.1 会把重定向的正常 stderr 包装为异常，check-all 可能被 Babel 提示打断；高负载下默认 14 个浏览器进程也会挤掉短动画。 | 以子进程退出码判定，检查 summary.json；可设 PW_WORKERS=3 限并发，不跳用例、不放宽断言。 |
+| 565 | 遮住时间仍有截图偏差：AM/PM 宽度不同，工作区名称跟着平移 1px；另有消息断言恰好在 5 秒保存延时到点时超时。 | 固定本地起始时刻但保留计时器，先等实际流 ID 持久化再查消息，不以重录截图或放宽断言替代。见 chat-interrupt。 |

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdtempSync, rmdirSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -10,6 +10,30 @@ import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 
 import { cpuPressure, createCpuHelper, runtimeCpuLimit } from '../server/agent-runtime-cpu.ts'
+import { windowsCpuWorker } from '../server/windows-cpu-worker.ts'
+
+test('Windows: a PID reused after the ancestry snapshot cannot inherit the old parent', {
+  skip: process.platform !== 'win32',
+}, () => {
+  // Exercise the real ancestry check without waiting for Windows to recycle a particular PID.
+  const probe = `
+    public static string Probe() {
+        var self = Process.GetCurrentProcess();
+        var roots = new Dictionary<int, Root> { { self.Id, new Root { registered = long.MaxValue, action = 1 } } };
+        var child = new Entry { parent = self.Id };
+        var tree = Snapshot();
+        bool existing = FindRoot(child, self.StartTime.ToUniversalTime().Ticks, tree, roots) == self.Id;
+        long replacement = DateTime.UtcNow.AddSeconds(1).Ticks;
+        bool reused = FindRoot(child, replacement, tree, roots) == self.Id;
+        return existing + ":" + reused;
+    }`
+  const script = windowsCpuWorker.split("\n'@")[0]!
+    .replace('public static class AgentCpu {', 'public static class AgentCpu {' + probe) + "\n'@\n[AgentCpu]::Probe()"
+  const command = Buffer.from(script.replace(/^[ \t]+/gm, ''), 'utf16le').toString('base64')
+  const result = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', command],
+    { windowsHide: true, encoding: 'utf8', stdio: 'pipe', timeout: 15_000 })
+  assert.equal(result.trim(), 'True:False')
+})
 
 test('only opted-in Windows CLI processes participate; zero disables the CPU part', () => {
   const env = { CHILL_VIBE_MEMORY_BUDGET_ENABLED: '1' }

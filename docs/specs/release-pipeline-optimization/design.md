@@ -55,7 +55,7 @@ Running each file as its own Node test entrypoint isolates `process.env`, module
 
 Electron runtime tests run through `scripts/run-electron-runtime-tests.ps1`; the release chat performance check has its own `scripts/run-electron-chat-performance.ps1` stage. Neither belongs in the Node manifest. `tests/node-test-runner.test.ts` compares the combined registrations against the test files on disk (excluding the manifest itself), so missing or duplicate registrations fail the normal Node suite.
 
-On a busy machine set `PW_WORKERS` to a positive integer to bound concurrent browser workers without changing the tests or timeouts. If unset, Playwright keeps its default. The check-all wrapper records native stderr alongside stdout and uses the exit code, not the presence of warnings, to decide whether a step failed.
+On a busy machine set `PW_WORKERS` to a positive integer to bound concurrent browser workers without changing the tests or timeouts. If unset, Playwright keeps its default. Chat interruption tests wait for the persisted stream before checking saved answers. Clock masks do not prevent AM/PM width shifts, so the close-tray screenshot starts from a fixed local morning with timers running. The check-all wrapper records native stderr alongside stdout and uses the exit code, not the presence of warnings, to decide whether a step failed.
 
 The long-path Git regression is split into a pure encoder boundary test using 700 in-memory paths and a representative 12-file integration flow. This preserves the Windows overflow guarantee without manufacturing hundreds of filesystem entries.
 

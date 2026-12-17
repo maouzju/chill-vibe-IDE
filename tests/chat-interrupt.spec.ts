@@ -1226,6 +1226,8 @@ test('confident close exit is cancelled when the user starts typing mid-animatio
 // 2026-12-02：通知停留 4 秒自动消失，随后收进顶栏数字徽标；点开能查看、恢复、清空。
 for (const theme of ['dark', 'light'] as const) {
   test(`confident close notice fades after 4s into a top-bar badge that lists, restores and clears (${theme})`, async ({ page }) => {
+    // Masking the clock still leaves the AM/PM width in the layout. Let timers run from a stable local time.
+    await page.clock.install({ time: new Date(2026, 5, 15, 9, 30) })
     const mock = await installMockApis(page, {
       confidentCloseEnabled: true,
       theme,
@@ -2123,10 +2125,9 @@ test('answering a live ask-user activity preserves the prior prose and then send
     'stop:stream-1',
     'message:Fast',
   ])
-  await expect
-    .poll(() => mock.readState().columns[0]?.cards['card-1']?.messages.map((message) => message.role))
-    .toEqual(['assistant', 'assistant', 'assistant', 'system', 'user'])
   await mock.expectPersistedStream(0)
+  expect(mock.readState().columns[0]?.cards['card-1']?.messages.map((message) => message.role))
+    .toEqual(['assistant', 'assistant', 'assistant', 'system', 'user'])
 })
 
 test('answering a live ask-user activity stops the waiting stream and immediately sends the answer', async ({ page }) => {
@@ -2145,10 +2146,9 @@ test('answering a live ask-user activity stops the waiting stream and immediatel
     'stop:stream-1',
     'message:Fast',
   ])
-  await expect
-    .poll(() => mock.readState().columns[0]?.cards['card-1']?.messages.map((message) => message.role))
-    .toEqual(['assistant', 'assistant', 'system', 'user'])
   await mock.expectPersistedStream(0)
+  expect(mock.readState().columns[0]?.cards['card-1']?.messages.map((message) => message.role))
+    .toEqual(['assistant', 'assistant', 'system', 'user'])
 })
 
 test('answering a restored ask-user card stops the recovered stream and immediately sends the answer', async ({ page }) => {
@@ -2174,10 +2174,9 @@ test('answering a restored ask-user card stops the recovered stream and immediat
     'stop:stream-1',
     'message:Fast',
   ])
-  await expect
-    .poll(() => mock.readState().columns[0]?.cards['card-1']?.messages.map((message) => message.role))
-    .toEqual(['assistant', 'system', 'user'])
   await mock.expectPersistedStream(0)
+  expect(mock.readState().columns[0]?.cards['card-1']?.messages.map((message) => message.role))
+    .toEqual(['assistant', 'system', 'user'])
 })
 
 test('answering a restored ask-user card still sends if stop does not emit done', async ({ page }) => {
@@ -2335,8 +2334,8 @@ test('answered merged ask-user cards stay locked after an actual page reload', a
   await askUserCard.locator('.ask-user-submit').click()
 
   await expect.poll(() => mock.readRequests().length).toBe(1)
-  await expect
-    .poll(() => mock.readState().columns[0]?.cards['card-1']?.messages.map((message) => message.role))
+  await mock.expectPersistedStream(0)
+  expect(mock.readState().columns[0]?.cards['card-1']?.messages.map((message) => message.role))
     .toEqual(['assistant', 'assistant', 'user'])
 
   await page.reload()

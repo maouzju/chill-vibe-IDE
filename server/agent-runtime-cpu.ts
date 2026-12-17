@@ -16,7 +16,8 @@ export function cpuPressure(samples: number[], limit: number) {
 }
 
 export function createCpuHelper() {
-  const command = Buffer.from(windowsCpuWorker, 'utf16le').toString('base64')
+  // Keep the UTF-16 base64 command below CreateProcessW's 32K command-line ceiling.
+  const command = Buffer.from(windowsCpuWorker.replace(/^[ \t]+/gm, ''), 'utf16le').toString('base64')
   return spawn('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', command], {
     windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
   })
@@ -72,7 +73,8 @@ function tick() {
     const requests = Array.from(roots, ([pid, root]) => ({
       pid, time: root.registered, action: cpu == null ? -1 : cpuPressure(samples, root.limit),
     }))
-    if (!helper && requests.some(r => r.action > 0)) startHelper()
+    // A background launcher can exit long before CPU rises. Tag descendants while the CLI is live.
+    if (!helper) startHelper()
     if (!helper) return
     waiting = true
     helper.stdin.write(requests.map(r => [r.pid, r.time, r.action].join(':')).join(' ') + '\n')
@@ -93,7 +95,10 @@ export function monitorAgentCpu(child: ChildProcess, env: NodeJS.ProcessEnv) {
   if (!pid || !limit || child.exitCode != null || child.signalCode != null) return
   const root = { registered: Date.now(), limit }
   roots.set(pid, root)
-  timer ??= setInterval(tick, 1000).unref()
+  if (!timer) {
+    timer = setInterval(tick, 1000).unref()
+    tick()
+  }
   const remove = () => {
     if (roots.get(pid) !== root) return
     roots.delete(pid)

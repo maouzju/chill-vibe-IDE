@@ -29,13 +29,15 @@ public static class AgentCpu {
     [DllImport("kernel32.dll")] static extern IntPtr CreateJobObject(IntPtr attrs, string name);
     [DllImport("kernel32.dll")] static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
     [DllImport("kernel32.dll")] static extern bool IsProcessInJob(IntPtr process, IntPtr job, out bool member);
+    [DllImport("kernel32.dll")] static extern bool QueryInformationJobObject(IntPtr job, int info, [Out] byte[] data, int size, IntPtr returned);
     [DllImport("kernel32.dll")] static extern bool SetInformationJobObject(IntPtr job, int info, ref Rate rate, int size);
 
     static readonly HashSet<string> workers = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
         "node.exe","nodejs.exe","python.exe","python3.exe","pythonw.exe","deno.exe","bun.exe",
-        "java.exe","javaw.exe","dotnet.exe","rustc.exe","esbuild.exe","ffmpeg.exe","chrome-headless-shell.exe"
+        "java.exe","javaw.exe","dotnet.exe","rustc.exe","esbuild.exe","ffmpeg.exe","chrome-headless-shell.exe","electron.exe"
     };
-    class Root { public long registered; public int action; }
+    class Root { public long registered; public int action; public IntPtr scope; }
+    static Dictionary<int, Root> tracked = new Dictionary<int, Root>();
     class Sample { public long start, clock; public double cpu; }
     class Budget {
         public IntPtr job;
@@ -77,23 +79,92 @@ public static class AgentCpu {
                 born = stamp;
                 Root root;
                 if (roots.TryGetValue(entry.pid, out root))
-                    return root.action > 0 && (stamp - 621355968000000000L) / 10000 <= root.registered ? entry.pid : 0;
+                    return Registered(stamp, root) ? entry.pid : 0;
             }
         }
         return 0;
     }
 
-    static void Scan(Dictionary<int, Root> roots) {
+    static bool Registered(long stamp, Root root) {
+        return (stamp - 621355968000000000L) / 10000 <= root.registered;
+    }
+
+    static Dictionary<int, Entry> Snapshot() {
         var tree = new Dictionary<int, Entry>();
         IntPtr snapshot = CreateToolhelp32Snapshot(2, 0);
-        if (snapshot == new IntPtr(-1)) return;
+        if (snapshot == new IntPtr(-1)) return tree;
         try {
             var e = new Entry { size = (uint)Marshal.SizeOf(typeof(Entry)) };
             if (Process32FirstW(snapshot, ref e)) do { tree[e.pid] = e; } while (Process32NextW(snapshot, ref e));
         } finally { CloseHandle(snapshot); }
+        return tree;
+    }
+
+    // 2026-12-17: a background test outlived its shell before the first hot sample.
+    // An uncapped Job follows the CLI's descendants across that gap. Never cap this Job:
+    // chat and stop requests must remain responsive. Live ancestry still works without Jobs.
+    static void Track(Dictionary<int, Root> roots) {
+        foreach (var pair in tracked) {
+            Root r;
+            if (roots.TryGetValue(pair.Key, out r) && r.registered == pair.Value.registered)
+                r.scope = pair.Value.scope;
+            else if (pair.Value.scope != IntPtr.Zero) CloseHandle(pair.Value.scope);
+        }
+        var fresh = new Dictionary<int, Root>();
+        foreach (var pair in roots) {
+            Root old;
+            if (tracked.TryGetValue(pair.Key, out old) && old.registered == pair.Value.registered) continue;
+            try {
+                using (var p = Process.GetProcessById(pair.Key)) {
+                    var handle = p.Handle;
+                    if (!Registered(p.StartTime.ToUniversalTime().Ticks, pair.Value)) continue;
+                    var job = CreateJobObject(IntPtr.Zero, null);
+                    if (job == IntPtr.Zero) continue;
+                    if (!AssignProcessToJobObject(job, handle)) { CloseHandle(job); continue; }
+                    pair.Value.scope = job;
+                    fresh[pair.Key] = pair.Value;
+                }
+            } catch (ArgumentException) {} catch (InvalidOperationException) {} catch (System.ComponentModel.Win32Exception) {}
+        }
+        tracked = roots;
+        if (fresh.Count == 0) return;
+        // A CLI wrapper may already have spawned its real server while PowerShell was starting.
+        var tree = Snapshot();
+        foreach (var e in tree.Values) {
+            if (roots.ContainsKey(e.pid) || !UnderRoot(e, tree, fresh)) continue;
+            try {
+                using (var p = Process.GetProcessById(e.pid)) {
+                    var handle = p.Handle;
+                    int id = FindRoot(e, p.StartTime.ToUniversalTime().Ticks, tree, roots);
+                    Root r;
+                    if (fresh.TryGetValue(id, out r)) AssignProcessToJobObject(r.scope, handle);
+                }
+            } catch (ArgumentException) {} catch (InvalidOperationException) {} catch (System.ComponentModel.Win32Exception) {}
+        }
+    }
+
+    // JobObjectBasicProcessIdList: two DWORDs, then pointer-sized PIDs. Recheck membership
+    // on the same live process handle before assignment, never trust a PID list alone.
+    static Dictionary<int, int> Members(Dictionary<int, Root> roots) {
+        var owners = new Dictionary<int, int>();
+        var data = new byte[32768];
+        foreach (var pair in roots) {
+            if (pair.Value.action <= 0 || pair.Value.scope == IntPtr.Zero) continue;
+            if (!QueryInformationJobObject(pair.Value.scope, 3, data, data.Length, IntPtr.Zero)) continue;
+            int count = BitConverter.ToInt32(data, 4);
+            for (int i = 0; i < count; i++) owners[BitConverter.ToInt32(data, 8 + i * IntPtr.Size)] = pair.Key;
+        }
+        return owners;
+    }
+
+    static void Scan(Dictionary<int, Root> roots) {
+        var tree = Snapshot();
+        var owners = Members(roots);
         var next = new Dictionary<int, Sample>();
         foreach (var e in tree.Values) {
-            if (!workers.Contains(e.name) || roots.ContainsKey(e.pid) || !UnderRoot(e, tree, roots)) continue;
+            if (!workers.Contains(e.name) || roots.ContainsKey(e.pid)) continue;
+            int owner;
+            if (!owners.TryGetValue(e.pid, out owner) && !UnderRoot(e, tree, roots)) continue;
             try {
                 using (var p = Process.GetProcessById(e.pid)) {
                     IntPtr handle = p.Handle;
@@ -106,8 +177,10 @@ public static class AgentCpu {
                     if (dt < 0.25 || dt > 5) continue;
                     double busy = (s.cpu - old.cpu) / dt;
                     if (busy < 0.45) continue;
-                    int root = FindRoot(e, s.start, tree, roots);
-                    if (root == 0) continue;
+                    bool memberOfScope;
+                    int root = owner != 0 && IsProcessInJob(handle, roots[owner].scope, out memberOfScope) && memberOfScope
+                        ? owner : FindRoot(e, s.start, tree, roots);
+                    if (root == 0 || roots[root].action <= 0) continue;
                     Budget b;
                     if (!jobs.TryGetValue(e.pid, out b)) {
                         // The snapshot may predate a PID reuse. Keep the original handle through assignment.
@@ -142,6 +215,7 @@ public static class AgentCpu {
             roots[int.Parse(fields[0])] = root;
             if (root.action > 0) high = true;
         }
+        Track(roots);
         foreach (int pid in new List<int>(jobs.Keys)) {
             var b = jobs[pid];
             Root root;
@@ -168,7 +242,12 @@ public static class AgentCpu {
             }
         } catch { return false; }
     }
-    public static void Release() { foreach (var b in jobs.Values) b.Close(); jobs.Clear(); }
+    public static void Release() {
+        foreach (var b in jobs.Values) b.Close();
+        jobs.Clear();
+        foreach (var r in tracked.Values) if (r.scope != IntPtr.Zero) CloseHandle(r.scope);
+        tracked.Clear();
+    }
 }
 '@
 try {

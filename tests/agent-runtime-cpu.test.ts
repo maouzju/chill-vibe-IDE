@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
+import { mkdtempSync, rmdirSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -26,6 +30,20 @@ test('ignore one spike, react to sustained pressure, relax only after sustained 
   assert.equal(cpuPressure([100, 100], 0), 0)
 })
 
+function pressureProbe(pid: number | undefined) {
+  assert.ok(pid)
+  const helper = createCpuHelper()
+  const responses = createInterface({ input: helper.stdout })[Symbol.asyncIterator]()
+  const registered = Date.now()
+  const send = async (action: number, time = registered) => {
+    helper.stdin.write(pid + ':' + time + ':' + action + '\n')
+    const line = await responses.next()
+    assert.ok(!line.done, 'helper closed before responding')
+    return line.value as string
+  }
+  return { send, close: () => helper.stdin.end() }
+}
+
 test('Windows: only hot descendants of a live registered root are capped, then released', {
   skip: process.platform !== 'win32', timeout: 30_000,
 }, async (t) => {
@@ -35,17 +53,9 @@ test('Windows: only hot descendants of a live registered root are capped, then r
     "let w=require('child_process').spawn(process.execPath,['-e',process.argv[1]],{windowsHide:true});console.log(w.pid);process.stdin.on('end',()=>w.kill()).resume()", worker],
     { windowsHide: true })
   const sibling = spawn(process.execPath, ['-e', worker], { windowsHide: true })
-  const helper = createCpuHelper()
-  t.after(() => { helper.stdin.end(); parent.stdin.end(); sibling.kill() })
+  const { send, close } = pressureProbe(parent.pid)
+  t.after(() => { close(); parent.stdin.end(); sibling.kill() })
   const [pid] = await once(createInterface({ input: parent.stdout }), 'line')
-  const responses = createInterface({ input: helper.stdout })[Symbol.asyncIterator]()
-  const registered = Date.now()
-  const send = async (action: number, time = registered) => {
-    helper.stdin.write(parent.pid + ':' + time + ':' + action + '\n')
-    const line = await responses.next()
-    assert.ok(!line.done, 'helper closed before responding')
-    return line.value as string
-  }
   assert.equal(await send(1, 1), '')
   await delay(650)
   assert.equal(await send(1, 1), '')
@@ -60,3 +70,66 @@ test('Windows: only hot descendants of a live registered root are capped, then r
   assert.equal(parent.exitCode, null)
   assert.equal(sibling.exitCode, null)
 })
+
+for (const detached of [true, false]) {
+  test('Windows: ' + (detached ? 'background worker survives its launcher' : 'Electron worker, not user Electron') + ' under pressure', {
+    skip: process.platform !== 'win32', timeout: 30_000,
+  }, async (t) => {
+    const exe = detached ? process.execPath : createRequire(import.meta.url)('electron') as string
+    const options = { windowsHide: true, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } }
+    // The orphan cannot receive a stop command over its launcher's stdin.
+    const flag = mkdtempSync(join(tmpdir(), 'cpu-worker-'))
+    t.after(() => rmdirSync(flag))
+    const work = `
+      const end=Date.now()+15000, exists=require('fs').existsSync
+      while (Date.now()<end && exists(${JSON.stringify(flag)})) {
+        const until=Date.now()+80; while (Date.now()<until) {}
+      }
+    `
+    const launch = `
+      const w = require('child_process').spawn(process.argv[1], ['-e', process.argv[2]], {
+        windowsHide: true, detached: ${detached}, stdio: ['ignore', 'ignore', 2]
+      })
+      console.log(w.pid)
+      w.unref()
+    `
+    const server = `
+      console.log('ready')
+      process.stdin.once('data', () => {
+        process.stdin.pause()
+        if (${detached}) {
+          const output = require('child_process').execFileSync(process.execPath,
+            ['-e', process.argv[3], process.argv[1], process.argv[2]], { windowsHide: true, stdio: ['ignore', 'pipe', 2] })
+          console.log(String(output).trim())
+        } else { ${launch} }
+      })
+      setTimeout(() => process.exit(), 22000)
+    `
+    // The registered PID can be a Node CLI shim; its real server predates the helper.
+    const root = spawn(process.execPath, ['-e', `
+      require('child_process').spawn(process.execPath, ['-e', ...process.argv.slice(1)], {
+        windowsHide: true, stdio: 'inherit'
+      })
+    `, server, exe, work, launch], options)
+    root.stderr.pipe(process.stderr)
+    const { send, close } = pressureProbe(root.pid)
+    const lines = createInterface({ input: root.stdout })[Symbol.asyncIterator]()
+    t.after(() => { close(); root.stdin.end(); root.kill() })
+    assert.equal((await lines.next()).value, 'ready')
+    assert.equal(await send(0), '')
+    root.stdin.write('go')
+    const pid = (await lines.next()).value
+    assert.match(pid, /^\d+$/)
+    await delay(400)
+    process.kill(Number(pid), 0)
+    const sibling = spawn(exe, ['-e', work], options)
+    t.after(() => { sibling.kill() })
+    assert.equal(await send(1), '')
+    await delay(1100)
+    const result = await send(1)
+    process.kill(Number(pid), 0)
+    assert.match(result, new RegExp('^' + pid + ':[1-9][0-9]*$'))
+    assert.equal(await send(1, 1), '', 'unregistering the original root releases its workers')
+    assert.equal(sibling.exitCode, null)
+  })
+}

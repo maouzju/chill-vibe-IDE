@@ -167,6 +167,66 @@ const createState = (): AppState => ({
 })
 
 describe('ideReducer pane layout', () => {
+  it('applies a burst of activity updates with linear ID reads while retaining the first slot and timestamp', () => {
+    const state = createState()
+    let reads = 0
+    const history = Array.from({ length: 320 }, (_, i) => ({
+      ...assistantMessage, get id() { reads++; return 'cmd-' + i },
+    }))
+    const duplicate = { ...assistantMessage, id: 'cmd-0', content: 'legacy' }
+    const card = state.columns[0]!.cards['card-1']!
+    card.messages = [...history, duplicate]
+    Object.freeze(card.messages)
+    const replay = history.map((_, i) => ({
+      ...assistantMessage, id: 'cmd-' + i, createdAt: 'later', content: 'done',
+    }))
+    const first = { ...assistantMessage, id: 'new', createdAt: 'first' }
+    const next = ideReducer(state, {
+      type: 'upsertMessages', columnId: 'column-1', cardId: card.id,
+      messages: [...replay.toReversed(), first, { ...first, createdAt: 'last', content: 'updated' }],
+    }).columns[0]!.cards[card.id]!.messages
+    assert.ok(reads <= 3 * history.length, `read ${reads} historical IDs for ${history.length} updates`)
+    assert.deepEqual(next.slice(0, history.length), replay.map(m => ({ ...m, createdAt: timestamp })))
+    assert.equal(next[history.length], duplicate)
+    assert.equal(next.length, history.length + 2)
+    assert.deepEqual(next.at(-1), { ...first, content: 'updated' })
+  })
+
+  it('appends a batch without copying the historical prefix for each addition', () => {
+    const state = createState()
+    const card = state.columns[0]!.cards['card-1']!
+    let reads = 0
+    const history = Array.from({ length: 40 }, (_, i) => ({ ...assistantMessage, id: 'old-' + i }))
+    card.messages = new Proxy(history, {
+      get(target, key, receiver) {
+        if (key === '0') reads++
+        return Reflect.get(target, key, receiver)
+      },
+    })
+    const additions = history.map((m, i) => ({ ...m, id: 'new-' + i }))
+    const next = ideReducer(state, {
+      type: 'appendMessages', columnId: 'column-1', cardId: card.id, messages: additions,
+    }).columns[0]!.cards[card.id]!.messages
+    assert.deepEqual(next, [...history, ...additions])
+    assert.ok(reads <= 3, `copied the history prefix ${reads} times`)
+  })
+
+  it('does not reserve filtered errors in upserts, but append dedupes every submitted ID', () => {
+    const state = createState()
+    const card = state.columns[0]!.cards['card-1']!
+    const error = { ...assistantMessage, content: 'API Error: busy (request id: 1)' }
+    card.messages = [error]
+    const retry = { ...error, id: 'retry', content: 'API Error: busy (request id: 2)' }
+    const boundary = { ...assistantMessage, id: 'prompt', role: 'user' as const }
+    const batch = [...Array.from({ length: 20 }, (_, i) => ({ ...assistantMessage, id: 'log-' + i })), retry, boundary, retry]
+    for (const type of ['upsertMessages', 'appendMessages'] as const) {
+      const result = ideReducer(state, { type, columnId: 'column-1', cardId: card.id, messages: batch })
+      const messages = result.columns[0]!.cards[card.id]!.messages
+      assert.deepEqual(messages.filter(m => m.id === 'retry'), type === 'upsertMessages' ? [retry] : [])
+      assert.equal(messages[0], error)
+    }
+  })
+
   it('keeps appendMessages idempotent when a streamed message is replayed', () => {
     const state = createState()
     state.columns[0]!.cards['card-1']!.messages = [assistantMessage]

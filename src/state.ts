@@ -1414,15 +1414,34 @@ export const insertPaneInSplit = (
     return createSplit(split.direction, children, split.ratios, split.id)
   })
 
+// 2026-12-17：逐段从头查找会为尾部回复反复读完全部历史。只判断存在性，
+// 从尾部找即可；不能只信 active ID，恢复时对应气泡可能还没补回来。
+export const hasChatMessageId = (messages: ChatMessage[], id: string) => {
+  for (let index = messages.length - 1; index >= 0; index--) {
+    if (messages[index]!.id === id) return true
+  }
+  return false
+}
+
 const upsertCardMessages = (messages: ChatMessage[], updates: ChatMessage[]) => {
   if (updates.length === 0) {
     return messages
   }
 
-  const nextMessages = [...messages]
+  const nextMessages = messages.slice()
+  // 重连回放 320 项曾读 51,360 次旧 ID（2026-12-17）。倒序建表保留 findIndex
+  // 的首次命中语义；实测约 8 项起建表才抵消分配成本，日常一两条仍直接查找。
+  const positions = updates.length >= 8 ? new Map<string, number>() : null
+  if (positions) {
+    for (let index = messages.length - 1; index >= 0; index--) {
+      positions.set(messages[index]!.id, index)
+    }
+  }
 
   for (const update of updates) {
-    const existingIndex = nextMessages.findIndex((message) => message.id === update.id)
+    const existingIndex = positions
+      ? positions.get(update.id) ?? -1
+      : nextMessages.findIndex((message) => message.id === update.id)
 
     if (existingIndex < 0) {
       // 流式路径走 upsert 而不是 append，之前只在 append 去重，2026-11-12 截图连续 12 条
@@ -1430,6 +1449,7 @@ const upsertCardMessages = (messages: ChatMessage[], updates: ChatMessage[]) => 
       if (isDuplicateTrailingErrorMessage(nextMessages, update)) {
         continue
       }
+      positions?.set(update.id, nextMessages.length)
       nextMessages.push(update)
       continue
     }
@@ -1448,23 +1468,24 @@ const appendUniqueCardMessages = (messages: ChatMessage[], additions: ChatMessag
     return messages
   }
 
-  const seenIds = new Set(messages.map((message) => message.id))
-  const uniqueAdditions: ChatMessage[] = []
+  const seenIds = additions.length > 1 ? new Set(messages.map((message) => message.id)) : null
+  let nextMessages = messages
 
   for (const addition of additions) {
-    if (seenIds.has(addition.id)) {
+    if (seenIds ? seenIds.has(addition.id) : hasChatMessageId(messages, addition.id)) {
       continue
     }
 
-    seenIds.add(addition.id)
+    seenIds?.add(addition.id)
     // 兜底重试每轮失败都会追加同一句报错；连续重复只留第一条（fallback-retry.ts）。
-    if (isDuplicateTrailingErrorMessage(uniqueAdditions.length > 0 ? [...messages, ...uniqueAdditions] : messages, addition)) {
+    if (isDuplicateTrailingErrorMessage(nextMessages, addition)) {
       continue
     }
-    uniqueAdditions.push(addition)
+    if (nextMessages === messages) nextMessages = messages.slice()
+    nextMessages.push(addition)
   }
 
-  return uniqueAdditions.length > 0 ? [...messages, ...uniqueAdditions] : messages
+  return nextMessages
 }
 
 const settleStoppedStreamMessages = (messages: ChatMessage[]) => {

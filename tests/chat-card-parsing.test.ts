@@ -1317,6 +1317,19 @@ test('buildRenderableMessages routes todo snapshots to the dock, not the transcr
   assert.equal(result.length, 2)
 })
 
+test('reused tool entries respect changing group boundaries around docked messages', () => {
+  const first = makeToolMessage('Read', 'Read file.ts')
+  const second = makeToolMessage('Write', 'Write file.ts')
+  const groupLengths = (between: ChatMessage) =>
+    buildRenderableMessages([first, between, second]).map(entry =>
+      entry.type === 'tool-group' ? entry.items.length : entry.message.id)
+  const status = makeAgentsStatusMessage([{ threadId: 'child' }])
+  assert.deepEqual(groupLengths(status), [2])
+  assert.deepEqual(groupLengths(makeTodoMessage('todo', ['in_progress'])), [1, 1])
+  assert.deepEqual(groupLengths(makeMessage({ id: 'note', content: 'next step' })), [1, 'note', 1])
+  assert.deepEqual(groupLengths(status), [2])
+})
+
 test('selectDockedTodo returns the latest snapshot while work is unfinished', () => {
   const docked = selectDockedTodo([
     makeTodoMessage('old', ['in_progress', 'pending', 'pending']),

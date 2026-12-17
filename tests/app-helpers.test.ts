@@ -43,6 +43,26 @@ const makeMessage = (role: ChatMessage['role'], content = ''): ChatMessage => ({
   createdAt: '2026-06-28T00:00:00.000Z',
 })
 
+test('streamed text checks the live tail without walking history or trusting a stale active item', () => {
+  const target = {
+    provider: 'codex' as const, streamId: 'turn', itemId: ' reply ',
+    activeItemId: 'reply', activeMessageId: createStructuredMessageId('codex', 'turn', 'reply'),
+  }
+  let historyReads = 0
+  const history = Array.from({ length: 320 }, (_, i) => ({
+    ...makeMessage('assistant'), get id() { historyReads++; return 'old-' + i },
+  }))
+  const tail = { ...makeMessage('assistant'), id: target.activeMessageId }
+  const expected = { messageId: tail.id, assistantItemId: 'reply' }
+  assert.deepEqual(resolveStreamedAssistantMessageTarget({ ...target, messages: [...history, tail] }), expected)
+  assert.equal(historyReads, 0)
+  assert.deepEqual(resolveStreamedAssistantMessageTarget({
+    ...target, messages: [tail, makeMessage('assistant', 'interleaved')],
+  }), expected)
+  const stale = resolveStreamedAssistantMessageTarget({ ...target, messages: history })
+  assert.equal(stale.messageToAppend?.id, tail.id)
+})
+
 test('agent-done sound URL respects the active base path', () => {
   assert.equal(getAgentDoneSoundUrl('/'), '/agent-done.wav')
   assert.equal(getAgentDoneSoundUrl('./'), './agent-done.wav')

@@ -326,16 +326,18 @@ const findLatestCompactBoundary = (
   return null
 }
 
-const getMessageRenderWeight = (message: ChatMessage) => {
-  let weight = message.content.length
-
-  if (message.meta) {
-    for (const [key, value] of Object.entries(message.meta)) {
-      weight += key.length + value.length
-    }
+// 同一次窗口计算可能正反各遍历一次。只记不可变 meta 的重量，正文随流增长，
+// 不能按消息 ID 缓存总重量（streaming-transcript-cost）。
+const metadataWeights = new WeakMap<NonNullable<ChatMessage['meta']>, number>()
+const getMessageRenderWeight = ({ content, meta }: ChatMessage) => {
+  if (!meta) return content.length
+  let weight = metadataWeights.get(meta)
+  if (weight === undefined) {
+    weight = 0
+    for (const [key, value] of Object.entries(meta)) weight += key.length + value.length
+    metadataWeights.set(meta, weight)
   }
-
-  return weight
+  return content.length + weight
 }
 
 const getLatestContextUserIndex = (messages: ChatMessage[]) => {

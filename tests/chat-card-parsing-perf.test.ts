@@ -22,10 +22,11 @@ const makeToolMessage = (id: number): ChatMessage => ({
       itemId: `call-${id}`,
       kind: 'tool',
       status: 'completed',
-      title: `Read file ${id}`,
+      toolName: 'Read',
+      summary: `Read file ${id}`,
     }),
   },
-} as unknown as ChatMessage)
+})
 
 const makeAssistantMessage = (id: number, content: string): ChatMessage => ({
   id: `assistant-${id}`,
@@ -33,7 +34,7 @@ const makeAssistantMessage = (id: number, content: string): ChatMessage => ({
   content,
   createdAt: new Date(0).toISOString(),
   meta: { provider: 'claude' },
-} as unknown as ChatMessage)
+})
 
 const paragraph =
   '这是一段普通的助手回复文本，描述实现方案与设计取舍，不含任何残渣词。\n' +
@@ -77,6 +78,49 @@ test('buildRenderableMessages reuses sanitize results across streaming deltas (s
     `40 deltas over a large history took ${Math.round(elapsed)}ms; ` +
       'per-delta full re-sanitize of unchanged history messages has regressed',
   )
+})
+
+test('unchanged prose survives multi-pane content-cache churn while its neighboring tools still matter', () => {
+  const histories = Array.from({ length: 6 }, (_, pane) =>
+    Array.from({ length: 80 }, (_, i) => makeAssistantMessage(pane * 100 + i, `history ${pane}:${i}\ncall`)),
+  )
+  const initial = histories.map(messages => buildRenderableMessages(messages))
+  for (const [pane, history] of histories.entries()) {
+    const next = buildRenderableMessages([...history, makeAssistantMessage(9999, 'new reply')])
+    for (const [i, entry] of initial[pane]!.entries()) {
+      const updated = next[i]!
+      assert.ok(entry.type === 'message' && updated.type === 'message')
+      assert.equal(updated.message.content, `history ${pane}:${i}`)
+      assert.equal(updated.message, entry.message, 'unchanged normalized history was recreated')
+    }
+  }
+  const prose = makeAssistantMessage(42, '保留这段\ncard\n正文')
+  const text = (messages: ChatMessage[]) =>
+    buildRenderableMessages(messages).flatMap(entry => entry.type === 'message' ? [entry.message.content] : [])
+  assert.deepEqual(text([prose]), [prose.content])
+  assert.deepEqual(text([prose, makeToolMessage(1)]), ['保留这段\n正文'])
+  assert.deepEqual(text([prose]), [prose.content])
+  assert.deepEqual(text([{ ...prose, content: 'changed' }]), ['changed'])
+})
+
+test('streaming preserves parsed tool items but not stale data for a replaced message', () => {
+  const command = makeToolMessage(1)
+  const makeCommand = (output: string) => ({
+    ...command, meta: { ...command.meta, kind: 'command',
+      structuredData: JSON.stringify({ itemId: 'call-1', status: 'completed', output }) },
+  })
+  const original = makeCommand('before')
+  const group = (item: ChatMessage, tail: string) => {
+    const [entry] = buildRenderableMessages([item, makeAssistantMessage(999, tail)])
+    assert.ok(entry?.type === 'tool-group')
+    return entry.items[0]!
+  }
+  const previous = group(original, 'a')
+  assert.equal(group(original, 'ab'), previous)
+  const current = group(makeCommand('after'), 'abc')
+  assert.ok(current.kind === 'command' && previous.kind === 'command')
+  assert.equal(current.data.output, 'after')
+  assert.equal(previous.data.output, 'before')
 })
 
 test('long-form assistant prose is never classified as retry chatter even when it mentions tooling keywords', () => {

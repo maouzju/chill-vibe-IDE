@@ -551,6 +551,7 @@ import {
 import {
   drainStreamRenderBufferActionsForColumn,
   createQueuedPersistenceStateSnapshot,
+  enqueueStreamActivity,
   enqueueStreamDeltaBufferEntry,
   getPersistenceVersion,
   getStreamRenderBufferColumnIds,
@@ -560,6 +561,7 @@ import {
   shouldSyncRuntimeSettings,
   shouldUseQueuedPersistenceForAction,
   streamRenderColumnYieldMs,
+  takeStreamActivitiesForCard,
   takeStreamDeltaBufferEntriesForCard,
   type StreamActivityBufferEntry,
   type StreamDeltaBufferEntry,
@@ -2556,12 +2558,11 @@ function App() {
 
   const flushBufferedActivitiesForCard = useCallback(
     (cardId: string) => {
-      const entry = activityBufferRef.current.get(cardId)
-      if (!entry || entry.messages.length === 0) {
+      const action = takeStreamActivitiesForCard(activityBufferRef.current, cardId)
+      if (!action) {
         return appStateRef.current
       }
 
-      activityBufferRef.current.delete(cardId)
       if (
         activityBufferRef.current.size === 0 &&
         deltaBufferRef.current.size === 0 &&
@@ -2573,12 +2574,6 @@ function App() {
         streamRenderInteractionDeferralStartedAtRef.current = null
       }
 
-      const action: IdeAction = {
-        type: 'upsertMessages',
-        columnId: entry.columnId,
-        cardId: entry.cardId,
-        messages: entry.messages,
-      }
       return applyAction(action)
     },
     [applyAction],
@@ -2586,18 +2581,7 @@ function App() {
 
   const enqueueActivityMessage = useCallback(
     (columnId: string, cardId: string, message: ChatMessage) => {
-      const buffer = activityBufferRef.current
-      const existing = buffer.get(cardId)
-      if (existing) {
-        const existingIndex = existing.messages.findIndex((current) => current.id === message.id)
-        if (existingIndex >= 0) {
-          existing.messages[existingIndex] = message
-        } else {
-          existing.messages.push(message)
-        }
-      } else {
-        buffer.set(cardId, { columnId, cardId, messages: [message] })
-      }
+      enqueueStreamActivity(activityBufferRef.current, columnId, cardId, message)
 
       if (
         streamRenderFlushHandleRef.current === null &&

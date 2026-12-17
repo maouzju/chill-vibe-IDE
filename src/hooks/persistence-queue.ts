@@ -53,7 +53,39 @@ export type StreamDeltaBufferEntry = {
 export type StreamActivityBufferEntry = {
   columnId: string
   cardId: string
-  messages: ChatMessage[]
+  messages: Map<string, ChatMessage>
+}
+
+// 回放时同一工具可能连续多次改状态。Map 覆盖值不改变首次插入顺序，
+// 也不必每次入队都扫描卡片的整个待提交批次（streaming-transcript-cost）。
+export const enqueueStreamActivity = (
+  buffer: Map<string, StreamActivityBufferEntry>,
+  columnId: string,
+  cardId: string,
+  message: ChatMessage,
+) => {
+  let entry = buffer.get(cardId)
+  if (!entry) {
+    entry = { columnId, cardId, messages: new Map() }
+    buffer.set(cardId, entry)
+  }
+  entry.messages.set(message.id, message)
+}
+
+export const takeStreamActivitiesForCard = (
+  buffer: Map<string, StreamActivityBufferEntry>,
+  cardId: string,
+) => {
+  const entry = buffer.get(cardId)
+  if (!entry) return
+  buffer.delete(cardId)
+  if (!entry.messages.size) return
+  return {
+    type: 'upsertMessages' as const,
+    columnId: entry.columnId,
+    cardId: entry.cardId,
+    messages: Array.from(entry.messages.values()),
+  }
 }
 
 export const enqueueStreamDeltaBufferEntry = (
@@ -183,14 +215,8 @@ export const drainStreamRenderBufferActionsForColumn = (
 
   for (const [cardId, entry] of activityBuffer.entries()) {
     if (entry.columnId !== columnId) continue
-    activityBuffer.delete(cardId)
-    if (entry.messages.length === 0) continue
-    actions.push({
-      type: 'upsertMessages',
-      columnId: entry.columnId,
-      cardId: entry.cardId,
-      messages: entry.messages,
-    })
+    const action = takeStreamActivitiesForCard(activityBuffer, cardId)
+    if (action) actions.push(action)
   }
 
   return actions

@@ -7,6 +7,7 @@ import {
   createQueuedPersistenceStateSnapshot,
   drainStreamRenderBufferActionsForColumn,
   defaultQueuedStateSaveDelayMs,
+  enqueueStreamActivity,
   enqueueStreamDeltaBufferEntry,
   getLiveChatContentChars,
   getQueuedStateSaveDelayMs,
@@ -20,6 +21,7 @@ import {
   streamRenderColumnYieldMs,
   streamRenderInteractionProtectionMs,
   streamRenderMaxInteractionDeferralMs,
+  takeStreamActivitiesForCard,
   takeStreamDeltaBufferEntriesForCard,
   shouldResetQueuedStateSaveTimer,
   shouldPersistActionImmediately,
@@ -189,7 +191,7 @@ describe('persistence queue', () => {
       ['card-2', {
         columnId: 'column-2',
         cardId: 'card-2',
-        messages: [activityMessage],
+        messages: new Map([[activityMessage.id, activityMessage]]),
       }],
     ])
 
@@ -228,6 +230,32 @@ describe('persistence queue', () => {
     ])
     assert.equal(deltaBuffer.size, 0)
     assert.equal(activityBuffer.size, 0)
+  })
+
+  it('coalesces only within a card and drains the latest value once, in first-seen order', () => {
+    const buffer = new Map()
+    let reads = 0
+    const events = Array.from({ length: 320 }, (_, i) => ({
+      get id() { reads++; return 'item-' + i }, role: 'assistant' as const, content: '',
+      createdAt: '2026-12-17T00:00:00Z',
+    }))
+    for (const message of events) enqueueStreamActivity(buffer, 'col', 'a', message)
+    assert.ok(reads <= 3 * events.length, `read ${reads} buffered IDs`)
+    const updated = { ...events[0]!, content: 'done' }
+    enqueueStreamActivity(buffer, 'col', 'b', events[0]!)
+    enqueueStreamActivity(buffer, 'col', 'a', updated)
+    const immediate = takeStreamActivitiesForCard(buffer, 'a')
+    assert.deepEqual(immediate, {
+      type: 'upsertMessages', columnId: 'col', cardId: 'a', messages: [updated, ...events.slice(1)],
+    })
+    assert.equal(takeStreamActivitiesForCard(buffer, 'a'), undefined)
+    enqueueStreamActivity(buffer, 'col', 'a', events[0]!)
+    const drained = drainStreamRenderBufferActionsForColumn(new Map(), buffer, 'col')
+    assert.deepEqual(drained, ['b', 'a'].map(cardId => ({
+      type: 'upsertMessages', columnId: 'col', cardId, messages: [events[0]],
+    })))
+    assert.equal(buffer.size, 0)
+    assert.equal(immediate?.messages[0], updated)
   })
 
   it('backs off queued saves further when several sessions stream at once', () => {

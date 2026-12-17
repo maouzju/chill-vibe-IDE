@@ -12,7 +12,7 @@ import type {
   StreamAssistantMessage,
   StreamCompletion,
 } from '../shared/schema'
-import { findPaneInLayout } from './state'
+import { findPaneInLayout, hasChatMessageId } from './state'
 import { getLocaleText } from '../shared/i18n'
 import { AUTOMATIONBOARD_TOOL_MODEL, BRAINSTORM_TOOL_MODEL, GIT_TOOL_MODEL, STICKYNOTE_TOOL_MODEL } from '../shared/models'
 import type { ChatStreamSource } from './api'
@@ -672,7 +672,7 @@ export const resolveStreamedAssistantMessageTarget = ({
   const normalizedItemId = itemId?.trim()
   if (normalizedItemId) {
     const messageId = createStructuredMessageId(provider, streamId, normalizedItemId)
-    if (messages.some((message) => message.id === messageId)) {
+    if (hasChatMessageId(messages, messageId)) {
       return { messageId, assistantItemId: normalizedItemId }
     }
 

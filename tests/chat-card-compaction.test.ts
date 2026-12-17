@@ -577,6 +577,24 @@ describe('chat card compaction window', () => {
     assert.deepEqual(compactWindow.visibleMessages, messages.slice(compactWindow.hiddenMessageCount))
   })
 
+  it('reuses unchanged metadata weights without ignoring updated payloads or growing text', () => {
+    let reads = 0
+    const messages = Array.from({ length: 180 }, (_, i) =>
+      makeMessage('m' + i, 'assistant', '', {
+        kind: 'command', get structuredData() { reads++; return 'x'.repeat(100) },
+      }),
+    )
+    assert.equal(getWindow(messages, 'codex').hiddenMessageCount, 0)
+    reads = 0
+    const updated = messages.slice()
+    updated[0] = { ...messages[0]!, meta: { structuredData: 'x'.repeat(2_000_000) } }
+    assert.ok(getWindow(updated, 'codex').hiddenMessageCount > 0)
+    assert.equal(reads, 0)
+    updated[0] = { ...messages[0]!, content: 'x'.repeat(2_000_000) }
+    assert.ok(getWindow(updated, 'codex').hiddenMessageCount > 0)
+    assert.equal(getWindow(messages, 'codex').hiddenMessageCount, 0)
+  })
+
   it('does not auto-fold moderately metadata-heavy structured chats', () => {
     const messages = Array.from({ length: 40 }, (_, index) =>
       makeMessage(`m${index + 1}`, 'assistant', '', {

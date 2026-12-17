@@ -848,7 +848,21 @@ export const getStickyRenderableUserMessageId = (
   return previousStickyMessageId
 }
 
-const isEmptySkippableMessage = (message: ChatMessage) => {
+// 2026-12-17：6 栏各 80 条回复就能让 400 项的内容缓存循环清空，逐段重扫全部历史。
+// 只按 reducer 的不可变消息复用与邻居无关的结果；不能按 ID 缓存（工具状态会替换），
+// 也不能缓存分组或邻接判定。内容缓存仍为恢复时的浅拷贝服务。
+const memoizeMessage = <T,>(read: (message: ChatMessage) => T) => {
+  const cache = new WeakMap<ChatMessage, T>()
+  return (message: ChatMessage): T => {
+    const cached = cache.get(message)
+    if (cached !== undefined) return cached
+    const value = read(message)
+    cache.set(message, value)
+    return value
+  }
+}
+
+const isEmptySkippableMessage = memoizeMessage((message) => {
   if (isHiddenCompactBoundaryMessage(message)) return true
   if (sanitizeLeakedClaudeCallMarkerContent(message).trim()) return false
   if (message.meta?.imageAttachments) return false
@@ -861,7 +875,7 @@ const isEmptySkippableMessage = (message: ChatMessage) => {
   if (message.role === 'assistant' && !kind) return true
 
   return false
-}
+})
 
 const isLeakedCallMarkerLine = (line: string) => {
   const normalized = line.trim().toLowerCase()
@@ -1152,14 +1166,14 @@ const sanitizeLeakedClaudeCallMarkerContent = (
 }
 
 
-const normalizeLeakedClaudeCallMarkerMessage = (
-  message: ChatMessage,
-  options: { includeAmbiguousClaudeMarkers?: boolean } = {},
-): ChatMessage => {
-  const content = sanitizeLeakedClaudeCallMarkerContent(message, options)
+const createTextNormalizer = (includeAmbiguousClaudeMarkers: boolean) =>
+  memoizeMessage((message) => {
+    const content = sanitizeLeakedClaudeCallMarkerContent(message, { includeAmbiguousClaudeMarkers })
+    return content === message.content ? message : { ...message, content }
+  })
 
-  return content === message.content ? message : { ...message, content }
-}
+const normalizeText = createTextNormalizer(false)
+const normalizeTextNearActivity = createTextNormalizer(true)
 
 const isClaudeStructuredActivityMessage = (message: ChatMessage | undefined) => {
   if (!message) return false
@@ -1186,7 +1200,8 @@ const isStandaloneClaudeCountResidueNearToolActivity = (
   if (message.role !== 'assistant') return false
   if (message.meta?.kind) return false
   if (message.meta?.imageAttachments) return false
-  if (message.content.trim().toLowerCase() !== 'count') return false
+  const word = message.content.trim()
+  if (word.length !== 5 || word.toLowerCase() !== 'count') return false
 
   return (
     message.meta?.provider === 'claude' ||
@@ -1322,49 +1337,27 @@ const contentHasAmbiguousClaudeProtocolMarkerLine = (content: string) =>
     content.split(/\r?\n/).some((line) => isAmbiguousClaudeProtocolMarkerLine(line)),
   )
 
-const isAmbiguousClaudeProtocolMarkerResidueNearToolActivity = (
-  messages: ChatMessage[],
-  index: number,
-) => {
-  const message = messages[index]
-  if (!message) return false
-  if (message.role !== 'assistant') return false
-  if (message.meta?.provider !== 'claude') return false
-  if (message.meta?.kind) return false
-  if (message.meta?.imageAttachments) return false
+const getAssistantTextTraits = memoizeMessage(({ content, meta }) => ({
+  retry: isClaudeTypedToolRetryChatterContent(content),
+  apology: isClaudeTypedToolApologyFragmentContent(content),
+  ambiguous: meta?.provider === 'claude' && contentHasAmbiguousClaudeProtocolMarkerLine(content),
+}))
 
-  if (!contentHasAmbiguousClaudeProtocolMarkerLine(message.content)) {
-    return false
-  }
+const getTranscriptMessage = (messages: ChatMessage[], index: number) => {
+  const message = messages[index]!
+  if (!canContainLeakedClaudeCallMarker(message)) return message
 
-  return (
+  const { retry, apology, ambiguous } = getAssistantTextTraits(message)
+  const skip = retry
+    ? hasClaudeStructuredActivityNearby(messages, index, 2)
+    : apology && hasClaudeTypedToolRetryChatterNearby(messages, index, 1) &&
+      hasClaudeStructuredActivityNearby(messages, index, 3)
+  if (skip) return null
+
+  return ambiguous && (
     hasClaudeStructuredActivityNearby(messages, index, 1) ||
     hasClaudeTypedToolRetryChatterNearby(messages, index, 2)
-  )
-}
-
-const isClaudeTypedToolRetryChatterNearToolActivity = (
-  messages: ChatMessage[],
-  index: number,
-) => {
-  const message = messages[index]
-  if (!message) return false
-  if (message.role !== 'assistant') return false
-  if (message.meta?.kind) return false
-  if (message.meta?.imageAttachments) return false
-
-  if (isClaudeTypedToolRetryChatterContent(message.content)) {
-    return hasClaudeStructuredActivityNearby(messages, index, 2)
-  }
-
-  if (isClaudeTypedToolApologyFragmentContent(message.content)) {
-    return (
-      hasClaudeTypedToolRetryChatterNearby(messages, index, 1) &&
-      hasClaudeStructuredActivityNearby(messages, index, 3)
-    )
-  }
-
-  return false
+  ) ? normalizeTextNearActivity(message) : normalizeText(message)
 }
 
 const mergeAdjacentAskUserMessages = (
@@ -1421,147 +1414,72 @@ const mergeAdjacentAskUserMessages = (
   return { merged: mergedMessage, nextIndex: lookahead }
 }
 
+const getToolGroupItem = memoizeMessage((message): StructuredToolGroupItem | null => {
+  const command = parseStructuredCommandMessage(message)
+  if (command) return { kind: 'command', message, data: command }
+  const tool = parseStructuredToolMessage(message)
+  if (tool) return { kind: 'tool', message, data: tool }
+  const edits = parseStructuredEditsMessage(message)
+  return edits ? { kind: 'edits', message, data: edits } : null
+})
+
 export const buildRenderableMessages = (messages: ChatMessage[]): RenderableMessage[] => {
   const items: RenderableMessage[] = []
-  let index = 0
+  let group: StructuredToolGroupItem[] | null = null
 
-  while (index < messages.length) {
-    const isTypedToolRetryChatter = isClaudeTypedToolRetryChatterNearToolActivity(messages, index)
-    const hasAmbiguousProtocolMarkerResidue =
-      isAmbiguousClaudeProtocolMarkerResidueNearToolActivity(messages, index)
-    const currentMessage = normalizeLeakedClaudeCallMarkerMessage(messages[index]!, {
-      includeAmbiguousClaudeMarkers:
-        isTypedToolRetryChatter || hasAmbiguousProtocolMarkerResidue,
-    })
-
-    const command = parseStructuredCommandMessage(currentMessage)
-    const tool = parseStructuredToolMessage(currentMessage)
-    const edits = parseStructuredEditsMessage(currentMessage)
-    const todo = parseStructuredTodoMessage(currentMessage)
-    const agents = parseStructuredAgentsMessage(currentMessage)
-
-    if (!command && !tool && !edits) {
-      if (isStandaloneClaudeProtocolResidueNearToolActivity(currentMessage, messages[index - 1], messages[index + 1])) {
-        index += 1
-        continue
+  for (let index = 0; index < messages.length; index++) {
+    const raw = messages[index]!
+    const tool = getToolGroupItem(raw)
+    if (tool) {
+      if (!group) {
+        group = []
+        items.push({ type: 'tool-group', items: group })
       }
-      if (isTypedToolRetryChatter) {
-        index += 1
-        continue
-      }
-
-      if (agents?.view === 'status') {
-        // 运行中子代理状态卡由 selectDockedAgentStatus 送到卡片底部的沉底单窗口，
-        // 不再作为转录条目（2026-09-10，见 docs/specs/claude-subagent-progress Slice 3）。
-        index += 1
-        continue
-      }
-
-      if (todo) {
-        // 任务清单由 selectDockedTodo 送到卡片底部的沉底面板，不再作为转录条目（2026-11-30）。
-        index += 1
-        continue
-      }
-
-      if (agents) {
-        // Codex 的 spawn/close 通知在保存的历史里会因 itemId 不同而重复出现，紧邻且内容相同时只保留第一条。
-        const previous = items.at(-1)
-        if (currentMessage.meta?.provider === 'codex' && agents.agents.length > 0
-          && (agents.tool === 'spawnAgent' || agents.tool === 'closeAgent')
-          && previous?.type === 'message' && previous.message.meta?.provider === 'codex') {
-          const prior = parseStructuredAgentsMessage(previous.message)
-          if (prior && JSON.stringify({ ...prior, itemId: agents.itemId }) === JSON.stringify(agents)) {
-            index += 1
-            continue
-          }
-        }
-        items.push({
-          type: 'message',
-          message: currentMessage,
-        })
-        index += 1
-        continue
-      }
-
-      if (currentMessage.meta?.kind === 'ask-user') {
-        const mergeResult = mergeAdjacentAskUserMessages(messages, index)
-        if (mergeResult) {
-          items.push({ type: 'message', message: mergeResult.merged })
-          index = mergeResult.nextIndex
-          continue
-        }
-      }
-
-      if (!isEmptySkippableMessage(currentMessage)) {
-        items.push({
-          type: 'message',
-          message: currentMessage,
-        })
-      }
-      index += 1
+      group.push(tool)
       continue
     }
 
-    const groupItems: StructuredToolGroupItem[] = []
-
-    while (index < messages.length) {
-      const shouldSkipTypedToolRetryChatter = isClaudeTypedToolRetryChatterNearToolActivity(messages, index)
-      const hasAmbiguousProtocolMarkerResidue =
-        isAmbiguousClaudeProtocolMarkerResidueNearToolActivity(messages, index)
-      const msg = normalizeLeakedClaudeCallMarkerMessage(messages[index]!, {
-        includeAmbiguousClaudeMarkers:
-          shouldSkipTypedToolRetryChatter || hasAmbiguousProtocolMarkerResidue,
-      })
-      const cmd = parseStructuredCommandMessage(msg)
-      const tl = parseStructuredToolMessage(msg)
-      const ed = parseStructuredEditsMessage(msg)
-
-      // 症状：Claude 派发子代理后「正在运行的子智能体」面板整个不出现。
-      // 根因：派发必然先产生一张 Task/Agent 工具卡，紧随其后的 agents 状态卡落进本分组
-      //       循环；循环只认 command/tool/edits，其余全交给 isEmptySkippableMessage —— 而
-      //       所有结构化卡片的 content 恒为空（app-helpers.ts createStructuredActivityMessage），
-      //       于是能正常解析的 agents/todo 卡被当成「解析失败的坏卡」静默丢弃。
-      // 被否决：把 'agents' 从 isEmptySkippableMessage 的 kind 名单里删掉——那会让真正
-      //       structuredData 缺失的坏 agents 卡渲染成空气泡。这里 break 让外层的
-      //       `if (todo || agents)` 分支照常把它渲染成独立卡片。
-      if (!cmd && !tl && !ed) {
-        const groupedAgents = parseStructuredAgentsMessage(msg)
-        if (groupedAgents?.view === 'status') {
-          // 沉底面板的数据源，转录里直接跳过；后面的工具卡继续并入本分组。
-          index += 1
-          continue
-        }
-        if (parseStructuredTodoMessage(msg) || groupedAgents) {
-          break
-        }
-      }
-
-      if (cmd) {
-        groupItems.push({ kind: 'command', message: msg, data: cmd })
-      } else if (tl) {
-        groupItems.push({ kind: 'tool', message: msg, data: tl })
-      } else if (ed) {
-        groupItems.push({ kind: 'edits', message: msg, data: ed })
-      } else if (
-        isEmptySkippableMessage(msg) ||
-        isStandaloneClaudeProtocolResidueNearToolActivity(msg, messages[index - 1], messages[index + 1]) ||
-        shouldSkipTypedToolRetryChatter
-      ) {
-        // Skip broken structured messages that failed to parse, plus Claude
-        // protocol residue that can appear between adjacent tool groups.
-        index += 1
-        continue
-      } else {
-        break
-      }
-
-      index += 1
+    const message = getTranscriptMessage(messages, index)
+    if (!message || isStandaloneClaudeProtocolResidueNearToolActivity(message, messages[index - 1], messages[index + 1])) {
+      continue
     }
 
-    items.push({
-      type: 'tool-group',
-      items: groupItems,
-    })
+    // 结构化消息正文通常为空，须先识别有效的沉底卡再跳过坏卡。
+    // 子代理状态不切断工具组；任务清单虽然也沉底，却保留原有分组边界。
+    const agents = parseStructuredAgentsMessage(message)
+    if (agents?.view === 'status') continue
+    if (parseStructuredTodoMessage(message)) {
+      group = null
+      continue
+    }
+
+    if (agents) {
+      group = null
+      // Codex 的 spawn/close 通知在保存的历史里会因 itemId 不同而重复出现，紧邻且内容相同时只保留第一条。
+      const previous = items.at(-1)
+      if (message.meta?.provider === 'codex' && agents.agents.length > 0
+        && (agents.tool === 'spawnAgent' || agents.tool === 'closeAgent')
+        && previous?.type === 'message' && previous.message.meta?.provider === 'codex') {
+        const prior = parseStructuredAgentsMessage(previous.message)
+        if (prior && JSON.stringify({ ...prior, itemId: agents.itemId }) === JSON.stringify(agents)) continue
+      }
+      items.push({ type: 'message', message })
+      continue
+    }
+
+    if (message.meta?.kind === 'ask-user' && !(group && isEmptySkippableMessage(message))) {
+      const merged = mergeAdjacentAskUserMessages(messages, index)
+      if (merged) {
+        group = null
+        items.push({ type: 'message', message: merged.merged })
+        index = merged.nextIndex - 1
+        continue
+      }
+    }
+
+    if (isEmptySkippableMessage(message)) continue
+    group = null
+    items.push({ type: 'message', message })
   }
 
   return items

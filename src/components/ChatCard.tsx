@@ -166,7 +166,7 @@ import {
 } from '../diagnostics/stuck-pane-forensics'
 import { RepeatLoopStatus } from './RepeatLoopStatus'
 import { createDraftEchoTracker, createDraftSyncScheduler, draftSyncIdleMs } from './chat-draft-sync'
-import { collectPendingDraftsEvent } from '../hooks/persistence-queue'
+import { collectCardDraftEvent, collectPendingDraftsEvent } from '../hooks/persistence-queue'
 import {
   evaluateAutoUrge,
   getLatestAssistantTurnText,
@@ -2069,9 +2069,12 @@ const ChatCardView = ({
     scheduleComposerResize()
   }
   useEffect(() => {
+    const collectDraft = collectCardDraftEvent(card.id)
+    window.addEventListener(collectDraft, flushPendingDraftSync)
     window.addEventListener(collectPendingDraftsEvent, flushPendingDraftSync)
 
     return () => {
+      window.removeEventListener(collectDraft, flushPendingDraftSync)
       window.removeEventListener(collectPendingDraftsEvent, flushPendingDraftSync)
       flushPendingDraftSync()
       discardPendingDraftSync()
@@ -2080,7 +2083,7 @@ const ChatCardView = ({
         compositionEndUnlockHandleRef.current = null
       }
     }
-  }, [])
+  }, [card.id])
 
   const syncDraftFromCard = useCallback(
     (nextDraft: string) => {

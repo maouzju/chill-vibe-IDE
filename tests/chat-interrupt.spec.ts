@@ -685,6 +685,97 @@ const installMockApis = async (
   }
 }
 
+type StreamTestWindow = typeof window & {
+  __emitMockChatStreamEvent: (id: string, name: string, data: unknown) => number
+}
+
+test('an accepted mid-turn send cannot overtake an earlier buffered command', async ({ page }) => {
+  const mock = await installMockApis(page, {
+    initialCard: { provider: 'claude', status: 'streaming', streamId: 'stream-1', messages: [] },
+  })
+  await page.goto(appUrl)
+  await emitStreamEvent(page, 'stream-1', 'session', { sessionId: 'session-1' })
+  await page.evaluate(() => {
+    const bridge = window as StreamTestWindow
+    window.electronAPI!.injectChatMessage = async id => {
+      bridge.__emitMockChatStreamEvent(id, 'activity', {
+        kind: 'command', status: 'completed', itemId: 'cmd', command: 'echo hi',
+      })
+      return { injected: true }
+    }
+  })
+  await getActiveComposerTextarea(page).fill('Mid-turn reply')
+  await page.getByRole('button', { name: 'Send message' }).click()
+  await expect(page.locator('.message-user')).toContainText('Mid-turn reply')
+  await page.evaluate(() => window.dispatchEvent(new Event('pagehide')))
+  const messages = () => mock.readState().columns[0]!.cards['card-1']!.messages
+  await expect.poll(() => messages().length).toBe(2)
+  expect(messages().map(m => m.meta?.kind ?? m.content)).toEqual(['command', 'Mid-turn reply'])
+})
+
+const addMoveDestination = (state: ReturnType<typeof createPlaywrightState>) => {
+  const source = state.columns[0]!
+  const card = { ...source.cards['card-1']!, id: 'card-2', title: 'Other', messages: [] }
+  state.columns.push({
+    ...source, id: 'col-2', title: 'Second', workspacePath: 'd:\\Git\\elsewhere',
+    layout: { type: 'pane', id: 'col-2-pane', tabs: [card.id], activeTabId: card.id, tabHistory: [] },
+    cards: { [card.id]: { ...card, status: 'idle', streamId: undefined } },
+  })
+}
+
+for (const kind of ['delta', 'activity']) {
+  test(`moving a running tab keeps the last buffered ${kind} and its unsynced draft`, async ({ page }) => {
+    const mock = await installMockApis(page, { autoEmitDoneOnStop: false })
+    addMoveDestination(mock.readState())
+    await page.goto(appUrl)
+    await emitStreamEvent(page, 'stream-1', 'session', { sessionId: 'session-1' })
+    await getActiveComposerTextarea(page).first().fill('还没保存')
+    await page.locator('.pane-tab').filter({ hasText: 'Other' }).first().evaluate((tab, event) => {
+      const bridge = window as StreamTestWindow
+      const dataTransfer = new DataTransfer()
+      dataTransfer.setData('application/x-chill-vibe', JSON.stringify({
+        type: 'tab', columnId: 'col-1', paneId: 'col-1-pane', tabId: 'card-1',
+      }))
+      bridge.__emitMockChatStreamEvent('stream-1', event, event === 'delta'
+        ? { itemId: 'last', content: 'final chunk' }
+        : { kind: 'command', status: 'completed', itemId: 'last', command: 'echo hi' })
+      tab.dispatchEvent(new DragEvent('drop', { dataTransfer, bubbles: true, cancelable: true }))
+    }, kind)
+    const moved = () => mock.readState().columns[1]?.cards['card-1']
+    await expect.poll(() => moved()?.status).toBe('idle')
+    expect.soft(moved()?.messages.map(m => m.meta?.kind ?? m.content))
+      .toEqual(['Still answering', kind === 'delta' ? 'final chunk' : 'command'])
+    expect(moved()?.draft).toBe('还没保存')
+    expect(moved()?.streamId).toBeUndefined()
+  })
+}
+
+for (const firstKeyed of [true, false]) {
+  for (const final of ['complete', '']) {
+    const kind = firstKeyed ? 'keyed' : 'late-keyed'
+    test(`a late ${final ? 'final answer' : 'retraction'} for a ${kind} item cannot consume a different unkeyed reply`, async ({ page }) => {
+      const mock = await installMockApis(page)
+      await page.goto(appUrl)
+      await emitStreamEvent(page, 'stream-1', 'session', { sessionId: 'session-1' })
+      await page.evaluate(({ content, firstKeyed }) => {
+        const bridge = window as StreamTestWindow
+        const send = (name: string, payload: unknown) => bridge.__emitMockChatStreamEvent('stream-1', name, payload)
+        send('delta', { itemId: firstKeyed ? 'a' : undefined, content: 'partial' })
+        if (!firstKeyed) send('assistant_message', { itemId: 'a', content: 'initial' })
+        send('delta', { content: 'following' })
+        send('assistant_message', { itemId: 'a', content })
+        // Reconnect can replay the terminal event after the first retraction already removed A.
+        send('assistant_message', { itemId: 'a', content })
+        send('delta', { content: ' reply' })
+      }, { content: final, firstKeyed })
+      await expect(page.getByText('following reply', { exact: true }).first()).toBeVisible()
+      await page.evaluate(() => window.dispatchEvent(new Event('pagehide')))
+      await expect.poll(() => mock.readState().columns[0]!.cards['card-1']!.messages.map(m => m.content))
+        .toEqual(['Still answering', ...(final ? [final] : []), 'following reply'])
+    })
+  }
+}
+
 test('idle Claude send clears and refocuses the composer before slow request startup finishes', async ({
   page,
 }) => {

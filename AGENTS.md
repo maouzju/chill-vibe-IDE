@@ -934,4 +934,5 @@ A living list of traps that have wasted time before. **When you hit a new pitfal
 | 564 | Windows PowerShell 5.1 会把重定向的正常 stderr 包装为异常，check-all 可能被 Babel 提示打断；高负载下默认 14 个浏览器进程也会挤掉短动画。 | 以子进程退出码判定，检查 summary.json；可设 PW_WORKERS=3 限并发，不跳用例、不放宽断言。 |
 | 565 | 遮住时间仍有截图偏差：AM/PM 宽度不同，工作区名称跟着平移 1px；另有消息断言恰好在 5 秒保存延时到点时超时。 | 固定本地起始时刻但保留计时器，先等实际流 ID 持久化再查消息，不以重录截图或放宽断言替代。见 chat-interrupt。 |
 | 566 | 单栏流式基准很快，多栏却反复清洗全部正文。6 栏各 80 条回复会轮番挤掉 400 项的全局内容缓存。 | 按不可变消息对象复用独立解析结果，邻接判断和分组必须重算；按 ID 缓存会吞掉同 ID 的工具更新。见 streaming-transcript-cost、chat-card-parsing-perf。 |
+| 566C | 混合有编号和无编号的回复时，A 的迟到终态会冲掉 B 的首段；跨列先搬卡再停流会把草稿和尾段写到空位置。 | 先查本流内已有的消息绑定；移动前在源列收齐该卡。协议冷解析另测反引号后的任意切点和两端截断的长空白，不能只测整段输出。见 chat-interrupt、streaming-text-boundaries。 |
 | 567 | 输入中文未满 3 秒就退出，聊天和自动化看板的草稿都可能留在组件里。只在 pagehide 提交已晚；只读临时状态又会在 React 重算后向已关闭的后台重复写入。 | 全局保存先同步收集草稿并完成提交，再统一发出快照。验证时保持输入框聚焦直接退出，重开查值并检查没有晚到的保存错误。见 chat-draft-persistence、electron-automation-board-restart-runtime。 |

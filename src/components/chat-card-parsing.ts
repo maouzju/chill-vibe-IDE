@@ -1076,12 +1076,15 @@ const stripTrailingEmptyMarkdownFenceResidue = (content: string) => {
   let openFence: { marker: '`' | '~'; length: number; lineIndex: number } | null = null
 
   for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
-    const match = lines[lineIndex]?.match(/^[ \t]{0,3}(`{3,}|~{3,})(.*)$/)
+    // 只取围栏前缀。连续 ~ 后遇单独 CR 时，贪婪围栏和 .* 曾反复争抢同一行。
+    const line = lines[lineIndex]!
+    const match = line.match(/^[ \t]{0,3}(`{3,}|~{3,})/)
     if (!match) continue
 
     const fence = match[1]!
     const marker = fence[0] as '`' | '~'
-    const suffix = match[2] ?? ''
+    const suffix = line.slice(match[0].length)
+    if (/[\r\u2028\u2029]/.test(suffix)) continue
 
     if (!openFence) {
       openFence = { marker, length: fence.length, lineIndex }

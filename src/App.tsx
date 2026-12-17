@@ -550,6 +550,7 @@ import {
   shouldSignalGitChangeForActivity,
 } from './components/git-external-change-signal'
 import {
+  collectCardDraftEvent,
   drainStreamRenderBufferActionsForColumn,
   createQueuedPersistenceStateSnapshot,
   enqueueStreamActivity,
@@ -574,6 +575,7 @@ import { resolveSessionHistoryEntryForRestore } from './session-history-restore'
 import {
   findPaneForTab,
   findPaneInLayout,
+  hasChatMessageId,
   ideReducer,
   isColumnVisibleOnBoard,
   isUntouchedWorkspacePlaceholderColumn,
@@ -2021,11 +2023,19 @@ function App() {
     lastSavedState,
   ])
 
-  const applyActions = useCallback((actions: IdeAction[]) => {
-    if (actions.length === 0) {
+  const applyActions = useCallback((requested: IdeAction[]) => {
+    if (requested.length === 0) {
       return appStateRef.current
     }
 
+    // 2026-12-17：插话回执能越过更早收到的命令。不能按事件来源逐个补 flush：
+    // 在写入新条目的共同入口，先插入该卡待落地的活动，其他卡仍按列分帧。
+    const buffer = activityBufferRef.current
+    const actions = buffer.size ? requested.flatMap<IdeAction>(action => {
+      if (action.type !== 'appendMessages' && action.type !== 'upsertMessages') return action
+      const pending = takeStreamActivitiesForCard(buffer, action.cardId)
+      return pending ? [pending, action] : action
+    }) : requested
     const nextState = actions.reduce(ideReducer, appStateRef.current)
     appStateRef.current = nextState
     recordAppliedActionsForForensics(actions.map((action) => action.type))
@@ -6141,6 +6151,7 @@ function App() {
       source: ChatStreamSource,
       itemId?: string,
       model?: string,
+      linkedMessageId?: string,
     ) => {
       const active = activeStreamsRef.current.get(cardId)
       const messages = getColumn(columnId)?.cards[cardId]?.messages ?? []
@@ -6149,6 +6160,7 @@ function App() {
         provider,
         streamId,
         itemId,
+        linkedMessageId,
         activeMessageId: active?.assistantMessageId,
         activeItemId: active?.assistantItemId,
         model,
@@ -6243,6 +6255,9 @@ function App() {
 
       streamMeaningfulProgressRef.current.delete(card.id)
       resetStreamResponded(card.id)
+      // 仅为迟到的编号和撤回过的项保留本流内的绑定。不换已显示的消息 ID，
+      // 也不凭别轮可能复用的 itemId 查找历史。
+      const itemBindings = new Map<string, string>()
       const source = openChatStream(card.streamId, {
         onSession: ({ sessionId }) => {
           const before = getColumn(columnId)?.cards[card.id]
@@ -6277,6 +6292,7 @@ function App() {
             source,
             itemId,
             card.model,
+            itemId ? itemBindings.get(itemId.trim()) : undefined,
           )
 
           if (shouldResetStreamRecoveryAttemptsForText(content)) {
@@ -6329,18 +6345,26 @@ function App() {
             streamMeaningfulProgressRef.current.add(card.id)
             markRecoveryResumedIfActive(card.id)
           }
-          const assistantMessageId =
-            active?.assistantMessageId &&
-            (!active.assistantItemId || active.assistantItemId === payload.itemId)
-              ? active.assistantMessageId
-              : createStructuredMessageId(card.provider, card.streamId!, payload.itemId)
+          // 2026-12-17：A 的迟到终态/撤回曾清掉 B 的未编号首段。先找本条的
+          // 既有位置，再决定能否认领当前气泡；迟到的旧项不能夺走后续增量的目标。
+          const itemId = payload.itemId.trim()
+          const canonicalId = createStructuredMessageId(card.provider, card.streamId!, itemId)
+          const linkedId = itemBindings.get(itemId)
+          const knownId = linkedId ?? canonicalId
+          const activeId = active?.assistantMessageId
+          const earlier = activeId && activeId !== knownId &&
+            (linkedId !== undefined || hasChatMessageId(getColumn(columnId)?.cards[card.id]?.messages ?? [], knownId))
+          const assistantMessageId = !earlier && activeId && !active.assistantItemId ? activeId : knownId
+          // 撤回后气泡已经消失。保留规范 ID，使重复撤回仍指向空位置，而非下一条回复。
+          if (!payload.content) itemBindings.set(itemId, canonicalId)
+          else if (assistantMessageId !== knownId) itemBindings.set(itemId, assistantMessageId)
           deltaBufferRef.current.delete(assistantMessageId)
           flushBufferedAssistantDeltaForCard(card.id)
-          if (active) {
+          if (active && !earlier) {
             activeStreamsRef.current.set(card.id, {
               ...active,
               assistantMessageId,
-              assistantItemId: payload.itemId,
+              assistantItemId: itemId,
             })
           }
 
@@ -14899,6 +14923,13 @@ function App() {
                 targetPaneId,
               })
 
+              // 流缓冲和旧输入框都绑定源列。先搬卡再停流会把最后一段写到空位置，
+              // 组件卸载时才同步草稿也已经太迟。只在确认允许跨列后收集这一张。
+              if (moveSideEffects.stopBackgroundRun) {
+                window.dispatchEvent(new Event(collectCardDraftEvent(tabId)))
+                void closeStream(tabId, true)
+              }
+
               applyAction({
                 type: 'moveTab',
                 sourceColumnId,
@@ -14911,10 +14942,6 @@ function App() {
 
               if (moveSideEffects.clearQueuedSends) {
                 clearQueuedSends(tabId)
-              }
-
-              if (moveSideEffects.stopBackgroundRun) {
-                void closeStream(tabId, true)
               }
             }}
             onReorderTab={(paneId, tabId, index) =>

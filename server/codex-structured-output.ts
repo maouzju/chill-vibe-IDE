@@ -17,7 +17,9 @@ const readInteger = (record: Record<string, unknown>, key: string) =>
 const readRecord = (record: Record<string, unknown>, key: string) =>
   isRecord(record[key]) ? (record[key] as Record<string, unknown>) : null
 
-const codexAskUserTagPattern = /^<ask-user-question>\s*([\s\S]+?)\s*<\/ask-user-question>$/
+// 2026-12-17：截断的提问含 4000 个空格时旧版超过 8 秒。先定界再 trim，
+// 不要让两侧的空白和正文匹配器共同回溯。Codex 要求整条消息就是提问。
+const codexAskUserTagPattern = /^<ask-user-question>([\s\S]+)<\/ask-user-question>$/
 
 const codexStructuredAgentMessagePrefixPattern = /^(?:<ask-user-question>|{)/
 
@@ -366,7 +368,7 @@ const parseCodexAskUserActivity = (
   }
 
   try {
-    const parsed = JSON.parse(match[1]!) as unknown
+    const parsed = JSON.parse(match[1]!.trim()) as unknown
 
     if (!isRecord(parsed)) {
       return null

@@ -653,6 +653,7 @@ export const resolveStreamedAssistantMessageTarget = ({
   provider,
   streamId,
   itemId,
+  linkedMessageId,
   activeMessageId,
   activeItemId,
   model,
@@ -661,6 +662,7 @@ export const resolveStreamedAssistantMessageTarget = ({
   provider: Provider
   streamId: string
   itemId?: string
+  linkedMessageId?: string
   activeMessageId?: string
   activeItemId?: string
   model?: string
@@ -671,7 +673,7 @@ export const resolveStreamedAssistantMessageTarget = ({
 } => {
   const normalizedItemId = itemId?.trim()
   if (normalizedItemId) {
-    const messageId = createStructuredMessageId(provider, streamId, normalizedItemId)
+    const messageId = linkedMessageId ?? createStructuredMessageId(provider, streamId, normalizedItemId)
     if (hasChatMessageId(messages, messageId)) {
       return { messageId, assistantItemId: normalizedItemId }
     }
@@ -843,17 +845,16 @@ export const createStructuredActivityMessage = (
   },
 })
 
-const askUserXmlBlockPattern = /<ask-user-question>\s*[\s\S]*?<\/ask-user-question>/i
-const askUserXmlBlockGlobalPattern = /<ask-user-question>\s*[\s\S]*?<\/ask-user-question>/gi
+// 末块可能还在传，缺闭合时一直消费到文末；不能为每个起点回溯余下全文。
+const askUserXmlBlockGlobalPattern = /<ask-user-question>[\s\S]*?(?:<\/ask-user-question>|$)/gi
 const askUserXmlStartPattern = /<ask-user-question>/i
 const emptyMarkdownFencePattern = /```[a-zA-Z0-9]*\s*```/g
 
 const stripAskUserXmlBlocksFromAssistantText = (content: string) =>
   content
     .replace(askUserXmlBlockGlobalPattern, '')
-    .replace(/<ask-user-question>[\s\S]*$/i, '')
     .replace(emptyMarkdownFencePattern, '')
-    .replace(/[ \t]+\n/g, '\n')
+    .replace(/(?<![ \t])[ \t]+\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim()
 
@@ -874,7 +875,7 @@ export const finalizeStructuredActivityMessage = (
     streamingIndex >= 0 ? messages[streamingIndex]?.content ?? '' : ''
   const streamingHasAskUserXmlBlock =
     payload.kind === 'ask-user' &&
-    (askUserXmlBlockPattern.test(streamingContent) || askUserXmlStartPattern.test(streamingContent))
+    askUserXmlStartPattern.test(streamingContent)
   const strippedStreamingContent =
     streamingHasAskUserXmlBlock
       ? stripAskUserXmlBlocksFromAssistantText(streamingContent)

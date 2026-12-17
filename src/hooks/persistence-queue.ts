@@ -17,6 +17,7 @@ type QueuedStateSaveScheduleOptions = {
 
 export const defaultQueuedStateSaveDelayMs = 300
 export const collectPendingDraftsEvent = 'chill-vibe:collect-pending-drafts'
+export const collectCardDraftEvent = (cardId: string) => `chill-vibe:collect-card-draft:${cardId}`
 export const streamingQueuedStateSaveDelayMs = 5_000
 // Renderer-facing flush cadence for streaming output. These only batch React
 // renders; disk persistence has its own independent streaming throttle below.

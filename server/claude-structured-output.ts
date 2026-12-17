@@ -402,14 +402,15 @@ export const buildClaudeEditedFiles = (
 // close). When the open tag is instead followed by anything else — a backtick,
 // punctuation, prose — the model is merely *talking about* the tag, so it must
 // pass through untouched rather than swallow the surrounding explanation.
+const askUserTag = {
+  open: '<ask-user-question>',
+  close: '</ask-user-question>',
+  bodyStartsWith: ['{'],
+  toolCall: false,
+  allowLeadingWhitespace: false,
+} as const
 const STRIPPED_TAG_PAIRS = [
-  {
-    open: '<ask-user-question>',
-    close: '</ask-user-question>',
-    bodyStartsWith: ['{'],
-    toolCall: false,
-    allowLeadingWhitespace: false,
-  },
+  askUserTag,
   {
     open: '<function_calls>',
     close: '</function_calls>',
@@ -460,27 +461,10 @@ type StrippedTagPair = (typeof STRIPPED_TAG_PAIRS)[number]
 
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
-// Whether the text immediately following an open tag marks the start of a real
-// block (vs. the tag name merely being mentioned in prose). When the body has
-// not arrived yet (`rest` is empty) we optimistically treat it as a real block
-// so the streaming path keeps buffering until the next delta disambiguates.
-// Partial matches count too: a body of `<inv` is still a viable prefix of
-// `<invoke` and must keep buffering rather than be released early.
-const bodyLooksLikeRealBlock = (pair: StrippedTagPair, rest: string): boolean => {
-  const candidate = pair.allowLeadingWhitespace ? rest.replace(/^\s+/, '') : rest
-
-  if (candidate.length === 0) {
-    return true
-  }
-
-  return pair.bodyStartsWith.some((prefix) => {
-    const probe = candidate.slice(0, prefix.length)
-    return probe === prefix.slice(0, probe.length)
-  })
-}
-
-const isBacktickPrefixedTagMention = (text: string, openTagIndex: number): boolean =>
-  openTagIndex > 0 && text[openTagIndex - 1] === '`'
+// 单个交替匹配器按顺序找起点。2026-12-17 实测：每次对五个标签分别
+// indexOf，2 万个反引号示例会反复扫描整个后缀，单次 push 卡住后台 3.8 秒。
+const openTagPattern = new RegExp(STRIPPED_TAG_PAIRS.map(pair => escapeRegExp(pair.open)).join('|'), 'g')
+const pairsByOpen = new Map<string, StrippedTagPair>(STRIPPED_TAG_PAIRS.map(pair => [pair.open, pair]))
 
 // Some malformed typed tool calls are preceded by a stray one-word marker line
 // (`court`, `card`, …the word keeps mutating) immediately before `<invoke ...>`.
@@ -494,23 +478,25 @@ const stripTrailingTypedToolMarkerLine = (text: string): string =>
     (match, offset: number) => (offset === 0 ? '' : match.startsWith('\n') ? '\n' : ''),
   )
 
-const stripCompletedBlocks = (text: string): string => {
-  let result = text
+// 非流式调用只删除完整块，未闭合时保留原文。找不到闭合就停止该类扫描，
+// 不让每个嵌套的起点从头试一次。流式调用则另有截断时丢弃残块的约定。
+export const stripClaudeAskUserXmlBlocks = (text: string) => {
   for (const { open, close, bodyStartsWith, allowLeadingWhitespace } of STRIPPED_TAG_PAIRS) {
     const body = bodyStartsWith.map(escapeRegExp).join('|')
-    const leadingWhitespace = allowLeadingWhitespace ? '\\s*' : ''
-    result = result.replace(
-      new RegExp(
-        `${escapeRegExp(open)}${leadingWhitespace}(?:${body})[\\s\\S]*?${escapeRegExp(close)}`,
-        'g',
-      ),
-      '',
-    )
+    const opener = new RegExp(`${escapeRegExp(open)}${allowLeadingWhitespace ? '\\s*' : ''}(?:${body})`, 'g')
+    let result = ''
+    let from = 0
+    let match: RegExpExecArray | null
+    while ((match = opener.exec(text))) {
+      const end = text.indexOf(close, opener.lastIndex)
+      if (end < 0) break
+      result += text.slice(from, match.index)
+      from = opener.lastIndex = end + close.length
+    }
+    if (from) text = result + text.slice(from)
   }
-  return result
+  return text
 }
-
-export const stripClaudeAskUserXmlBlocks = (text: string) => stripCompletedBlocks(text)
 
 // Returns the index at which a *partial* open tag (for any stripped tag pair)
 // begins at the very end of `text`, or -1 when the tail cannot be the start of
@@ -538,157 +524,107 @@ const findTrailingOpenTagPrefix = (text: string): number => {
   return earliest
 }
 
-// Locate the earliest complete open tag among all stripped tag pairs.
-const findEarliestOpenTag = (
-  text: string,
-): { index: number; pair: StrippedTagPair } | null => {
-  let best: { index: number; pair: StrippedTagPair } | null = null
-
-  for (const pair of STRIPPED_TAG_PAIRS) {
-    const index = text.indexOf(pair.open)
-    if (index !== -1 && (best === null || index < best.index)) {
-      best = { index, pair }
-    }
-  }
-
-  return best
-}
-
-// Streaming-safe variant of `stripClaudeAskUserXmlBlocks`. Claude's
-// `--include-partial-messages` mode emits text one delta at a time, so a single
-// block is split across many chunks. A naive `.replace()` per chunk would leak
-// the raw XML because no individual chunk contains the whole tag. This stateful
-// stripper buffers just enough trailing text to recognise any stripped tag
-// across chunk boundaries and only releases content that is provably outside a
-// stripped block.
+// A cut can fall inside either tag, after the quoting backtick, or inside the
+// disambiguating body prefix. Once a block is confirmed its payload can never
+// be released, so retaining and searching it again on every delta is wasteful.
 export const createClaudeAskUserDeltaStripper = () => {
-  let buffer = ''
-  // How many real tool-call (`<function_calls>` / `<invoke>`) blocks have been
-  // removed — whether they arrived complete or were dropped as a truncated block
-  // on flush. The provider uses this to detect a turn whose only output was a
-  // tool call typed as text (so nothing executed) and auto-resume it.
+  let carry = ''
+  let afterBacktick = false
+  let candidate: StrippedTagPair | undefined
+  let possibleMarker = ''
+  let padding = ''
+  let block: StrippedTagPair | undefined
   let realToolCallBlockCount = 0
 
   return {
-    // Feed a streamed delta; returns the text that is safe to forward now.
     push(text: string): string {
-      buffer += text
-
+      if (!text) return ''
+      const input = carry + text
+      carry = ''
       let safe = ''
-      // Text up to this offset has been classified as safe-to-release; the
-      // scan cursor advances past open tags that turn out to be prose so the
-      // loop never revisits them.
-      let scanFrom = 0
+      let cursor = 0
 
       for (;;) {
-        const openTag = findEarliestOpenTag(buffer.slice(scanFrom))
+        if (block) {
+          const end = input.indexOf(block.close, cursor)
+          if (end < 0) {
+            // Only a final partial close can matter on the next push.
+            const last = input.lastIndexOf('<')
+            if (last >= cursor && block.close.startsWith(input.slice(last))) carry = input.slice(last)
+            return safe
+          }
+          if (block.toolCall) realToolCallBlockCount++
+          cursor = end + block.close.length
+          block = undefined
+        }
 
-        if (openTag === null) {
-          // No complete open tag ahead. Release everything except a trailing
-          // fragment that could still become an open tag once more deltas
-          // arrive.
-          const rest = buffer.slice(scanFrom)
-          const prefixIndex = findTrailingOpenTagPrefix(rest)
-
-          if (prefixIndex === -1) {
-            safe += rest
-            buffer = ''
+        if (candidate) {
+          // The wrapper alone allows arbitrary whitespace before <invoke.
+          // Keep it for a possible prose mention, but never scan it twice.
+          if (candidate.allowLeadingWhitespace) {
+            const start = cursor
+            while (cursor < input.length && /\s/.test(input[cursor]!)) cursor++
+            padding += input.slice(start, cursor)
+          }
+          if (candidate.bodyStartsWith.some(prefix => input.startsWith(prefix, cursor))) {
+            block = candidate
+          } else if (candidate.bodyStartsWith.some(prefix => prefix.startsWith(input.slice(cursor)))) {
+            carry = input.slice(cursor)
+            return safe
           } else {
-            safe += rest.slice(0, prefixIndex)
-            buffer = rest.slice(prefixIndex)
+            // A mere mention is not a tool call. Release even a word that
+            // would have been a synthetic marker before a confirmed block.
+            safe += possibleMarker + candidate.open + padding
           }
-
-          break
-        }
-
-        const absoluteIndex = scanFrom + openTag.index
-        const bodyStart = absoluteIndex + openTag.pair.open.length
-        const body = buffer.slice(bodyStart)
-
-        if (isBacktickPrefixedTagMention(buffer, absoluteIndex)) {
-          safe += buffer.slice(scanFrom, bodyStart)
-          scanFrom = bodyStart
+          possibleMarker = padding = ''
+          candidate = undefined
           continue
         }
 
-        if (!bodyLooksLikeRealBlock(openTag.pair, body)) {
-          // The tag name is merely mentioned in prose (e.g. inside backticks).
-          // Release the preceding text *and the open tag itself* verbatim, then
-          // keep scanning what follows so a later genuine block can still be
-          // stripped.
-          safe += buffer.slice(scanFrom, bodyStart)
-          scanFrom = bodyStart
-          continue
+        openTagPattern.lastIndex = cursor
+        const match = openTagPattern.exec(input)
+        if (!match) {
+          const rest = input.slice(cursor)
+          const partial = findTrailingOpenTagPrefix(rest)
+          const end = partial < 0 ? input.length : cursor + partial
+          carry = input.slice(end)
+          if (end > 0) afterBacktick = input[end - 1] === '`'
+          return safe + input.slice(cursor, end)
         }
 
-        // Everything before the open tag is outside the block and safe. For
-        // malformed typed tool calls, drop a trailing synthetic marker line that
-        // belongs to the broken tool payload rather than to the user-visible prose.
-        const prefixBeforeBlock = buffer.slice(scanFrom, absoluteIndex)
-        safe += openTag.pair.toolCall
-          ? stripTrailingTypedToolMarkerLine(prefixBeforeBlock)
-          : prefixBeforeBlock
-        buffer = buffer.slice(absoluteIndex)
-
-        const closeIndex = buffer.indexOf(openTag.pair.close)
-
-        if (closeIndex === -1) {
-          // Real block whose close tag has not arrived yet: keep buffering.
-          break
+        const end = openTagPattern.lastIndex
+        if (match.index === 0 ? afterBacktick : input[match.index - 1] === '`') {
+          safe += input.slice(cursor, end)
+        } else {
+          candidate = pairsByOpen.get(match[0])!
+          const prefix = input.slice(cursor, match.index)
+          const visible = candidate.toolCall ? stripTrailingTypedToolMarkerLine(prefix) : prefix
+          safe += visible
+          possibleMarker = prefix.slice(visible.length)
         }
-
-        // Drop the whole completed block and keep scanning from the start.
-        if (openTag.pair.toolCall) {
-          realToolCallBlockCount += 1
-        }
-        buffer = buffer.slice(closeIndex + openTag.pair.close.length)
-        scanFrom = 0
+        cursor = end
+        afterBacktick = false
       }
-
-      return safe
     },
 
-    // Flush any residual buffered text at stream end. Completed blocks are
-    // stripped, and a genuine but *unterminated* tool-call / ask-user block
-    // (its body already looked like a real block, so push() held it back waiting
-    // for a close tag that never came) is DROPPED rather than released. Such a
-    // half-block is broken machine output, never user prose: releasing it
-    // verbatim leaked `<parameter>` values like `count` into the chat, because
-    // the renderer's ReactMarkdown drops the `<invoke>`/`<parameter>` tags but
-    // keeps their inner text. A trailing *partial* open-tag prefix (a bare `<`
-    // that never grew into a tag) is ordinary prose and is kept. Prose that
-    // merely *names* a tag was already released during push() via
-    // bodyLooksLikeRealBlock, so it never reaches flush held back.
     flush(): string {
-      const remaining = buffer
-      buffer = ''
-
-      const stripped = stripCompletedBlocks(remaining)
-      const openTag = findEarliestOpenTag(stripped)
-
-      if (openTag) {
-        const body = stripped.slice(openTag.index + openTag.pair.open.length)
-        if (bodyLooksLikeRealBlock(openTag.pair, body)) {
-          if (openTag.pair.toolCall) {
-            realToolCallBlockCount += 1
-          }
-          const prefixBeforeBlock = stripped.slice(0, openTag.index)
-          return openTag.pair.toolCall
-            ? stripTrailingTypedToolMarkerLine(prefixBeforeBlock)
-            : prefixBeforeBlock
-        }
-      }
-
-      return stripped
+      // A partial opener is prose. A complete, still plausible opening or an
+      // unterminated block is machine output, including its last partial close.
+      const truncated = block ?? candidate
+      if (truncated?.toolCall) realToolCallBlockCount++
+      const result = truncated ? '' : carry
+      block = candidate = undefined
+      possibleMarker = padding = carry = ''
+      afterBacktick = false
+      return result
     },
 
-    // Number of real tool-call blocks this stripper has removed across its
-    // lifetime (completed during push or dropped as a truncated block on flush).
     consumedToolCallBlockCount(): number {
       return realToolCallBlockCount
     },
   }
 }
+
 
 // Claude occasionally emits the ask-user JSON with cosmetic deviations from
 // strict JSON: smart/curly quotes around keys and string values, trailing
@@ -701,7 +637,7 @@ const normaliseAskUserJsonText = (raw: string): string => {
   // Strip a leading/trailing markdown code fence if present, e.g. ```json ... ```
   if (text.startsWith('```')) {
     text = text.replace(/^```[a-zA-Z0-9]*\s*\n?/, '')
-    text = text.replace(/\s*```\s*$/, '')
+    if (text.endsWith('```')) text = text.slice(0, -3)
     text = text.trim()
   }
 
@@ -740,14 +676,15 @@ const parseClaudeAskUserXmlBlock = (
     return null
   }
 
-  const match = text.match(/<ask-user-question>\s*([\s\S]+?)\s*<\/ask-user-question>/)
-
-  if (!match) {
-    return null
-  }
+  // 提问可能嵌在正文内，也可能中途截断；先找边界再处理空白，避免共享空白反复回溯。
+  const { open, close } = askUserTag
+  const start = text.indexOf(open)
+  if (start === -1) return null
+  const end = text.indexOf(close, start + open.length)
+  if (end === -1) return null
 
   try {
-    const parsed = parseClaudeAskUserJson(match[1]!) as unknown
+    const parsed = parseClaudeAskUserJson(text.slice(start + open.length, end).trim()) as unknown
 
     if (parsed === null) {
       return null

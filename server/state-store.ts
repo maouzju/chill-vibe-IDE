@@ -2091,8 +2091,10 @@ export const atomicWriteFile = async (
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
-      // Step 1: Write WAL (intent log) and flush it
-      await writeFileSynced(getWalFilePath(dataDir), content, deps)
+      // 2026-12-17 打包实测：恢复会话后退出，重启被 0 字节 state.wal 拦住。
+      // 直接以 'w' 打开会先截断上一份有效日志；写完并同步后再原子替换。
+      // 不能在启动时忽略空日志，那会掩盖已发布日志的真实损坏。
+      await writeSidecarFileDurably(getWalFilePath(dataDir), content, deps)
 
       // Step 2: Write to temp file and flush it
       await writeFileSynced(tmpFile, content, deps)

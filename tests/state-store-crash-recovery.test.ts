@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it, beforeEach, afterEach } from 'node:test'
-import { mkdir, writeFile, rm, readdir, stat, open as realOpen, type FileHandle } from 'node:fs/promises'
+import { mkdir, readFile, writeFile, rm, readdir, stat, open as realOpen, type FileHandle } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
@@ -202,6 +202,36 @@ describe('state-store crash recovery', () => {
   })
 
   // Slice 4 —— 落盘顺序：WAL 的生命周期必须严格长于数据落盘
+  for (const hasWal of [false, true]) {
+    it(`a failed first write never publishes an empty WAL (prior WAL: ${hasWal})`, async () => {
+      const { atomicWriteFile, loadStateForRenderer } = await import('../server/state-store.ts')
+      const statePath = path.join(tmpDir, 'state.json')
+      const walPath = path.join(tmpDir, 'state.wal')
+      const current = JSON.stringify(withMessages('D:/current'))
+      const pending = JSON.stringify(withMessages('D:/pending'))
+      await writeFile(statePath, current)
+      if (hasWal) await writeFile(walPath, pending)
+
+      // End each attempt after the OS has opened/truncated the file, before its first byte.
+      const interruptedOpen: typeof realOpen = async (file, flags, mode) => {
+        const handle = await realOpen(file, flags, mode)
+        await handle.close()
+        throw new Error('interrupted before first byte')
+      }
+      await assert.rejects(
+        atomicWriteFile(statePath, JSON.stringify(withMessages('D:/next')), tmpDir, { open: interruptedOpen }),
+        /interrupted before first byte/u,
+      )
+      assert.equal(await readFile(statePath, 'utf8'), current)
+      assert.equal(existsSync(walPath), hasWal)
+      if (hasWal) assert.equal(await readFile(walPath, 'utf8'), pending)
+      assert.deepEqual((await readdir(tmpDir)).filter(name => name.endsWith('.tmp')), [])
+      const loaded = await loadStateForRenderer()
+      assert.ok(!loaded.recovery.startup?.issues.length)
+      assert.equal(loaded.state.columns[0]?.workspacePath, hasWal ? 'D:/pending' : 'D:/current')
+    })
+  }
+
   it('fsyncs the wal, the temp file and the target before dropping the wal', async () => {
     const stateStore = await import('../server/state-store.ts')
     const atomicWriteFile = (stateStore as unknown as {

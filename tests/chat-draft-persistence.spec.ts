@@ -5,62 +5,29 @@ import { installMockElectronBridge } from './electron-bridge.ts'
 import { createPlaywrightState } from './playwright-state.ts'
 import { appUrl } from './playwright-app-url.ts'
 
+const createDraftState = (...titles: string[]) => {
+  const state = createDefaultState('d:\\Git\\chill-vibe', 'zh-CN')
+  const column = state.columns[0]!
+  const cards = titles.map((title, index) => ({
+    ...createCard(title, 560, 'codex', 'gpt-5.5', 'medium'),
+    id: `card-${index + 1}`,
+  }))
+  state.columns = [{
+    ...column,
+    id: 'col-1',
+    model: 'gpt-5.5',
+    layout: createPane(cards.map(card => card.id), cards[0]!.id, 'col-1-pane'),
+    cards: Object.fromEntries(cards.map(card => [card.id, card])),
+  }]
+  return createPlaywrightState(state)
+}
+
 const installMockApis = async (page: Page, initialState?: ReturnType<typeof createPlaywrightState>) => {
   await installMockElectronBridge(page)
 
   let saveStateRequests = 0
   let snapshotRequests = 0
-  let state = initialState ?? createPlaywrightState({
-    version: 1 as const,
-    settings: {
-      language: 'zh-CN' as const,
-      theme: 'dark' as const,
-      fontScale: 1,
-      lineHeightScale: 1,
-      resilientProxyEnabled: true,
-      requestModels: {
-        codex: 'gpt-5.5',
-        claude: 'claude-opus-4-7',
-      },
-      modelReasoningEfforts: {
-        codex: {},
-        claude: {},
-      },
-      providerProfiles: {
-        codex: {
-          activeProfileId: '',
-          profiles: [],
-        },
-        claude: {
-          activeProfileId: '',
-          profiles: [],
-        },
-      },
-    },
-    updatedAt: new Date().toISOString(),
-    columns: [
-      {
-        id: 'col-1',
-        title: 'Draft Persistence',
-        provider: 'codex' as const,
-        workspacePath: 'd:\\Git\\chill-vibe',
-        model: 'gpt-5.5',
-        cards: [
-          {
-            id: 'card-1',
-            title: 'Feature Chat',
-            status: 'idle' as const,
-            size: 560,
-            provider: 'codex' as const,
-            model: 'gpt-5.5',
-            reasoningEffort: 'medium',
-            draft: '',
-            messages: [],
-          },
-        ],
-      },
-    ],
-  })
+  let state = initialState ?? createDraftState('Feature Chat')
 
   await page.addInitScript(() => {
     Object.defineProperty(window.navigator, 'sendBeacon', {
@@ -120,6 +87,35 @@ const installMockApis = async (page: Page, initialState?: ReturnType<typeof crea
     readSnapshotRequests: () => snapshotRequests,
   }
 }
+
+test('a lifecycle flush includes the focused draft synchronously, including clearing it', async ({ page }) => {
+  await installMockApis(page)
+  await page.goto(appUrl)
+  const input = page.locator('.pane-tab-panel.is-active .composer textarea').first()
+  await input.waitFor()
+  const snapshotDrafts = (eventName: string) => page.evaluate((name) => {
+    const api = window.electronAPI!
+    const original = api.queueStateSave
+    const drafts: string[] = []
+    api.queueStateSave = state => {
+      drafts.push(state.columns[0]!.cards['card-1']!.draft ?? '')
+    }
+    try {
+      window.dispatchEvent(new Event(name))
+    } finally {
+      api.queueStateSave = original
+    }
+    return drafts
+  }, eventName)
+  await input.fill('未失焦的中文草稿')
+  expect(await snapshotDrafts('chill-vibe:flush-state-before-quit')).toEqual(['未失焦的中文草稿'])
+  await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))))
+  expect(await snapshotDrafts('beforeunload')).toEqual([])
+  await input.fill('下一段')
+  expect(await snapshotDrafts('beforeunload')).toEqual(['下一段'])
+  await input.fill('')
+  expect(await snapshotDrafts('pagehide')).toEqual([''])
+})
 
 test('chat drafts survive a reload only after a durable save', async ({ page }) => {
   const counters = await installMockApis(page)
@@ -224,68 +220,7 @@ test('drafts persist for chat panes created from the real default-state helpers'
 })
 
 test('same-pane tab switches keep the latest draft when inactive chat bodies unload', async ({ page }) => {
-  const initialState = createPlaywrightState({
-    version: 1 as const,
-    settings: {
-      language: 'en' as const,
-      theme: 'dark' as const,
-      fontScale: 1,
-      lineHeightScale: 1,
-      resilientProxyEnabled: true,
-      requestModels: {
-        codex: 'gpt-5.5',
-        claude: 'claude-opus-4-7',
-      },
-      modelReasoningEfforts: {
-        codex: {},
-        claude: {},
-      },
-      providerProfiles: {
-        codex: {
-          activeProfileId: '',
-          profiles: [],
-        },
-        claude: {
-          activeProfileId: '',
-          profiles: [],
-        },
-      },
-    },
-    updatedAt: new Date().toISOString(),
-    columns: [
-      {
-        id: 'col-1',
-        title: 'Pane Draft Tabs',
-        provider: 'codex' as const,
-        workspacePath: 'd:\\Git\\chill-vibe',
-        model: 'gpt-5.5',
-        cards: [
-          {
-            id: 'card-1',
-            title: 'Draft Chat',
-            status: 'idle' as const,
-            size: 560,
-            provider: 'codex' as const,
-            model: 'gpt-5.5',
-            reasoningEffort: 'medium',
-            draft: '',
-            messages: [],
-          },
-          {
-            id: 'card-2',
-            title: 'Reference Chat',
-            status: 'idle' as const,
-            size: 560,
-            provider: 'codex' as const,
-            model: 'gpt-5.5',
-            reasoningEffort: 'medium',
-            draft: '',
-            messages: [],
-          },
-        ],
-      },
-    ],
-  })
+  const initialState = createDraftState('Draft Chat', 'Reference Chat')
 
   const counters = await installMockApis(page, initialState)
   await page.goto(appUrl)

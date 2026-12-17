@@ -5759,14 +5759,15 @@ function App() {
         }
         persistAfterAction(action.type, applyAction(action))
       },
-      setComposerDraft: (columnId, boardCardId, draft) => {
+      setComposerDraft: (columnId, boardCardId, draft, source) => {
         const action: IdeAction = {
           type: 'setAutomationBoardDraft',
           columnId,
           boardCardId,
           draft,
         }
-        persistAfterAction(action.type, applyAction(action))
+        const next = applyAction(action)
+        if (source !== 'snapshot') persistAfterAction(action.type, next)
       },
     }),
     [

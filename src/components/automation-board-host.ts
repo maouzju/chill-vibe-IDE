@@ -97,10 +97,10 @@ export type AutomationBoardActions = {
   /**
    * 「加入待命」输入框里还没提交的文本。
    *
-   * 刻意**不是**每次按键都调：调用点在失焦与卸载两处。看板一次渲染要过一遍所有
-   * 项，每个字符都推一次 reducer 等于给打字加一次全看板重渲染（pitfall 187 同族）。
+   * 失焦、卸载或退出前收集时才提交，避免逐键重渲染整个看板。
+   * snapshot 表示外层已负责保存，不要在每张看板额外发起一次全量写入。
    */
-  setComposerDraft: (columnId: string, boardCardId: string, draft: string) => void
+  setComposerDraft: (columnId: string, boardCardId: string, draft: string, source?: 'snapshot') => void
   stopItem: (cardId: string) => void
   sendToItem: (columnId: string, cardId: string, message: string) => void
   patchItemCard: (columnId: string, cardId: string, patch: Partial<ChatCard>) => void

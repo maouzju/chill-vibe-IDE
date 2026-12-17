@@ -1,4 +1,10 @@
 import type { Page } from '@playwright/test'
+import type { StickyNoteDocument, StickyNoteVersionSummary } from '../shared/schema.ts'
+
+type MockStickyNote = Omit<StickyNoteDocument, 'versions'> & {
+  workspacePath: string
+  versions: Array<StickyNoteVersionSummary & Pick<StickyNoteDocument, 'attachments'>>
+}
 
 declare global {
   interface Window {
@@ -9,9 +15,9 @@ declare global {
 export const installMockElectronBridge = async (page: Page) => {
   await page.addInitScript(() => {
     const streamSources = new Map()
-    const stickyNotes = new Map()
+    const stickyNotes = new Map<string, MockStickyNote>()
 
-    const parseJson = async (response) => {
+    const parseJson = async (response: Response) => {
       const raw = await response.text().catch(() => '')
       let payload = null
 
@@ -37,9 +43,9 @@ export const installMockElectronBridge = async (page: Page) => {
       return payload
     }
 
-    const jsonRequest = async (url, init) => parseJson(await fetch(url, init))
+    const jsonRequest = async (url: string, init?: RequestInit) => parseJson(await fetch(url, init))
 
-    const dispatchStreamEvent = (subscriptionId, eventName, data) => {
+    const dispatchStreamEvent = (subscriptionId: string, eventName: string, data: unknown) => {
       window.dispatchEvent(
         new CustomEvent('chill-vibe:chat-stream', {
           detail: {

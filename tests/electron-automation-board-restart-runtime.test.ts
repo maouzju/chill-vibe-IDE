@@ -82,11 +82,28 @@ const findBoardCard = (state: AppState) => {
   return null
 }
 
+test('quitting with a focused composer saves its latest text before the idle delay', async () => {
+  await ensureElectronRuntimeBuild()
+  const { dataDir, workspacePath } = await createTempStateDir()
+  const app = await launch(dataDir, workspacePath)
+  const draft = '尚未失焦的中文草稿'
+  try {
+    const page = await app.firstWindow()
+    await page.locator('.pane-tab-panel.is-active .composer textarea').first().fill(draft)
+  } finally {
+    await app.close()
+  }
+  const saved = await readPersistedState(dataDir)
+  assert.equal(Object.values(saved.columns[0]!.cards)[0]?.draft, draft)
+  assert.doesNotMatch(await readFile(path.join(dataDir, 'logs', 'main.log'), 'utf8'), /Queued state save failed/)
+})
+
 test('a board built through the UI survives an app restart', async () => {
   await ensureElectronRuntimeBuild()
 
   const { dataDir, workspacePath } = await createTempStateDir()
   const requirement = '重启之后我必须还在'
+  const unsent = '退出前输入的待命需求'
 
   const first = await launch(dataDir, workspacePath)
   try {
@@ -133,6 +150,7 @@ test('a board built through the UI survives an app restart', async () => {
 
       await new Promise((resolve) => setTimeout(resolve, 500))
     }
+    await compose.fill(unsent)
   } finally {
     await first.close()
   }
@@ -142,6 +160,7 @@ test('a board built through the UI survives an app restart', async () => {
   try {
     const page = await second.firstWindow()
     await page.waitForSelector('.automation-board', { timeout: 30000 })
+    assert.equal(await page.locator('.automation-board-lane-compose textarea').first().inputValue(), unsent)
 
     const items = page.locator('.automation-board-item')
     await items.first().waitFor({ state: 'visible', timeout: 20000 })

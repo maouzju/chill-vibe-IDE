@@ -166,6 +166,7 @@ import {
 } from '../diagnostics/stuck-pane-forensics'
 import { RepeatLoopStatus } from './RepeatLoopStatus'
 import { createDraftEchoTracker, createDraftSyncScheduler, draftSyncIdleMs } from './chat-draft-sync'
+import { collectPendingDraftsEvent } from '../hooks/persistence-queue'
 import {
   evaluateAutoUrge,
   getLatestAssistantTurnText,
@@ -2068,22 +2069,10 @@ const ChatCardView = ({
     scheduleComposerResize()
   }
   useEffect(() => {
-    const flushOnBackground = () => {
-      if (document.visibilityState === 'hidden') {
-        flushPendingDraftSync()
-      }
-    }
-
-    const flushOnPageHide = () => {
-      flushPendingDraftSync()
-    }
-
-    document.addEventListener('visibilitychange', flushOnBackground)
-    window.addEventListener('pagehide', flushOnPageHide)
+    window.addEventListener(collectPendingDraftsEvent, flushPendingDraftSync)
 
     return () => {
-      document.removeEventListener('visibilitychange', flushOnBackground)
-      window.removeEventListener('pagehide', flushOnPageHide)
+      window.removeEventListener(collectPendingDraftsEvent, flushPendingDraftSync)
       flushPendingDraftSync()
       discardPendingDraftSync()
       if (compositionEndUnlockHandleRef.current !== null) {

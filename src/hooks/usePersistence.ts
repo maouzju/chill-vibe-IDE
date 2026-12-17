@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef } from 'react'
+import { flushSync } from 'react-dom'
 import type { AppState } from '../../shared/schema'
 import { queueStateSave, saveState } from '../api'
 import type { LoadStatus, SaveStatus } from '../app-helpers'
 import {
+  collectPendingDraftsEvent,
   createQueuedPersistenceStateSnapshot,
   createQueuedStateSaveScheduler,
   defaultQueuedStateSaveDelayMs,
@@ -82,6 +84,12 @@ export function usePersistence(
       return
     }
 
+    // 2026-12-17 打包复现：输入后 1.2 秒退出，3 秒空闲同步没到，pagehide 时后台已关闭。
+    // 只在生命周期边界同步收齐草稿并等 React 提交。若只读 applyActions 的临时 ref，
+    // React 重跑 reducer 后还会再排同一份，beforeunload 时又向已关闭的后台发送。
+    flushSync(() => {
+      window.dispatchEvent(new Event(collectPendingDraftsEvent))
+    })
     const nextState = appStateRef.current
     const version = getPersistenceVersion(nextState)
     const alreadySaved = version === lastSavedSnapshot.current && nextState === lastSavedState.current

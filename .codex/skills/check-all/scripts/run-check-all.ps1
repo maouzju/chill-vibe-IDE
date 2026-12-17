@@ -135,7 +135,18 @@ try {
     if ($DryRun) {
       $status = 'dry-run'
     } else {
-      & pnpm @($step.Arguments) 2>&1 | Tee-Object -FilePath $logPath
+      # Windows PowerShell 5.1 wraps redirected native stderr as ErrorRecord,
+      # even for a successful lint warning. Keep tool output; judge by exit code.
+      $pnpm = (Get-Command pnpm -ErrorAction Stop).Source
+      $previousPreference = $ErrorActionPreference
+      try {
+        $ErrorActionPreference = 'Continue'
+        & $pnpm @($step.Arguments) 2>&1 |
+          ForEach-Object { $_.ToString() } |
+          Tee-Object -FilePath $logPath -ErrorAction Stop
+      } finally {
+        $ErrorActionPreference = $previousPreference
+      }
       $exitCode =
         if ($null -ne $LASTEXITCODE) {
           [int]$LASTEXITCODE

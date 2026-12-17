@@ -53,7 +53,9 @@ Add `scripts/run-node-tests.mjs`.
 
 Running each file as its own Node test entrypoint isolates `process.env`, module caches, and other process-global state. Node can schedule independent files concurrently instead of treating the manifest as one large test file.
 
-Electron runtime/performance files move out of the Node manifest and into one Electron harness invocation. The release still executes the same runtime and responsiveness coverage, but no test launches twice.
+Electron runtime tests run through `scripts/run-electron-runtime-tests.ps1`; the release chat performance check has its own `scripts/run-electron-chat-performance.ps1` stage. Neither belongs in the Node manifest. `tests/node-test-runner.test.ts` compares the combined registrations against the test files on disk (excluding the manifest itself), so missing or duplicate registrations fail the normal Node suite.
+
+On a busy machine set `PW_WORKERS` to a positive integer to bound concurrent browser workers without changing the tests or timeouts. If unset, Playwright keeps its default. The check-all wrapper records native stderr alongside stdout and uses the exit code, not the presence of warnings, to decide whether a step failed.
 
 The long-path Git regression is split into a pure encoder boundary test using 700 in-memory paths and a representative 12-file integration flow. This preserves the Windows overflow guarantee without manufacturing hundreds of filesystem entries.
 

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readdir, readFile } from 'node:fs/promises'
 import test from 'node:test'
 
 import {
@@ -8,6 +9,23 @@ import {
   resolveDefaultConcurrency,
   resolveFocusedTestFiles,
 } from '../scripts/run-node-tests.mjs'
+
+test('each test file is registered exactly once across the Node and Electron runners', async () => {
+  const [files, manifest, runtime, performance] = await Promise.all([
+    readdir('tests', { recursive: true }),
+    readFile('tests/index.test.ts', 'utf8'),
+    readFile('scripts/run-electron-runtime-tests.ps1', 'utf8'),
+    readFile('scripts/run-electron-chat-performance.ps1', 'utf8'),
+  ])
+  const expected = files
+    .filter(file => file !== 'index.test.ts' && /\.test\.[cm]?[jt]sx?$/u.test(file))
+    .map(file => 'tests/' + file.replaceAll('\\', '/'))
+  const desktop = [runtime, performance].flatMap(script =>
+    [...script.replace(/^\s*#.*$/gmu, '').matchAll(/['"](tests\/[^'"]+\.test\.[cm]?[jt]sx?)['"]/gu)]
+      .map(match => match[1]),
+  )
+  assert.deepEqual([...parseRegisteredTestFiles(manifest), ...desktop].sort(), expected.sort())
+})
 
 test('node test runner parses the index manifest in registration order', () => {
   const source = `

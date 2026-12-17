@@ -2,9 +2,13 @@ import { defineConfig } from '@playwright/test'
 
 import { appUrl, playwrightPort } from './tests/playwright-app-url.ts'
 
+const workers = process.env.PW_WORKERS
+if (workers && !/^[1-9]\d*$/u.test(workers)) throw new Error('PW_WORKERS must be a positive integer.')
+
 export default defineConfig({
   testDir: './tests',
   testMatch: '**/*.spec.ts',
+  workers: workers ? Number(workers) : undefined,
   use: {
     headless: true,
   },

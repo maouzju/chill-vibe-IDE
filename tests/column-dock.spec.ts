@@ -157,6 +157,32 @@ for (const theme of ['light', 'dark'] as const) {
   })
 }
 
+// The 220–420 ms flight can finish before Playwright gets its first post-click
+// sample on a busy host. Observe insertion in the page, without pausing the animation.
+const observeDockFlight = async (page: Page) => {
+  const flights = await page.evaluateHandle(() => {
+    const seen: { top: number; animated: boolean }[] = []
+    const observer = new MutationObserver(records => {
+      for (const record of records) {
+        for (const node of record.addedNodes) {
+          if (node instanceof HTMLElement && node.matches('.column-dock-ghost')) {
+            seen.push({ top: node.getBoundingClientRect().top, animated: node.getAnimations().length > 0 })
+          }
+        }
+      }
+      if (seen.length) observer.disconnect()
+    })
+    observer.observe(document.body, { childList: true })
+    return seen
+  })
+  return async () => {
+    await expect.poll(() => flights.jsonValue()).toEqual([{ top: expect.any(Number), animated: true }])
+    await expect(page.locator('.column-dock-ghost')).toHaveCount(0)
+    const [flight] = await flights.jsonValue()
+    return flight!.top
+  }
+}
+
 test('right-clicking a column title tucks it straight into the top bar with a flight animation', async ({
   page,
 }) => {
@@ -164,13 +190,13 @@ test('right-clicking a column title tucks it straight into the top bar with a fl
   await page.setViewportSize({ width: 1440, height: 960 })
   await page.goto(appUrl)
 
+  const checkFlight = await observeDockFlight(page)
   await page.locator('.workspace-column .column-title-btn', { hasText: 'alpha' }).click({ button: 'right' })
 
   // 右键直接收起，不弹菜单，不进入路径编辑。
   await expect(page.locator('.column-title-context-menu')).toHaveCount(0)
   await expect(page.locator('.workspace-path-input')).toHaveCount(0)
-  await expect(page.locator('.column-dock-ghost')).toHaveCount(1)
-  await expect(page.locator('.column-dock-ghost')).toHaveCount(0)
+  await checkFlight()
 
   await expect(page.locator('.workspace-column')).toHaveCount(1)
   expect(await readColumnTitles(page)).toEqual(['gamma'])
@@ -220,12 +246,11 @@ test('dragging a column headline onto the topbar dock zone tucks the column away
   await dockZone.dispatchEvent('dragover', pointer)
   await expect(dockZone).toHaveClass(/is-over/)
 
+  const checkFlight = await observeDockFlight(page)
   await dockZone.dispatchEvent('drop', pointer)
 
   // 松手后幽灵块从松手点起飞，而不是回到列原位从头重播。
-  const ghost = page.locator('.column-dock-ghost')
-  await expect(ghost).toHaveCount(1)
-  const ghostTop = await ghost.evaluate((node) => node.getBoundingClientRect().top)
+  const ghostTop = await checkFlight()
   expect(ghostTop).toBeLessThan(zoneBox.y + zoneBox.height + 40)
 
   await expect(dockZone).toHaveCount(0)

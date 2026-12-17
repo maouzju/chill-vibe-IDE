@@ -444,12 +444,11 @@ const installMockApis = async (
   } = options
   const initialProvider = initialCard.provider ?? 'codex'
   const initialModel = initialCard.model ?? (initialProvider === 'claude' ? 'claude-opus-4-7' : 'gpt-5.5')
-  let nextStreamNumber = 2
   const chatRequests: Array<{
     prompt: string
     sessionId?: string
     provider?: string
-    streamId?: string
+    streamId: string
     confidentCloseEnabled?: boolean
   }> = []
   let holdChatMessageResponse = initialHoldChatMessageResponse
@@ -646,63 +645,39 @@ const installMockApis = async (
 
   await page.route('**/api/chat/message', async (route) => {
     const body = JSON.parse(route.request().postData() ?? '{}')
-    const streamId = `stream-${nextStreamNumber++}`
+    // ChatManager accepts the renderer-generated id. Inventing a second one here raced
+    // the renderer's persisted snapshot, and writing state here hid missing saves.
+    const streamId = body.streamId
+    expect(streamId).toEqual(expect.any(String))
+    expect(streamId).not.toBe('')
+    expect(streamId).not.toBe(initialCard.streamId)
+    expect(chatRequests.some(request => request.streamId === streamId)).toBe(false)
     requests.push(`message:${body.prompt}`)
     chatRequests.push({
       prompt: body.prompt,
       sessionId: body.sessionId,
       provider: body.provider,
-      streamId: body.streamId,
+      streamId,
       confidentCloseEnabled: body.confidentCloseEnabled,
     })
     await waitForHeldChatMessageResponse()
-    await route.fulfill({
-      json: {
-        streamId,
-      },
-    })
-    state = createPlaywrightState({
-      ...state,
-      columns: state.columns.map((column) =>
-        {
-          if (column.id === 'col-1') {
-            const messages = column.cards['card-1']!.messages
-            const prompt = typeof body.prompt === 'string' ? body.prompt : ''
-            const nextMessages =
-              prompt.trim().length > 0 &&
-              messages.findLast((message) => message.role === 'user')?.content !== prompt
-                ? [
-                    ...messages,
-                    {
-                      id: `user-${streamId}`,
-                      role: 'user' as const,
-                      content: prompt,
-                      createdAt: new Date().toISOString(),
-                    },
-                  ]
-                : messages
-
-            return {
-              ...column,
-              cards: {
-                ...column.cards,
-                'card-1': {
-                  ...column.cards['card-1']!,
-                  status: 'streaming',
-                  streamId,
-                  messages: nextMessages,
-                },
-              },
-            }
-          }
-
-          return column
-        },
-      ),
-    })
+    await route.fulfill({ status: 201, json: { streamId } })
   })
 
+  const requestStreamId = (index: number) => {
+    const request = chatRequests[index]
+    if (!request) throw new Error(`Chat request ${index + 1} has not been sent`)
+    return request.streamId
+  }
+
   return {
+    requestStreamId,
+    expectPersistedStream: async (index: number) => {
+      const streamId = requestStreamId(index)
+      await expect.poll(() => state.columns[0]?.cards['card-1'], {
+        timeout: streamingQueuedStateSaveDelayMs + 3000,
+      }).toMatchObject({ status: 'streaming', streamId })
+    },
     readRequests: () => requests.slice(),
     readChatRequests: () => chatRequests.slice(),
     readState: () => state,
@@ -764,9 +739,9 @@ test('a completed agent run appends one persisted duration summary', async ({ pa
   await page.getByRole('button', { name: 'Send message' }).click()
 
   await expect.poll(() => mock.readRequests()).toEqual(['message:Finish this task'])
-  await emitStreamEvent(page, 'stream-2', 'delta', { content: 'Done.' })
+  await emitStreamEvent(page, mock.requestStreamId(0), 'delta', { content: 'Done.' })
   await expect(page.locator('.message-assistant')).toContainText('Done.')
-  await emitStreamEvent(page, 'stream-2', 'done', {})
+  await emitStreamEvent(page, mock.requestStreamId(0), 'done', {})
 
   const duration = page.locator('.message-run-duration')
   await expect(duration).toHaveCount(1)
@@ -1139,10 +1114,10 @@ test('a reply ending with the unfinished marker keeps the card pending instead o
   await page.getByRole('button', { name: 'Send message' }).click()
 
   await expect.poll(() => mock.readRequests()).toEqual(['message:Kick off the release build'])
-  await emitStreamEvent(page, 'stream-2', 'delta', {
+  await emitStreamEvent(page, mock.requestStreamId(0), 'delta', {
     content: 'Build started in the background.\n\n<chill-vibe-pending minutes="20">waiting for CI</chill-vibe-pending>',
   })
-  await emitStreamEvent(page, 'stream-2', 'done', {})
+  await emitStreamEvent(page, mock.requestStreamId(0), 'done', {})
 
   const strip = page.locator('.composer-agent-pending')
   await expect(strip).toContainText('Still running in background: waiting for CI')
@@ -1171,12 +1146,12 @@ for (const theme of ['dark', 'light'] as const) {
     await expect.poll(() => mock.readRequests()).toEqual(['message:Fix the export button'])
     await expect.poll(() => mock.readChatRequests().at(-1)?.confidentCloseEnabled).toBe(true)
 
-    await emitStreamEvent(page, 'stream-2', 'delta', {
+    await emitStreamEvent(page, mock.requestStreamId(0), 'delta', {
       content:
         'Fixed and verified.\n\n<chill-vibe-confident-close>Export button now works on the first click; regression test passes and is committed.</chill-vibe-confident-close>\n\nResolved',
     })
     await expect(page.locator('.message-assistant')).not.toContainText('chill-vibe-confident-close')
-    await emitStreamEvent(page, 'stream-2', 'done', {})
+    await emitStreamEvent(page, mock.requestStreamId(0), 'done', {})
 
     const notice = page.locator('.confident-close-notice')
     await expect(notice).toBeVisible({ timeout: 10_000 })
@@ -1197,17 +1172,18 @@ for (const theme of ['dark', 'light'] as const) {
 
 // 2026-12-05 用户：自信关闭不能「突兀地没掉」——先播退场（内容淡出、tab 收窄），播完才真正关。
 const finishConfidentCloseTurn = async (page: Page, mock: Awaited<ReturnType<typeof installMockApis>>) => {
+  await page.clock.install()
+  await page.goto(appUrl)
   await getActiveComposerTextarea(page).fill('Fix the export button')
   await page.getByRole('button', { name: 'Send message' }).click()
   await expect.poll(() => mock.readRequests()).toEqual(['message:Fix the export button'])
-  await emitStreamEvent(page, 'stream-2', 'delta', {
+  await emitStreamEvent(page, mock.requestStreamId(0), 'delta', {
     content: 'Fixed and verified.\n\n<chill-vibe-confident-close>Export button works.</chill-vibe-confident-close>',
   })
-  await emitStreamEvent(page, 'stream-2', 'done', {})
-  // The default expect retry interval grows to 1s, longer than the entire 520ms exit.
-  await page.waitForFunction(() =>
-    !!document.querySelector('[data-pane-tab-panel-id="card-1"][data-confident-closing]'),
-    undefined, { polling: 'raf', timeout: 10_000 })
+  await emitStreamEvent(page, mock.requestStreamId(0), 'done', {})
+  // Pause at exit start: even when a busy worker needs more than 520ms for a
+  // Playwright round trip, the real fill must happen in the original card.
+  await page.clock.pauseAt(new Date(Date.now() + 10_000))
 }
 
 test('confident close plays an exit animation on the panel and tab before closing', async ({ page }) => {
@@ -1215,7 +1191,6 @@ test('confident close plays an exit animation on the panel and tab before closin
     confidentCloseEnabled: true,
     initialCard: { status: 'idle', provider: 'codex', model: 'gpt-5.5', messages: [] },
   })
-  await page.goto(appUrl)
   await finishConfidentCloseTurn(page, mock)
 
   const panel = page.locator('[data-pane-tab-panel-id="card-1"][data-confident-closing]')
@@ -1224,6 +1199,7 @@ test('confident close plays an exit animation on the panel and tab before closin
   await expect(tab).toHaveCount(1)
   // 退场期间卡还在，没被提前关掉。
   expect(mock.readState().columns[0]?.cards['card-1']).toBeTruthy()
+  await page.clock.resume()
   await expect.poll(() => mock.readState().columns[0]?.cards['card-1']).toBeUndefined()
   await expect(page.locator('.confident-close-notice')).toBeVisible()
 })
@@ -1233,15 +1209,17 @@ test('confident close exit is cancelled when the user starts typing mid-animatio
     confidentCloseEnabled: true,
     initialCard: { status: 'idle', provider: 'codex', model: 'gpt-5.5', messages: [] },
   })
-  await page.goto(appUrl)
   await finishConfidentCloseTurn(page, mock)
 
   const closingPanel = page.locator('[data-pane-tab-panel-id="card-1"][data-confident-closing]')
   await expect(closingPanel).toHaveCount(1, { timeout: 10_000 })
-  await getActiveComposerTextarea(page).fill('one more thing', { force: true })
+  const composer = page.locator('textarea[data-composer-card-id="card-1"]')
+  await composer.fill('one more thing', { force: true })
+  await expect(closingPanel).toHaveCount(1)
+  await page.clock.resume()
   await expect(closingPanel).toHaveCount(0)
-  await page.waitForTimeout(800)
-  expect(mock.readState().columns[0]?.cards['card-1']).toBeTruthy()
+  await expect(composer).toHaveValue('one more thing')
+  await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.draft).toBe('one more thing')
   await expect(page.locator('.confident-close-notice')).toHaveCount(0)
 })
 
@@ -1261,11 +1239,11 @@ for (const theme of ['dark', 'light'] as const) {
     await getActiveComposerTextarea(page).fill('Fix the export button')
     await page.getByRole('button', { name: 'Send message' }).click()
     await expect.poll(() => mock.readRequests()).toEqual(['message:Fix the export button'])
-    await emitStreamEvent(page, 'stream-2', 'delta', {
+    await emitStreamEvent(page, mock.requestStreamId(0), 'delta', {
       content:
         'Fixed and verified.\n\n<chill-vibe-confident-close>Export button now works on the first click.</chill-vibe-confident-close>',
     })
-    await emitStreamEvent(page, 'stream-2', 'done', {})
+    await emitStreamEvent(page, mock.requestStreamId(0), 'done', {})
 
     const notice = page.locator('.confident-close-notice')
     await expect(notice).toBeVisible({ timeout: 10_000 })
@@ -1315,8 +1293,8 @@ test('confident close keeps the session open when the reply only says resolved',
   await getActiveComposerTextarea(page).fill('Fix the export button')
   await page.getByRole('button', { name: 'Send message' }).click()
   await expect.poll(() => mock.readRequests()).toEqual(['message:Fix the export button'])
-  await emitStreamEvent(page, 'stream-2', 'delta', { content: 'Fixed.\n\nResolved' })
-  await emitStreamEvent(page, 'stream-2', 'done', {})
+  await emitStreamEvent(page, mock.requestStreamId(0), 'delta', { content: 'Fixed.\n\nResolved' })
+  await emitStreamEvent(page, mock.requestStreamId(0), 'done', {})
 
   await expect(page.locator('.message-run-duration')).toHaveCount(1)
   await page.waitForTimeout(2500)
@@ -1335,8 +1313,8 @@ test('confident close does nothing while the setting is off', async ({ page }) =
   await page.getByRole('button', { name: 'Send message' }).click()
   await expect.poll(() => mock.readRequests()).toEqual(['message:Fix the export button'])
   expect(mock.readChatRequests().at(-1)?.confidentCloseEnabled).toBeUndefined()
-  await emitStreamEvent(page, 'stream-2', 'delta', { content: reply })
-  await emitStreamEvent(page, 'stream-2', 'done', {})
+  await emitStreamEvent(page, mock.requestStreamId(0), 'delta', { content: reply })
+  await emitStreamEvent(page, mock.requestStreamId(0), 'done', {})
   await expect(page.locator('.message-run-duration')).toHaveCount(1)
   await page.waitForTimeout(2500)
   await expect(page.locator('.confident-close-notice')).toHaveCount(0)
@@ -1353,10 +1331,10 @@ test('confident close backs off when the user starts typing before it fires', as
   await getActiveComposerTextarea(page).fill('Fix the export button')
   await page.getByRole('button', { name: 'Send message' }).click()
   await expect.poll(() => mock.readRequests()).toEqual(['message:Fix the export button'])
-  await emitStreamEvent(page, 'stream-2', 'delta', {
+  await emitStreamEvent(page, mock.requestStreamId(0), 'delta', {
     content: 'Fixed.\n\n<chill-vibe-confident-close>Fixed the export button.</chill-vibe-confident-close>',
   })
-  await emitStreamEvent(page, 'stream-2', 'done', {})
+  await emitStreamEvent(page, mock.requestStreamId(0), 'done', {})
   await getActiveComposerTextarea(page).fill('wait, one more thing')
 
   await page.waitForTimeout(2500)
@@ -1576,8 +1554,7 @@ test('left-clicking send while a card is running interrupts and sends immediatel
   await expect.poll(() => mock.readRequests()).toHaveLength(2)
   await expect.poll(() => mock.readRequests()[0]).toBe('stop:stream-1')
   await expect.poll(() => mock.readRequests()[1]).toContain('Latest user message:\nSend this follow-up now')
-  await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.status).toBe('streaming')
-  await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.streamId).toBe('stream-2')
+  await mock.expectPersistedStream(0)
   await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.messages[1]?.meta?.stopReason).toBe('user-interrupt')
 })
 
@@ -1634,7 +1611,7 @@ test('left-click send still dispatches when the stale stream never emits done af
   await expect.poll(() => mock.readRequests()[1]).toContain(
     'Latest user message:\nRecover this stale running card',
   )
-  await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.streamId).toBe('stream-2')
+  await mock.expectPersistedStream(0)
   await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.messages[1]?.meta?.stopReason).toBe('user-interrupt')
 })
 
@@ -1696,13 +1673,13 @@ test('editing a later queued message lets earlier items run but holds its turn a
   expect(mock.readRequests()).toEqual([])
   await emitStreamEvent(page, 'stream-1', 'done', {})
   await expect.poll(() => mock.readRequests()).toEqual(['message:First'])
-  await emitStreamEvent(page, 'stream-2', 'done', {})
+  await emitStreamEvent(page, mock.requestStreamId(0), 'done', {})
   await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.status).toBe('idle')
   await expect(queue.getByRole('button', { name: 'Send first now' })).toBeDisabled()
   expect(mock.readRequests()).toEqual(['message:First'])
   await queue.getByRole('button', { name: 'Save' }).click()
   await expect.poll(() => mock.readRequests()).toEqual(['message:First', 'message:Updated'])
-  await emitStreamEvent(page, 'stream-3', 'done', {})
+  await emitStreamEvent(page, mock.requestStreamId(1), 'done', {})
   await expect.poll(() => mock.readRequests()).toEqual(['message:First', 'message:Updated', 'message:Fourth'])
   await expect(draft).toHaveValue('Only a draft')
 })
@@ -1770,7 +1747,7 @@ test('leaving the tab releases a blocked queue and cancelling all does not send 
   await expect.poll(() => mock.readRequests()).toEqual(['message:First version'])
   await page.locator('button[data-pane-tab-id="card-1"]').click()
   await enqueueAndEdit('Back to draft')
-  await emitStreamEvent(page, 'stream-2', 'done', {})
+  await emitStreamEvent(page, mock.requestStreamId(0), 'done', {})
   await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.status).toBe('idle')
   await queue.getByRole('button', { name: 'Cancel all' }).click()
   await expect(queue).toHaveCount(0)
@@ -1950,7 +1927,7 @@ test('left-click interrupt keeps the Claude session when a slow soft-stop ack ar
     .toContain('Continue without losing the session')
   expect(mock.readChatRequests()[0]?.sessionId).toBe('claude-session-1')
   expect(mock.readChatRequests()[0]?.prompt).not.toContain('Latest user message:')
-  await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.streamId).toBe('stream-2')
+  await mock.expectPersistedStream(0)
 })
 
 test('left-click interrupt still clears the session when the slow stop ack reports a hard kill', async ({ page }) => {
@@ -1992,8 +1969,7 @@ test('sending during /compact still waits for the compaction stream to finish', 
   await sendButton.click()
 
   await expect.poll(() => mock.readRequests()).toEqual(['message:/compact'])
-  await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.status).toBe('streaming')
-  await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.streamId).toBe('stream-2')
+  await mock.expectPersistedStream(0)
 
   await textarea.fill('Follow-up after compact')
   const runningSendButton = page.getByRole('button', { name: 'Send message' })
@@ -2003,7 +1979,7 @@ test('sending during /compact still waits for the compaction stream to finish', 
   await expect(textarea).toHaveValue('')
   await expect.poll(() => mock.readRequests()).toEqual(['message:/compact'])
 
-  await emitStreamEvent(page, 'stream-2', 'done', {})
+  await emitStreamEvent(page, mock.requestStreamId(0), 'done', {})
 
   await expect.poll(() => {
     const requests = mock.readRequests()
@@ -2013,8 +1989,7 @@ test('sending during /compact still waits for the compaction stream to finish', 
       requests[1]?.includes('Follow-up after compact')
     )
   }).toBe(true)
-  await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.status).toBe('streaming')
-  await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.streamId).toBe('stream-3')
+  await mock.expectPersistedStream(1)
 })
 
 test('an auto-compaction boundary mid-stream does not turn later sends into queued ones', async ({ page }) => {
@@ -2092,12 +2067,12 @@ test('Send now escapes a stale compact boundary instead of requeueing forever', 
 
   await page.getByRole('button', { name: 'Send now' }).click()
 
-  await expect.poll(() => mock.readRequests()[1]).toBe('stop:stream-2')
+  await expect.poll(() => mock.readRequests()[1]).toBe(`stop:${mock.requestStreamId(0)}`)
   await expect.poll(() => mock.readRequests()[2]).toContain(
     'Latest user message:\nInterrupt the stale compact run',
   )
   await expect(page.locator('.composer-queued-send')).toHaveCount(0)
-  await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.streamId).toBe('stream-3')
+  await mock.expectPersistedStream(1)
 })
 
 test('send now locally settles an impossible streaming card with no stream id', async ({ page }) => {
@@ -2123,7 +2098,7 @@ test('send now locally settles an impossible streaming card with no stream id', 
   await expect.poll(() => mock.readRequests()[0]).toContain(
     'Latest user message:\nRecover a card with no stream id',
   )
-  await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.streamId).toBe('stream-2')
+  await mock.expectPersistedStream(0)
   await expect(page.locator('.composer-queued-send')).toHaveCount(0)
 })
 
@@ -2151,7 +2126,7 @@ test('answering a live ask-user activity preserves the prior prose and then send
   await expect
     .poll(() => mock.readState().columns[0]?.cards['card-1']?.messages.map((message) => message.role))
     .toEqual(['assistant', 'assistant', 'assistant', 'system', 'user'])
-  await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.streamId).toBe('stream-2')
+  await mock.expectPersistedStream(0)
 })
 
 test('answering a live ask-user activity stops the waiting stream and immediately sends the answer', async ({ page }) => {
@@ -2173,7 +2148,7 @@ test('answering a live ask-user activity stops the waiting stream and immediatel
   await expect
     .poll(() => mock.readState().columns[0]?.cards['card-1']?.messages.map((message) => message.role))
     .toEqual(['assistant', 'assistant', 'system', 'user'])
-  await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.streamId).toBe('stream-2')
+  await mock.expectPersistedStream(0)
 })
 
 test('answering a restored ask-user card stops the recovered stream and immediately sends the answer', async ({ page }) => {
@@ -2202,7 +2177,7 @@ test('answering a restored ask-user card stops the recovered stream and immediat
   await expect
     .poll(() => mock.readState().columns[0]?.cards['card-1']?.messages.map((message) => message.role))
     .toEqual(['assistant', 'system', 'user'])
-  await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.streamId).toBe('stream-2')
+  await mock.expectPersistedStream(0)
 })
 
 test('answering a restored ask-user card still sends if stop does not emit done', async ({ page }) => {
@@ -2227,7 +2202,7 @@ test('answering a restored ask-user card still sends if stop does not emit done'
   await expect.poll(() => mock.readRequests()[0]).toBe('stop:stream-1')
   await expect.poll(() => mock.readRequests().filter((entry) => entry === 'stop:stream-1').length).toBe(1)
   await expect.poll(() => mock.readRequests()).toContain('message:Fast')
-  await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.streamId).toBe('stream-2')
+  await mock.expectPersistedStream(0)
 })
 
 test('answering a restored ask-user card still sends if stop says the old stream is gone', async ({ page }) => {
@@ -2252,7 +2227,7 @@ test('answering a restored ask-user card still sends if stop says the old stream
   await expect.poll(() => mock.readRequests()[0]).toBe('stop:stream-1')
   await expect.poll(() => mock.readRequests().filter((entry) => entry === 'stop:stream-1').length).toBe(1)
   await expect.poll(() => mock.readRequests()).toContain('message:Fast')
-  await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.streamId).toBe('stream-2')
+  await mock.expectPersistedStream(0)
 })
 
 test('restored answered ask-user cards stay locked and keep the composer at the pane bottom', async ({
@@ -2419,7 +2394,7 @@ test('answering a live ask-user activity still sends if stop does not emit done'
   await expect.poll(() => mock.readRequests()[0]).toBe('stop:stream-1')
   await expect.poll(() => mock.readRequests().filter((entry) => entry === 'stop:stream-1').length).toBe(1)
   await expect.poll(() => mock.readRequests()).toContain('message:Fast')
-  await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.streamId).toBe('stream-2')
+  await mock.expectPersistedStream(0)
 })
 
 test('old answered ask-user cards allow ordinary queued send-now interrupts', async ({ page }) => {
@@ -2460,7 +2435,7 @@ test('old answered ask-user cards allow ordinary queued send-now interrupts', as
   await expect.poll(() => mock.readRequests()).toHaveLength(2)
   await expect.poll(() => mock.readRequests()[0]).toBe('stop:stream-1')
   await expect.poll(() => mock.readRequests()[1]).toContain('Latest user message:\nInterrupt the new work')
-  await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.streamId).toBe('stream-2')
+  await mock.expectPersistedStream(0)
 })
 
 test('reused ask-user itemId does not inherit an earlier answered state', async ({ page }) => {
@@ -2482,9 +2457,9 @@ test('reused ask-user itemId does not inherit an earlier answered state', async 
   await firstCard.locator('.ask-user-submit').click()
 
   await expect.poll(() => mock.readRequests()).toEqual(['message:Fast'])
-  await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.streamId).toBe('stream-2')
+  await mock.expectPersistedStream(0)
 
-  await emitStreamEvent(page, 'stream-2', 'activity', askUserActivity)
+  await emitStreamEvent(page, mock.requestStreamId(0), 'activity', askUserActivity)
 
   const latestCard = page.locator('.ask-user-card').last()
   await expect(latestCard).toBeVisible()
@@ -2499,7 +2474,7 @@ test('reused ask-user itemId does not inherit an earlier answered state', async 
 
   await expect.poll(() => mock.readRequests()).toEqual([
     'message:Fast',
-    'stop:stream-2',
+    `stop:${mock.requestStreamId(0)}`,
     'message:Deep',
   ])
 })
@@ -2528,9 +2503,9 @@ test('reused ask-user itemId does not inherit an unsubmitted draft selection', a
   await sendButton.click()
 
   await expect.poll(() => mock.readRequests()).toEqual(['message:Start a new run'])
-  await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.streamId).toBe('stream-2')
+  await mock.expectPersistedStream(0)
 
-  await emitStreamEvent(page, 'stream-2', 'activity', askUserActivity)
+  await emitStreamEvent(page, mock.requestStreamId(0), 'activity', askUserActivity)
 
   const latestCard = page.locator('.ask-user-card').last()
   await expect(latestCard).toBeVisible()

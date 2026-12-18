@@ -174,9 +174,10 @@ const installMockDesktopBridge = async (
         }
       },
       uploadImageAttachment: async () => ({ id: 'image-1', mimeType: 'image/png', size: 1 }),
-      stopChat: async (streamId) =>
+      stopChat: async (streamId, origin) =>
         jsonRequest(`/api/chat/stop/${encodeURIComponent(streamId)}`, {
           method: 'POST',
+          headers: { 'x-test-stop-origin': origin ?? '' },
         }),
       subscribeChatStream: async (streamId, subscriptionId) => {
         const existing = subscriptionsByStream.get(streamId)
@@ -762,6 +763,202 @@ test('repeated gateway EOF keeps the live reading and the same Codex session', a
   expect(mock.readForkRequests()).toHaveLength(0)
 })
 
+const openWaitingCard = async (page: Page) => {
+  await page.goto(appUrl)
+  await expect.poll(() => hasDesktopStreamSubscription(page, 'stream-1'), { timeout: 20_000 }).toBe(true)
+}
+
+test('Codex tool input updates in place and hands off to actual output without a retry', async ({ page }) => {
+  const mock = await installMockDesktopBridge(page)
+  await openWaitingCard(page)
+  const indicator = page.locator('.pane-tab-panel.is-active .streaming-indicator')
+  await emitDesktopStreamEvent(page, 'stream-1', 'codex_wait', { stage: 'retry' })
+  await expect(indicator.getByRole('button')).toBeVisible()
+  for (const [fragments, elapsedSeconds] of [[1, 0], [495, 16]]) {
+    await emitDesktopStreamEvent(page, 'stream-1', 'codex_wait', { stage: 'tool-input', fragments, elapsedSeconds })
+    await expect(indicator).toContainText(`Generating tool arguments · ${fragments} chunk${fragments === 1 ? '' : 's'} · ${elapsedSeconds}s`)
+    await expect(indicator.getByRole('button')).toHaveCount(0)
+  }
+  await emitDesktopStreamEvent(page, 'stream-1', 'delta', { content: 'Done with the tool' })
+  await expect(indicator).not.toContainText('Generating tool arguments')
+  await emitDesktopStreamEvent(page, 'stream-1', 'done', {})
+  await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.status).toBe('idle')
+  expect(mock.readRequests()).toEqual([])
+  expect(JSON.stringify(mock.readState())).not.toMatch(/tool-input|Generating tool arguments/)
+})
+
+test('Codex wait stays transient and retries a live stream once in its original session', async ({ page }) => {
+  const mock = await installMockDesktopBridge(page)
+  const stops: string[] = []
+  await page.route('**/api/chat/stop/*', async (route) => {
+    stops.push(`${route.request().url().split('/').at(-1)}:${route.request().headers()['x-test-stop-origin']}`)
+    await emitDesktopStreamEvent(page, 'stream-1', 'codex_wait', { stage: 'clear' })
+    await emitDesktopStreamEvent(page, 'stream-1', 'done', { stopped: true, interrupted: false })
+    await route.fulfill({ json: { stopped: true } })
+  })
+  await openWaitingCard(page)
+  const indicator = page.locator('.pane-tab-panel.is-active .streaming-indicator')
+  const retry = indicator.getByRole('button', { name: 'Reconnect' })
+  await emitDesktopStreamEvent(page, 'stream-1', 'codex_wait', { stage: 'slow' })
+  await expect(indicator).toContainText('Codex is taking longer than usual')
+  await expect(indicator.getByRole('button')).toHaveCount(0)
+  await emitDesktopStreamEvent(page, 'stream-1', 'codex_wait', { stage: 'retry' })
+  await expect(retry).toBeVisible()
+  await emitDesktopStreamEvent(page, 'stream-1', 'codex_wait', { stage: 'clear' })
+  await expect(retry).toHaveCount(0)
+  await expect(indicator).not.toContainText('Resumed')
+  await emitDesktopStreamEvent(page, 'stream-1', 'codex_wait', { stage: 'retry' })
+  await retry.evaluate((button: HTMLButtonElement) => { button.click(); button.click() })
+  await expect.poll(() => hasDesktopStreamSubscription(page, 'stream-2')).toBe(true)
+  expect(stops).toEqual(['stream-1:codex-wait-retry'])
+  expect(mock.readForkRequests()).toEqual([])
+  expect(mock.readRequests()).toEqual([{ streamId: 'stream-2', sessionId: 'session-1', prompt: '' }])
+  await emitDesktopStreamEvent(page, 'stream-1', 'codex_wait', { stage: 'retry' })
+  await expect(retry).toHaveCount(0)
+  await emitDesktopStreamEvent(page, 'stream-2', 'codex_wait', { stage: 'retry' })
+  await expect(retry).toBeVisible()
+  await emitDesktopStreamEvent(page, 'stream-2', 'delta', { content: 'New output' })
+  await expect(retry).toHaveCount(0)
+  await emitDesktopStreamEvent(page, 'stream-2', 'done', {})
+  await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.status).toBe('idle')
+  expect(JSON.stringify(mock.readState())).not.toMatch(/codex_wait|taking longer than usual|Still waiting for Codex/)
+})
+
+test('Codex wait cannot restart a stream after the user stops it', async ({ page }) => {
+  const mock = await installMockDesktopBridge(page)
+  await openWaitingCard(page)
+  await emitDesktopStreamEvent(page, 'stream-1', 'codex_wait', { stage: 'retry' })
+  const retry = page.locator('.streaming-indicator').getByRole('button', { name: 'Reconnect' })
+  await expect(retry).toBeVisible()
+  await page.locator('.pane-tab-panel.is-active .composer').getByRole('button', { name: /Stop/ }).first().click()
+  await expect(retry).toHaveCount(0)
+  await emitDesktopStreamEvent(page, 'stream-1', 'codex_wait', { stage: 'retry' })
+  await expect(retry).toHaveCount(0)
+  await emitDesktopStreamEvent(page, 'stream-1', 'done', { stopped: true, interrupted: true })
+  await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.status).toBe('idle')
+  expect(mock.readRequests()).toEqual([])
+})
+
+test('Codex wait keeps the subscription until a stop is positively acknowledged', async ({ page }) => {
+  const mock = await installMockDesktopBridge(page)
+  await openWaitingCard(page)
+  await emitDesktopStreamEvent(page, 'stream-1', 'codex_wait', { stage: 'retry' })
+  const retry = page.locator('.streaming-indicator').getByRole('button', { name: 'Reconnect' })
+  // 旧桥的空回执并不能证明这个条件停止成功。原流随后恢复输出，用户仍应看得到。
+  const settled = page.waitForResponse('**/api/chat/stop/stream-1')
+  await retry.click()
+  await settled
+  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+  await emitDesktopStreamEvent(page, 'stream-1', 'delta', { content: 'Still working on the original stream' })
+  await expect(page.locator('.message-list')).toContainText('Still working on the original stream')
+  expect(mock.readRequests()).toEqual([])
+})
+
+test('Codex wait stop during the native completion check cancels recovery and keeps the session', async ({ page }) => {
+  const mock = await installMockDesktopBridge(page)
+  const stops: string[] = []
+  await page.route('**/api/chat/stop/*', async (route) => {
+    const origin = route.request().headers()['x-test-stop-origin']!
+    stops.push(origin)
+    const retry = origin === 'codex-wait-retry'
+    await route.fulfill({ json: { stopped: retry, interrupted: retry } })
+  })
+  let release!: () => void
+  const pending = new Promise<void>((resolve) => { release = resolve })
+  await page.route('**/api/chat/native-turn-completion', async (route) => {
+    await pending
+    await route.fulfill({ json: { completion: 'unknown' } })
+  })
+  await openWaitingCard(page)
+  await emitDesktopStreamEvent(page, 'stream-1', 'codex_wait', { stage: 'retry' })
+  const checking = page.waitForRequest('**/api/chat/native-turn-completion')
+  await page.locator('.streaming-indicator').getByRole('button', { name: 'Reconnect' }).click()
+  await checking
+  // 原流已确认停止。这时不应再有第二条可走分叉重发的入口，也不应再等旧流的 stop 回执。
+  await expect(page.locator('.manual-stream-recovery-composer-button')).toHaveCount(0)
+  await page.locator('.pane-tab-panel.is-active .composer').getByRole('button', { name: /Stop/ }).first().click()
+  const checked = page.waitForResponse('**/api/chat/native-turn-completion')
+  release()
+  await checked
+  await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.status).toBe('idle')
+  expect(mock.readState().columns[0]?.cards['card-1']?.sessionId).toBe('session-1')
+  expect(stops).toEqual(['codex-wait-retry'])
+  expect(mock.readRequests()).toEqual([])
+})
+
+const startPendingWaitRecovery = async (page: Page) => {
+  const mock = await installMockDesktopBridge(page, { stopUnknownStream: true })
+  await page.route('**/api/chat/stop/stream-1', (route) => route.fulfill({ json: { stopped: true } }))
+  let release!: (status: number) => void
+  const pending = new Promise<number>((resolve) => { release = resolve })
+  await page.route('**/api/chat/message', async (route) => {
+    const status = await pending
+    await route.fulfill({ status, json: status === 200 ? { streamId: 'late-stream' } : { message: 'Late failure' } })
+  }, { times: 1 })
+  await openWaitingCard(page)
+  await emitDesktopStreamEvent(page, 'stream-1', 'codex_wait', { stage: 'retry' })
+  const starting = page.waitForRequest('**/api/chat/message')
+  await page.locator('.streaming-indicator').getByRole('button', { name: 'Reconnect' }).click()
+  await starting
+  return { release, mock }
+}
+
+const stopPendingWaitRecovery = async (page: Page) => {
+  const { release, mock } = await startPendingWaitRecovery(page)
+  await page.locator('.pane-tab-panel.is-active .composer').getByRole('button', { name: /Stop/ }).first().click()
+  await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.status).toBe('idle')
+  return { release, mock }
+}
+
+test('Codex wait keeps the original session when a user sends during recovery startup', async ({ page }) => {
+  const { release, mock } = await startPendingWaitRecovery(page)
+  const composer = page.locator('.pane-tab-panel.is-active .composer textarea').first()
+  await composer.fill('Use my updated instructions')
+  await composer.press('Enter')
+  await expect.poll(() => hasDesktopStreamSubscription(page, 'stream-2')).toBe(true)
+  const discarded = page.waitForRequest('**/api/chat/stop/late-stream')
+  release(200)
+  await discarded
+  expect(mock.readRequests()).toEqual([{
+    streamId: 'stream-2', sessionId: 'session-1', prompt: 'Use my updated instructions',
+  }])
+})
+
+test('Codex wait ignores a late recovery response after the user has stopped the new request', async ({ page }) => {
+  const { release } = await stopPendingWaitRecovery(page)
+  const discarded = page.waitForRequest('**/api/chat/stop/late-stream', { timeout: 5000 })
+  release(200)
+  expect((await discarded).headers()['x-test-stop-origin']).toBe('stale-response-guard')
+  expect(await hasDesktopStreamSubscription(page, 'late-stream')).toBe(false)
+})
+
+test('Codex wait ignores a late recovery failure after the user has stopped the new request', async ({ page }) => {
+  const { release, mock } = await stopPendingWaitRecovery(page)
+  const failed = page.waitForResponse('**/api/chat/message')
+  release(500)
+  await (await failed).finished()
+  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+  await expect(page.locator('.message-list')).not.toContainText('Late failure')
+  await expect(page.locator('.manual-stream-recovery-composer-button')).toHaveCount(0)
+  expect(mock.readState().columns[0]?.cards['card-1']?.status).toBe('idle')
+})
+
+test('Codex wait does not cover a new user turn while the old request is unresolved', async ({ page }) => {
+  const { release, mock } = await stopPendingWaitRecovery(page)
+  await page.locator('.pane-tab-panel.is-active .composer textarea').first().fill('Continue with my changes')
+  await page.getByRole('button', { name: 'Send message' }).click()
+  await expect.poll(() => hasDesktopStreamSubscription(page, 'stream-2')).toBe(true)
+  await emitDesktopStreamEvent(page, 'stream-2', 'delta', { content: 'The new turn is responding' })
+  await expect(page.locator('.message-list')).toContainText('The new turn is responding')
+  await expect(page.locator('.streaming-indicator')).not.toContainText('Reconnecting')
+  const discarded = page.waitForRequest('**/api/chat/stop/late-stream')
+  release(200)
+  await discarded
+  await emitDesktopStreamEvent(page, 'stream-2', 'done', {})
+  await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.status).toBe('idle')
+  expect(mock.readState().columns[0]?.cards['card-1']?.sessionId).toBe('session-1')
+})
+
 test('manual stream recovery also prefers the native checkpoint path', async ({ page }) => {
   const mock = await installMockDesktopBridge(page)
   await page.goto(appUrl)
@@ -856,12 +1053,16 @@ test('reasoning-only progress does not bypass a finite recovery budget', async (
   })
   await expect.poll(() => hasDesktopStreamSubscription(page, 'stream-2')).toBe(true)
 
+  const indicator = page.locator('.pane-tab-panel.is-active .streaming-indicator')
+  await emitDesktopStreamEvent(page, 'stream-2', 'codex_wait', { stage: 'retry' })
+  await expect(indicator).toContainText('Still waiting for Codex')
   await emitDesktopStreamEvent(page, 'stream-2', 'activity', {
     itemId: 'reasoning-budget-1',
     kind: 'reasoning',
     status: 'completed',
     text: 'Internal reasoning only.',
   })
+  await expect(indicator).toContainText('Reconnecting')
   await emitDesktopStreamEvent(page, 'stream-2', 'error', {
     message: 'Codex stalled after emitting stream output.',
     recoverable: true,

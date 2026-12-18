@@ -1,4 +1,13 @@
+import type { CodexWaitEvent } from '../shared/schema'
+
 export type CardRecoveryStatus =
+  | {
+      kind: 'codex-wait'
+      streamId: string
+      retry?: () => void
+      retrying?: boolean
+      toolInput?: Extract<CodexWaitEvent, { stage: 'tool-input' }>
+    }
   | { kind: 'reconnecting'; attempt: number; max: number | 'unlimited' }
   | { kind: 'native-reconnecting' }
   | { kind: 'resumed' }
@@ -87,6 +96,8 @@ export const shouldShowManualStreamRecoveryControl = ({
   if (recoveryStatus?.kind === 'failed') {
     return true
   }
+  // 静默提示只在状态栏提供绑定到原流的重连，不能走普通的回滚重发按钮。
+  if (recoveryStatus?.kind === 'codex-wait') return false
 
   if (cardStatus !== 'streaming') {
     return false

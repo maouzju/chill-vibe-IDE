@@ -67,6 +67,69 @@ const getCommandActivity = (payload: StreamEnvelope): CommandActivityEnvelope =>
   return payload as CommandActivityEnvelope
 }
 
+test('Codex wait reaches both SSE and desktop subscribers, expires on progress and guards a late retry', async (t) => {
+  let provider!: ProviderSink
+  const manager = new ChatManager({
+    workspaceSnapshotter: async () => null,
+    providerLauncher: async (_, sink) => {
+      provider = sink
+      return null
+    },
+  })
+  t.after(() => manager.closeAll())
+  const id = manager.createStream(buildChatRequest({
+    provider: 'codex', streamId: 'waiting', cardId: 'slow-card', prompt: 'test',
+  }))
+  await waitFor(() => Boolean(provider), 'provider should have started')
+  const events: StreamEnvelope[] = []
+  const sse: string[] = []
+  manager.subscribe(id, (event) => events.push(event))
+  manager.attach(id, { on() {} } as never, {
+    setHeader() {}, flushHeaders() {}, end() {}, write(chunk: string) { sse.push(chunk) },
+  } as never)
+  provider.onCodexWait?.({ stage: 'slow' })
+  provider.onCodexWait?.({ stage: 'retry' })
+  const late: StreamEnvelope[] = []
+  manager.subscribe(id, (event) => late.push(event))
+  assert.deepEqual(late.filter(({ event }) => event === 'codex_wait'),
+    [{ event: 'codex_wait', data: { stage: 'retry' } }])
+  provider.onCodexWait?.({ stage: 'clear' })
+  assert.deepEqual(events.filter(({ event }) => event === 'codex_wait').map(({ data }) => data),
+    [{ stage: 'slow' }, { stage: 'retry' }, { stage: 'clear' }])
+  assert.match(sse.join(''), /event: codex_wait\ndata: {"stage":"retry"}\n\n/)
+  const replay: StreamEnvelope[] = []
+  manager.subscribe(id, (event) => replay.push(event))
+  assert.equal(replay.some(({ event }) => event === 'codex_wait'), false)
+  assert.equal(manager.stop(id, 'codex-wait-retry').stopped, false)
+  provider.onDelta('still working')
+  assert.equal(events.at(-1)?.event, 'delta')
+  provider.onCodexWait?.({ stage: 'retry' })
+  assert.equal(manager.stop(id, 'codex-wait-retry').stopped, true)
+  provider.onCodexWait?.({ stage: 'slow' })
+  assert.equal(events.at(-1)?.event, 'done')
+})
+
+test('Codex wait is retired even if the launcher rejects without calling onError', async (t) => {
+  const manager = new ChatManager({
+    workspaceSnapshotter: async () => null,
+    providerLauncher: async (_, sink) => {
+      sink.onCodexWait?.({ stage: 'slow' })
+      throw new Error('launcher failed')
+    },
+  })
+  t.after(() => manager.closeAll())
+  const id = manager.createStream(buildChatRequest({
+    provider: 'codex', streamId: 'waiting', cardId: 'slow-card', prompt: 'test',
+  }))
+  const events: StreamEnvelope[] = []
+  manager.subscribe(id, (event) => events.push(event))
+  await waitFor(() => events.at(-1)?.event === 'error', 'expected a terminal error')
+  const replay: StreamEnvelope[] = []
+  manager.subscribe(id, (event) => replay.push(event))
+  assert.equal(replay.at(-1)?.event, 'error')
+  assert.equal(replay.some(({ event }) => event === 'codex_wait'), false)
+})
+
 test('chat stream backlog compacts huge command output before retaining it', () => {
   const hugeOutput = `${'A'.repeat(maxBacklogCommandOutputChars)}${'B'.repeat(20_000)}`
 

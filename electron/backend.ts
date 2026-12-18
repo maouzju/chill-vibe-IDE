@@ -628,7 +628,7 @@ export const createDesktopBackend = (deps: DesktopBackendDependencies = {}) => {
       // The result is still returned: settlingWithinMs tells the renderer how long
       // the terminal envelope was deliberately deferred for the settling workspace
       // diff, so its own no-server-ack fallback can stand down for that long.
-      // origin 只进 server.log 取证行，不影响停止语义。
+      // codex-wait-retry 要让后端复核等待状态，避免迟到的重连打断已恢复的流。
       return getChatManager().stop(streamId, origin)
     },
     // 显式订阅协议：调用方生成 subscriptionId，这里只收纯数据、只回纯数据，

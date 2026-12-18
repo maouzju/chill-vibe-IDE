@@ -238,12 +238,19 @@ describe('provider runtime routing', () => {
           provider: 'codex',
           baseUrl: 'https://codex.example/v1',
           config: {
-            firstByteTimeoutMs: 234_000,
-            stallTimeoutMs: 123_000,
+            firstByteTimeoutMs: 660_000,
+            stallTimeoutMs: 660_000,
             maxRecoveryRetries: -1,
           },
         },
       ])
+      assert.match(runtime.args.join(' '), /stream_idle_timeout_ms = 660000/)
+      setProviderRuntimeSettingsOverride({ ...state.settings, codexSilenceTimeoutMinutes: 1 })
+      const short = await resolveProviderRuntime('codex')
+      assert.match(short.args.join(' '), /stream_idle_timeout_ms = 120000/)
+      assert.deepEqual(captured[1].config, {
+        firstByteTimeoutMs: 234_000, stallTimeoutMs: 123_000, maxRecoveryRetries: -1,
+      })
     } finally {
       resilientProxyPool.resolveBaseUrl = originalResolveBaseUrl
       setProviderRuntimeSettingsOverride(null)

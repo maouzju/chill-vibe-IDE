@@ -715,6 +715,14 @@ type LocaleText = {
   streamRecoveryFailed: string
   streamRecoveryAutoRetryScheduled: (time: string, attempt: number) => string
   streamRecoveryManualResume: string
+  codexSilenceTimeout: string
+  codexSilenceMinutes: (minutes: number) => string
+  codexSilenceTimeoutNote: string
+  codexWaitSlow: string
+  codexToolInput: string
+  codexToolInputProgress: (fragments: number, seconds: number) => string
+  codexWaitRetry: string
+  codexWaitReconnect: string
 }
 
 const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
@@ -1496,6 +1504,15 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
     streamRecoveryFailed: '重连失败',
     streamRecoveryAutoRetryScheduled: (time, attempt) => `重连失败 · ${time} 自动重试（第 ${attempt} 次）`,
     streamRecoveryManualResume: '手动续传',
+    codexSilenceTimeout: 'Codex 静默超时',
+    codexSilenceMinutes: (minutes: number) => `${minutes} 分钟`,
+    codexSilenceTimeoutNote:
+      '从下一回合起，应用按此时限等待 Codex 的首次或后续进展。关闭代理和自动重试后仍生效。使用应用管理的自定义接口时，CLI 和已启用的代理至少多等 1 分钟，代理原有超时更长时取更长值。由 CLI 管理的接口沿用自身网络超时设置。',
+    codexWaitSlow: 'Codex 响应较慢，仍在等待…',
+    codexToolInput: '正在生成工具参数',
+    codexToolInputProgress: (fragments, seconds) => `已接收 ${fragments} 个片段 · ${seconds} 秒`,
+    codexWaitRetry: '仍在等待 Codex 响应…',
+    codexWaitReconnect: '手动重连',
   },
   en: {
     paneTabRename: 'Rename Tab',
@@ -2305,6 +2322,15 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
     streamRecoveryFailed: 'Reconnect failed',
     streamRecoveryAutoRetryScheduled: (time, attempt) => `Reconnect failed · auto-retry at ${time} (#${attempt})`,
     streamRecoveryManualResume: 'Resume manually',
+    codexSilenceTimeout: 'Codex silence timeout',
+    codexSilenceMinutes: (minutes: number) => `${minutes} min`,
+    codexSilenceTimeoutNote:
+      'Starting next turn, this is how long the app waits for the first or next sign of Codex progress, even with retries off. For custom endpoints managed by the app, the CLI and any enabled proxy wait at least 1 minute longer. Longer proxy timeouts still apply. CLI-managed endpoints keep their own network timeouts.',
+    codexWaitSlow: 'Codex is taking longer than usual…',
+    codexToolInput: 'Generating tool arguments',
+    codexToolInputProgress: (fragments, seconds) => `${fragments} chunk${fragments === 1 ? '' : 's'} · ${seconds}s`,
+    codexWaitRetry: 'Still waiting for Codex…',
+    codexWaitReconnect: 'Reconnect',
   },
 }
 

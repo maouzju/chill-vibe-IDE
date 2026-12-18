@@ -1016,6 +1016,7 @@ export const appSettingsSchema = z.object({
   // 逐服务商关掉接口路由（2026-11-20 用户要求接口能单独启用，原来只有一个全开/全关总开关）。
   cliRoutingDisabledProviders: z.array(providerSchema).default([]),
   resilientProxyStallTimeoutSec: z.number().finite().min(10).max(300).default(60),
+  codexSilenceTimeoutMinutes: z.number().int().min(1).max(30).default(10),
   resilientProxyMaxRetries: z.number().int().min(-1).max(50).default(6),
   resilientProxyFirstByteTimeoutSec: z.number().finite().min(30).max(600).default(90),
   musicAlbumCoverEnabled: z.boolean().default(false),
@@ -1371,6 +1372,7 @@ export const appStateSchema = z.object({
     cliRoutingEnabled: true,
     cliRoutingDisabledProviders: [],
     resilientProxyStallTimeoutSec: 60,
+    codexSilenceTimeoutMinutes: 10,
     resilientProxyMaxRetries: 6,
     resilientProxyFirstByteTimeoutSec: 90,
     musicAlbumCoverEnabled: false,
@@ -2591,6 +2593,10 @@ export type StreamContextUsageEvent = {
   cacheRewriteTokens?: number
 }
 
+export type CodexWaitEvent =
+  | { stage: 'slow' | 'retry' | 'clear' }
+  | { stage: 'tool-input'; fragments: number; elapsedSeconds: number }
+
 export type StreamEventMap = {
   session: { sessionId: string }
   delta: {
@@ -2602,6 +2608,7 @@ export type StreamEventMap = {
   }
   log: { message: string; messageId?: string }
   context_usage: StreamContextUsageEvent
+  codex_wait: CodexWaitEvent
   // 开流即广播的用户需求原文：手机监工靠它把"谁发了什么"实时镜像到
   // 详情页消息流（电脑端渲染器自己维护 user 消息，收到后忽略）。
   user_message: { content: string }

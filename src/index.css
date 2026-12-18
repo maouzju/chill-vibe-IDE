@@ -4630,6 +4630,11 @@ button.idle-archive-row:focus-visible {
   font-size: 0.72rem;
 }
 
+.streaming-tool-input {
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
 .streaming-dots {
   display: inline-flex;
   gap: 3px;

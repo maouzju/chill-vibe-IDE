@@ -962,3 +962,5 @@ A living list of traps that have wasted time before. **When you hit a new pitfal
 | 569 | Claude 长会话转 Codex 从 86% 跌到 5%，不是分母变了。交接只留每段 1100 字符，存档命令甚至只余 512 字符预览。 | 只用同工作区、同会话、主链匹配的工具 ID 补原文，不按顺序配对（实测 78 次调用有 156 条记录）。超窗按原生线程归档；0.177.3 turn/start 硬限 1,048,576 字符。见 model-transfer 测试、probe-codex-transfer.mts。 |
 | 570 | 切回 A 能 resume，也可能完全不知道 B、C 做了什么。只交换 sessionId 缺少进度，或者用时间戳二次切分时误删同毫秒回复。 | 复用每家未消费的同步游标，界面只给增量，后端仅对早期归档切分。Codex 0.177.3 实测 58/58 条命令匹配 item_completed.item.id，外层 call_id 匹配 0。见 state、model-transfer 和 probe-model-transfer.mjs。 |
 | 571 | 用实际归档验证 Gemini → Codex 时，工具 ID 全部对得上却 0/86 条长结果被补回。 | 隔离进程的 os.homedir() 可能是临时 USERPROFILE；交接读取复用原生会话探测的候选家目录后 86/86。显式 GEMINI_CLI_HOME、CODEX_HOME 或 CLAUDE_CONFIG_DIR 不得跨目录兜底。守卫 model-transfer 的 isolated USERPROFILE。 |
+| 572 | Codex CLI 0.179.0 可连续 19 秒不转发工具参数增量，旧 90 秒首字时限也会截断首输出等了 302 秒才成功的请求。 | 按线程与回合关联代理活动，逐片续静默时钟，合并显示计数且不重置重试预算。应用管理的 CLI 和代理传输时限多留一分钟，见 `docs/specs/codex-silence`。 |
+| 573 | Windows 临时目录有时返回 8.3 短路径，`where.exe` 返回长路径，导致测试误选已安装的真实 CLI。 | 把测试 shim 目录用 `realpath` 展开后放进 PATH，启动前核对命令实际落在该目录。 |

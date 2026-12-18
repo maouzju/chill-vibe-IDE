@@ -158,6 +158,7 @@ import type {
   CcSwitchImportProfile,
   ChatCard,
   ChatMessage,
+  CodexWaitEvent,
   ImageAttachment,
   InterruptedSessionEntry,
   InterruptedSessionRecovery,
@@ -1388,6 +1389,25 @@ function App() {
   const [cardRecoveryStatuses, setCardRecoveryStatuses] = useState<
     ReadonlyMap<string, CardRecoveryStatus>
   >(() => new Map())
+  // 等待只临时替换状态栏文案。原来的重连次数、恢复判据和聊天记录都不受它影响。
+  const [codexWaits, setCodexWaits] = useState<
+    ReadonlyMap<string, Extract<CardRecoveryStatus, { kind: 'codex-wait' }>>
+  >(() => new Map())
+  const waitRecoveryRef = useRef(new Map<string, { stoppedId: string; startingId?: string }>())
+  const displayedStreamStatuses = useMemo(() => {
+    if (!codexWaits.size) return cardRecoveryStatuses
+    return new Map([...cardRecoveryStatuses, ...codexWaits])
+  }, [cardRecoveryStatuses, codexWaits])
+  // 卡片主动停止、关闭或接入新流时一并撤掉旧提示。异步回调只能撤自己的提示。
+  const clearCodexWait = useCallback((cardId: string, streamId?: string) => {
+    setCodexWaits((current) => {
+      const wait = current.get(cardId)
+      if (!wait || (streamId !== undefined && wait.streamId !== streamId)) return current
+      const next = new Map(current)
+      next.delete(cardId)
+      return next
+    })
+  }, [])
   const [queuedSendSummaries, setQueuedSendSummaries] = useState<
     ReadonlyMap<string, QueuedSendSummary>
   >(() => new Map())
@@ -3691,6 +3711,7 @@ function App() {
     freshRecoveryAttemptRef.current.delete(cardId)
     const active = activeStreamsRef.current.get(cardId)
     if (!active) {
+      clearCodexWait(cardId)
       runStartedAtRef.current.delete(cardId)
       streamRetryCountRef.current.delete(cardId)
       transientRetryStreakRef.current.delete(cardId)
@@ -3733,7 +3754,7 @@ function App() {
     if (stopRemote) {
       return stopChat(active.streamId, 'close-stream').catch(() => undefined)
     }
-  }, [clearStopCompletionFallbackTimer, flushBufferedActivitiesForCard, flushBufferedAssistantDeltaForCard])
+  }, [clearCodexWait, clearStopCompletionFallbackTimer, flushBufferedActivitiesForCard, flushBufferedAssistantDeltaForCard])
 
   const requestStopForCard = useCallback(
     async (cardId: string, reason: StoppedRunReason = 'manual') => {
@@ -3747,7 +3768,14 @@ function App() {
       }
 
       // 用户叫停 = 接手：5~30 分钟的兜底续传也一并撤销清零。
+      clearCodexWait(cardId)
       cancelFallbackRetry(cardId, { resetCount: true })
+      // 静默重连已停掉原流，正在核对原生回合。此刻用户接管要同步撤销，不能等第二次 stop。
+      if (owner && !active && waitRecoveryRef.current.get(cardId)?.stoppedId === streamId) {
+        forceResetRecoveryStatus(cardId)
+        finalizeStoppedStreamWithoutServerAckRef.current?.(owner.id, cardId, reason)
+        return true
+      }
       // 这张卡正在等下一次断线续传：服务端那条流早已终态，stopChat 打过去是空操作。
       // 撤掉待触发的续传并本地收尾，否则到点（最长 5 分钟）它会自己再跑起来。
       // `!active`：续传等待期里 EventSource 已经关掉；有活连接说明新一轮已经接上，
@@ -3786,6 +3814,9 @@ function App() {
           const stuckOwner = appStateRef.current.columns.find((column) => Boolean(column.cards[cardId]))
           const stuckCard = stuckOwner?.cards[cardId]
           if (stuckOwner && stuckCard?.status === 'streaming' && stuckCard.streamId === streamId) {
+            // 重连启动还没拿到回执，后端也确认没有运行中的流。追发消息可沿用原会话。
+            const recovery = waitRecoveryRef.current.get(cardId)
+            if (!active && recovery?.startingId === streamId) recovery.stoppedId = streamId
             forceResetRecoveryStatus(cardId)
             finalizeStoppedStreamWithoutServerAckRef.current?.(stuckOwner.id, cardId, reason)
           }
@@ -3852,6 +3883,7 @@ function App() {
     [
       applyActions,
       cancelFallbackRetry,
+      clearCodexWait,
       clearStopCompletionFallbackTimer,
       deferStopCompletionFallbackTimer,
       flushBufferedActivitiesForCard,
@@ -4020,7 +4052,7 @@ function App() {
     // done 没到但 stop 回执说了软中断：进程与原生会话都活着，和 done 带 interrupted:true
     // 同等对待（#369），否则 follow-up 被迫 seeded 冷启动、把历史截图重附重读。
     const softInterrupted = stoppedStreamId
-      ? stopAckByStreamIdRef.current.get(stoppedStreamId) === 'soft'
+      ? stopAckByStreamIdRef.current.get(stoppedStreamId) === 'soft' || waitRecoveryRef.current.get(cardId)?.stoppedId === stoppedStreamId
       : false
     if (stoppedStreamId) {
       stopAckByStreamIdRef.current.delete(stoppedStreamId)
@@ -6292,6 +6324,7 @@ function App() {
       // so this is the one place that reliably retires a stale "重连失败" banner
       // left behind by a stream that is now dead.
       clearRecoveryStatusForNewStream(card.id, card.streamId)
+      clearCodexWait(card.id)
 
       if (existing) {
         flushBufferedAssistantDeltaForCard(card.id)
@@ -6307,7 +6340,74 @@ function App() {
       const itemBindings = new Map<string, string>()
       // null：该条已追上存档，之后的增量全是新内容。只在回放期间保留尚未抵扣的条目。
       const replayPrefixes = new Map<string, ChatMessage | null>()
-      const source = openChatStream(card.streamId, {
+      const streamId = card.streamId
+      let waitEvent: CodexWaitEvent | undefined
+      let retryStop: Promise<boolean> | undefined
+      const dismissWait = () => {
+        if (!waitEvent) return
+        waitEvent = undefined
+        if (!retryStop) clearCodexWait(card.id, streamId)
+      }
+      const ownsLiveStream = () =>
+        activeStreamsRef.current.get(card.id)?.source === source &&
+        getColumn(columnId)?.cards[card.id]?.streamId === streamId &&
+        !stoppedRunReasonRef.current.has(streamId)
+      const retryWaitingStream = async () => {
+        if (waitEvent?.stage !== 'retry' || retryStop || !ownsLiveStream()) return
+        // 先保留订阅。若点击到达时服务端已有进度，会拒绝这次停止，原流必须还能继续收消息。
+        retryStop = stopChat(streamId, 'codex-wait-retry').then((ack) => ack.stopped === true, () => false)
+        setCodexWaits((current) => new Map(current).set(card.id, { kind: 'codex-wait', streamId, retrying: true }))
+        const stopped = await retryStop
+        retryStop = undefined
+        if (!ownsLiveStream()) return
+        if (!stopped) {
+          if (waitEvent) showWait(waitEvent)
+          else clearCodexWait(card.id, streamId)
+          return
+        }
+        flushBufferedAssistantDeltaForCard(card.id)
+        flushBufferedActivitiesForCard(card.id)
+        subscription.close()
+        activeStreamsRef.current.delete(card.id)
+        clearStopCompletionFallbackTimer(card.id)
+        streamEditsActivityCountRef.current.delete(card.id)
+        // 静默期间没有失败的回合可回滚。原流号一直保留到原生完成核验结束，以便识别中途接管。
+        const recovery = { stoppedId: streamId }
+        waitRecoveryRef.current.set(card.id, recovery)
+        try {
+          const live = getColumn(columnId)?.cards[card.id]
+          if (live?.streamId !== streamId) return
+          await recoverLiveStreamRef.current?.(columnId, card.id, live.sessionId ? undefined : { preferNativeCheckpoint: true })
+        } finally {
+          if (waitRecoveryRef.current.get(card.id) === recovery) waitRecoveryRef.current.delete(card.id)
+          clearCodexWait(card.id, streamId)
+        }
+      }
+      const showWait = (event: CodexWaitEvent) => {
+        waitEvent = event
+        if (retryStop) return
+        setCodexWaits((current) => new Map(current).set(card.id, {
+          kind: 'codex-wait', streamId,
+          ...(event.stage === 'retry' ? { retry: retryWaitingStream } : {}),
+          ...(event.stage === 'tool-input' ? { toolInput: event } : {}),
+        }))
+      }
+      const source: ChatStreamSource = {
+        close() {
+          if (waitEvent || retryStop) clearCodexWait(card.id, streamId)
+          subscription.close()
+        },
+      }
+      const subscription = openChatStream(streamId, {
+        onCodexWait: (event) => {
+          if (event.stage === 'clear') {
+            dismissWait()
+            return
+          }
+          if (card.provider !== 'codex' || !ownsLiveStream()) return
+          if (event.stage !== 'tool-input' && waitEvent?.stage === event.stage) return
+          showWait(event)
+        },
         onSession: ({ sessionId }) => {
           const before = getColumn(columnId)?.cards[card.id]
           bindContextUsageSession(card.id, sessionId, before?.sessionId, () =>
@@ -6360,6 +6460,7 @@ function App() {
             }
           } else if (replayPrefixes.size) replayPrefixes.clear()
           if (shouldResetStreamRecoveryAttemptsForText(content)) {
+            dismissWait()
             streamRetryCountRef.current.delete(card.id)
             transientRetryStreakRef.current.delete(card.id)
             streamMeaningfulProgressRef.current.add(card.id)
@@ -6404,6 +6505,7 @@ function App() {
             shouldResetStreamRecoveryAttemptsForActivity('assistant_message') &&
             shouldResetStreamRecoveryAttemptsForText(payload.content)
           ) {
+            dismissWait()
             streamRetryCountRef.current.delete(card.id)
             transientRetryStreakRef.current.delete(card.id)
             streamMeaningfulProgressRef.current.add(card.id)
@@ -6483,6 +6585,8 @@ function App() {
           if (currentActive?.suppressOutputAfterAskUser && payload.kind !== 'ask-user') {
             return
           }
+          // 推理也结束静默，是否恢复重试预算仍按下面的独立判据处理。
+          dismissWait()
           // 思考也算：思考 token 同样计费（额外消耗的「被放弃的流拿到过回复」）。
           noteStreamResponded(card.id)
 
@@ -6688,7 +6792,12 @@ function App() {
             }).catch(() => undefined)
           }
         },
-        onDone: ({ stopped, interrupted, completion, turnStopReason, usage }) => {
+        onDone: async ({ stopped, interrupted, completion, turnStopReason, usage }) => {
+          // Electron 可能先送 stopped 再返回 stop 回执。等重连接管后再判定，避免硬停止清掉原会话。
+          if (stopped && retryStop) {
+            await retryStop
+            if (activeStreamsRef.current.get(card.id)?.source !== source) return
+          }
           // 回合结束兜底再提醒一次 Git 卡：改文件 / 提交不一定都走 command 活动（如原生编辑工具）。
           notifyGitWorkspaceMayHaveChanged(getColumn(columnId)?.workspacePath ?? '')
           flushBufferedAssistantDeltaForCard(card.id)
@@ -7497,6 +7606,7 @@ function App() {
       applyAction,
       applyActions,
       buildWakeTimerTargetReleaseActions,
+      clearCodexWait,
       clearRecoveryResumedTimer,
       clearRecoveryStatusForNewStream,
       clearRecoveryStatusIfAllowed,
@@ -7530,6 +7640,8 @@ function App() {
       stream.source.close()
     })
     activeStreamsRef.current.clear()
+    waitRecoveryRef.current.clear()
+    setCodexWaits(new Map())
     runStartedAtRef.current.clear()
     queuedSendRequestsRef.current.clear()
     queuedSendEdits.current.clear()
@@ -9782,8 +9894,11 @@ function App() {
     // over a card that already shows as working. Same idempotent streamId-scoped
     // check, so a reconnect-in-progress state is left untouched.
     clearRecoveryStatusForNewStream(cardId, streamId)
+    const waitRecovery = waitRecoveryRef.current.get(cardId)
+    if (waitRecovery && waitRecovery.stoppedId === sourceStreamId) waitRecovery.startingId = streamId
     persistAfterAction(startAction.type, applyAction(startAction))
 
+    let ownedStreamId: string = streamId
     try {
       const composedSystemPrompt = buildSystemPromptForModel(
         appStateRef.current.settings.systemPrompt,
@@ -9820,7 +9935,14 @@ function App() {
           card.provider === 'claude' && requestsFreshSessionOnly,
       })
 
+      // 重连启动期间用户可能已停止或改发新消息。先核对本地流号，再接纳服务端返回的流号，
+      // 否则写回迟到的回执会覆盖新流，让后面的归属检查永远通过。
+      if (getColumn(columnId)?.cards[cardId]?.streamId !== streamId) {
+        await stopChat(response.streamId, 'stale-response-guard').catch(() => undefined)
+        return false
+      }
       if (response.streamId !== streamId) {
+        ownedStreamId = response.streamId
         const action: IdeAction = {
           type: 'updateCard',
           columnId,
@@ -9839,6 +9961,7 @@ function App() {
       attachStream(columnId, liveCard)
       return true
     } catch (error) {
+      if (getColumn(columnId)?.cards[cardId]?.streamId !== ownedStreamId) return false
       streamRetryCountRef.current.delete(cardId)
       transientRetryStreakRef.current.delete(cardId)
       resumeSessionLoopCountRef.current.delete(cardId)
@@ -12527,6 +12650,9 @@ function App() {
     />
   )
 
+  const setCodexSilenceTimeout = (minutes: number) =>
+    applyAction({ type: 'updateSettings', patch: { codexSilenceTimeoutMinutes: minutes } })
+
   const renderResilientProxySettings = (idPrefix: string) => (
     <>
       <div className="settings-section">
@@ -12567,6 +12693,41 @@ function App() {
       </div>
 
       <div className="settings-section">
+        <div className="settings-row settings-hover-detail">
+          <div className="settings-row-copy">
+            <label htmlFor={`${idPrefix}codex-silence-timeout`}>{text.codexSilenceTimeout}</label>
+            <span>{text.codexSilenceMinutes(appState.settings.codexSilenceTimeoutMinutes)}</span>
+          </div>
+          <input
+            id={`${idPrefix}codex-silence-timeout`}
+            aria-describedby={`${idPrefix}codex-silence-timeout-note`}
+            aria-valuetext={text.codexSilenceMinutes(appState.settings.codexSilenceTimeoutMinutes)}
+            className="settings-range"
+            type="range"
+            min={1}
+            max={30}
+            step={1}
+            value={appState.settings.codexSilenceTimeoutMinutes}
+            onChange={(event) => setCodexSilenceTimeout(event.target.valueAsNumber)}
+          />
+          <div className="settings-actions" role="group" aria-label={text.codexSilenceTimeout}>
+            {[3, 5, 10, 15, 30].map((minutes) => (
+              <button
+                key={minutes}
+                type="button"
+                className={`theme-chip${appState.settings.codexSilenceTimeoutMinutes === minutes ? ' is-active' : ''}`}
+                aria-pressed={appState.settings.codexSilenceTimeoutMinutes === minutes}
+                onClick={() => setCodexSilenceTimeout(minutes)}
+              >
+                {text.codexSilenceMinutes(minutes)}
+              </button>
+            ))}
+          </div>
+          <p id={`${idPrefix}codex-silence-timeout-note`} className="settings-note settings-hover-note" role="tooltip">
+            {text.codexSilenceTimeoutNote}
+          </p>
+        </div>
+
         <div className="settings-row">
           <div className="settings-row-copy">
             <label htmlFor={`${idPrefix}proxy-stall-timeout`}>{resilientProxyText.stallTimeout}</label>
@@ -15152,7 +15313,7 @@ function App() {
             onRecordRecentWorkspace={(path) => applyAction({ type: 'recordRecentWorkspace', path })}
             onRemoveRecentWorkspaces={(paths) => applyAction({ type: 'removeRecentWorkspaces', paths })}
             sessionHistory={sessionHistory}
-            cardRecoveryStatuses={cardRecoveryStatuses}
+            cardRecoveryStatuses={displayedStreamStatuses}
             queuedSendSummaries={queuedSendSummaries}
             onRestoreSession={(entryId, hit, archived) => handleRestoreSession(column.id, entryId, hit, archived)}
             onArchiveHistoryEntry={handleArchiveHistoryEntry}

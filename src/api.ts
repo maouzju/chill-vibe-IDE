@@ -165,6 +165,7 @@ type StreamHandlers = {
   onAssistantMessage?: (payload: StreamEventMap['assistant_message']) => void
   onActivity?: (payload: StreamEventMap['activity']) => void
   onContextUsage?: (payload: StreamEventMap['context_usage']) => void
+  onCodexWait?: (payload: StreamEventMap['codex_wait']) => void
   onStats?: (payload: StreamEventMap['stats']) => void
   onDone?: (payload: StreamEventMap['done']) => void
   onError?: (payload: StreamEventMap['error'] & { recoverable?: boolean; transientOnly?: boolean }) => void
@@ -194,6 +195,8 @@ export const dispatchChatStreamEvent = (
     handlers.onActivity?.(data as StreamEventMap['activity'])
   } else if (eventName === 'context_usage') {
     handlers.onContextUsage?.(data as StreamEventMap['context_usage'])
+  } else if (eventName === 'codex_wait') {
+    handlers.onCodexWait?.(data as StreamEventMap['codex_wait'])
   } else if (eventName === 'stats') {
     handlers.onStats?.(data as StreamEventMap['stats'])
   } else if (eventName === 'done') {
@@ -1018,6 +1021,8 @@ export const uploadImageAttachment = async (
 }
 
 export type StopChatResult = {
+  // 条件停止只有收到明确的成功回执才能接管原流。
+  stopped?: boolean
   // > 0 表示服务端刻意推迟了终态（正在等收尾 workspace diff），最长这么久。
   // 渲染端的"服务端没回应"本地兜底必须据此顺延，否则会抢在终态之前 close 掉
   // EventSource，把改动卡连同文件清单一起丢掉（Known Pitfall 244）。
@@ -1050,7 +1055,7 @@ export const injectChatMessage = async (
   }
 }
 
-// origin：谁在停这条流（渲染端的停止原因 / 兜底路径名），只落 server.log 取证，不影响语义。
+// origin 标明停止来源。codex-wait-retry 由后端复核当前流是否仍处于等待阶段。
 export const stopChat = async (streamId: string, origin?: string): Promise<StopChatResult> => {
   const stop = requireDesktopAction(getDesktopApi()?.stopChat)
   try {
@@ -1061,8 +1066,9 @@ export const stopChat = async (streamId: string, origin?: string): Promise<StopC
     const interrupted = (result as StopChatResult | undefined)?.interrupted === true
     // 桌面桥透传 ChatManager.stop 的 { stopped }；只有明确的 false 才算空操作，
     // 旧桥 / 测试桩的 undefined 不算。
-    const notRunning = (result as { stopped?: boolean } | undefined)?.stopped === false
+    const notRunning = result?.stopped === false
     return {
+      ...(result?.stopped === true ? { stopped: true } : {}),
       settlingWithinMs:
         Number.isFinite(settlingWithinMs) && (settlingWithinMs as number) > 0
           ? (settlingWithinMs as number)

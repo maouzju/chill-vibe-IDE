@@ -27,6 +27,7 @@ import type {
 } from './schema.js'
 import { createDefaultBrainstormState } from './brainstorm.js'
 import {
+  appSettingsSchema,
   closeBehaviorSchema,
   createDefaultAutomationBoardTemplateTrigger,
   defaultAutomationBoardSupervisorRequirement,
@@ -648,6 +649,7 @@ export const createDefaultSettings = (language: AppLanguage = defaultAppLanguage
   cliRoutingEnabled: true,
   cliRoutingDisabledProviders: [],
   resilientProxyStallTimeoutSec: 60,
+  codexSilenceTimeoutMinutes: 10,
   resilientProxyMaxRetries: 6,
   resilientProxyFirstByteTimeoutSec: 90,
   musicAlbumCoverEnabled: false,
@@ -824,6 +826,9 @@ export const normalizeAppSettings = (settings?: Partial<AppSettings> | null): Ap
       300,
       defaults.resilientProxyStallTimeoutSec,
     ),
+    codexSilenceTimeoutMinutes:
+      appSettingsSchema.shape.codexSilenceTimeoutMinutes.safeParse(settings?.codexSilenceTimeoutMinutes).data
+      ?? defaults.codexSilenceTimeoutMinutes,
     resilientProxyMaxRetries:
       typeof settings?.resilientProxyMaxRetries === 'number' &&
       Number.isInteger(settings.resilientProxyMaxRetries) &&

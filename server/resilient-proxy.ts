@@ -5,6 +5,7 @@ import { URL } from 'node:url'
 
 import type { Provider } from '../shared/schema.js'
 import { isFirstTokenSseBlock } from '../shared/relay-health.js'
+import { readCodexTurnReporter } from './codex-silence.js'
 import { proxyStats, type ProxyStatsEntryHandle, type ProxyStatsSummary } from './proxy-stats-store.js'
 
 const localHost = '127.0.0.1'
@@ -52,6 +53,7 @@ export type RunningResilientProxyServer = {
 }
 
 type StreamState = {
+  reportCodexProgress?: ReturnType<typeof readCodexTurnReporter>
   accumulatedText: string
   skipPrefix: string
   completed: boolean
@@ -584,15 +586,23 @@ const writeResponseHeaders = (response: http.ServerResponse, upstream: Response)
   response.flushHeaders()
 }
 
-const pipeWebStreamToNode = async (stream: ReadableStream<Uint8Array>, response: http.ServerResponse) => {
+const pipeWebStreamToNode = async (
+  stream: ReadableStream<Uint8Array>,
+  response: http.ServerResponse,
+  timeouts?: RelayOptions,
+) => {
   const reader = stream.getReader()
+  let timeoutMs = timeouts?.firstByteTimeoutMs
   try {
     while (true) {
-      const { done, value } = await reader.read()
+      const { done, value } = timeoutMs === undefined
+        ? await reader.read()
+        : await readWithTimeout(reader.read(), timeoutMs, 'Upstream stream timed out.')
       if (done) {
         break
       }
 
+      timeoutMs = timeouts?.stallTimeoutMs
       if (!value || response.destroyed || response.writableEnded) {
         break
       }
@@ -602,6 +612,7 @@ const pipeWebStreamToNode = async (stream: ReadableStream<Uint8Array>, response:
       }
     }
   } finally {
+    if (timeouts) await reader.cancel().catch(() => undefined)
     reader.releaseLock()
   }
 }
@@ -662,6 +673,21 @@ const resolveAttemptTarget = (requestUrl: string | undefined, upstreamBaseUrl: s
 }
 
 const buildUpstreamUrl = (origin: string, pathname: string, search: string) => `${origin}${pathname}${search}`
+
+// 2026-12-18 回环实测（codex-silence）：Node 24 内置 undici 的响应头和正文默认超时都是 300s，
+// 单改 reader 的定时器仍会提前失败。复用 fetch 的连接池，仅覆盖本次请求，保留解压、重定向与取消。
+// bodyTimeout 从收到响应头就开始算，首包预算比停顿预算长时也不能被它抢先掐断。
+type FetchDispatcher = { dispatch(options: object, handler: unknown): boolean }
+const codexDispatcher = (firstByteTimeoutMs: number, stallTimeoutMs: number): FetchDispatcher => ({
+  dispatch(options, handler) {
+    const dispatcher = Reflect.get(globalThis, Symbol.for('undici.globalDispatcher.1')) as FetchDispatcher
+    return dispatcher.dispatch({
+      ...options,
+      headersTimeout: firstByteTimeoutMs,
+      bodyTimeout: Math.max(firstByteTimeoutMs, stallTimeoutMs),
+    }, handler)
+  },
+})
 
 const readWithTimeout = async <T>(operation: Promise<T>, timeoutMs: number, reason: string) => {
   let timeout: ReturnType<typeof setTimeout> | undefined
@@ -963,7 +989,7 @@ class ResilientProxyServer {
     clientGone: AbortSignal,
   ) {
     const headers = createForwardHeaders(request.headers)
-    const upstreamResponse = await fetch(buildUpstreamUrl(this.upstreamOrigin, target.upstreamPathname, target.search), {
+    const { upstreamResponse, firstByteTimeoutMs } = await this.fetchUpstream(target, {
       method: request.method,
       headers,
       body: bodyBuffer.length > 0 ? bodyBuffer : undefined,
@@ -972,7 +998,11 @@ class ResilientProxyServer {
 
     writeResponseHeaders(response, upstreamResponse)
     if (upstreamResponse.body) {
-      await pipeWebStreamToNode(upstreamResponse.body, response)
+      await pipeWebStreamToNode(
+        upstreamResponse.body,
+        response,
+        this.provider === 'codex' ? { firstByteTimeoutMs, stallTimeoutMs: this.stallTimeoutMs } : undefined,
+      )
     }
 
     response.end()
@@ -1010,7 +1040,7 @@ class ResilientProxyServer {
           await delay(retryDelayMs(attempt, this.retryDelayBaseMs), undefined, { signal: clientGone })
         }
 
-        const upstreamResponse = await this.fetchStream(target, headers, attemptBody, clientGone)
+        const { upstreamResponse, firstByteTimeoutMs } = await this.fetchStream(target, headers, attemptBody, clientGone)
         if (!writer.isStarted()) {
           writer.start(upstreamResponse.status, upstreamResponse.headers)
         }
@@ -1020,7 +1050,7 @@ class ResilientProxyServer {
           writer,
           (block) => this.onMessagesEvent(block, state, writer),
           {
-            firstByteTimeoutMs: this.firstByteTimeoutMs,
+            firstByteTimeoutMs,
             stallTimeoutMs: this.stallTimeoutMs,
             onFirstToken,
           },
@@ -1086,6 +1116,9 @@ class ResilientProxyServer {
     const headers = createForwardHeaders(request.headers)
     const writer = new SseClientWriter(response)
     const state = createStreamState()
+    if (this.provider === 'codex') {
+      state.reportCodexProgress = readCodexTurnReporter(request.headers['x-codex-turn-metadata'])
+    }
     let attempt = 0
 
     while (attempt <= this.maxRecoveryRetries) {
@@ -1097,7 +1130,7 @@ class ResilientProxyServer {
           await delay(retryDelayMs(attempt, this.retryDelayBaseMs), undefined, { signal: clientGone })
         }
 
-        const upstreamResponse = await this.fetchStream(target, headers, body, clientGone)
+        const { upstreamResponse, firstByteTimeoutMs } = await this.fetchStream(target, headers, body, clientGone)
         if (!writer.isStarted()) {
           writer.start(upstreamResponse.status, upstreamResponse.headers)
         }
@@ -1107,7 +1140,7 @@ class ResilientProxyServer {
           writer,
           (block) => this.onResponsesEvent(block, state, writer),
           {
-            firstByteTimeoutMs: this.firstByteTimeoutMs,
+            firstByteTimeoutMs,
             stallTimeoutMs: this.stallTimeoutMs,
             onFirstToken,
           },
@@ -1187,7 +1220,7 @@ class ResilientProxyServer {
           await delay(retryDelayMs(attempt, this.retryDelayBaseMs), undefined, { signal: clientGone })
         }
 
-        const upstreamResponse = await this.fetchStream(target, headers, attemptBody, clientGone)
+        const { upstreamResponse, firstByteTimeoutMs } = await this.fetchStream(target, headers, attemptBody, clientGone)
         if (!writer.isStarted()) {
           writer.start(upstreamResponse.status, upstreamResponse.headers)
         }
@@ -1197,7 +1230,7 @@ class ResilientProxyServer {
           writer,
           (block) => this.onChatCompletionsEvent(block, state, writer),
           {
-            firstByteTimeoutMs: this.firstByteTimeoutMs,
+            firstByteTimeoutMs,
             stallTimeoutMs: this.stallTimeoutMs,
             onFirstToken,
           },
@@ -1316,6 +1349,31 @@ class ResilientProxyServer {
     return true
   }
 
+  private async fetchUpstream(target: AttemptTarget, init: RequestInit & { signal: AbortSignal }) {
+    const url = buildUpstreamUrl(this.upstreamOrigin, target.upstreamPathname, target.search)
+    if (this.provider !== 'codex') {
+      return { upstreamResponse: await fetch(url, init), firstByteTimeoutMs: this.firstByteTimeoutMs }
+    }
+
+    // 每次尝试独立计时，等响应头和等首个正文块共用一份预算。不能中止 clientGone，否则正常重试也会被取消。
+    const deadline = performance.now() + this.firstByteTimeoutMs
+    const timeout = new AbortController()
+    const timer = setTimeout(
+      () => timeout.abort(new StreamTimeoutError('Upstream headers timed out.')),
+      this.firstByteTimeoutMs,
+    )
+    try {
+      const upstreamResponse = await fetch(url, {
+        ...init,
+        signal: AbortSignal.any([init.signal, timeout.signal]),
+        dispatcher: codexDispatcher(this.firstByteTimeoutMs, this.stallTimeoutMs),
+      } as RequestInit)
+      return { upstreamResponse, firstByteTimeoutMs: Math.max(1, deadline - performance.now()) }
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
   private async fetchStream(
     target: AttemptTarget,
     headers: Headers,
@@ -1327,15 +1385,13 @@ class ResilientProxyServer {
       requestHeaders.set('Content-Type', 'application/json')
     }
 
-    const upstreamResponse = await fetch(
-      buildUpstreamUrl(this.upstreamOrigin, target.upstreamPathname, target.search),
-      {
-        method: 'POST',
-        headers: requestHeaders,
-        body: Buffer.isBuffer(body) ? body : JSON.stringify(body),
-        signal: clientGone,
-      },
-    )
+    const attempt = await this.fetchUpstream(target, {
+      method: 'POST',
+      headers: requestHeaders,
+      body: Buffer.isBuffer(body) ? body : JSON.stringify(body),
+      signal: clientGone,
+    })
+    const { upstreamResponse } = attempt
 
     if (upstreamResponse.status >= 500) {
       throw new UpstreamServerError(
@@ -1353,7 +1409,7 @@ class ResilientProxyServer {
       )
     }
 
-    return upstreamResponse
+    return attempt
   }
 
   /** 从收到请求起计时；返回的回调只在第一次调用时把等待写进这条 request 记录。 */
@@ -1610,6 +1666,7 @@ class ResilientProxyServer {
 
     const eventType = parsed.rawEventType ?? String(payload.type ?? '')
 
+    state.reportCodexProgress?.(eventType, payload?.delta)
     if (eventType === 'response.created') {
       const responsePayload = isRecord(payload.response) ? payload.response : null
       state.responseId =
@@ -1869,25 +1926,22 @@ class ResilientProxyServer {
     requestHeaders.delete('Accept')
     const tailPath = `${target.upstreamPathname}/${state.responseId}`.replace(/\/{2,}/g, '/')
 
-    while (Date.now() < deadline && !clientGone.aborted) {
+    const signal = this.provider === 'codex'
+      ? AbortSignal.any([clientGone, AbortSignal.timeout(this.responsesTailFetchTimeoutMs)])
+      : clientGone
+    while (Date.now() < deadline && !signal.aborted) {
       try {
         const upstreamResponse = await fetch(buildUpstreamUrl(this.upstreamOrigin, tailPath, ''), {
           method: 'GET',
           headers: requestHeaders,
-          signal: clientGone,
+          signal,
         })
 
-        if (upstreamResponse.status === 404) {
-          return false
-        }
-
-        if (upstreamResponse.status >= 500) {
-          await delay(1_000)
-          continue
-        }
-
         if (upstreamResponse.status >= 400) {
-          return false
+          if (this.provider === 'codex') await upstreamResponse.body?.cancel().catch(() => undefined)
+          if (upstreamResponse.status < 500) return false
+          await delay(1_000, undefined, { signal })
+          continue
         }
 
         const payload = (await upstreamResponse.json()) as Record<string, unknown>
@@ -1901,15 +1955,12 @@ class ResilientProxyServer {
           return false
         }
       } catch {
-        if (clientGone.aborted) {
+        if (signal.aborted) {
           return false
         }
-
-        await delay(1_000)
-        continue
       }
 
-      await delay(1_000)
+      await delay(1_000, undefined, { signal }).catch(() => undefined)
     }
 
     return false

@@ -305,6 +305,7 @@ const runtimeSyncSettingsKeys = [
   'cliRoutingDisabledProviders',
   'resilientProxyEnabled',
   'resilientProxyStallTimeoutSec',
+  'codexSilenceTimeoutMinutes',
   'resilientProxyFirstByteTimeoutSec',
   'resilientProxyMaxRetries',
   // 服务端起 Claude 进程时读它注入子 agent 并发上限（pitfall #518）。

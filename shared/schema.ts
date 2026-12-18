@@ -2018,6 +2018,9 @@ export const workspaceMirrorEntryLimit = 12
 
 export const workspaceSessionMirrorSchema = z.object({
   columnId: z.string().min(1),
+  // 工作区列标题（如 "brain"）。超管跨工作区后靠它认出模型嘴里的"那个工作区"。
+  // 默认空串：旧镜像载荷照样能过校验。
+  title: z.string().default(''),
   workspacePath: z.string().default(''),
   generatedAt: z.string().datetime(),
   // 本列所有看板容器卡的 id，供 MCP 侧解释"换道会落到哪张看板"。

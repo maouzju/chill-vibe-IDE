@@ -78,7 +78,7 @@ export const workspaceAdminMcpToolDefinitions = [
   {
     name: listToolName,
     description:
-      'List every session in this workspace: its cardId, title, provider/model, run status, whether it sits on an automation board (and in which lane) or is a standalone tab session, the ORIGINAL requirement for board items, when it started, when it last produced output, how many minutes it has been silent, and a preview of its last message. Your own session is excluded. Call this first, and call it again after any write tool to confirm the result.',
+      'List every session across ALL workspaces (every workspace column in the app, not just your own): its cardId, title, provider/model, run status, whether it sits on an automation board (and in which lane) or is a standalone tab session, the ORIGINAL requirement for board items, when it started, when it last produced output, how many minutes it has been silent, and a preview of its last message. Sessions are grouped by workspace, and each workspace shows its columnId, title and path; empty workspaces are listed too so you can create sessions there. Your own session is excluded. Call this first, and call it again after any write tool to confirm the result.',
     inputSchema: {
       type: 'object',
       properties: {},
@@ -88,7 +88,7 @@ export const workspaceAdminMcpToolDefinitions = [
   {
     name: readToolName,
     description:
-      'Read the most recent transcript entries for one session so you can judge whether that agent actually delivered or is stuck. Use this before nudging it or before moving it to done.',
+      'Read the most recent transcript entries for one session in any workspace so you can judge whether that agent actually delivered or is stuck. Use this before nudging it or before moving it to done.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -111,7 +111,7 @@ export const workspaceAdminMcpToolDefinitions = [
   {
     name: createToolName,
     description:
-      'Create a NEW session in this workspace and hand it a requirement. Use this when the work needs another agent — including when this workspace has no sessions at all yet, in which case the other tools have nothing to operate on. lane "running" (the default) creates the session and immediately sends the requirement as its first message; lane "standby" creates it with the requirement parked in its draft so you can start it later with move_session_to_lane. Where it lands is decided by the app: if this workspace has an automation board the session becomes a board item in that lane, otherwise it becomes an ordinary tab session. The new session does NOT inherit your admin access.',
+      'Create a NEW session in a workspace and hand it a requirement. Use this when the work needs another agent — including when a workspace has no sessions at all yet, in which case the other tools have nothing to operate on. Pass columnId (from list_sessions) to create it in another workspace; omit it to create it in your own workspace. lane "running" (the default) creates the session and immediately sends the requirement as its first message; lane "standby" creates it with the requirement parked in its draft so you can start it later with move_session_to_lane. Where it lands is decided by the app: if the target workspace has an automation board the session becomes a board item in that lane, otherwise it becomes an ordinary tab session. The new session does NOT inherit your admin access.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -119,6 +119,11 @@ export const workspaceAdminMcpToolDefinitions = [
           type: 'string',
           description:
             'The requirement for the new session, written as an instruction addressed to that agent.',
+        },
+        columnId: {
+          type: 'string',
+          description:
+            'The workspace columnId from list_sessions to create the session in. Omit to create it in your own workspace.',
         },
         lane: {
           type: 'string',
@@ -128,11 +133,11 @@ export const workspaceAdminMcpToolDefinitions = [
         provider: {
           type: 'string',
           enum: providers,
-          description: 'Which CLI runs the new session. Defaults to this workspace column\'s provider.',
+          description: 'Which CLI runs the new session. Defaults to the target workspace column\'s provider.',
         },
         model: {
           type: 'string',
-          description: 'Model id for the new session. Defaults to this workspace column\'s model.',
+          description: 'Model id for the new session. Defaults to the target workspace column\'s model.',
         },
       },
       required: ['requirement'],
@@ -142,7 +147,7 @@ export const workspaceAdminMcpToolDefinitions = [
   {
     name: moveToolName,
     description:
-      'Move one session into an automation board lane. Moving to "running" starts execution (a fresh requirement is sent, a session with history is continued). Moving to "standby" or "done" interrupts execution if it is still running. Move a session to "done" only when its requirement has genuinely been delivered. The target board is decided by the app: if the session is already on a board that board is used, otherwise the first board card in this workspace is used; if this workspace has no board card at all the move fails. To archive YOURSELF once your own work is delivered, omit cardId and pass lane "done" — you are not in list_sessions so you have no cardId of your own. That move interrupts you, so END YOUR TURN right after it; omitting cardId is only allowed with lane "done".',
+      'Move one session into an automation board lane. The session may be in any workspace — the move is applied in the workspace that owns cardId. Moving to "running" starts execution (a fresh requirement is sent, a session with history is continued). Moving to "standby" or "done" interrupts execution if it is still running. Move a session to "done" only when its requirement has genuinely been delivered. The target board is decided by the app: if the session is already on a board that board is used, otherwise the first board card in the session\'s workspace is used; if that workspace has no board card at all the move fails. To archive YOURSELF once your own work is delivered, omit cardId and pass lane "done" — you are not in list_sessions so you have no cardId of your own. That move interrupts you, so END YOUR TURN right after it; omitting cardId is only allowed with lane "done".',
     inputSchema: {
       type: 'object',
       properties: {
@@ -164,7 +169,7 @@ export const workspaceAdminMcpToolDefinitions = [
   {
     name: sendToolName,
     description:
-      'Send a message into one session\'s own chat. This is how you 鞭策 (nudge / push) that agent: the message appears in that session\'s conversation exactly as if the user had typed it, so write it as an instruction addressed to that agent. Use it to demand progress from an agent that has gone silent, or to correct a wrong direction.',
+      'Send a message into one session\'s own chat (the session may be in any workspace). This is how you 鞭策 (nudge / push) that agent: the message appears in that session\'s conversation exactly as if the user had typed it, so write it as an instruction addressed to that agent. Use it to demand progress from an agent that has gone silent, or to correct a wrong direction.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -184,7 +189,7 @@ export const workspaceAdminMcpToolDefinitions = [
   {
     name: wakeToolName,
     description:
-      'Arm a wake timer on one session so it resumes later instead of being nagged now. Pass cardIds to make that session wait for exactly those sessions (precise: the user\'s own chat windows and unrelated agents cannot hold it back; timeoutMinutes is the hard upper bound, default 60). Otherwise pass mode: "duration" means "check back after N minutes" (durationMinutes, default 30); "workspace-agents" waits until every other agent in this workspace has finished; "left-tab" waits until the session before it has finished. Prefer this over repeated nudging when an agent is legitimately waiting on sub-tasks.',
+      'Arm a wake timer on one session (in any workspace) so it resumes later instead of being nagged now. Pass cardIds to make that session wait for exactly those sessions (they may be in any workspace; precise: the user\'s own chat windows and unrelated agents cannot hold it back; timeoutMinutes is the hard upper bound, default 60). Otherwise pass mode: "duration" means "check back after N minutes" (durationMinutes, default 30); "workspace-agents" waits until every other agent in that session\'s workspace has finished; "left-tab" waits until the session before it has finished. Prefer this over repeated nudging when an agent is legitimately waiting on sub-tasks.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -207,7 +212,7 @@ export const workspaceAdminMcpToolDefinitions = [
           type: 'array',
           items: { type: 'string' },
           description:
-            'Exact sessions that cardId should wait for, from list_sessions. When given, mode is ignored and the session wakes once every listed session has finished.',
+            'Exact sessions that cardId should wait for, from list_sessions (any workspace). When given, mode is ignored and the session wakes once every listed session has finished.',
         },
         timeoutMinutes: {
           type: 'number',
@@ -223,7 +228,7 @@ export const workspaceAdminMcpToolDefinitions = [
   {
     name: awaitToolName,
     description:
-      'Register the sessions you are waiting on and END YOUR TURN — you will be woken up automatically once they finish, and your note is delivered back to you as your next message. This is how supervising works: dispatch the work, register the wait, stop talking. Do NOT poll list_sessions in a loop instead; that burns your whole context and you still cannot outlast the agents you are supervising. cardIds defaults to every other session in this workspace. timeoutMinutes is a hard upper bound (default 60): a target that gets interrupted, errors out, or never starts will never report completion, so the wait always ends by then. Waking up does not end your supervision — register another wait whenever there is still work in flight.',
+      'Register the sessions you are waiting on and END YOUR TURN — you will be woken up automatically once they finish, and your note is delivered back to you as your next message. This is how supervising works: dispatch the work, register the wait, stop talking. Do NOT poll list_sessions in a loop instead; that burns your whole context and you still cannot outlast the agents you are supervising. cardIds may name sessions in any workspace; omit cardIds to wait for every other session in your own workspace. timeoutMinutes is a hard upper bound (default 60): a target that gets interrupted, errors out, or never starts will never report completion, so the wait always ends by then. Waking up does not end your supervision — register another wait whenever there is still work in flight.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -236,7 +241,7 @@ export const workspaceAdminMcpToolDefinitions = [
           type: 'array',
           items: { type: 'string' },
           description:
-            'The session cardIds to wait for, from list_sessions. Omit to wait for every other session in this workspace.',
+            'The session cardIds to wait for, from list_sessions (any workspace). Omit to wait for every other session in your own workspace.',
         },
         timeoutMinutes: {
           type: 'number',
@@ -327,6 +332,62 @@ export const buildWorkspaceAdminMcpToolDefinitions = (modelCatalog) => {
   })
 }
 
+// 单条会话的渲染。单工作区与跨工作区两套文案共用，避免两边字段慢慢漂移。
+const buildSessionLines = (session, index, nowMs) => {
+  const silence = describeSilence(session?.lastActivityAt, nowMs)
+  const board = session?.board
+  const lines = []
+  lines.push(`${index + 1}. cardId: ${normalizeText(session?.cardId)}`)
+  lines.push(`   Title: ${normalizeText(session?.title) || '(untitled)'}`)
+  lines.push(
+    `   Model: ${normalizeText(session?.provider) || 'unknown'}${normalizeText(session?.model) ? ` / ${normalizeText(session.model)}` : ''}`,
+  )
+  if (board) {
+    lines.push(
+      `   Board: ${normalizeText(board.boardCardId) || 'unknown board'}, lane ${normalizeText(board.lane) || 'unknown'}`,
+    )
+    lines.push(`   Requirement: ${normalizeText(board.requirement) || '(empty requirement)'}`)
+    if (normalizeText(board.startedAt)) {
+      lines.push(`   Started at: ${normalizeText(board.startedAt)}`)
+    }
+    if (normalizeText(board.completedAt)) {
+      lines.push(`   Completed at: ${normalizeText(board.completedAt)}`)
+    }
+  } else {
+    lines.push('   Board: none — this is a standalone tab session.')
+  }
+  lines.push(
+    `   Status: ${normalizeText(session?.status) || 'unknown'}${session?.backgroundWorkPending ? ' (background work pending)' : ''}`,
+  )
+  lines.push(
+    `   Last activity: ${normalizeText(session?.lastActivityAt) || 'none'} — ${silence.text}`,
+  )
+  if (session?.wakeTimerActive) {
+    lines.push(
+      `   Wake timer: armed${normalizeText(session?.wakeTimerWakeAt) ? `, wakes at ${normalizeText(session.wakeTimerWakeAt)}` : ''}`,
+    )
+  }
+  if (session?.repeatLoopActive) {
+    lines.push('   Repeat loop: active')
+  }
+  if (normalizeText(session?.lastMessagePreview)) {
+    lines.push(`   Last message: ${normalizeText(session.lastMessagePreview)}`)
+  }
+  return lines
+}
+
+const buildWorkspaceSummaryLines = (mirror, sessions) => {
+  const counts = countByLane(sessions)
+  const boardCardIds = Array.isArray(mirror?.boardCardIds) ? mirror.boardCardIds : []
+  return [
+    `${sessions.length} session(s): board standby ${counts.standby}, board running ${counts.running}, board done ${counts.done}, standalone tabs ${counts.tab}.`,
+    boardCardIds.length > 0
+      ? `Automation board card(s) in this workspace: ${boardCardIds.join(', ')}.`
+      : 'This workspace has no automation board card, so move_session_to_lane will fail here.',
+    `Snapshot taken at ${normalizeText(mirror?.generatedAt) || 'unknown time'}.`,
+  ]
+}
+
 export const buildWorkspaceSessionsText = (mirror, nowMs, selfCardId) => {
   const columnId = normalizeText(mirror?.columnId) || '(unknown workspace)'
   const sessions = selectVisibleSessions(mirror, selfCardId)
@@ -335,56 +396,65 @@ export const buildWorkspaceSessionsText = (mirror, nowMs, selfCardId) => {
     return `Workspace ${columnId} has no other sessions right now. Nothing to supervise.`
   }
 
-  const counts = countByLane(sessions)
   const workspace = normalizeText(mirror?.workspacePath)
-  const boardCardIds = Array.isArray(mirror?.boardCardIds) ? mirror.boardCardIds : []
+  const summary = buildWorkspaceSummaryLines(mirror, sessions)
   const lines = [
-    `Workspace ${columnId}${workspace ? ` (${workspace})` : ''} — ${sessions.length} session(s): board standby ${counts.standby}, board running ${counts.running}, board done ${counts.done}, standalone tabs ${counts.tab}.`,
-    boardCardIds.length > 0
-      ? `Automation board card(s) in this workspace: ${boardCardIds.join(', ')}.`
-      : 'This workspace has no automation board card, so move_session_to_lane will fail here.',
-    `Snapshot taken at ${normalizeText(mirror?.generatedAt) || 'unknown time'}.`,
+    `Workspace ${columnId}${workspace ? ` (${workspace})` : ''} — ${summary[0]}`,
+    ...summary.slice(1),
   ]
 
   for (const [index, session] of sessions.entries()) {
-    const silence = describeSilence(session?.lastActivityAt, nowMs)
-    const board = session?.board
     lines.push('')
-    lines.push(`${index + 1}. cardId: ${normalizeText(session?.cardId)}`)
-    lines.push(`   Title: ${normalizeText(session?.title) || '(untitled)'}`)
+    lines.push(...buildSessionLines(session, index, nowMs))
+  }
+
+  return lines.join('\n')
+}
+
+// 跨工作区清单：按工作区分组，自己的列排在最前并标明；空工作区也列出来
+// （create_session 的合法目标）。请求方自己仍然不出现在任何一组里。
+export const buildWorkspacesSessionsText = (mirrors, nowMs, selfCardId, ownColumnId) => {
+  const list = Array.isArray(mirrors)
+    ? mirrors.filter((mirror) => mirror && typeof mirror === 'object')
+    : []
+  if (list.length === 0) {
+    return 'No workspaces are available right now. Nothing to supervise.'
+  }
+
+  const ownId = normalizeText(ownColumnId)
+  const isOwn = (mirror) => Boolean(ownId) && normalizeText(mirror?.columnId) === ownId
+  // 自己的列排在最前，其余保持宿主推送顺序（稳定排序）。
+  const ordered = [...list].sort((a, b) => Number(isOwn(b)) - Number(isOwn(a)))
+  const totalSessions = ordered.reduce(
+    (sum, mirror) => sum + selectVisibleSessions(mirror, selfCardId).length,
+    0,
+  )
+  const ownMirror = ordered.find(isOwn)
+  const ownLabel = ownMirror
+    ? `${normalizeText(ownMirror.columnId)}${normalizeText(ownMirror.title) ? ` "${normalizeText(ownMirror.title)}"` : ''}`
+    : ownId || '(unknown)'
+
+  const lines = [
+    `All workspaces — ${ordered.length} workspace(s), ${totalSessions} session(s). Your own workspace is ${ownLabel}.`,
+  ]
+
+  for (const mirror of ordered) {
+    const columnId = normalizeText(mirror?.columnId) || '(unknown workspace)'
+    const title = normalizeText(mirror?.title)
+    const workspace = normalizeText(mirror?.workspacePath)
+    const sessions = selectVisibleSessions(mirror, selfCardId)
+    lines.push('')
     lines.push(
-      `   Model: ${normalizeText(session?.provider) || 'unknown'}${normalizeText(session?.model) ? ` / ${normalizeText(session.model)}` : ''}`,
+      `=== Workspace ${columnId}${title ? ` "${title}"` : ''}${workspace ? ` (${workspace})` : ''}${isOwn(mirror) ? ' — your workspace' : ''} ===`,
     )
-    if (board) {
-      lines.push(
-        `   Board: ${normalizeText(board.boardCardId) || 'unknown board'}, lane ${normalizeText(board.lane) || 'unknown'}`,
-      )
-      lines.push(`   Requirement: ${normalizeText(board.requirement) || '(empty requirement)'}`)
-      if (normalizeText(board.startedAt)) {
-        lines.push(`   Started at: ${normalizeText(board.startedAt)}`)
-      }
-      if (normalizeText(board.completedAt)) {
-        lines.push(`   Completed at: ${normalizeText(board.completedAt)}`)
-      }
-    } else {
-      lines.push('   Board: none — this is a standalone tab session.')
+    if (sessions.length === 0) {
+      lines.push('   No other sessions in this workspace right now.')
+      continue
     }
-    lines.push(
-      `   Status: ${normalizeText(session?.status) || 'unknown'}${session?.backgroundWorkPending ? ' (background work pending)' : ''}`,
-    )
-    lines.push(
-      `   Last activity: ${normalizeText(session?.lastActivityAt) || 'none'} — ${silence.text}`,
-    )
-    if (session?.wakeTimerActive) {
-      lines.push(
-        `   Wake timer: armed${normalizeText(session?.wakeTimerWakeAt) ? `, wakes at ${normalizeText(session.wakeTimerWakeAt)}` : ''}`,
-      )
-    }
-    if (session?.repeatLoopActive) {
-      lines.push('   Repeat loop: active')
-    }
-    if (normalizeText(session?.lastMessagePreview)) {
-      lines.push(`   Last message: ${normalizeText(session.lastMessagePreview)}`)
+    lines.push(...buildWorkspaceSummaryLines(mirror, sessions).map((line) => `   ${line}`))
+    for (const [index, session] of sessions.entries()) {
+      lines.push('')
+      lines.push(...buildSessionLines(session, index, nowMs).map((line) => `   ${line}`))
     }
   }
 
@@ -506,6 +576,9 @@ export const resolveWorkspaceAdminCommandFromToolCall = (name, args, columnId, s
     }
 
     const model = readStringArg(args, 'model')
+    // 跨工作区派活：columnId 来自 list_sessions；省略 = 自己的列（老行为）。
+    // 该列是否存在由 callWorkspaceAdminTool 拿镜像校验（这里只有纯函数）。
+    const requestedColumnId = readStringArg(args, 'columnId')
 
     // 有目录才校验（AC7）：拒绝时把候选一并列出，模型下一次就能选对；
     // 只给 model 不给 provider 时按目录推断，省得模型再猜一次。
@@ -530,7 +603,7 @@ export const resolveWorkspaceAdminCommandFromToolCall = (name, args, columnId, s
     return {
       command: {
         type: 'admin-create-session',
-        columnId: normalizedColumnId,
+        columnId: requestedColumnId || normalizedColumnId,
         requirement,
         lane,
         ...(provider ? { provider } : {}),
@@ -725,10 +798,13 @@ const describeCommandTarget = (command) => {
  * 等一张不存在的卡 = 一直空等到超时，而模型完全不知道自己在空等（命令是单向
  * 投递的，渲染端没法把"这个 cardId 没有对应会话"回传）。镜像就在手边，所以这道
  * 校验放在投递之前，让模型当场看到自己写错了哪个 id。
+ *
+ * 跨工作区后镜像来源是全部工作区：显式名单里的 cardId 可以来自任意一列；
+ * 省略名单的 await 只等调用者自己的列，所以"本工作区没有别的会话"这条早报错
+ * 仍只看 command.columnId 那一份镜像。
  */
-const validateAwaitTargets = async (command, context) => {
-  const mirror = await context.fetchWorkspace()
-  if (!mirror) {
+const validateAwaitTargets = (command, mirrors, selfCardId) => {
+  if (!mirrors) {
     return textResult(
       'This workspace is not available right now (the desktop app may have closed it), so the wait was NOT registered. Try again shortly.',
       true,
@@ -737,14 +813,16 @@ const validateAwaitTargets = async (command, context) => {
 
   // 等自己是 wake_me_when_sessions_finish 的语义（调用者被镜像滤掉了）；给别的卡
   // 点名时那张卡的名单里可以出现调用者自己 —— "等我做完再继续"是合理的。
-  const knownIds = new Set(
-    selectVisibleSessions(
-      mirror,
-      command.type === 'admin-set-session-wake-timer' ? '' : context.selfCardId,
-    )
-      .map((session) => normalizeText(session?.cardId))
-      .filter(Boolean),
-  )
+  const selfFilter = command.type === 'admin-set-session-wake-timer' ? '' : selfCardId
+  const knownIds = new Set()
+  for (const mirror of mirrors) {
+    for (const session of selectVisibleSessions(mirror, selfFilter)) {
+      const id = normalizeText(session?.cardId)
+      if (id) {
+        knownIds.add(id)
+      }
+    }
+  }
 
   // 症状：给 set_session_wake_timer 传一个拼错的 cardId，MCP 照样回 "delivered"，
   //   而渲染端的 patchItemCard 找不到那张卡就静默 no-op —— 计时器根本没挂上，
@@ -757,7 +835,7 @@ const validateAwaitTargets = async (command, context) => {
     : ''
   if (targetCardId && !knownIds.has(targetCardId)) {
     return textResult(
-      `No session exists in this workspace for cardId ${targetCardId}, so nothing was registered. Call ${listToolName} to get the current cardIds.`,
+      `No session exists in any workspace for cardId ${targetCardId}, so nothing was registered. Call ${listToolName} to get the current cardIds.`,
       true,
     )
   }
@@ -766,16 +844,22 @@ const validateAwaitTargets = async (command, context) => {
   const unknown = targetCardIds.filter((cardId) => !knownIds.has(cardId))
   if (unknown.length > 0) {
     return textResult(
-      `No session exists in this workspace for cardId ${unknown.join(', ')}, so nothing was registered. Call ${listToolName} to get the current cardIds.`,
+      `No session exists in any workspace for cardId ${unknown.join(', ')}, so nothing was registered. Call ${listToolName} to get the current cardIds.`,
       true,
     )
   }
 
-  if (command.type === 'admin-await-sessions' && targetCardIds.length === 0 && knownIds.size === 0) {
-    return textResult(
-      `This workspace has no other session to wait for, so nothing would ever wake you up and nothing was registered. Use ${createToolName} to dispatch work first.`,
-      true,
+  if (command.type === 'admin-await-sessions' && targetCardIds.length === 0) {
+    const ownMirror = mirrors.find(
+      (mirror) => normalizeText(mirror?.columnId) === normalizeText(command.columnId),
     )
+    const ownVisible = ownMirror ? selectVisibleSessions(ownMirror, selfCardId) : []
+    if (ownVisible.length === 0) {
+      return textResult(
+        `This workspace has no other session to wait for, so nothing would ever wake you up and nothing was registered. Use ${createToolName} to dispatch work first.`,
+        true,
+      )
+    }
   }
 
   return null
@@ -802,10 +886,31 @@ const deliveredText = (action, command, selfArchive = false) => {
   return `${action} for ${describeCommandTarget(command)} was delivered to the desktop app. Delivery is not confirmation that it took effect — call ${listToolName} again to verify the workspace state.`
 }
 
+// 按 cardId 在全部工作区镜像里找它所属的 columnId。找不到返回 ''。
+const findSessionColumnId = (mirrors, cardId) => {
+  const target = normalizeText(cardId)
+  if (!target) {
+    return ''
+  }
+  for (const mirror of mirrors) {
+    const sessions = Array.isArray(mirror?.sessions) ? mirror.sessions : []
+    if (sessions.some((session) => normalizeText(session?.cardId) === target)) {
+      return normalizeText(mirror?.columnId)
+    }
+  }
+  return ''
+}
+
+const describeWorkspaceOption = (mirror) => {
+  const columnId = normalizeText(mirror?.columnId)
+  const title = normalizeText(mirror?.title)
+  return columnId ? `${columnId}${title ? ` "${title}"` : ''}` : ''
+}
+
 export const callWorkspaceAdminTool = async (name, args, context) => {
   if (name === listToolName) {
-    const mirror = await context.fetchWorkspace()
-    if (!mirror) {
+    const mirrors = await context.fetchWorkspaces()
+    if (!Array.isArray(mirrors)) {
       return textResult(
         'This workspace is not available right now (the desktop app may have closed it). Try again shortly.',
         true,
@@ -813,7 +918,12 @@ export const callWorkspaceAdminTool = async (name, args, context) => {
     }
 
     return textResult(
-      buildWorkspaceSessionsText(mirror, context.nowMs ?? Date.now(), context.selfCardId),
+      buildWorkspacesSessionsText(
+        mirrors,
+        context.nowMs ?? Date.now(),
+        context.selfCardId,
+        context.columnId,
+      ),
     )
   }
 
@@ -852,28 +962,89 @@ export const callWorkspaceAdminTool = async (name, args, context) => {
       return textResult(resolved.error, true)
     }
 
-    if (
-      resolved.command.type === 'admin-await-sessions'
-      // 不能再加 `&& targetCardIds` 条件：不带名单的 wake timer 也有目标卡，
-      // 目标卡不存在时渲染端同样静默 no-op。
-      || resolved.command.type === 'admin-set-session-wake-timer'
+    let command = resolved.command
+    const ownColumnId = normalizeText(context.columnId)
+    let mirrorsLoaded = false
+    let mirrorsCache = null
+    const loadMirrors = async () => {
+      if (!mirrorsLoaded) {
+        mirrorsLoaded = true
+        const fetched = await context.fetchWorkspaces()
+        mirrorsCache = Array.isArray(fetched) ? fetched : null
+      }
+      return mirrorsCache
+    }
+
+    if (command.type === 'admin-create-session') {
+      const targetColumnId = normalizeText(command.columnId)
+      if (targetColumnId !== ownColumnId) {
+        const mirrors = await loadMirrors()
+        if (!mirrors) {
+          return textResult(
+            'This workspace is not available right now (the desktop app may have closed it), so no session was created. Try again shortly.',
+            true,
+          )
+        }
+        if (!mirrors.some((mirror) => normalizeText(mirror?.columnId) === targetColumnId)) {
+          const available = mirrors.map(describeWorkspaceOption).filter(Boolean)
+          return textResult(
+            `Workspace ${targetColumnId} does not exist, so no session was created. Available workspaces — ${available.join(', ') || '(none)'}. Call ${listToolName} to see them.`,
+            true,
+          )
+        }
+      }
+    } else if (
+      command.type === 'admin-move-session-to-lane'
+      || command.type === 'admin-send-session-message'
+      || command.type === 'admin-set-session-wake-timer'
     ) {
-      const rejection = await validateAwaitTargets(resolved.command, context)
+      const selfId = normalizeText(context.selfCardId)
+      const isSelfArchive = command.type === 'admin-move-session-to-lane'
+        && normalizeText(command.cardId) === selfId
+      const mirrors = await loadMirrors()
+      if (!mirrors) {
+        if (!isSelfArchive) {
+          return textResult(
+            'This workspace is not available right now (the desktop app may have closed it), so nothing was changed. Try again shortly.',
+            true,
+          )
+        }
+      } else {
+        const ownerColumnId = findSessionColumnId(mirrors, command.cardId)
+        if (ownerColumnId) {
+          command = { ...command, columnId: ownerColumnId }
+        } else if (!isSelfArchive) {
+          return textResult(
+            `No session exists in any workspace for cardId ${normalizeText(command.cardId)}, so nothing was changed. Call ${listToolName} to get the current cardIds.`,
+            true,
+          )
+        }
+      }
+
+      if (command.type === 'admin-set-session-wake-timer') {
+        const rejection = validateAwaitTargets(command, mirrors, context.selfCardId)
+        if (rejection) {
+          return rejection
+        }
+      }
+    } else if (command.type === 'admin-await-sessions') {
+      const mirrors = await loadMirrors()
+      const rejection = validateAwaitTargets(command, mirrors, context.selfCardId)
       if (rejection) {
         return rejection
       }
     }
 
-    const outcome = await context.postCommand(resolved.command)
+    const outcome = await context.postCommand(command)
     if (!outcome?.accepted) {
-      const target = resolved.selfArchive ? 'yourself' : describeCommandTarget(resolved.command)
+      const target = resolved.selfArchive ? 'yourself' : describeCommandTarget(command)
       return textResult(
         `${name} for ${target} could NOT be delivered: ${outcome?.reason || 'the desktop app did not accept the command'}. Nothing changed; try again shortly.`,
         true,
       )
     }
 
-    return textResult(deliveredText(name, resolved.command, resolved.selfArchive === true))
+    return textResult(deliveredText(name, command, resolved.selfArchive === true))
   }
 
   return textResult(`Unknown workspace admin tool: ${name}`, true)
@@ -890,21 +1061,30 @@ const createHttpWorkspaceContext = () => {
     columnId,
     selfCardId,
     modelCatalog: parseWorkspaceAdminModelCatalog(process.env[adminMcpModelsEnvKey]),
-    fetchWorkspace: async () => {
+    fetchWorkspaces: async () => {
       if (!baseUrl) {
         return null
       }
 
       try {
-        const response = await fetch(
-          `${baseUrl}/workspace?columnId=${encodeURIComponent(columnId)}`,
-          { headers: authHeaders },
-        )
-        if (!response.ok) {
-          return null
+        const response = await fetch(`${baseUrl}/workspaces`, { headers: authHeaders })
+        if (response.ok) {
+          const payload = await response.json()
+          return Array.isArray(payload?.mirrors) ? payload.mirrors : null
         }
-        const payload = await response.json()
-        return payload?.mirror ?? null
+        // 旧宿主没有 /workspaces：退回只读自己那一列，行为与升级前一致。
+        if (response.status === 404) {
+          const fallback = await fetch(
+            `${baseUrl}/workspace?columnId=${encodeURIComponent(columnId)}`,
+            { headers: authHeaders },
+          )
+          if (!fallback.ok) {
+            return null
+          }
+          const payload = await fallback.json()
+          return payload?.mirror ? [payload.mirror] : null
+        }
+        return null
       } catch {
         return null
       }

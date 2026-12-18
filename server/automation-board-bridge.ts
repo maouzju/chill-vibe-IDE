@@ -21,6 +21,8 @@ export type WorkspaceAdminTranscriptEntry = {
 export type WorkspaceAdminBridgeDeps = {
   /** 实时工作区镜像（由渲染进程推送）。null = 这个 columnId 不存在（HTTP 404）。 */
   readWorkspaceMirror: (columnId: string) => WorkspaceSessionMirror | null
+  /** 全部工作区的实时镜像（超管跨工作区）。缺省时 /workspaces 返回空列表（旧调用方兼容）。 */
+  readWorkspaceMirrors?: () => WorkspaceSessionMirror[]
   /** 单个会话的最近转录，走 transfer 压缩后返回有界条数。null = 卡不存在（404）。 */
   readSessionTranscript: (
     cardId: string,
@@ -234,6 +236,11 @@ export const createWorkspaceAdminBridge = (deps: WorkspaceAdminBridgeDeps) => {
     if (request.method !== 'GET') {
       response.writeHead(405, { ...jsonHeaders, Allow: 'GET' })
       response.end(JSON.stringify({ message: 'Only GET is allowed outside /command.' }))
+      return
+    }
+
+    if (url.pathname === '/workspaces') {
+      sendJson(response, 200, { mirrors: deps.readWorkspaceMirrors?.() ?? [] })
       return
     }
 

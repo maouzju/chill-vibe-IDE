@@ -118,7 +118,7 @@ export const buildWorkspaceSessionMirror = ({
 }: {
   column: BoardColumn
   generatedAt: string
-}): WorkspaceSessionMirror | null => {
+}): WorkspaceSessionMirror => {
   const cards = Object.values(column.cards)
   const boardCardIds: string[] = []
   const placements = new Map<string, BoardPlacement>()
@@ -142,12 +142,11 @@ export const buildWorkspaceSessionMirror = ({
     .filter((card) => !MODEL_PICKER_HIDDEN_TOOL_MODELS.has(card.model))
     .map((card) => buildMirrorSession(card, placements.get(card.id), tabIds.has(card.id)))
 
-  if (sessions.length === 0 && boardCardIds.length === 0) {
-    return null
-  }
-
+  // 空工作区也照样发布：超管跨工作区后，空列正是 create_session 往那里派活的目标，
+  // 必须在 list_sessions 里看得见、能被 columnId 校验为存在（载荷只有两个空数组）。
   return {
     columnId: column.id,
+    title: column.title,
     workspacePath: column.workspacePath,
     generatedAt,
     boardCardIds,
@@ -171,6 +170,7 @@ export const workspaceSessionMirrorPublishIntervalMs = 2000
 export const getWorkspaceSessionMirrorSignature = (mirror: WorkspaceSessionMirror) =>
   [
     mirror.columnId,
+    mirror.title,
     ...mirror.sessions.map((session) =>
       [
         session.cardId,

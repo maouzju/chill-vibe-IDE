@@ -7861,10 +7861,15 @@ function App() {
           })
           return
         case 'admin-await-sessions': {
+          // 显式名单可以跨工作区（超管能点名任意一列的会话）；省略名单时仍只等
+          // 调用者自己那一列 —— 与 MCP 侧 validateAwaitTargets 的口径一致。
+          const candidateCards = command.targetCardIds.length > 0
+            ? appStateRef.current.columns.flatMap((column) => Object.values(column.cards))
+            : Object.values(owner.cards)
           const resolved = resolveSupervisorWakeTargets({
             ownerCardId: command.cardId,
             requestedTargetIds: command.targetCardIds,
-            cards: Object.values(owner.cards).map((entry) => ({
+            cards: candidateCards.map((entry) => ({
               id: entry.id,
               status: entry.status,
               isAgent: !MODEL_PICKER_HIDDEN_TOOL_MODELS.has(entry.model),
@@ -7915,9 +7920,6 @@ function App() {
           column,
           generatedAt: new Date().toISOString(),
         })
-        if (!mirror) {
-          continue
-        }
 
         liveColumnIds.add(column.id)
         const signature = getWorkspaceSessionMirrorSignature(mirror)

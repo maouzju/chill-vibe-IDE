@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import {
   buildSessionTranscriptText,
   buildWorkspaceSessionsText,
+  buildWorkspacesSessionsText,
   callWorkspaceAdminTool,
   resolveWorkspaceAdminCommandFromToolCall,
   workspaceAdminMcpToolDefinitions,
@@ -40,6 +41,7 @@ const nowMs = Date.parse(lastActivityAt) + 42 * 60_000
 const buildMirror = (overrides?: Partial<WorkspaceSessionMirror>): WorkspaceSessionMirror =>
   workspaceSessionMirrorSchema.parse({
     columnId: 'col-1',
+    title: 'brain',
     workspacePath: 'D:\\Git\\chill-vibe',
     generatedAt: '2026-08-11T02:42:00.000Z',
     boardCardIds: ['board-1'],
@@ -84,6 +86,40 @@ const buildMirror = (overrides?: Partial<WorkspaceSessionMirror>): WorkspaceSess
         cardId: 'self-card',
         title: '监工',
         status: 'streaming',
+        isTab: true,
+      },
+    ],
+    ...overrides,
+  })
+
+// 另一个工作区列：跨工作区超管必须能看到并操作这里的会话。
+const buildOtherMirror = (overrides?: Partial<WorkspaceSessionMirror>): WorkspaceSessionMirror =>
+  workspaceSessionMirrorSchema.parse({
+    columnId: 'col-2',
+    title: 'other',
+    workspacePath: 'D:\\Git\\other',
+    generatedAt: '2026-08-11T02:42:00.000Z',
+    boardCardIds: ['board-2'],
+    sessions: [
+      {
+        cardId: 'far-running',
+        title: '远端的活',
+        provider: 'codex',
+        model: 'gpt-5.4',
+        status: 'streaming',
+        board: {
+          boardCardId: 'board-2',
+          lane: 'running',
+          requirement: '把另一个工作区的测试补上',
+        },
+        lastActivityAt,
+        lastMessagePreview: '正在跑测试…',
+        messageCount: 3,
+      },
+      {
+        cardId: 'far-tab',
+        title: '另一列的 tab',
+        status: 'idle',
         isTab: true,
       },
     ],
@@ -142,12 +178,15 @@ test('workspace admin MCP exposes exactly the seven session tools with closed in
   assert.deepEqual(createTool?.inputSchema.required, ['requirement'])
   assert.deepEqual(
     Object.keys(createTool?.inputSchema.properties ?? {}).sort(),
-    ['lane', 'model', 'provider', 'requirement'],
+    ['columnId', 'lane', 'model', 'provider', 'requirement'],
   )
   const createProps = (createTool?.inputSchema.properties ?? {}) as Record<
     string,
-    { enum?: string[] } | undefined
+    { enum?: string[]; description?: string } | undefined
   >
+  // 跨工作区派活：columnId 来自 list_sessions，省略 = 自己的工作区。
+  assert.match(createProps.columnId?.description ?? '', /list_sessions/)
+  assert.match(createProps.columnId?.description ?? '', /own workspace/i)
   // 新建即完成没有语义，done 不能出现在可选泳道里（AC4）。
   assert.deepEqual(createProps.lane?.enum, ['standby', 'running'])
   // 超管权限不可自我传染：这个工具绝不能让模型给新卡开 adminAccess（AC13）。
@@ -170,6 +209,15 @@ test('workspace admin MCP exposes exactly the seven session tools with closed in
   assert.match(awaitTool?.description ?? '', /timeoutMinutes/)
   // 模型必须被告知"注册完就结束本回合"，否则它仍会原地轮询 list_sessions。
   assert.match(awaitTool?.description ?? '', /end your turn|finish your turn/i)
+})
+
+test('workspace admin tools advertise the cross-workspace scope', () => {
+  const listTool = workspaceAdminMcpToolDefinitions.find((tool) => tool.name === 'list_sessions')
+  assert.match(listTool?.description ?? '', /all workspaces|every workspace/i)
+  const readTool = workspaceAdminMcpToolDefinitions.find((tool) => tool.name === 'read_session')
+  assert.match(readTool?.description ?? '', /any workspace/i)
+  const sendTool = workspaceAdminMcpToolDefinitions.find((tool) => tool.name === 'send_session_message')
+  assert.match(sendTool?.description ?? '', /any workspace/i)
 })
 
 // ---------------------------------------------------------------------------
@@ -762,11 +810,22 @@ type ToolHarness = {
 
 const createToolHarness = (options?: {
   mirror?: WorkspaceSessionMirror | null
+  mirrors?: WorkspaceSessionMirror[] | null
   entries?: WorkspaceAdminTranscriptEntry[] | null
   delivery?: { accepted: boolean; reason?: string }
 }): ToolHarness => {
   const posted: WorkspaceAdminCommand[] = []
   const sessionRequests: Array<{ cardId: string; limit: number }> = []
+
+  const resolveMirrors = () => {
+    if (options?.mirrors !== undefined) {
+      return options.mirrors
+    }
+    if (options?.mirror === null) {
+      return null
+    }
+    return [options?.mirror === undefined ? buildMirror() : options.mirror]
+  }
 
   return {
     posted,
@@ -775,7 +834,7 @@ const createToolHarness = (options?: {
       columnId: 'col-1',
       selfCardId: 'self-card',
       nowMs,
-      fetchWorkspace: async () => (options?.mirror === undefined ? buildMirror() : options.mirror),
+      fetchWorkspaces: async () => resolveMirrors(),
       fetchSession: async (cardId, limit) => {
         sessionRequests.push({ cardId, limit })
         return options?.entries === undefined ? [] : options.entries
@@ -1012,6 +1071,190 @@ test('callWorkspaceAdminTool rejects a bad write argument before touching the br
 })
 
 // ---------------------------------------------------------------------------
+// 跨工作区：所有工作区列都在超管的作用域里
+// ---------------------------------------------------------------------------
+
+test('buildWorkspacesSessionsText groups by workspace, lists empty workspaces and excludes the caller', () => {
+  const empty = workspaceSessionMirrorSchema.parse({
+    columnId: 'col-3',
+    title: 'empty',
+    workspacePath: 'D:\\Git\\empty',
+    generatedAt: '2026-08-11T02:42:00.000Z',
+    boardCardIds: [],
+    sessions: [],
+  })
+
+  const text = buildWorkspacesSessionsText(
+    [buildOtherMirror(), buildMirror(), empty],
+    nowMs,
+    'self-card',
+    'col-1',
+  )
+
+  assert.match(text, /3 workspace\(s\)/)
+  assert.match(text, /far-running/, 'sessions in other workspaces must be listed')
+  assert.match(text, /把另一个工作区的测试补上/)
+  assert.match(text, /col-2/)
+  assert.match(text, /other/, 'the workspace title must be shown')
+  assert.match(text, /D:\\Git\\other/, 'the workspace path must be shown')
+  assert.match(text, /col-1[^\n]*your workspace/i, 'the caller\'s own workspace must be marked')
+  assert.match(text, /col-3/, 'an empty workspace must still be listed')
+  assert.match(text, /silent for 42 minutes/)
+  assert.doesNotMatch(text, /self-card/, 'the caller itself must stay out of the listing')
+  // 自己的列排在最前面，模型先看自己家。
+  assert.ok(text.indexOf('col-1') < text.indexOf('col-2'))
+  assert.match(buildWorkspacesSessionsText([], nowMs, 'self-card', 'col-1'), /no workspaces/i)
+})
+
+test('callWorkspaceAdminTool lists sessions across every workspace and marks the caller\'s own', async () => {
+  const harness = createToolHarness({ mirrors: [buildMirror(), buildOtherMirror()] })
+
+  const list = await callWorkspaceAdminTool('list_sessions', {}, harness.context)
+  assert.equal(list.isError, false)
+  const text = list.content[0]?.text ?? ''
+  assert.match(text, /item-running/)
+  assert.match(text, /far-running/, 'the screenshot bug: another workspace was invisible')
+  assert.match(text, /col-2/)
+  assert.match(text, /other/)
+  assert.match(text, /your workspace/i)
+  assert.doesNotMatch(text, /self-card/)
+})
+
+test('callWorkspaceAdminTool routes writes to the workspace that owns the target card', async () => {
+  const harness = createToolHarness({ mirrors: [buildMirror(), buildOtherMirror()] })
+
+  const nudge = await callWorkspaceAdminTool(
+    'send_session_message',
+    { cardId: 'far-running', message: '进度？' },
+    harness.context,
+  )
+  assert.equal(nudge.isError, false)
+
+  const move = await callWorkspaceAdminTool(
+    'move_session_to_lane',
+    { cardId: 'far-tab', lane: 'done' },
+    harness.context,
+  )
+  assert.equal(move.isError, false)
+
+  const wake = await callWorkspaceAdminTool(
+    'set_session_wake_timer',
+    { cardId: 'far-running', cardIds: ['item-standby', 'far-tab'], timeoutMinutes: 20 },
+    harness.context,
+  )
+  assert.equal(wake.isError, false)
+
+  assert.deepEqual(harness.posted, [
+    { type: 'admin-send-session-message', columnId: 'col-2', cardId: 'far-running', message: '进度？' },
+    { type: 'admin-move-session-to-lane', columnId: 'col-2', cardId: 'far-tab', lane: 'done' },
+    {
+      type: 'admin-set-session-wake-timer',
+      columnId: 'col-2',
+      cardId: 'far-running',
+      mode: 'workspace-agents',
+      durationMinutes: 20,
+      targetCardIds: ['item-standby', 'far-tab'],
+    },
+  ])
+  for (const command of harness.posted) {
+    assert.equal(workspaceAdminCommandSchema.safeParse(command).success, true)
+  }
+})
+
+test('callWorkspaceAdminTool refuses a write whose cardId exists in no workspace', async () => {
+  const harness = createToolHarness({ mirrors: [buildMirror(), buildOtherMirror()] })
+
+  for (const [name, args] of [
+    ['send_session_message', { cardId: 'ghost', message: 'hi' }],
+    ['move_session_to_lane', { cardId: 'ghost', lane: 'done' }],
+    ['set_session_wake_timer', { cardId: 'ghost', mode: 'duration', durationMinutes: 5 }],
+  ] as const) {
+    const result = await callWorkspaceAdminTool(name, args, harness.context)
+    assert.equal(result.isError, true, `${name} must reject an unknown cardId`)
+    assert.match(result.content[0]?.text ?? '', /ghost/)
+  }
+  assert.deepEqual(harness.posted, [])
+})
+
+test('callWorkspaceAdminTool lets the supervisor wait on sessions in other workspaces', async () => {
+  const harness = createToolHarness({ mirrors: [buildMirror(), buildOtherMirror()] })
+
+  const armed = await callWorkspaceAdminTool(
+    'wake_me_when_sessions_finish',
+    { cardIds: ['far-running', 'item-standby'], note: '验收两个工作区的活' },
+    harness.context,
+  )
+  assert.equal(armed.isError, false)
+  assert.deepEqual(harness.posted, [
+    {
+      type: 'admin-await-sessions',
+      columnId: 'col-1',
+      cardId: 'self-card',
+      targetCardIds: ['far-running', 'item-standby'],
+      note: '验收两个工作区的活',
+      timeoutMinutes: 60,
+    },
+  ])
+})
+
+test('callWorkspaceAdminTool keeps the default await scope to the caller\'s own workspace', async () => {
+  // 自己的列没有别的会话，但另一个工作区有：默认等待仍只等自己的列，必须当场报错。
+  const harness = createToolHarness({ mirrors: [buildMirror({ sessions: [] }), buildOtherMirror()] })
+
+  const result = await callWorkspaceAdminTool(
+    'wake_me_when_sessions_finish',
+    { note: '回来收活' },
+    harness.context,
+  )
+  assert.equal(result.isError, true)
+  assert.match(result.content[0]?.text ?? '', /no other session/i)
+  assert.deepEqual(harness.posted, [])
+})
+
+test('create_session can target another workspace by columnId and rejects an unknown one', async () => {
+  const harness = createToolHarness({ mirrors: [buildMirror(), buildOtherMirror()] })
+
+  const created = await callWorkspaceAdminTool(
+    'create_session',
+    { requirement: '去另一列派个活', columnId: 'col-2', lane: 'standby' },
+    harness.context,
+  )
+  assert.equal(created.isError, false)
+  assert.deepEqual(harness.posted, [
+    {
+      type: 'admin-create-session',
+      columnId: 'col-2',
+      requirement: '去另一列派个活',
+      lane: 'standby',
+    },
+  ])
+
+  const bad = await callWorkspaceAdminTool(
+    'create_session',
+    { requirement: 'x', columnId: 'col-nope' },
+    harness.context,
+  )
+  assert.equal(bad.isError, true)
+  assert.match(bad.content[0]?.text ?? '', /col-nope/)
+  assert.match(bad.content[0]?.text ?? '', /col-2/, 'the rejection must list available workspaces')
+  assert.equal(harness.posted.length, 1, 'a rejected create must not reach the bridge')
+})
+
+test('resolveWorkspaceAdminCommandFromToolCall honours create_session columnId', () => {
+  const elsewhere = resolveWorkspaceAdminCommandFromToolCall(
+    'create_session',
+    { requirement: 'x', columnId: 'col-2' },
+    'col-1',
+    'self',
+  )
+  assert.equal(elsewhere.command?.columnId, 'col-2')
+  assert.equal(workspaceAdminCommandSchema.safeParse(elsewhere.command).success, true)
+
+  const own = resolveWorkspaceAdminCommandFromToolCall('create_session', { requirement: 'x' }, 'col-1', 'self')
+  assert.equal(own.command?.columnId, 'col-1')
+})
+
+// ---------------------------------------------------------------------------
 // Provider launch overrides
 // ---------------------------------------------------------------------------
 
@@ -1167,7 +1410,9 @@ const createBridgeHarness = (options?: {
   const transcriptRequests: Array<{ cardId: string; limit: number }> = []
 
   const bridge = createWorkspaceAdminBridge({
-    readWorkspaceMirror: (columnId) => (columnId === 'col-1' ? buildMirror() : null),
+    readWorkspaceMirror: (columnId) =>
+      columnId === 'col-1' ? buildMirror() : columnId === 'col-2' ? buildOtherMirror() : null,
+    readWorkspaceMirrors: () => [buildMirror(), buildOtherMirror()],
     readSessionTranscript: async (cardId, limit) => {
       transcriptRequests.push({ cardId, limit })
       return cardId === 'item-running'
@@ -1241,6 +1486,25 @@ test('workspace admin bridge serves the live mirror and 404s an unknown workspac
 
     const wrongRoute = await fetch(`${info.url}/whatever`, { headers: auth })
     assert.equal(wrongRoute.status, 404)
+  } finally {
+    await harness.bridge.stop()
+  }
+})
+
+test('workspace admin bridge serves every workspace mirror at /workspaces', async () => {
+  const harness = createBridgeHarness()
+  const info = await harness.bridge.start()
+  const auth = { Authorization: `Bearer ${info.token}` }
+
+  try {
+    const noToken = await fetch(`${info.url}/workspaces`)
+    assert.equal(noToken.status, 401)
+
+    const ok = await fetch(`${info.url}/workspaces`, { headers: auth })
+    assert.equal(ok.status, 200)
+    const payload = (await ok.json()) as { mirrors: WorkspaceSessionMirror[] }
+    assert.deepEqual(payload.mirrors.map((mirror) => mirror.columnId), ['col-1', 'col-2'])
+    assert.equal(payload.mirrors[1]?.sessions[0]?.cardId, 'far-running')
   } finally {
     await harness.bridge.stop()
   }
@@ -1869,10 +2133,95 @@ test(
   },
 )
 
+// 跨工作区路由只有走真子进程 + 真桥接 HTTP 才完整：MCP 必须真的 GET /workspaces
+// 拿到另一个工作区的镜像，再把目标卡所属的 columnId 写进命令。
+test(
+  'a write aimed at another workspace travels from a real stdio client through /workspaces into a schema-valid command',
+  { timeout: 20_000 },
+  async () => {
+    const harness = createBridgeHarness()
+    const info = await harness.bridge.start()
+    const scriptPath = fileURLToPath(new URL('../server/automation-board-mcp.js', import.meta.url))
+    const child = spawn(process.execPath, [scriptPath], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: {
+        ...process.env,
+        [workspaceAdminMcpUrlEnvKey]: info.url,
+        [workspaceAdminMcpTokenEnvKey]: info.token,
+        [workspaceAdminMcpColumnIdEnvKey]: 'col-1',
+        [workspaceAdminMcpSelfCardIdEnvKey]: 'self-card',
+      },
+    })
+
+    try {
+      const lines: string[] = []
+      let pending = ''
+      let resolveAnswer = () => {}
+      const answered = new Promise<void>((resolve) => {
+        resolveAnswer = resolve
+      })
+
+      child.stdout.setEncoding('utf8')
+      child.stdout.on('data', (chunk: string) => {
+        pending += chunk
+        const parts = pending.split('\n')
+        pending = parts.pop() ?? ''
+        for (const part of parts) {
+          if (part.trim()) {
+            lines.push(part)
+          }
+        }
+        if (lines.length >= 1) {
+          resolveAnswer()
+        }
+      })
+
+      child.stdin.write(
+        `${JSON.stringify({
+          jsonrpc: '2.0',
+          id: 13,
+          method: 'tools/call',
+          params: {
+            name: 'send_session_message',
+            arguments: { cardId: 'far-running', message: '另一个工作区的进度？' },
+          },
+        })}\n`,
+      )
+
+      await Promise.race([
+        answered,
+        new Promise<never>((_, reject) => {
+          setTimeout(
+            () => reject(new Error(`stdio server never answered; raw stdout so far: ${JSON.stringify(pending)}`)),
+            8_000,
+          ).unref()
+        }),
+      ])
+
+      const call = JSON.parse(lines[0]) as {
+        id: number
+        result?: { isError?: boolean; content?: { text?: string }[] }
+      }
+      assert.equal(call.id, 13)
+      assert.equal(call.result?.isError, false, `cross-workspace write must not error: ${lines[0]}`)
+      assert.deepEqual(harness.dispatched, [
+        {
+          type: 'admin-send-session-message',
+          columnId: 'col-2',
+          cardId: 'far-running',
+          message: '另一个工作区的进度？',
+        },
+      ])
+    } finally {
+      child.kill()
+      await harness.bridge.stop()
+    }
+  },
+)
+
 // ---------------------------------------------------------------------------
 // 超管看得见可选模型并自己选（SPEC agent-model-choice AC5–AC9）
 // ---------------------------------------------------------------------------
-
 import * as adminMcpModule from '../server/automation-board-mcp.js'
 import * as adminRuntimeModule from '../server/automation-board-runtime.ts'
 
@@ -1974,6 +2323,15 @@ test('both MCP launch paths hand the model catalog to the subprocess through one
   // 没有目录时两条路径都不带这个键，旧行为不变。
   assert.ok(!buildWorkspaceAdminCodexRuntimeArgs(launchInput).some((value) => value.includes(modelsEnvKey)))
   assert.equal(modelsEnvKey in (buildWorkspaceAdminClaudeMcpConfig(launchInput).mcpServers[workspaceAdminMcpServerName]?.env ?? {}), false)
+})
+
+test('the admin instruction describes the cross-workspace scope', () => {
+  const zh = getWorkspaceAdminInstruction('zh-CN')
+  const en = getWorkspaceAdminInstruction('en')
+  assert.match(zh, /所有工作区/)
+  assert.match(en, /all workspaces/i)
+  assert.match(zh, /columnId/)
+  assert.match(en, /columnId/)
 })
 
 test('the admin instruction tells the agent that create_session provider/model are its own call', () => {

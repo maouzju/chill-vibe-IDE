@@ -159,8 +159,19 @@ describe('buildWorkspaceSessionMirror', () => {
     assert.deepEqual(mirror!.sessions.map((session) => session.cardId), ['item-a'])
   })
 
-  it('returns null when the column has neither a session nor a board', () => {
-    assert.equal(build({ 'git-1': chatCard('git-1', { model: GIT_TOOL_MODEL }) }), null)
+  it('still publishes a mirror for an empty workspace so the admin can see and target it', () => {
+    const empty = build({})
+    assert.ok(empty, 'an empty workspace must not vanish from the cross-workspace mirror list')
+    assert.equal(empty!.title, 'Workspace')
+    assert.equal(empty!.columnId, 'column-1')
+    assert.equal(empty!.workspacePath, 'D:/repo/one')
+    assert.deepEqual(empty!.sessions, [])
+    assert.deepEqual(empty!.boardCardIds, [])
+
+    // 只有工具卡的列同样要发布（它也是一个真实存在、可以派活的工作区）。
+    const toolOnly = build({ 'git-1': chatCard('git-1', { model: GIT_TOOL_MODEL }) })
+    assert.ok(toolOnly)
+    assert.deepEqual(toolOnly!.sessions, [])
   })
 })
 
@@ -304,5 +315,14 @@ describe('getWorkspaceSessionMirrorSignature', () => {
     const grown = { ...cards, 'item-a': { ...item, messages: [message(1, { content: 'abcdef' })] } }
 
     assert.equal(signatureFor(short), signatureFor(grown))
+  })
+
+  it('changes when the workspace title changes', () => {
+    const mirror = build(base().cards)!
+    assert.equal(mirror.title, 'Workspace')
+    assert.notEqual(
+      getWorkspaceSessionMirrorSignature(mirror),
+      getWorkspaceSessionMirrorSignature({ ...mirror, title: 'Renamed' }),
+    )
   })
 })

@@ -87,6 +87,9 @@ export const forgetWorkspaceSessionMirror = (columnId: string) => {
 export const readWorkspaceSessionMirror = (columnId: string): WorkspaceSessionMirror | null =>
   mirrors.get(columnId) ?? null
 
+/** 全部工作区的镜像（超管跨工作区：list_sessions 与写命令的目标列解析都靠它）。 */
+export const readWorkspaceSessionMirrors = (): WorkspaceSessionMirror[] => [...mirrors.values()]
+
 const readWorkspaceSessionTranscript = async (
   cardId: string,
   limit: number,
@@ -105,6 +108,7 @@ const ensureWorkspaceAdminBridge = async (): Promise<WorkspaceAdminBridgeRuntime
   if (!bridge) {
     bridge = createWorkspaceAdminBridge({
       readWorkspaceMirror: readWorkspaceSessionMirror,
+      readWorkspaceMirrors: readWorkspaceSessionMirrors,
       readSessionTranscript: readWorkspaceSessionTranscript,
       dispatchCommand: (command) => commandDispatcher?.(command) ?? false,
     })

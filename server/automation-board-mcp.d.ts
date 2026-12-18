@@ -41,7 +41,8 @@ type WorkspaceAdminToolContext = {
   selfCardId?: string
   /** Frozen clock for silence math; falls back to Date.now() when omitted. */
   nowMs?: number
-  fetchWorkspace: () => Promise<WorkspaceSessionMirror | null>
+  /** Every workspace mirror (cross-workspace admin). null = the bridge is unreachable. */
+  fetchWorkspaces: () => Promise<WorkspaceSessionMirror[] | null>
   fetchSession: (
     cardId: string,
     limit: number,
@@ -55,6 +56,13 @@ export function buildWorkspaceSessionsText(
   mirror: WorkspaceSessionMirror | null | undefined,
   nowMs: number,
   selfCardId?: string,
+): string
+
+export function buildWorkspacesSessionsText(
+  mirrors: WorkspaceSessionMirror[] | null | undefined,
+  nowMs: number,
+  selfCardId?: string,
+  ownColumnId?: string,
 ): string
 
 export function buildSessionTranscriptText(

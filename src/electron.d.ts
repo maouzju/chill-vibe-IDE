@@ -189,7 +189,7 @@ declare global {
       // packaged bridges (and test stubs) resolve with undefined, which callers
       // must read as "the terminal envelope was not deferred".
       injectChatMessage?: (streamId: string, request: { prompt: string; attachments: ImageAttachment[] }) => Promise<{ injected?: boolean } | void>
-      stopChat?: (streamId: string, origin?: string) => Promise<{ settlingWithinMs?: number; interrupted?: boolean } | void>
+      stopChat?: (streamId: string, origin?: string) => Promise<{ stopped?: boolean; settlingWithinMs?: number; interrupted?: boolean } | void>
       listExternalHistory?: (request: ExternalHistoryListRequest) => Promise<ExternalHistoryListResponse>
       getClaudeUsage?: (request: ClaudeUsageRequest) => Promise<ClaudeUsageResponse>
       loadExternalSession?: (request: ExternalSessionLoadRequest) => Promise<ExternalSessionLoadResponse>

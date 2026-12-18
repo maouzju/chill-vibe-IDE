@@ -710,6 +710,11 @@ type LocaleText = {
   streamRecoveryFailed: string
   streamRecoveryAutoRetryScheduled: (time: string, attempt: number) => string
   streamRecoveryManualResume: string
+  codexWaitSlow: string
+  codexToolInput: string
+  codexToolInputProgress: (fragments: number, seconds: number) => string
+  codexWaitRetry: string
+  codexWaitReconnect: string
 }
 
 const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
@@ -1486,6 +1491,11 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
     streamRecoveryFailed: '重连失败',
     streamRecoveryAutoRetryScheduled: (time, attempt) => `重连失败 · ${time} 自动重试（第 ${attempt} 次）`,
     streamRecoveryManualResume: '手动续传',
+    codexWaitSlow: 'Codex 响应较慢，仍在等待…',
+    codexToolInput: '正在生成工具参数',
+    codexToolInputProgress: (fragments, seconds) => `已接收 ${fragments} 个片段 · ${seconds} 秒`,
+    codexWaitRetry: '仍在等待 Codex 响应…',
+    codexWaitReconnect: '手动重连',
   },
   en: {
     paneTabPin: 'Pin Tab',
@@ -2290,6 +2300,11 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
     streamRecoveryFailed: 'Reconnect failed',
     streamRecoveryAutoRetryScheduled: (time, attempt) => `Reconnect failed · auto-retry at ${time} (#${attempt})`,
     streamRecoveryManualResume: 'Resume manually',
+    codexWaitSlow: 'Codex is taking longer than usual…',
+    codexToolInput: 'Generating tool arguments',
+    codexToolInputProgress: (fragments, seconds) => `${fragments} chunk${fragments === 1 ? '' : 's'} · ${seconds}s`,
+    codexWaitRetry: 'Still waiting for Codex…',
+    codexWaitReconnect: 'Reconnect',
   },
 }
 

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
+import { channel } from 'node:diagnostics_channel'
 import http from 'node:http'
 import { once } from 'node:events'
 import { describe, it } from 'node:test'
@@ -7,6 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import zlib from 'node:zlib'
 
 import { classifyProviderStreamErrorRecovery } from '../server/provider-stream-recovery.ts'
+import { observeCodexTurn } from '../server/codex-silence.ts'
 import { startResilientProxyServer, subscribeResilientProxyRetries } from '../server/resilient-proxy.ts'
 
 const readJsonBody = async (request: http.IncomingMessage) => {
@@ -232,6 +234,46 @@ describe('internal resilient proxy', () => {
     }
   })
 
+  it('routes tool generation events through the shared Responses proxy to just the matching turn', async () => {
+    const upstream = http.createServer(async (request, response) => {
+      await drainRequest(request)
+      response.writeHead(200, { 'Content-Type': 'text/event-stream', Connection: 'close' })
+      writeSseEvents(response, [
+        { type: 'response.custom_tool_call_input.delta', delta: 'argument' },
+        { type: 'response.function_call_arguments.delta', delta: ' ' },
+        { type: 'response.completed', response: { status: 'completed', output: [] } },
+      ])
+      response.end()
+    })
+    const proxy = await startResilientProxyServer({
+      provider: 'codex', upstreamBaseUrl: await listenOnLoopback(upstream), maxRecoveryRetries: 0,
+    })
+    const events: string[] = []
+    const stop = observeCodexTurn('thread', 'live', kind => events.push(kind))
+    const other = observeCodexTurn('thread', 'old', () => events.push('wrong turn'))
+    try {
+      const client = http.request(`${proxy.clientBaseUrl}/responses`, {
+        agent: false,
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-codex-turn-metadata': JSON.stringify({ thread_id: 'thread', turn_id: 'live' }),
+        },
+      })
+      client.end(JSON.stringify({ input: 'hello', stream: true, model: 'test' }))
+      const [response] = await once(client, 'response')
+      let body = ''
+      for await (const chunk of response.setEncoding('utf8')) body += chunk
+      assert.equal(hasResponsesCompletedEvent(body), true)
+      assert.deepEqual(events, ['response.custom_tool_call_input.delta'])
+    } finally {
+      other()
+      stop()
+      await proxy.stop()
+      await closeServer(upstream)
+    }
+  })
+
   it('still enforces an explicit Responses body limit before contacting the upstream', async () => {
     let attempts = 0
     const upstream = http.createServer((_request, response) => {
@@ -251,7 +293,6 @@ describe('internal resilient proxy', () => {
       await closeServer(upstream)
     }
   })
-
 
   it('strips content-encoding from gzip upstream streams so clients never hit ZlibError', async () => {
     let upstreamAcceptEncoding: string | undefined
@@ -1234,6 +1275,140 @@ describe('internal resilient proxy', () => {
   })
 
   const responsesBody = { model: 'gpt-6.2', stream: true, input: 'hi' }
+
+  const requestCodex = (origin: string, path = '/v1/responses') => {
+    const request = http.request(`${origin}${path}`, {
+      agent: false,
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      signal: AbortSignal.timeout(5_000),
+    })
+    const result = once(request, 'response').then(async ([response]: http.IncomingMessage[]) => {
+      let text = ''
+      response.setEncoding('utf8')
+      for await (const chunk of response) text += chunk
+      return text
+    })
+    request.end(JSON.stringify(responsesBody))
+    return { request, result }
+  }
+
+  it('passes long Codex header and body budgets to the actual undici requests', async () => {
+    const upstream = http.createServer(async (request, response) => {
+      await drainRequest(request)
+      response.setHeader('content-type', 'text/event-stream')
+      writeSseEvents(response, [{ type: 'response.completed', response: { status: 'completed' } }])
+      response.end()
+    })
+    const upstreamBaseUrl = await listenOnLoopback(upstream)
+    const proxy = await startResilientProxyServer({
+      provider: 'codex',
+      upstreamBaseUrl,
+      firstByteTimeoutMs: 660_000,
+      stallTimeoutMs: 1_860_000,
+    })
+    // Observe the request after fetch has applied its options. Undefined here means undici defaults to 300s.
+    const created = channel('undici:request:create')
+    const limits: Array<[number | undefined, number | undefined]> = []
+    const record = (event: unknown) => {
+      const { request } = event as { request: { origin: string; headersTimeout?: number; bodyTimeout?: number } }
+      if (String(request.origin) === upstreamBaseUrl) limits.push([request.headersTimeout, request.bodyTimeout])
+    }
+    created.subscribe(record)
+    try {
+      const text = await requestCodex(proxy.origin).result
+      assert.ok(hasResponsesCompletedEvent(text))
+      await requestCodex(proxy.origin, '/v1/responses/compact').result
+      assert.deepEqual(limits, [[660_000, 1_860_000], [660_000, 1_860_000]])
+    } finally {
+      created.unsubscribe(record)
+      await proxy.stop()
+      await closeServer(upstream)
+    }
+  })
+
+  for (const stage of ['headers', 'first body byte', 'mid-stream', 'tail fetch'] as const) {
+    it(`cancels a Codex request stalled at ${stage} before retrying`, { timeout: 10_000 }, async () => {
+      let attempts = 0
+      let cancelled = false
+      let cancelledAtRetry = false
+      const upstream = http.createServer(async (request, response) => {
+        await drainRequest(request)
+        response.setHeader('content-type', 'text/event-stream')
+        if (request.method === 'POST' && ++attempts > 1) {
+          cancelledAtRetry = cancelled
+          writeSseEvents(response, [{ type: 'response.completed', response: { status: 'completed' } }])
+          response.end()
+          return
+        }
+        if (stage === 'tail fetch' && request.method === 'POST') {
+          writeSseEvents(response, [{ type: 'response.created', response: { id: 'resp-stalled' } }])
+          response.end()
+          return
+        }
+        response.once('close', () => { cancelled = !response.writableEnded })
+        if (stage === 'first body byte') response.flushHeaders()
+        if (stage === 'mid-stream') response.write(': started\n\n')
+        // End the fixture even if the proxy never cancels. A natural EOF must not count as cancellation.
+        const fallback = setTimeout(() => response.end(), 1_500)
+        response.once('close', () => clearTimeout(fallback))
+      })
+      const upstreamBaseUrl = await listenOnLoopback(upstream)
+      const proxy = await startResilientProxyServer({
+        provider: 'codex',
+        upstreamBaseUrl,
+        maxRecoveryRetries: 1,
+        retryDelayBaseMs: 40,
+        firstByteTimeoutMs: stage === 'mid-stream' ? 660_000 : 250,
+        stallTimeoutMs: stage === 'mid-stream' ? 150 : 660_000,
+        responsesTailFetchTimeoutMs: 150,
+      })
+      try {
+        const text = await requestCodex(proxy.origin).result
+        assert.ok(hasResponsesCompletedEvent(text))
+        assert.equal(attempts, 2)
+        assert.equal(cancelledAtRetry, true, `upstream request at ${stage} was not cancelled`)
+      } finally {
+        await proxy.stop()
+        await closeServer(upstream)
+      }
+    })
+  }
+
+  for (const stage of ['headers', 'body'] as const) {
+    it(`cancels Codex immediately when the client leaves while waiting for ${stage}`, async () => {
+      let attempts = 0
+      let cancelled = false
+      const upstream = http.createServer(async (request, response) => {
+        await drainRequest(request)
+        attempts += 1
+        response.once('close', () => { cancelled = true })
+        if (stage === 'body') response.write(': started\n\n')
+      })
+      const upstreamBaseUrl = await listenOnLoopback(upstream)
+      const proxy = await startResilientProxyServer({
+        provider: 'codex',
+        upstreamBaseUrl,
+        firstByteTimeoutMs: 1_860_000,
+        stallTimeoutMs: 1_860_000,
+        retryDelayBaseMs: 2,
+      })
+      try {
+        const { request, result } = requestCodex(proxy.origin)
+        const disconnected = assert.rejects(result)
+        if (stage === 'body') await once(request, 'response')
+        else await waitFor(() => attempts > 0)
+        request.destroy()
+        await disconnected
+        await waitFor(() => cancelled, 2_000)
+        await delay(100)
+        assert.equal(attempts, 1)
+      } finally {
+        await closeServer(upstream)
+        await proxy.stop()
+      }
+    })
+  }
 
   const startResponsesUpstream = async (attempts: Array<Array<Record<string, unknown>> | number>, tail?: Record<string, unknown>) => {
     const counts = { post: 0, get: 0 }

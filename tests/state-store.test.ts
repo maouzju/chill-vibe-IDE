@@ -48,6 +48,22 @@ describe('state-store persistence', () => {
     assert.ok(loaded.columns.length > 0)
   })
 
+  it('persists a custom Codex silence timeout with both retry switches off', async () => {
+    const { saveState, loadStateForRenderer } = await import('../server/state-store.ts')
+    const { ideReducer } = await import('../src/state.ts')
+    const state = ideReducer(createDefaultState(''), {
+      type: 'updateSettings',
+      patch: { resilientProxyEnabled: false, fallbackRetryEnabled: false, codexSilenceTimeoutMinutes: 7 },
+    })
+    await saveState(state)
+    const saved = JSON.parse(await readFile(path.join(tmpDir, 'state.json'), 'utf8'))
+    assert.equal(saved.settings.codexSilenceTimeoutMinutes, 7)
+    const { settings } = (await loadStateForRenderer()).state
+    assert.equal(settings.codexSilenceTimeoutMinutes, 7)
+    assert.equal(settings.resilientProxyEnabled, false)
+    assert.equal(settings.fallbackRetryEnabled, false)
+  })
+
   it('renderer startup retires stale Claude agent panels even when the old card was idle', async () => {
     const { saveState, loadStateForRenderer } = await import('../server/state-store.ts')
     const state = createDefaultState('D:/stale-workflow')

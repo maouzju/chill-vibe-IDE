@@ -3106,9 +3106,65 @@ test('routing providers panel keeps the same card rhythm in both themes', async 
   })
 })
 
+for (const theme of ['dark', 'light'] as const) {
+  test(`Codex silence timeout works with both retries off in ${theme}`, async ({ page }) => {
+    const state = createMockState()
+    state.settings.theme = theme
+    state.settings.resilientProxyEnabled = false
+    state.settings.fallbackRetryEnabled = false
+    await mockAppApis(page, { state })
+    await page.setViewportSize({ width: 480, height: 900 })
+    await page.goto(appUrl)
+    await page.locator('#app-tab-routing').click()
+    await page.getByRole('button', { name: '断线续传', exact: true }).click()
+    const slider = page.getByRole('slider', { name: 'Codex 静默超时' })
+    const row = page.locator('.settings-row').filter({ has: slider })
+    await expect(slider).toBeEnabled()
+    await expect(slider).toHaveValue('10')
+    const presets = row.getByRole('button')
+    await expect(presets).toHaveText(['3 分钟', '5 分钟', '10 分钟', '15 分钟', '30 分钟'])
+    await expect(presets.nth(2)).toHaveAttribute('aria-pressed', 'true')
+    const hint = row.getByRole('tooltip', { includeHidden: true })
+    await expect(hint).toBeHidden()
+    await expect(row).toHaveScreenshot(`codex-silence-settings-${theme}.png`, { animations: 'disabled' })
+    await slider.hover()
+    await expect(hint).toBeVisible()
+    await expect(hint).toContainText('CLI')
+    await expect(hint).toContainText('代理')
+    await expect(hint).toContainText('至少多等 1 分钟')
+    await page.evaluate(() => {
+      if (!window.electronAPI) throw new Error('Missing desktop bridge')
+      window.electronAPI.syncRuntimeSettings = async (settings) => {
+        document.documentElement.dataset.syncedMinutes = String(settings.codexSilenceTimeoutMinutes)
+      }
+    })
+    await presets.nth(1).click()
+    await expect(slider).toHaveValue('5')
+    await expect(presets.nth(1)).toHaveAttribute('aria-pressed', 'true')
+    await slider.press('End')
+    await expect(slider).toHaveValue('30')
+    await slider.press('Home')
+    await expect(slider).toHaveValue('1')
+    const saved = page.waitForResponse((response) =>
+      /\/api\/state(?:\/snapshot)?$/.test(response.url()) &&
+      response.request().method() !== 'GET' &&
+      response.request().postDataJSON()?.settings?.codexSilenceTimeoutMinutes === 2,
+    )
+    await slider.press('ArrowRight')
+    await expect(slider).toHaveValue('2')
+    await expect(row.locator('[aria-pressed="true"]')).toHaveCount(0)
+    await expect(page.locator('html')).toHaveAttribute('data-synced-minutes', '2')
+    expect((await saved).ok()).toBe(true)
+    await page.reload()
+    await page.locator('#app-tab-routing').click()
+    await page.getByRole('button', { name: '断线续传', exact: true }).click()
+    await expect(slider).toHaveValue('2')
+  })
+}
+
 test('routing proxy panel keeps the same card rhythm in both themes', async ({ page }) => {
   await mockAppApis(page)
-  await page.setViewportSize({ width: 1280, height: 1200 })
+  await page.setViewportSize({ width: 1280, height: 1350 })
   await page.goto(appUrl)
 
   const routingTab = page.getByRole('tab', { name: /\u8def\u7531|\u63a5\u53e3|Routing/ })
@@ -11250,4 +11306,57 @@ for (const theme of ['light', 'dark'] as const) {
       await expect(send.first()).not.toHaveCSS('background-color', primary)
     })
   }
+}
+
+for (const theme of ['dark', 'light'] as const) {
+  test(`Codex wait shows a quiet status and an optional reconnect in ${theme}`, async ({ page }) => {
+    const state = createCodexSubAgentStatusState(theme, true)
+    state.settings.language = 'zh-CN'
+    const card = state.columns[0]!.cards[0]!
+    card.streamId = 'codex-wait-stream'
+    card.sessionId = 'codex-wait-session'
+    card.messages = [{ id: 'question', role: 'user', content: '继续检查', createdAt: new Date().toISOString() }]
+    await mockAppApis(page, { state })
+    await page.addInitScript(() => {
+      window.electronAPI!.subscribeChatStream = async (_, subscriptionId) => {
+        document.body.dataset.waitSubscription = subscriptionId
+      }
+    })
+    await page.goto(appUrl)
+    await expect(page.locator('body')).toHaveAttribute('data-wait-subscription', /.+/, { timeout: 20_000 })
+    const emit = (stage: string) => page.evaluate((stage) => {
+      const data = stage === 'tool-input' ? { stage, fragments: 495, elapsedSeconds: 16 } : { stage }
+      window.dispatchEvent(new CustomEvent('chill-vibe:chat-stream', {
+        detail: { subscriptionId: document.body.dataset.waitSubscription, event: 'codex_wait', data },
+      }))
+    }, stage)
+    const shell = page.locator('.pane-tab-panel.is-active .card-shell').first()
+    const indicator = shell.locator('.streaming-indicator')
+    await emit('tool-input')
+    await expect(indicator).toContainText('正在生成工具参数 · 已接收 495 个片段 · 16 秒')
+    await expect(indicator.getByRole('button')).toHaveCount(0)
+    await expectChildToFitWithinParent(shell, indicator.locator('.streaming-label'), 'Codex tool progress')
+    await emit('slow')
+    await expect(indicator).toContainText('Codex 响应较慢')
+    await expect(indicator.getByRole('button')).toHaveCount(0)
+    await expect(indicator).toHaveScreenshot(`codex-wait-slow-${theme}.png`, { animations: 'disabled' })
+    await emit('retry')
+    const button = indicator.getByRole('button', { name: '手动重连' })
+    await expect(button).toBeVisible()
+    await page.setViewportSize({ width: 375, height: 740 })
+    await expectChildToFitWithinParent(shell, button, 'Codex reconnect')
+    await expect(indicator).toHaveScreenshot(`codex-wait-retry-${theme}.png`, { animations: 'disabled' })
+    await button.hover()
+    await button.focus()
+    await expect(button).toBeFocused()
+    await emit('tool-input')
+    await expect(button).toHaveCount(0)
+    await expectChildToFitWithinParent(shell, indicator.locator('.streaming-label'), 'Narrow Codex tool progress')
+    await expect(indicator).toHaveScreenshot(`codex-tool-input-${theme}.png`, { animations: 'disabled' })
+    await emit('clear')
+    await expect(indicator).not.toContainText('正在生成工具参数')
+    await expect(button).toHaveCount(0)
+    await expect(indicator).not.toContainText('已恢复')
+    await expect(shell.locator('.message-entry-system')).toHaveCount(0)
+  })
 }

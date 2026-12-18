@@ -933,3 +933,5 @@ A living list of traps that have wasted time before. **When you hit a new pitfal
 | 563 | 恢复会话后立即退出，下一次启动遇到 0 字节 state.wal。直接用 w 打开会在写入前创建或截断正式日志。 | WAL 也要用同目录临时文件刷盘后原子替换，不要跳过损坏日志告警。守卫 state-store-crash-recovery。 |
 | 564 | Windows PowerShell 5.1 会把重定向的正常 stderr 包装为异常，check-all 可能被 Babel 提示打断；高负载下默认 14 个浏览器进程也会挤掉短动画。 | 以子进程退出码判定，检查 summary.json；可设 PW_WORKERS=3 限并发，不跳用例、不放宽断言。 |
 | 565 | 遮住时间仍有截图偏差：AM/PM 宽度不同，工作区名称跟着平移 1px；另有消息断言恰好在 5 秒保存延时到点时超时。 | 固定本地起始时刻但保留计时器，先等实际流 ID 持久化再查消息，不以重录截图或放宽断言替代。见 chat-interrupt。 |
+| 566 | Codex CLI 0.179.0 可连续 19 秒不转发工具参数增量，旧 90 秒首字时限也会截断首输出等了 302 秒才成功的请求。 | 按线程与回合关联代理活动，逐片续静默时钟，合并显示计数且不重置重试预算。应用管理的 CLI 和代理传输时限多留一分钟，见 `docs/specs/codex-silence`。 |
+| 567 | Windows 临时目录有时返回 8.3 短路径，`where.exe` 返回长路径，导致测试误选已安装的真实 CLI。 | 把测试 shim 目录用 `realpath` 展开后放进 PATH，启动前核对命令实际落在该目录。 |

@@ -131,6 +131,10 @@ export const getPanelText = (language: AppState['settings']['language']) =>
         fallbackRetryLabel: 'Auto-retry after failure',
         fallbackRetryNote:
           'After a stream or connection finally fails, retry automatically with 5–30 min backoff until it succeeds. When off, the card stops at "Reconnect failed" and waits for you to resume manually. On by default.',
+        codexSilenceTimeout: 'Codex silence timeout',
+        codexSilenceMinutes: (minutes: number) => `${minutes} min`,
+        codexSilenceTimeoutNote:
+          'Starting next turn, this is how long the app waits for the first or next sign of Codex progress, even with retries off. For custom endpoints managed by the app, the CLI and any enabled proxy wait at least 1 minute longer. Longer proxy timeouts still apply. CLI-managed endpoints keep their own network timeouts.',
         proxyStallTimeout: 'Stall timeout',
         proxyStallTimeoutNote: 'Max silence between stream chunks before retrying.',
         proxyFirstByteTimeout: 'First-byte timeout',
@@ -299,6 +303,10 @@ export const getPanelText = (language: AppState['settings']['language']) =>
         fallbackRetryLabel: '失败后自动重试',
         fallbackRetryNote:
           '流或连接彻底失败后，按 5～30 分钟退避自动续传，直到成功。关掉后卡片停在「重连失败」，由你手动续传。默认开启。',
+        codexSilenceTimeout: 'Codex 静默超时',
+        codexSilenceMinutes: (minutes: number) => `${minutes} 分钟`,
+        codexSilenceTimeoutNote:
+          '从下一回合起，应用按此时限等待 Codex 的首次或后续进展。关闭代理和自动重试后仍生效。使用应用管理的自定义接口时，CLI 和已启用的代理至少多等 1 分钟，代理原有超时更长时取更长值。由 CLI 管理的接口沿用自身网络超时设置。',
         proxyStallTimeout: '停顿超时',
         proxyStallTimeoutNote: '两个数据块之间的最大等待时间。',
         proxyFirstByteTimeout: '首字节超时',
@@ -374,6 +382,9 @@ export const getResilientProxyText = (panelText: PanelText) => ({
   status: panelText.proxyStatus,
   fallbackRetryLabel: panelText.fallbackRetryLabel,
   fallbackRetryNote: panelText.fallbackRetryNote,
+  codexSilenceTimeout: panelText.codexSilenceTimeout,
+  codexSilenceMinutes: panelText.codexSilenceMinutes,
+  codexSilenceTimeoutNote: panelText.codexSilenceTimeoutNote,
   stallTimeout: panelText.proxyStallTimeout,
   stallTimeoutNote: panelText.proxyStallTimeoutNote,
   firstByteTimeout: panelText.proxyFirstByteTimeout,

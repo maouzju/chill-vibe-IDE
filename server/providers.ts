@@ -63,6 +63,7 @@ import type {
   AppLanguage,
   AppSettings,
   ChatRequest,
+  CodexWaitEvent,
   ImageAttachment,
   LocalModelEntry,
   Provider,
@@ -126,6 +127,7 @@ import {
 } from './provider-stream-recovery.js'
 import { readStringPreserveWhitespace } from './provider-stream-text.js'
 import { getCodexNativeTurnCompletion } from './native-turn-completion.js'
+import { createCodexSilenceTimer, isCodexGenerationProgress, observeCodexTurn } from './codex-silence.js'
 import {
   countSensitiveWordsInClaudeSession,
   registerSensitiveWordScrub,
@@ -237,6 +239,7 @@ const reportUnsupportedClaudeFlags = (args: readonly string[], env: NodeJS.Proce
 }
 
 export type StreamSink = {
+  onCodexWait?: (event: CodexWaitEvent) => void
   onSession: (sessionId: string) => void
   onDelta: (content: string, itemId?: string) => void
   onLog: (message: string) => void
@@ -270,6 +273,7 @@ export type StreamSink = {
 }
 
 export type ProviderRuntime = {
+  codexTimeouts?: ReturnType<typeof codexTimeoutsFor>
   args: string[]
   env: NodeJS.ProcessEnv
   // 症状：配好本地模型/自定义端点后 CLI 起得来、init 也发了，却从不向该端点发请求
@@ -877,6 +881,7 @@ const resolveProviderRuntimeCore = async (
     // hydrates every session-history sidecar (974MB / 8,863 files observed on
     // 2026-08-06) and can turn a harmless status check into a main-process OOM.
     const settings = providerRuntimeSettingsOverride ?? (await loadStateForRenderer()).state.settings
+    const timing = provider === 'codex' ? { codexTimeouts: codexTimeoutsFor(settings.codexSilenceTimeoutMinutes) } : {}
 
     // 本地模型条目走自己的端点，绕开全局 active profile —— 这是「这张卡用本地、那张卡用
     // 云端」能成立的唯一原因（SPEC local-model-entries 需求 #4）。条目查不到时**不能**
@@ -887,6 +892,7 @@ const resolveProviderRuntimeCore = async (
 
     if (options.localModelId && !localEntry) {
       return {
+        ...timing,
         args: [],
         env: baseEnv,
       }
@@ -917,6 +923,7 @@ const resolveProviderRuntimeCore = async (
 
     if (!localEntry && !boundProfile && !isCliRoutingEnabledFor(settings, provider)) {
       return {
+        ...timing,
         args: [],
         env: baseEnv,
       }
@@ -941,13 +948,14 @@ const resolveProviderRuntimeCore = async (
       : (boundProfile ?? getActiveProviderProfile(settings, provider))
 
     if (!localEntry && isCliLoginProfile(boundProfile ?? getActiveProviderProfile(settings, provider))) {
-      return resolveCliLoginRuntime(provider, baseEnv)
+      return { ...timing, ...resolveCliLoginRuntime(provider, baseEnv) }
     }
 
     const apiKey = activeProfile?.apiKey.trim()
 
     if (!apiKey) {
       return {
+        ...timing,
         args: [],
         env: baseEnv,
       }
@@ -971,13 +979,14 @@ const resolveProviderRuntimeCore = async (
       provider !== 'gemini' &&
       Boolean(settings.resilientProxyEnabled) &&
       !(localEntry ? isLocalNetworkBaseUrl(baseUrl) : isLoopbackBaseUrl(baseUrl))
+    const transportFloor = timing.codexTimeouts?.transportMs ?? 0
     const runtimeBaseUrl = await maybeResolveProxyBaseUrl(
       provider,
       baseUrl,
       useResilientProxy,
       {
-        firstByteTimeoutMs: settings.resilientProxyFirstByteTimeoutSec * 1000,
-        stallTimeoutMs: settings.resilientProxyStallTimeoutSec * 1000,
+        firstByteTimeoutMs: Math.max(transportFloor, settings.resilientProxyFirstByteTimeoutSec * 1000),
+        stallTimeoutMs: Math.max(transportFloor, settings.resilientProxyStallTimeoutSec * 1000),
         maxRecoveryRetries: settings.resilientProxyMaxRetries,
       },
     )
@@ -1056,11 +1065,12 @@ const resolveProviderRuntimeCore = async (
     // 结论：Codex harness 只能连实现了 Responses API 的端点，Ollama 那类纯 chat/completions
     // 服务请改用 Claude harness（它们多半也提供 Anthropic 兼容的 /v1/messages）。
     return {
+      ...timing,
       args: [
         '-c',
         `model_providers.${codexSwitchProviderName}={ name = ${formatTomlString(
           activeProfile?.name.trim() || 'Chill Vibe Switch',
-        )}, base_url = ${formatTomlString(runtimeBaseUrl)}, env_key = "OPENAI_API_KEY" }`,
+        )}, base_url = ${formatTomlString(runtimeBaseUrl)}, env_key = "OPENAI_API_KEY", stream_idle_timeout_ms = ${transportFloor} }`,
         '-c',
         `model_provider=${formatTomlString(codexSwitchProviderName)}`,
       ],
@@ -1830,6 +1840,14 @@ const getLocalProviderFirstByteTimeoutMs = () =>
 
 const getLocalProviderStallTimeoutMs = () =>
   getLocalProviderTimeoutMs('CHILL_VIBE_LOCAL_PROVIDER_STALL_TIMEOUT_MS', 120_000)
+
+// 2026-12-18 实测成功请求首输出最慢 302 秒。CLI 与代理要给本地判定留余量，
+// 否则二者会抢先断开，再从头生成。每次启动只取一次设置，避免回合中途改变时限。
+const codexTimeoutsFor = (minutes = 10) => {
+  const firstByteTimeoutMs = getLocalProviderTimeoutMs('CHILL_VIBE_LOCAL_PROVIDER_FIRST_BYTE_TIMEOUT_MS', minutes * 60_000)
+  const stallTimeoutMs = getLocalProviderTimeoutMs('CHILL_VIBE_LOCAL_PROVIDER_STALL_TIMEOUT_MS', minutes * 60_000)
+  return { firstByteTimeoutMs, stallTimeoutMs, transportMs: Math.max(firstByteTimeoutMs, stallTimeoutMs) + 60_000 }
+}
 
 // Absolute last-resort ceiling that bounds even the intentionally-disarmed
 // watchdog cases (in-progress command, uncapped background-await). It must sit
@@ -2691,7 +2709,9 @@ const launchCodexAppServerRun = async (
   let transientPlaceholderDisconnectStatsReported = false
   let codexNativeRetryCount = 0
   let nativeReconnectFeedbackActive = false
-  let localStreamStallTimer: ReturnType<typeof setTimeout> | undefined
+  const timeouts = runtime.codexTimeouts ?? codexTimeoutsFor()
+  let stopObserving: (() => void) | undefined
+  let lastProgress = 'turn/start'
   let sawVisibleStreamOutput = false
   const openProviderWorkItemIds = new Set<string>()
   let hasOpenAgentWork = false
@@ -2703,60 +2723,51 @@ const launchCodexAppServerRun = async (
     }
   }
 
+  const silence = createCodexSilenceTimer({
+    onWait: sink.onCodexWait,
+    diagnose: elapsedMs => {
+      void writeServerLog('INFO', '[codex-silence] waiting', {
+        sessionId: emittedSessionId, turnId: activeTurnId, elapsedMs, lastProgress,
+      })
+    },
+    completed: async () => !!emittedSessionId && await getCodexNativeTurnCompletion(emittedSessionId) === 'completed',
+    settle: completed => {
+      void writeServerLog('WARN', '[codex-silence] deadline', {
+        sessionId: emittedSessionId, turnId: activeTurnId, completed, lastProgress,
+      })
+      if (completed) finishWithDone()
+      else finishWithError(sawVisibleStreamOutput
+        ? 'Codex stalled after emitting stream output.'
+        : 'Codex stalled without emitting stream output.')
+    },
+  })
   const clearLocalStreamStallTimer = () => {
-    if (localStreamStallTimer) {
-      clearTimeout(localStreamStallTimer)
-      localStreamStallTimer = undefined
-    }
+    silence.clear()
+    stopObserving?.()
+    stopObserving = undefined
   }
 
-  const scheduleLocalStreamStallTimer = () => {
-    if (finished) {
-      return
-    }
-
-    clearLocalStreamStallTimer()
+  const scheduleLocalStreamStallTimer = (kind = 'output') => {
+    if (finished || codexInterruptRequested) return
+    lastProgress = kind
     // 症状：Codex 原生 task 已完成，但丢失终态/残留 open-work 后卡片可 streaming 数小时。
     // 根因：旧 Codex watchdog 在 command/agent 活跃时完全停表，且 command 路径没有统一硬上限。
     // 与 Claude 共用同一超时决策，让所有“有意放宽”最多只持续 absolute hard cap（Pitfall #224）。
     const timeoutMs = resolveLocalStreamStallTimeoutMs({
       sawStreamOutput: sawVisibleStreamOutput,
       openCommandCount: openProviderWorkItemIds.size,
-      firstByteTimeoutMs: getLocalProviderFirstByteTimeoutMs(),
-      stallTimeoutMs: getLocalProviderStallTimeoutMs(),
+      firstByteTimeoutMs: timeouts.firstByteTimeoutMs,
+      stallTimeoutMs: timeouts.stallTimeoutMs,
       backgroundAwaitActive: hasOpenAgentWork,
       backgroundAwaitTimeoutMs: null,
       absoluteHardCapMs: getLocalProviderAbsoluteHardCapMs(),
     })
-    if (timeoutMs === null) {
-      return
-    }
-    localStreamStallTimer = setTimeout(() => {
-      localStreamStallTimer = undefined
-      if (finished) {
-        return
-      }
+    if (timeoutMs !== null) silence.restart(timeoutMs, openProviderWorkItemIds.size > 0 || hasOpenAgentWork, kind)
+  }
 
-      const message = sawVisibleStreamOutput
-        ? 'Codex stalled after emitting stream output.'
-        : 'Codex stalled without emitting stream output.'
-      const sessionId = emittedSessionId?.trim()
-      if (!sessionId) {
-        finishWithError(message)
-        return
-      }
-
-      void getCodexNativeTurnCompletion(sessionId).then((completion) => {
-        if (finished) {
-          return
-        }
-        if (completion === 'completed') {
-          finishWithDone()
-          return
-        }
-        finishWithError(message)
-      })
-    }, timeoutMs)
+  const noteGeneration = (kind: string) => {
+    clearTransientPlaceholderStallTimer()
+    scheduleLocalStreamStallTimer(kind)
   }
 
   const markVisibleStreamProgress = () => {
@@ -2783,6 +2794,7 @@ const launchCodexAppServerRun = async (
   }
 
   const reportTransientPlaceholderDisconnectStats = () => {
+    silence.clearToolInput()
     // 症状：同一轮恢复输出后再次断流，气泡没有重连提示。
     // 根因：2026-09-06 回放证明每轮 stats 去重同时吞掉了后续控制信号。
     // 统计仍每轮一次，真实输出后允许重发反馈，避免重复记账。见 stream-recovery-feedback。
@@ -3069,6 +3081,8 @@ const launchCodexAppServerRun = async (
     }
     if (!activeTurnId) return false
     codexInterruptRequested = true
+    clearLocalStreamStallTimer()
+    clearTransientPlaceholderStallTimer()
 
     void sendRequest(
       'turn/interrupt',
@@ -3167,7 +3181,7 @@ const launchCodexAppServerRun = async (
     let includeAgentParams = true
 
     while (true) {
-      scheduleLocalStreamStallTimer()
+      scheduleLocalStreamStallTimer('turn/start')
       try {
         await sendRequest(
           'turn/start',
@@ -3373,13 +3387,17 @@ const launchCodexAppServerRun = async (
 
       const params = readRecord(message, 'params') ?? {}
 
-      // 根线程的 turn id 只为 turn/interrupt 服务；子 agent 线程的 turn/started 带自己的 threadId，跳过。
-      if (method === 'turn/started') {
-        const turnThreadId = readString(params, 'threadId')
-        if (!turnThreadId || turnThreadId === emittedSessionId) {
-          completedRootSessionId = undefined
-          const turn = readRecord(params, 'turn')
-          activeTurnId = (turn ? readString(turn, 'id') : undefined) ?? null
+      if (finished) return
+      // 子任务和旧回合不能给根回合续期。旧版 CLI 部分通知缺 id，保留原有正文处理。
+      const sourceThread = readString(params, 'threadId')
+      const sourceTurn = readString(params, 'turnId') ?? readString(readRecord(params, 'turn') ?? {}, 'id')
+      const isRoot = !sourceThread || sourceThread === emittedSessionId
+      if (isRoot && sourceTurn && activeTurnId && sourceTurn !== activeTurnId) return
+      if (method === 'turn/started' && isRoot && sourceTurn && !activeTurnId) {
+        completedRootSessionId = undefined
+        activeTurnId = sourceTurn
+        if (emittedSessionId && !codexInterruptRequested) {
+          stopObserving = observeCodexTurn(emittedSessionId, activeTurnId, noteGeneration)
         }
       }
 
@@ -3412,6 +3430,9 @@ const launchCodexAppServerRun = async (
         return
       }
 
+      if (activeTurnId && sourceThread === emittedSessionId && sourceTurn === activeTurnId &&
+          isCodexGenerationProgress(method, params)) noteGeneration(method)
+
       if (method === 'thread/started') {
         const thread = readRecord(params, 'thread')
         const sessionId = thread ? readString(thread, 'id') : undefined
@@ -3439,9 +3460,8 @@ const launchCodexAppServerRun = async (
           const contentForProgress = pendingTransientCandidate
             ? `${pendingTransientCandidate}${delta}`
             : delta
-          const shouldSuppressTransientPlaceholder = Boolean(
-            itemId && isTransientRecoveryPlaceholderPrefix(contentForProgress),
-          )
+          const shouldSuppressTransientPlaceholder = isTransientRecoveryPlaceholder(contentForProgress) ||
+            Boolean(itemId && isTransientRecoveryPlaceholderPrefix(contentForProgress))
           recordAssistantContentProgress(contentForProgress, itemId)
 
           if (shouldSuppressTransientPlaceholder) {
@@ -3449,7 +3469,7 @@ const launchCodexAppServerRun = async (
           }
 
           const deltaForSink = pendingTransientCandidate ? contentForProgress : delta
-          markVisibleStreamProgress()
+          if (deltaForSink.trim()) markVisibleStreamProgress()
 
           if (itemId) {
             const bufferedDelta = bufferedStructuredAgentMessageDeltas.get(itemId)
@@ -3467,6 +3487,7 @@ const launchCodexAppServerRun = async (
       }
 
       if (method === 'turn/completed' && !manualCompactRequest) {
+        stopObserving?.()
         activeTurnId = null
         if (agentStatusTracker.markRootTurnCompleted() === 'finish') {
           finishWithDone()
@@ -3494,7 +3515,6 @@ const launchCodexAppServerRun = async (
         // 根因：2026-09-06 回放的 willRetry:true 仍属于活跃回合，不能当作聊天输出。
         // 只复用 stats 控制信号；不标 placeholder-only，避免绕过有限重试预算。见 stream-recovery-feedback。
         if (notification.willRetry) {
-          scheduleLocalStreamStallTimer()
           reportTransientPlaceholderDisconnectStats()
           return
         }

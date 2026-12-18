@@ -130,9 +130,17 @@ export const StreamingIndicator = ({
 }) => {
   const locale = getLocaleText(language)
   const defaultLabel = getStreamingLabel(messages, language)
+  const wait = recoveryStatus?.kind === 'codex-wait' ? recoveryStatus : undefined
+  const recover = wait ? wait.retry : onManualRecoverStream
   let label = defaultLabel
   let recoveryClass: string | null = null
-  if (recoveryStatus?.kind === 'reconnecting') {
+  if (wait?.toolInput) {
+    label = locale.codexToolInput
+  } else if (wait) {
+    label = wait.retrying
+      ? locale.streamRecoveryNativeReconnecting
+      : wait.retry ? locale.codexWaitRetry : locale.codexWaitSlow
+  } else if (recoveryStatus?.kind === 'reconnecting') {
     label = locale.streamRecoveryReconnecting(recoveryStatus.attempt, recoveryStatus.max)
     recoveryClass = 'is-reconnecting'
   } else if (recoveryStatus?.kind === 'native-reconnecting') {
@@ -164,14 +172,21 @@ export const StreamingIndicator = ({
         <span />
         <span />
       </span>
-      <span className="streaming-label">{label}</span>
-      {onManualRecoverStream ? (
+      <span className="streaming-label">
+        {label}
+        {wait?.toolInput ? (
+          <span className="streaming-tool-input" aria-live="off">
+            {` · ${locale.codexToolInputProgress(wait.toolInput.fragments, wait.toolInput.elapsedSeconds)}`}
+          </span>
+        ) : null}
+      </span>
+      {recover ? (
         <button
           type="button"
           className="streaming-manual-recover-button"
-          onClick={onManualRecoverStream}
+          onClick={recover}
         >
-          {locale.streamRecoveryManualResume}
+          {wait ? locale.codexWaitReconnect : locale.streamRecoveryManualResume}
         </button>
       ) : null}
     </div>

@@ -16,6 +16,10 @@ When a chat card's stream enters recovery, the user sees a short status line **i
 
 ## Functional requirements
 
+Codex can be actively generating tool arguments while the CLI emits no visible text. Follow
+[the Codex silence policy](../codex-silence/requirements.md) for diagnostics, the temporary
+waiting indicator and the live-session retry. Waiting alone never counts as a disconnect or recovery.
+
 1. **Reconnecting state** — When `onError` receives a recoverable error and a retry is scheduled, the card's streaming indicator must show `正在重连… n/{max}` (or English equivalent) with the current retry attempt count and the configured retry budget; when retries are unlimited, use an explicit unlimited label instead of a misleading fixed denominator.
 2. **Resumed state** — When real assistant output resumes (i.e. the next `onData` event passes `shouldResetStreamRecoveryAttemptsForText` / `shouldResetStreamRecoveryAttemptsForActivity`), the status line briefly shows `已恢复` (~2s) then disappears so the normal streaming indicator resumes. Internal reasoning alone is not recovery success and must not reset the finite retry budget.
 3. **Failed state** — When the configured retry budget is exhausted, or an unrecoverable final error arrives, the status line shows `重连失败` and stays until the card leaves streaming status. The existing error-message append in the transcript is still written.

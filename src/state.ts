@@ -498,6 +498,7 @@ export type IdeAction =
           | 'cliRoutingEnabled'
           | 'cliRoutingDisabledProviders'
           | 'resilientProxyStallTimeoutSec'
+          | 'codexSilenceTimeoutMinutes'
           | 'resilientProxyFirstByteTimeoutSec'
           | 'resilientProxyMaxRetries'
           | 'musicAlbumCoverEnabled'

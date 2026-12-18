@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
@@ -1360,11 +1360,11 @@ test('codex app-server injects archive recall MCP config and instruction for com
   )
 
   try {
-    const outcome = await withFakeProviderCommand(
+    const events = await withFakeProviderCommand(
       'codex',
       buildFakeCodexArchiveRecallScript(capturePath),
-      async (workspacePath) =>
-        captureProviderOutcome(
+      async (workspacePath) => {
+        const outcome = await captureProviderOutcome(
           createRequest({
             provider: 'codex',
             language: 'en',
@@ -1383,15 +1383,31 @@ test('codex app-server injects archive recall MCP config and instruction for com
               ],
             },
           }),
-        ),
+        )
+        assert.deepEqual(outcome, { kind: 'done' })
+        // onDone 不等待异步清理。必须在测试夹具删除整个数据目录之前验证快照本身已被移除。
+        const captured = (await readFile(capturePath, 'utf8'))
+          .trim()
+          .split(/\r?\n/)
+          .map((line) => JSON.parse(line) as { kind?: string; argv?: string[]; method?: string; params?: Record<string, unknown> })
+        const startup = captured.find(event => event.kind === 'startup')
+        const key = 'mcp_servers.chill_vibe_archive.env.CHILL_VIBE_ARCHIVE_RECALL_FILE='
+        const snapshotArg = startup?.argv?.find(arg => arg.startsWith(key))
+        assert.ok(snapshotArg)
+        const snapshotPath = JSON.parse(snapshotArg.slice(key.length)) as string
+        const deadline = Date.now() + 5000
+        while (Date.now() < deadline) {
+          const exists = await readFile(snapshotPath).then(() => true, (error: NodeJS.ErrnoException) => {
+            if (error.code === 'ENOENT') return false
+            throw error
+          })
+          if (!exists) return captured
+          await new Promise(resolve => setTimeout(resolve, 25))
+        }
+        assert.fail('Codex archive snapshot was not cleaned up after completion')
+      },
     )
 
-    assert.deepEqual(outcome, { kind: 'done' })
-
-    const events = (await readFile(capturePath, 'utf8'))
-      .trim()
-      .split(/\r?\n/)
-      .map((line) => JSON.parse(line) as { kind?: string; argv?: string[]; method?: string; params?: Record<string, unknown> })
     const startup = events.find((event) => event.kind === 'startup')
     const argv = startup?.argv ?? []
     const joinedArgs = argv.join(' ')
@@ -1400,26 +1416,10 @@ test('codex app-server injects archive recall MCP config and instruction for com
     assert.match(joinedArgs, /archive-recall-mcp\.js/)
     assert.match(joinedArgs, /CHILL_VIBE_ARCHIVE_RECALL_FILE=/)
 
-    const snapshotArg = argv.find((arg) =>
-      arg.startsWith('mcp_servers.chill_vibe_archive.env.CHILL_VIBE_ARCHIVE_RECALL_FILE='),
-    )
-    assert.ok(snapshotArg)
-
-    const snapshotPath = snapshotArg
-      ?.slice('mcp_servers.chill_vibe_archive.env.CHILL_VIBE_ARCHIVE_RECALL_FILE='.length)
-      .replace(/^"/, '')
-      .replace(/"$/, '')
-      .replace(/\\\\/g, '\\')
-      .replace(/\\"/g, '"')
-    assert.ok(snapshotPath)
-
     const threadStart = events.find((event) => event.method === 'thread/start')
     const baseInstructions = String(threadStart?.params?.baseInstructions ?? '')
     assert.match(baseInstructions, /search_compacted_history/)
     assert.match(baseInstructions, /Do not say an older attachment is unavailable/)
-
-    const snapshotStillExists = await readFile(snapshotPath!, 'utf8').then(() => true).catch(() => false)
-    assert.equal(snapshotStillExists, false)
   } finally {
     await rm(capturePath, { force: true }).catch(() => {})
   }
@@ -1646,10 +1646,13 @@ const withFakeProviderCommand = async <T>(
     entrypointPath,
   })
 
-  process.env.PATH = prependPathEntry(binDir, originalPath ?? '')
+  // where.exe 展开 Windows 的 8.3 短路径。用同一形式排优先级，避免误选真实 CLI。
+  const shimDir = await realpath(binDir)
+  process.env.PATH = prependPathEntry(shimDir, originalPath ?? '')
   process.env.CHILL_VIBE_DATA_DIR = dataDir
 
   try {
+    assert.equal(path.dirname(await resolveCommand(provider) ?? ''), shimDir, 'expected an isolated test CLI')
     return await run(workspacePath)
   } finally {
     if (typeof originalPath === 'string') {
@@ -5045,6 +5048,65 @@ test('chat-manager stop keeps a completed codex root session resumable', async (
     assert.equal(result.interrupted, true, 'completed root must stay resumable through stop()')
     const done = envelopes.find((item) => item.event === 'done')
     assert.deepEqual(done?.data, { stopped: true, interrupted: true })
+  })
+})
+
+test('codex silence respects matching reasoning deltas without emitting synthetic text or recovery', { timeout: 15000 }, async () => {
+  const script = buildFakeCodexSilentAfterTurnStartScript().replace('setInterval(() => {}, 1000)', `
+    const ids = { threadId: 'thread-silent-stall', turnId: 'turn-1' }
+    reply({ method: 'turn/started', params: { ...ids, turn: { id: ids.turnId } } })
+    const beat = setInterval(() => reply({method: 'item/reasoning/summaryTextDelta',
+      params: {...ids, itemId: 'reasoning', delta: 'step'}}), 65)
+    setTimeout(() => {
+      clearInterval(beat)
+      reply({method: 'turn/completed', params: {...ids, turn: {id: ids.turnId, status: 'completed'}}})
+    }, 1150)
+  `)
+  await withFakeProviderCommand('codex', script, async workspacePath => {
+    process.env.CHILL_VIBE_LOCAL_PROVIDER_FIRST_BYTE_TIMEOUT_MS = '600'
+    process.env.CHILL_VIBE_LOCAL_PROVIDER_STALL_TIMEOUT_MS = '600'
+    const events: string[] = []
+    await new Promise<void>((resolve, reject) => {
+      void launchProviderRun(createRequest({ provider: 'codex', language: 'en', workspacePath }), {
+        onSession() {}, onLog() {},
+        onDelta: () => events.push('text'), onAssistantMessage: () => events.push('message'),
+        onActivity: () => events.push('activity'), onStats: () => events.push('stats'),
+        onCodexWait: event => events.push(event.stage),
+        onDone: () => resolve(), onError: message => reject(new Error(message)),
+      }).catch(reject)
+    })
+    assert.deepEqual(events, [])
+  })
+})
+
+test('codex silence ignores other turns, blank deltas, keepalives and native retry noise', { timeout: 15000 }, async () => {
+  const script = buildFakeCodexSilentAfterTurnStartScript().replace('setInterval(() => {}, 1000)', `
+    const ids = { threadId: 'thread-silent-stall', turnId: 'turn-1' }
+    reply({method:'turn/started', params:{...ids,turn:{id:ids.turnId}}})
+    reply({method:'turn/started', params:{threadId:ids.threadId,turn:{id:'old'}}})
+    setInterval(() => {
+      for(const more of [{threadId:'other'}, {turnId:'old'}, {delta:' '}]) {
+        reply({method:'item/reasoning/textDelta', params:{...ids, itemId:'abc',delta:'step',...more}})
+      }
+      reply({method:'item/agentMessage/delta',params:{...ids,itemId:'previous',turnId:'old',delta:'late'}})
+      reply({method:'thread/status/changed',params:ids})
+      reply({method:'error',params:{...ids,willRetry:true,error:{message:'Reconnecting... 1/5'}}})
+    }, 60)
+    setTimeout(() => reply({method:'turn/completed', params:{...ids, turn:{id:ids.turnId}}}), 1300)
+  `)
+  await withFakeProviderCommand('codex', script, async workspacePath => {
+    process.env.CHILL_VIBE_LOCAL_PROVIDER_FIRST_BYTE_TIMEOUT_MS = '500'
+    process.env.CHILL_VIBE_LOCAL_PROVIDER_STALL_TIMEOUT_MS = '500'
+    const events: string[] = []
+    await new Promise<void>((resolve, reject) => {
+      void launchProviderRun(createRequest({ provider: 'codex', language: 'en', workspacePath }), {
+        onSession() {}, onLog() {}, onActivity() {}, onAssistantMessage() {},
+        onDelta: () => events.push('late text'), onCodexWait: event => events.push(event.stage),
+        onDone: () => reject(new Error('noise kept the turn alive')),
+        onError: (message, _, recovery) => { events.push(message, recovery?.recoveryMode ?? ''); resolve() },
+      }).catch(reject)
+    })
+    assert.deepEqual(events, ['slow', 'retry', 'clear', 'Codex stalled without emitting stream output.', 'resume-session'])
   })
 })
 

@@ -42,6 +42,21 @@ import { defaultSystemPrompt } from '../shared/system-prompt.ts'
 import { resolveAppTheme } from '../shared/theme.ts'
 
 describe('default-state helpers', () => {
+  it('defaults Codex silence to ten minutes and restores only whole minutes from 1 through 30', () => {
+    assert.equal(appSettingsSchema.parse({}).codexSilenceTimeoutMinutes, 10)
+    assert.equal(createDefaultSettings().codexSilenceTimeoutMinutes, 10)
+    assert.equal(normalizeAppSettings({}).codexSilenceTimeoutMinutes, 10)
+    for (const minutes of [1, 3, 5, 7, 10, 15, 30]) {
+      const settings = normalizeAppSettings({ codexSilenceTimeoutMinutes: minutes })
+      assert.equal(appSettingsSchema.parse(settings).codexSilenceTimeoutMinutes, minutes)
+    }
+    for (const minutes of [0, 31, 1.5, NaN, Infinity]) {
+      const settings = { codexSilenceTimeoutMinutes: minutes }
+      assert.equal(appSettingsSchema.safeParse(settings).success, false)
+      assert.equal(normalizeAppSettings(settings).codexSilenceTimeoutMinutes, 10)
+    }
+  })
+
   it('ships the automation board enabled by default', () => {
     assert.equal(createDefaultSettings().automationBoardCardEnabled, true)
     assert.equal(normalizeAppSettings({}).automationBoardCardEnabled, true)

@@ -69,9 +69,10 @@ type StreamRecord = {
   id: string
   cardId?: string
   // 请求体带来的回合来源（目前只有 App 自己发的自动 /compact）。不叫 origin：
-  // ChatStopLogFields 里已有一个意思不同的 origin（停止来源，只进日志）。
+  // ChatStopLogFields 的 origin 指停止来源。
   requestOrigin?: ChatRequest['origin']
   backlog: StreamEnvelope[]
+  codexWait?: StreamEventMap['codex_wait']
   listeners: Set<Response>
   subscribers: Set<StreamSubscriber>
   child?: ChildProcess
@@ -515,6 +516,7 @@ export class ChatManager {
     for (const item of stream.backlog) {
       writeEvent(response, item.event, item.data)
     }
+    if (stream.codexWait) writeEvent(response, 'codex_wait', stream.codexWait)
 
     if (stream.terminal) {
       response.end()
@@ -546,6 +548,7 @@ export class ChatManager {
     for (const item of stream.backlog) {
       subscriber(item)
     }
+    if (stream.codexWait) subscriber({ event: 'codex_wait', data: stream.codexWait })
 
     if (stream.terminal) {
       stream.subscribers.delete(subscriber)
@@ -570,11 +573,6 @@ export class ChatManager {
     return buildActiveStreamViews(this.streams.values())
   }
 
-  // `settlingWithinMs` 是给渲染进程的时序契约：> 0 表示终态被刻意推迟，最长这么久。
-  // 渲染端的"服务端没回应"本地兜底必须据此放宽，否则它会先一步 close 掉 EventSource，
-  // 让这次推迟白做（症状：改动卡照样丢失，见 Known Pitfall 244）。
-  //
-  // `origin` 只用于日志：谁在停这条流（渲染端的停止原因 / 兜底路径名）。缺省记 'unknown'。
   // 回合中插话：把用户新消息直接写进正在跑的回合，不打断（子代理因此不会被 CLI 杀掉）。
   // 返回 false 时调用方必须退回原有的排队路径，消息不能丢。
   async injectMessage(streamId: string, message: { prompt: string; attachments: ImageAttachment[]; liveEffort?: string }) {
@@ -609,6 +607,8 @@ export class ChatManager {
     return { injected }
   }
 
+  // `settlingWithinMs` 是给渲染进程的时序契约：> 0 表示终态被刻意推迟，最长这么久。
+  // 渲染端的本地兜底必须据此放宽，否则会提前关闭订阅，丢掉收尾改动卡。
   stop(streamId: string, origin?: string): ChatStreamStopResult {
     const stream = this.streams.get(streamId)
 
@@ -630,6 +630,11 @@ export class ChatManager {
     //   渲染端按硬杀年代的 #118 清掉 sessionId。
     // 为什么不能只在渲染端去重：stop 桥（HTTP / IPC）是纯透传，服务端必须自己幂等——
     //   第一次 stop 决定这一轮怎么停，后面的只回报结果，不再碰进程。
+    // 点击后到 IPC 送达前，CLI 可能已有新进展。只有仍在等待的同一条流才能被这次重连打断。
+    if (origin === 'codex-wait-retry' && stream.codexWait?.stage !== 'retry') {
+      return { stopped: false, settlingWithinMs: 0 }
+    }
+    this.clearCodexWait(stream)
     const repeat = stream.stopRequested
     stream.stopRequested = true
     if (!repeat) {
@@ -988,8 +993,14 @@ export class ChatManager {
         this.emit(stream, 'activity', activity)
       },
       onContextUsage: (event) => this.emit(stream, 'context_usage', event),
+      onCodexWait: (event) => {
+        if (request.provider !== 'codex' || stream.terminal || stream.stopRequested || stream.workspaceDiffInFlight) return
+        stream.codexWait = event.stage === 'clear' ? undefined : event
+        this.emit(stream, 'codex_wait', event)
+      },
       onStats: (event) => this.emit(stream, 'stats', event),
       onDone: (payload, pendingUsage) => {
+        this.clearCodexWait(stream)
         if (!stream.stopRequested) {
           void this.finalizeWithWorkspaceEdits(
             stream,
@@ -1004,6 +1015,7 @@ export class ChatManager {
         }
       },
       onError: (message, hint, recovery, pendingUsage) => {
+        this.clearCodexWait(stream)
         if (stream.stopRequested) {
           return
         }
@@ -1039,6 +1051,12 @@ export class ChatManager {
     stream.child = child
   }
 
+  private clearCodexWait(stream: StreamRecord) {
+    if (!stream.codexWait) return
+    stream.codexWait = undefined
+    this.emit(stream, 'codex_wait', { stage: 'clear' })
+  }
+
   private emit<T extends StreamName>(
     stream: StreamRecord,
     event: T,
@@ -1054,7 +1072,9 @@ export class ChatManager {
       return
     }
 
-    const payload = appendStreamEnvelopeToBacklog(stream.backlog, { event, data } as StreamEnvelope)
+    // 等待是当前流的瞬时状态。重订阅只补最新阶段，历史等待不能挤掉正文或在恢复后重放。
+    const envelope = { event, data } as StreamEnvelope
+    const payload = event === 'codex_wait' ? envelope : appendStreamEnvelopeToBacklog(stream.backlog, envelope)
 
     for (const listener of stream.listeners) {
       writeEvent(listener, payload.event, payload.data)
@@ -1081,6 +1101,7 @@ export class ChatManager {
       return
     }
 
+    this.clearCodexWait(stream)
     stream.terminal = true
     this.emit(stream, event, data, { terminalEnvelope: true })
 

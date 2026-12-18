@@ -386,6 +386,8 @@ export const chatCardSchema = z.object({
   remoteDispatched: z.boolean().optional(),
   // tab 右键「固定」：只显示图标、不显示关闭按钮，也不会被关闭/中键/批量关闭关掉（2026-12-04 用户要求）。
   tabPinned: z.boolean().optional(),
+  // 工具标签的自定义显示名，独立于文件名、便签首行等自动标题。
+  toolTabTitle: z.string().optional(),
   lastViewedAt: z.number().int().nonnegative().optional(),
   parentCardId: z.string().min(1).optional(),
   // 症状（要防的）：监工被「拖出为独立 tab」再拖回泳道之后，每答完一轮就把自己
@@ -650,6 +652,7 @@ export const sessionHistoryEntrySchema = z.object({
   sessionId: z.string().optional(),
   sessionModel: z.string().optional(),
   contextTransfer: contextTransferSchema.optional(),
+  providerSessions: z.record(z.string(), z.string()).optional(),
   provider: providerSchema,
   model: z.string().default(''),
   // 卡片钉住的接口跟着归档走，从历史重开仍走原接口、接回原会话（docs/specs/per-card-provider-profile）。
@@ -1688,7 +1691,20 @@ export const chatRequestSchema = z.object({
   prompt: z.string().default(''),
   attachments: z.array(imageAttachmentSchema).default([]),
   archiveRecallCardId: z.string().min(1).optional(),
+  repeatLoopRound: z.object({
+    run: z.number().int().positive(),
+    total: z.number().int().positive().optional(),
+  }).refine(({ run, total }) => total === undefined || run <= total).optional(),
   archiveRecall: archiveRecallSnapshotSchema.optional(),
+  // One-shot handoff or the unseen suffix on return. Native results stay on the backend.
+  modelTransfer: z.object({
+    source: contextTransferSchema,
+    otherSources: z.array(contextTransferSchema).max(3).optional(),
+    messages: z.array(chatMessageSchema),
+    latestTurn: z.string(),
+    after: z.object({ afterMessageId: z.string().min(1), afterCreatedAt: z.string().optional() }).optional(),
+    priorUsage: z.object({ used: z.number().nonnegative(), size: z.number().positive() }).optional(),
+  }).optional(),
   sandboxMode: codexSandboxModeSchema.optional(),
   // 只读回合（Git 卡 AI 分析）：各 CLI 用原生方式落实——Codex 只读沙箱、Claude dontAsk、
   // Gemini 无头 default 审批（自动排除 shell/编辑/写文件）。2026-10-17 Git 卡可走 Claude/Gemini 后，
@@ -2009,7 +2025,7 @@ export const workspaceSessionMirrorSchema = z.object({
 export type WorkspaceSessionMirror = z.infer<typeof workspaceSessionMirrorSchema>
 
 // Lossless conversation fork: ask the backend to copy the provider's native
-// session file truncated before the fork-point user message. A null sessionId
+// session file cut before a user message or through a loop answer. A null sessionId
 // response means "no native fork was possible" and the renderer falls back to
 // the seeded-transcript replay path.
 export const forkSessionRequestSchema = z.object({
@@ -2019,6 +2035,8 @@ export const forkSessionRequestSchema = z.object({
   forkPoint: z.object({
     content: z.string(),
     createdAt: z.string().datetime().optional(),
+    // 循环续聊保留指定助手答复；普通分叉仍在用户提问前截断。
+    afterAssistant: z.literal(true).optional(),
   }),
 })
 export type ForkSessionRequest = z.infer<typeof forkSessionRequestSchema>
@@ -2265,6 +2283,7 @@ export type GitCommitResponse = z.infer<typeof gitCommitResponseSchema>
 export const streamAssistantMessageSchema = z.object({
   itemId: z.string().min(1),
   content: z.string(),
+  segmentId: z.string().min(1).optional(), // 晚编号或撤回后复用编号时的独立气泡 ID，仅用于投递
 })
 export type StreamAssistantMessage = z.infer<typeof streamAssistantMessageSchema>
 
@@ -2574,8 +2593,14 @@ export type StreamContextUsageEvent = {
 
 export type StreamEventMap = {
   session: { sessionId: string }
-  delta: { content: string; itemId?: string }
-  log: { message: string }
+  delta: {
+    content: string
+    itemId?: string
+    segmentId?: string // 气泡的跨订阅身份，与可重复使用的原生 itemId 不同
+    replayOffset?: number // 仅回放：此片之前的 UTF-16 长度
+    replayLeading?: number // 上述长度中属于开头空白的部分，供去过首空白的存档对齐
+  }
+  log: { message: string; messageId?: string }
   context_usage: StreamContextUsageEvent
   // 开流即广播的用户需求原文：手机监工靠它把"谁发了什么"实时镜像到
   // 详情页消息流（电脑端渲染器自己维护 user 消息，收到后忽略）。

@@ -329,3 +329,86 @@ test('the request schema keeps the auto-compact origin instead of stripping it',
     false,
   )
 })
+
+test('a retraction breaks snapshot coalescing so a reused item keeps its new position', () => {
+  const backlog: StreamEnvelope[] = []
+  const fold = (events: StreamEnvelope[]) => {
+    const visible = new Map<string, string>()
+    for (const { data } of events) {
+      if (!('itemId' in data) || !data.itemId || !('content' in data)) continue
+      if (data.content) visible.set(data.itemId, data.content)
+      else visible.delete(data.itemId)
+    }
+    return [...visible]
+  }
+  const events: StreamEnvelope[] = [
+    { event: 'assistant_message', data: { itemId: 'a', content: 'discard' } },
+    { event: 'assistant_message', data: { itemId: 'b', content: 'keep' } },
+    { event: 'assistant_message', data: { itemId: 'a', content: '' } },
+    { event: 'assistant_message', data: { itemId: 'a', content: 'new' } },
+  ]
+  for (const event of events) appendStreamEnvelopeToBacklog(backlog, event)
+  assert.deepEqual(fold(backlog), fold(events))
+})
+
+test('a repeated terminal snapshot cannot move ahead of intervening deltas for its own item', () => {
+  const backlog: StreamEnvelope[] = []
+  for (const final of ['A2', '']) {
+    backlog.length = 0
+    const fold = (current: string, { event, data }: StreamEnvelope) => {
+      if (!('itemId' in data) || data.itemId !== 'a' || !('content' in data)) return current
+      return event === 'assistant_message' ? data.content : current + data.content
+    }
+    const events: StreamEnvelope[] = [
+      { event: 'assistant_message', data: { itemId: 'a', content: 'A' } },
+      { event: 'delta', data: { itemId: 'b', content: 'B' } },
+      { event: 'delta', data: { itemId: 'a', content: '2' } },
+      { event: 'assistant_message', data: { itemId: 'a', content: final } },
+    ]
+    for (const event of events) appendStreamEnvelopeToBacklog(backlog, event)
+    assert.equal(backlog.reduce(fold, ''), events.reduce(fold, ''))
+  }
+})
+
+test('a fresh snapshot at the head survives eviction without changing its original display position', () => {
+  const backlog: StreamEnvelope[] = []
+  const append = (event: StreamEnvelope) => appendStreamEnvelopeToBacklog(backlog, event, 5)
+  const full = (content: string) => append({ event: 'assistant_message', data: { itemId: 'a', content } })
+  const log = (message: string) => append({ event: 'log', data: { message } })
+  full('draft')
+  append(makeCommandActivity('cmd', 'starting'))
+  append({ event: 'context_usage', data: { used: 1, size: 100 } })
+  log('stale')
+  log('keep')
+  append({ event: 'context_usage', data: { used: 2 } })
+  append(makeCommandActivity('cmd', 'done'))
+  full('final')
+  log('new')
+  assert.deepEqual(backlog.map(e => e.event), ['assistant_message', 'activity', 'context_usage', 'log', 'log'])
+  assert.deepEqual(backlog[0]?.data, { itemId: 'a', content: 'final' })
+  assert.equal(getCommandActivity(backlog[1]!).data.output, 'done')
+  assert.equal((backlog[2]?.data as { size: number }).size, 100)
+  assert.deepEqual(backlog.slice(3).map(e => e.data), [{ message: 'keep' }, { message: 'new' }])
+  for (let i = 0; i < 5; i++) log(String(i))
+  assert.deepEqual(backlog.map(e => e.data), Array.from({ length: 5 }, (_, i) => ({ message: String(i) })))
+})
+
+test('a rolled-off session boundary still fences refreshed usage, but not cumulative costs', () => {
+  for (const sessionId of ['old', 'new']) {
+    const backlog: StreamEnvelope[] = []
+    const push = (event: StreamEnvelope) => appendStreamEnvelopeToBacklog(backlog, event, 4)
+    push({ event: 'session', data: { sessionId: 'old' } })
+    push({ event: 'context_usage', data: { used: 42000, size: 200000, retryCount: 2 } })
+    for (let i = 0; i < 3; i++) push({ event: 'delta', data: { content: String(i) } })
+    assert.equal(backlog.some(entry => entry.event === 'session'), false)
+    push({ event: 'context_usage', data: { used: 43000 } })
+    push({ event: 'session', data: { sessionId } })
+    push({ event: 'context_usage', data: { used: 700 } })
+    const usage = backlog.filter(entry => entry.event === 'context_usage')
+    assert.equal(usage.length, 1)
+    const data = usage[0]!.data as { used: number; size?: number; retryCount?: number }
+    assert.equal(data.used, 700)
+    assert.equal(data.size, sessionId === 'old' ? 200000 : undefined)
+    assert.equal(data.retryCount, 2)
+  }
+})

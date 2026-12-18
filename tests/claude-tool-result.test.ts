@@ -134,6 +134,7 @@ const runCommandTurn = (toolResultBlock: Record<string, unknown>) => {
   parser.handleLine(
     JSON.stringify({ type: 'user', message: { role: 'user', content: [toolResultBlock] } }),
   )
+  parser.cancel() // This fixture stops before result; don't leave the stream watchdog running.
 
   return activities.filter(
     (activity): activity is Extract<StreamActivity, { kind: 'command' }> =>

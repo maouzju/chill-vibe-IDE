@@ -82,6 +82,7 @@ import {
   guardSentinelPath,
 } from './crash-relaunch-guard.js'
 import { createChatStreamBatcher } from './chat-stream-batcher.js'
+import { requestRendererSnapshots } from './renderer-state-flush.js'
 import { createChatStreamSubscriptionRegistry } from './chat-stream-subscriptions.js'
 import { summarizeUnresponsiveCallStack } from './unresponsive-forensics.js'
 import {
@@ -134,8 +135,8 @@ if (!shouldEnableHardwareAcceleration) {
   app.disableHardwareAcceleration()
 }
 const devClientUrl = process.env.VITE_DEV_SERVER_URL ?? 'http://localhost:5173'
-const quitFlushDelayMs = 750
 const quitFlushTimeoutMs = 5000
+const rendererFlushTimeoutMs = 3000 // 在总退出时限内给后台落盘和关闭保留 2s。
 const devRendererBootstrapDelayMs = 750
 const bypassSingleInstanceLock = process.env.CHILL_VIBE_DISABLE_SINGLE_INSTANCE_LOCK === '1'
 const desktopWorkingDirectory = resolveDesktopWorkingDirectory({ isDev, moduleDir })
@@ -777,6 +778,13 @@ function ensureTray(win: BrowserWindow) {
   }
 }
 
+async function collectRendererState(timeoutMs = rendererFlushTimeoutMs) {
+  const targets = BrowserWindow.getAllWindows().filter(win => !win.isDestroyed()).map(win => win.webContents)
+  if (!await requestRendererSnapshots(chatStreamBatcher, targets, timeoutMs)) {
+    log.warn('[main] Renderer state collection was not acknowledged; flushing available writes.')
+  }
+}
+
 function scheduleQuitAfterFlush() {
   if (quitAfterFlushPending) {
     return
@@ -793,13 +801,11 @@ function scheduleQuitAfterFlush() {
 
   void (async () => {
     try {
-      for (const win of BrowserWindow.getAllWindows()) {
-        if (!win.isDestroyed()) {
-          win.webContents.send('app:flush-state-before-quit')
-        }
-      }
-
-      await new Promise((resolve) => setTimeout(resolve, quitFlushDelayMs))
+      // 2026-12-17 实测：20 路流在最后一次收集之后继续投递，退出时 20 次退订和
+      // 2 次保存都晚于后台关闭。先关闭路由，再投递已接收的批次，不丢最后一帧。
+      // 仅限已确定退出；更新可能取消，不能提前把仍可继续使用的窗口断流。
+      chatStreamSubscriptions.unsubscribeAll()
+      await collectRendererState()
       await desktopBackend.flushStateWrites()
       // 退出握手：flush 与 dispose 都是跨进程 RPC，必须**在**杀掉子进程之前 settle。
       // proxy-stats-store 的 `process.on('exit')` flushSync 只有在子进程自己走完
@@ -824,33 +830,23 @@ function scheduleQuitAfterFlush() {
 // 每个窗口都会收到 session-end，处理函数自身幂等。
 const handleWindowsSessionEnd = createSessionEndHandler({
   markCleanExit: () => writeRunSentinel(true),
-  requestFlush: () => {
-    for (const win of BrowserWindow.getAllWindows()) {
-      if (!win.isDestroyed()) {
-        win.webContents.send('app:flush-state-before-quit')
-      }
-    }
+  requestFlush: async () => {
+    await collectRendererState(0)
     return desktopBackend.flushStateWrites()
   },
 })
 
 async function flushStateBeforeUpdate() {
-  for (const win of BrowserWindow.getAllWindows()) {
-    if (!win.isDestroyed()) {
-      win.webContents.send('app:flush-state-before-quit')
-    }
-  }
-
-  await new Promise((resolve) => setTimeout(resolve, quitFlushDelayMs))
-
+  const deadline = Date.now() + quitFlushTimeoutMs
   let timeout: NodeJS.Timeout | null = null
   try {
+    await collectRendererState()
     await Promise.race([
       desktopBackend.flushStateWrites(),
       new Promise<void>((_, reject) => {
         timeout = setTimeout(
           () => reject(new Error('Pending state flush timed out before update install.')),
-          quitFlushTimeoutMs,
+          Math.max(0, deadline - Date.now()),
         )
       }),
     ])

@@ -1531,6 +1531,7 @@ export const createCard = (
   return {
     id: createId(),
     title: title ?? '',
+    toolTabTitle: undefined,
     status: 'idle',
     size: normalizeCardSize(effectiveSize, getCardMinimumSize(normalizedModel), getCardDefaultSize(normalizedModel)),
     provider,
@@ -2122,6 +2123,7 @@ export const createSessionHistoryEntry = (
     sessionId: card.sessionId,
     sessionModel: card.sessionModel,
     contextTransfer: card.contextTransfer,
+    ...(Object.keys(card.providerSessions).length ? { providerSessions: { ...card.providerSessions } } : {}),
     provider: card.provider,
     model: card.model,
     ...(card.profileId ? { profileId: card.profileId } : {}),

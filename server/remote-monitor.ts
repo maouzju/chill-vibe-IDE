@@ -58,6 +58,7 @@ export type RemoteMonitorHistoryEntry = {
   id: string
   role: string
   content: string
+  streamGap?: number
   itemId?: string
   kind?: string
   activity?: unknown
@@ -287,11 +288,13 @@ export const buildRemoteMonitorCardHistory = (
       }
 
       const attachments = getChatMessageAttachments(message)
+      const gap = Number(message.meta?.streamGap)
 
       return {
         id: message.id,
         role: message.role,
         content: message.content,
+        ...(Number.isSafeInteger(gap) && gap > 0 ? { streamGap: gap } : {}),
         itemId: message.meta?.itemId,
         kind: message.meta?.kind,
         activity,

@@ -500,6 +500,9 @@ test('recoverable streaming errors resume the session instead of stopping immedi
   await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.status).toBe('streaming')
   await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.streamId).toBe('stream-2')
 
+  // The mock exposes the ID before requestChat returns and has no replay buffer.
+  // A done event sent before subscription is silently lost (reproduced with a delayed reply).
+  await expect.poll(() => hasDesktopStreamSubscription(page, 'stream-2')).toBe(true)
   await emitDesktopStreamEvent(page, 'stream-2', 'done', {})
 
   await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.status).toBe('idle')
@@ -674,6 +677,91 @@ test('repeated pre-first-byte stalls keep resuming the original session without 
   await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.status).toBe('idle')
 })
 
+test('startup recovery cannot start the same restored card twice or take over a live card', async ({ page }) => {
+  const mock = await installMockDesktopBridge(page, { stoppedWithHistory: true })
+  const entry = {
+    columnId: 'col-1', cardId: 'card-1', title: 'Interrupted', provider: 'codex',
+    sessionId: 'session-1', sessionModel: 'gpt-5.5', recoverable: true,
+  }
+  await page.route('**/api/state', async route => {
+    if (route.request().method() !== 'GET') return route.fallback()
+    await route.fulfill({ json: {
+      state: mock.readState(), recovery: { interruptedSessions: { entries: [entry, entry] } },
+    } })
+  })
+  await page.goto(appUrl)
+  await page.getByRole('button', { name: 'Continue sessions' }).evaluate((button: HTMLButtonElement) => {
+    button.click()
+    button.click()
+  })
+  await expect.poll(() => hasDesktopStreamSubscription(page, 'stream-2')).toBe(true)
+  await expect(page.locator('.state-recovery-banner')).toHaveCount(0)
+  expect(mock.readRequests().map(r => r.sessionId)).toEqual(['session-1'])
+  await emitDesktopStreamEvent(page, 'stream-2', 'context_usage', { used: 12000, size: 100000 })
+  await emitDesktopStreamEvent(page, 'stream-2', 'done', {})
+  await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.messages.at(-1)?.meta?.contextUsageSessionId)
+    .toBe('session-1')
+  await expect(page.locator('.composer-context-usage-value').first()).toHaveText('12%')
+})
+
+test('checkpoint recovery accepts usage without a repeated session announcement and keeps it after reload', async ({ page }) => {
+  const mock = await installMockDesktopBridge(page)
+  await page.goto(appUrl)
+  await expect.poll(() => hasDesktopStreamSubscription(page, 'stream-1')).toBe(true)
+  const meter = page.locator('.composer-context-usage-value').first()
+  await emitDesktopStreamEvent(page, 'stream-1', 'session', { sessionId: 'session-1' })
+  await emitDesktopStreamEvent(page, 'stream-1', 'context_usage', { used: 91000, size: 100000 })
+  await expect(meter).toHaveText('91%')
+  await page.locator('.manual-stream-recovery-composer-button').first().click()
+  await expect.poll(() => hasDesktopStreamSubscription(page, 'stream-2')).toBe(true)
+  expect(mock.readRequests()[0]?.sessionId).toBe('forked-session-1')
+  await expect(meter).toHaveCount(0)
+  await emitDesktopStreamEvent(page, 'stream-2', 'context_usage', { used: 42000, size: 200000 })
+  await expect(meter).toHaveText('21%')
+  await emitDesktopStreamEvent(page, 'stream-2', 'done', {})
+  await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.status).toBe('idle')
+  await expect(meter).toHaveText('21%')
+  await page.reload()
+  await expect(meter).toHaveText('21%')
+})
+
+test('manual recovery double click sends only one stop and one recovery', async ({ page }) => {
+  const mock = await installMockDesktopBridge(page)
+  let stops = 0
+  await page.route('**/api/chat/stop/*', async route => {
+    stops++
+    await route.fulfill({ status: 204 })
+  })
+  await page.goto(appUrl)
+  await expect.poll(() => hasDesktopStreamSubscription(page, 'stream-1')).toBe(true)
+  await page.locator('.manual-stream-recovery-composer-button').first().evaluate((button: HTMLButtonElement) => {
+    button.click()
+    button.click()
+  })
+  await expect.poll(() => hasDesktopStreamSubscription(page, 'stream-2')).toBe(true)
+  expect(stops).toBe(1)
+  expect(mock.readForkRequests()).toHaveLength(1)
+  expect(mock.readRequests()).toHaveLength(1)
+})
+
+test('repeated gateway EOF keeps the live reading and the same Codex session', async ({ page }) => {
+  const mock = await installMockDesktopBridge(page)
+  await page.goto(appUrl)
+  await expect.poll(() => hasDesktopStreamSubscription(page, 'stream-1')).toBe(true)
+  await emitDesktopStreamEvent(page, 'stream-1', 'session', { sessionId: 'session-1' })
+  await emitDesktopStreamEvent(page, 'stream-1', 'context_usage', { used: 45000, size: 100000 })
+  for (const i of [1, 2]) {
+    await emitDesktopStreamEvent(page, 'stream-' + i, 'error', {
+      message: 'stream disconnected before completion: Post "https://example.com/responses": EOF (502: you can retry your request)',
+      recoverable: true, recoveryMode: 'resume-session',
+    })
+    await expect.poll(() => hasDesktopStreamSubscription(page, 'stream-' + (i + 1))).toBe(true)
+    expect(mock.readRequests()[i - 1]?.sessionId).toBe('session-1')
+    await expect(page.locator('.composer-context-usage-value').first()).toHaveText('45%')
+  }
+  expect(mock.readForkRequests()).toHaveLength(0)
+})
+
 test('manual stream recovery also prefers the native checkpoint path', async ({ page }) => {
   const mock = await installMockDesktopBridge(page)
   await page.goto(appUrl)
@@ -686,6 +774,12 @@ test('manual stream recovery also prefers the native checkpoint path', async ({ 
   await expect.poll(() => mock.readRequests().length).toBe(1)
   expect(mock.readRequests()[0]?.sessionId).toBe('forked-session-1')
   expect(mock.readRequests()[0]?.prompt).toBe('Finish the current repair')
+})
+
+// Streaming saves are throttled to the same 5s as expect.poll. Assert the actual
+// subscription first, then flush the production queue before inspecting the saved IDs.
+const flushStreamState = (page: Page) => page.evaluate(() => {
+  window.dispatchEvent(new Event('chill-vibe:flush-state-before-quit'))
 })
 
 test('a late native checkpoint fork cannot overwrite a newer user-owned stream', async ({ page }) => {
@@ -727,6 +821,7 @@ test('a late native checkpoint fork cannot overwrite a newer user-owned stream',
   await expect.poll(() => hasDesktopStreamSubscription(page, 'stream-3')).toBe(true)
 
   await emitDesktopStreamEvent(page, 'stream-3', 'session', { sessionId: 'session-new' })
+  await flushStreamState(page)
   await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.sessionId).toBe('session-new')
 
   const forkResolved = page.evaluate(
@@ -739,6 +834,7 @@ test('a late native checkpoint fork cannot overwrite a newer user-owned stream',
   await page.evaluate(() => new Promise<void>((resolve) => window.setTimeout(resolve, 0)))
 
   expect(mock.readRequests()).toHaveLength(2)
+  await flushStreamState(page)
   await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.streamId).toBe('stream-3')
   await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.sessionId).toBe('session-new')
 
@@ -892,6 +988,8 @@ test('transient-only reconnect errors do not exhaust the recovery budget', async
     await expect
       .poll(() => mock.readRequests().length, { timeout: 10_000 })
       .toBe(attempt)
+    await expect.poll(() => hasDesktopStreamSubscription(page, `stream-${attempt + 1}`)).toBe(true)
+    await flushStreamState(page)
     await expect
       .poll(() => mock.readState().columns[0]?.cards['card-1']?.streamId)
       .toBe(`stream-${attempt + 1}`)

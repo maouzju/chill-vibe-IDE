@@ -16,7 +16,7 @@ type QueuedStateSaveScheduleOptions = {
 }
 
 export const defaultQueuedStateSaveDelayMs = 300
-export const collectPendingDraftsEvent = 'chill-vibe:collect-pending-drafts'
+export const collectPendingStateEvent = 'chill-vibe:collect-pending-state'
 export const collectCardDraftEvent = (cardId: string) => `chill-vibe:collect-card-draft:${cardId}`
 export const streamingQueuedStateSaveDelayMs = 5_000
 // Renderer-facing flush cadence for streaming output. These only batch React
@@ -71,7 +71,10 @@ export const enqueueStreamActivity = (
     entry = { columnId, cardId, messages: new Map() }
     buffer.set(cardId, entry)
   }
-  entry.messages.set(message.id, message)
+  const previous = entry.messages.get(message.id)
+  entry.messages.set(message.id, previous && previous.createdAt !== message.createdAt
+    ? { ...message, createdAt: previous.createdAt }
+    : message)
 }
 
 export const takeStreamActivitiesForCard = (
@@ -90,18 +93,24 @@ export const takeStreamActivitiesForCard = (
   }
 }
 
+// A message ID identifies a bubble within a card. Length-prefix the card ID
+// so that even imported IDs containing separators cannot alias another card.
+export const streamDeltaBufferKey = (cardId: string, messageId: string) =>
+  `${cardId.length}:${cardId}${messageId}`
+
 export const enqueueStreamDeltaBufferEntry = (
   buffer: Map<string, StreamDeltaBufferEntry>,
   entry: StreamDeltaBufferEntry,
 ) => {
-  const existing = buffer.get(entry.messageId)
+  const key = streamDeltaBufferKey(entry.cardId, entry.messageId)
+  const existing = buffer.get(key)
   if (existing) {
     existing.buffer += entry.buffer
     existing.model = existing.model ?? entry.model
     return
   }
 
-  buffer.set(entry.messageId, { ...entry })
+  buffer.set(key, { ...entry })
 }
 
 export const takeStreamDeltaBufferEntriesForCard = (
@@ -109,11 +118,11 @@ export const takeStreamDeltaBufferEntriesForCard = (
   cardId: string,
 ) => {
   const entries: StreamDeltaBufferEntry[] = []
-  for (const [messageId, entry] of buffer.entries()) {
+  for (const [key, entry] of buffer.entries()) {
     if (entry.cardId !== cardId) {
       continue
     }
-    buffer.delete(messageId)
+    buffer.delete(key)
     entries.push(entry)
   }
   return entries
@@ -194,16 +203,18 @@ export const getStreamRenderBufferColumnIds = (
   return Array.from(columnIds)
 }
 
-export const drainStreamRenderBufferActionsForColumn = (
+// Normal renders take one column at a time. Only the final state snapshot
+// may take every column, without scheduling a separate render for each.
+export const drainStreamRenderBufferActions = (
   deltaBuffer: Map<string, StreamDeltaBufferEntry>,
   activityBuffer: Map<string, StreamActivityBufferEntry>,
-  columnId: string,
+  columnId?: string,
 ) => {
   const actions: IdeAction[] = []
 
-  for (const [messageId, entry] of deltaBuffer.entries()) {
-    if (entry.columnId !== columnId) continue
-    deltaBuffer.delete(messageId)
+  for (const [key, entry] of deltaBuffer.entries()) {
+    if (columnId !== undefined && entry.columnId !== columnId) continue
+    deltaBuffer.delete(key)
     if (entry.buffer.length === 0) continue
     actions.push({
       type: 'appendAssistantDelta',
@@ -216,7 +227,7 @@ export const drainStreamRenderBufferActionsForColumn = (
   }
 
   for (const [cardId, entry] of activityBuffer.entries()) {
-    if (entry.columnId !== columnId) continue
+    if (columnId !== undefined && entry.columnId !== columnId) continue
     const action = takeStreamActivitiesForCard(activityBuffer, cardId)
     if (action) actions.push(action)
   }

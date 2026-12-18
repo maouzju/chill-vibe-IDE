@@ -173,6 +173,7 @@ test('a mid-stream socket disconnect after a live session is resumable', () => {
 for (const reason of [
   'Our servers are currently overloaded. Please try again later.',
   'Upstream stream ended without a terminal event',
+  'ChatGPT: Post "https://chatgpt.com/backend-api/codex/responses": EOF (502: you can retry your request)',
 ]) {
   test(`Codex native retry exhaustion resumes the fixed upstream error: ${reason}`, () => {
     const message = `stream disconnected before completion: ${reason}`
@@ -187,6 +188,10 @@ for (const reason of [
 }
 
 test('Codex native retry classification does not retry generic or authentication errors', () => {
+  for (const reason of ['invalid model', '401 Unauthorized', 'invalid API key', 'EOF (400: bad input)', 'bad request\nEOF']) {
+    assert.deepEqual(classifyProviderStreamErrorRecovery({ sessionId: 'session-1' },
+      'stream disconnected before completion: ' + reason), {}, reason)
+  }
   for (const message of ['server error', 'overloaded', 'terminal event', '401 Unauthorized', 'Invalid API key']) {
     assert.deepEqual(classifyProviderStreamErrorRecovery({ sessionId: 'session-1' }, message), {})
   }

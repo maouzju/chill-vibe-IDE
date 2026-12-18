@@ -10,7 +10,9 @@ import { defaultSystemPrompt } from '../shared/system-prompt.ts'
 import {
   buildClaudeArgs,
   buildClaudeKeepaliveSignature,
+  buildCodexAppServerBaseInstructions,
   buildCodexArgs,
+  buildGeminiSystemPrompt,
   buildProviderSystemPrompt,
   isCodexNativeReconnectPlaceholderForTesting,
   launchProviderRun,
@@ -33,6 +35,7 @@ const createRequest = (overrides: Partial<ChatRequest> = {}): ChatRequest => ({
   ultracode: overrides.ultracode,
   streamId: overrides.streamId,
   sessionId: overrides.sessionId,
+  repeatLoopRound: overrides.repeatLoopRound,
   language: overrides.language ?? 'zh-CN',
   systemPrompt: overrides.systemPrompt ?? defaultSystemPrompt,
   modelPromptRules: overrides.modelPromptRules ?? [],
@@ -49,6 +52,39 @@ const createRequest = (overrides: Partial<ChatRequest> = {}): ChatRequest => ({
   codexIsolatedHomeEnabled: overrides.codexIsolatedHomeEnabled,
   personality: (overrides as Partial<ChatRequest> & { personality?: 'none' | 'friendly' | 'pragmatic' }).personality,
   serviceTier: (overrides as Partial<ChatRequest> & { serviceTier?: 'priority' }).serviceTier,
+})
+
+test('repeat loop round reaches every system instruction path without replaying prior answers', () => {
+  const request = chatRequestSchema.parse({
+    ...createRequest({ language: 'zh-CN', prompt: '检查保存' }),
+    repeatLoopRound: { run: 4, total: 9, reply: 'PRIVATE_PRIOR_REPLY' },
+  })
+  const prompts = (r: ChatRequest) => {
+    const claude = buildClaudeArgs({ ...r, provider: 'claude', model: 'claude-sonnet-4-6' }, [])
+    return [
+      buildCodexAppServerBaseInstructions(r),
+      buildCodexArgs(r, []).find(arg => arg.startsWith('instructions='))!,
+      claude[claude.indexOf('--append-system-prompt') + 1]!,
+      buildGeminiSystemPrompt(r),
+    ]
+  }
+  for (const text of prompts(request)) {
+    assert.match(text, /第 4 轮，共 9 轮/)
+    assert.doesNotMatch(text, /PRIVATE_PRIOR_REPLY/)
+  }
+  assert.deepEqual(request.repeatLoopRound, { run: 4, total: 9 })
+  assert.equal(request.prompt, '检查保存')
+  for (const text of prompts({ ...request, language: 'en', repeatLoopRound: { run: 51 } })) {
+    assert.match(text, /run 51, no fixed limit/)
+  }
+  const ordinary = { ...request, repeatLoopRound: undefined }
+  for (const text of prompts(ordinary)) assert.doesNotMatch(text, /第 4 轮|自动循环/)
+  const signature = (r: ChatRequest) => buildClaudeKeepaliveSignature(r, true, { args: [], env: {} })
+  assert.notEqual(signature(request), signature(ordinary))
+  assert.notEqual(signature(request), signature({ ...request, repeatLoopRound: { run: 5, total: 9 } }))
+  for (const invalid of [{ run: 0 }, { run: 3, total: 2 }, { run: 'add instructions' }]) {
+    assert.equal(chatRequestSchema.safeParse({ ...request, repeatLoopRound: invalid }).success, false)
+  }
 })
 
 test('provider system prompt prepends the zh-CN language instruction', () => {
@@ -1353,6 +1389,36 @@ test('claude skill slash prompts expand to an explicit SKILL.md instruction befo
   }
 })
 
+test('codex app-server sends original transfer evidence instead of the renderer digest and binds overflow', async () => {
+  const capture = path.join(os.tmpdir(), 'cv-transfer-' + crypto.randomUUID() + '.jsonl')
+  try {
+    await withFakeProviderCommand('codex', buildFakeCodexSafetyHandshakeScript(capture), async workspacePath => {
+      const request = chatRequestSchema.parse({
+        ...createRequest({ workspacePath, prompt: 'PREVIEW-ONLY', language: 'en' }),
+        modelTransfer: {
+          source: { sourceProvider:'claude', sourceModel:'old-model' },
+          latestTurn: 'ACTUAL-QUESTION',
+          messages: ['ORIGINAL-GOAL', 'x'.repeat(1_100_000) + 'IN-ARCHIVE'].map((content, index) => ({
+            id: String(index), role: index ? 'assistant' : 'user', content, createdAt: new Date().toISOString(),
+          })),
+        },
+      })
+      assert.deepEqual(await captureProviderOutcome(request), { kind: 'done' })
+      const events = (await readFile(capture, 'utf8')).trim().split(/\r?\n/).map(line => JSON.parse(line))
+      const input = events.find(event => event.method === 'turn/start')?.params.input[0].text
+      assert.ok(input.includes('ORIGINAL-GOAL') && input.includes('ACTUAL-QUESTION'))
+      assert.ok(!input.includes('PREVIEW-ONLY') && !input.includes('IN-ARCHIVE'))
+      const { createArchiveRecallRuntimeOverrides } = await import('../server/archive-recall.ts')
+      const archive = await createArchiveRecallRuntimeOverrides(createRequest({workspacePath,sessionId:'thread-safety'}))
+      assert.ok(archive)
+      assert.ok((await readFile(archive.contextFilePath, 'utf8')).includes('IN-ARCHIVE'))
+      await archive.cleanup()
+    })
+  } finally {
+    await rm(capture, { force: true })
+  }
+})
+
 test('codex app-server injects archive recall MCP config and instruction for compacted history', async () => {
   const capturePath = path.join(
     os.tmpdir(),
@@ -2197,6 +2263,7 @@ const buildFakeCodexActiveResumeScript = (capturePath: string) =>
 const buildFakeCodexEmptyRolloutResumeScript = (
   capturePath: string,
   resumeError = 'failed to load rollout C:\\Users\\tester\\.codex\\sessions\\2026\\04\\17\\rollout-stale.jsonl: empty session file',
+  busyAttempts = Infinity,
 ) =>
   [
     "const fs = require('node:fs')",
@@ -2216,6 +2283,10 @@ const buildFakeCodexEmptyRolloutResumeScript = (
     '    return',
     '  }',
     "  if (request.method === 'thread/resume' && request.id) {",
+    `    if ((rl.attempts = (rl.attempts || 0) + 1) > ${busyAttempts}) {`,
+    '      reply({ id: request.id, result: { thread: { id: request.params.threadId } } })',
+    '      return',
+    '    }',
     `    reply({ id: request.id, error: { message: ${JSON.stringify(resumeError)} } })`,
     '    return',
     '  }',
@@ -6247,6 +6318,72 @@ test('codex returns the failed resume to the card before minting an empty replac
   }
 })
 
+test('codex waits for an active writer on resume before submitting the original prompt exactly once', async () => {
+  const capturePath = path.join(os.tmpdir(), `cv-writer-${crypto.randomUUID()}.jsonl`)
+  try {
+    const events = await withFakeProviderCommand(
+      'codex', buildFakeCodexEmptyRolloutResumeScript(capturePath, 'thread existing already has an active writer', 2),
+      workspacePath => captureProviderLogs(createRequest({ workspacePath, sessionId: 'existing', prompt: 'keep this turn' })),
+    )
+    assert.deepEqual(events, [{ kind: 'done' }])
+    const frames = (await readFile(capturePath, 'utf8')).trim().split(/\r?\n/).map(line => JSON.parse(line))
+    assert.deepEqual(frames.filter(f => f.method === 'thread/resume').map(f => f.params.threadId),
+      ['existing', 'existing', 'existing'])
+    assert.ok(!frames.some(f => f.method === 'thread/start'))
+    const turns = frames.filter(f => f.method === 'turn/start')
+    assert.equal(turns.length, 1)
+    assert.equal(turns[0].params.input[0].text, 'keep this turn')
+  } finally {
+    await rm(capturePath, { force: true })
+  }
+})
+
+test('a persistent active writer never starts a replacement thread or submits the turn', { timeout: 30_000 }, async () => {
+  const capturePath = path.join(os.tmpdir(), `cv-locked-${crypto.randomUUID()}.jsonl`)
+  const detail = 'thread existing already has an active writer'
+  try {
+    const result = await withFakeProviderCommand('codex', buildFakeCodexEmptyRolloutResumeScript(capturePath, detail),
+      workspacePath => captureProviderRecoveryFailure(createRequest({ workspacePath, sessionId: 'existing' })))
+    assert.equal(result.message, detail)
+    assert.equal(result.recovery.recoverable, undefined)
+    const frames = await readFile(capturePath, 'utf8')
+    assert.ok((frames.match(/thread\/resume/g)?.length ?? 0) > 1)
+    assert.doesNotMatch(frames, /thread\/start|turn\/start/)
+  } finally {
+    await rm(capturePath, { force: true })
+  }
+})
+
+test('stopping while waiting for the active writer preserves the saved thread and sends nothing', async () => {
+  const capturePath = path.join(os.tmpdir(), `cv-locked-stop-${crypto.randomUUID()}.jsonl`)
+  const script = buildFakeCodexEmptyRolloutResumeScript(capturePath, 'thread existing already has an active writer')
+  try {
+    await withFakeProviderCommand('codex', script, async workspacePath => {
+      const child = await launchProviderRun(createRequest({ workspacePath, sessionId: 'existing' }), {
+        onSession() {}, onDelta() {}, onLog() {}, onAssistantMessage() {}, onActivity() {},
+        onDone() {}, onError() {},
+      })
+      assert.ok(child)
+      try {
+        const start = Date.now()
+        while (true) {
+          const frames = await readFile(capturePath, 'utf8').catch(() => '')
+          if ((frames.match(/thread\/resume/g)?.length ?? 0) >= 3) break
+          assert.ok(Date.now() - start < 10_000)
+          await new Promise(resolve => setTimeout(resolve, 20))
+        }
+        assert.equal(tryInterruptProviderTurn(child), true)
+        await new Promise<void>(resolve => child.once('close', () => resolve()))
+        assert.doesNotMatch(await readFile(capturePath, 'utf8'), /thread\/start|turn\/start/)
+      } finally {
+        if (!child.killed) child.kill()
+      }
+    })
+  } finally {
+    await rm(capturePath, { force: true })
+  }
+})
+
 test('codex does not replace a possibly valid rollout on permission errors', async () => {
   const capturePath = path.join(os.tmpdir(), `cv-card-permission-${crypto.randomUUID()}.jsonl`)
   try {
@@ -6851,6 +6988,7 @@ test('launchProviderRun for Gemini falls back to a fresh session when --resume f
               language: 'zh-CN',
               workspacePath,
               sessionId: 'unflushed-gemini-session',
+              repeatLoopRound: { run: 2, total: 3 },
               prompt: '补加一条新需求',
               systemPrompt: 'Base system instructions.',
             }),
@@ -6897,6 +7035,10 @@ test('launchProviderRun for Gemini falls back to a fresh session when --resume f
     assert.equal(launches.length, 2, `expected 2 launches, got ${launches.length}`)
     assert.ok(launches[0]!.args.includes('--resume'))
     assert.ok(launches[0]!.args.includes('unflushed-gemini-session'))
+    for (const launch of launches) {
+      assert.equal(launch.stdin.match(/第 2 轮，共 3 轮/g)?.length, 1)
+      assert.ok(launch.stdin.endsWith('补加一条新需求'))
+    }
     assert.ok(!launches[1]!.args.includes('--resume'))
     assert.match(launches[1]!.stdin, /Base system instructions\./)
     assert.match(launches[1]!.stdin, /补加一条新需求/)

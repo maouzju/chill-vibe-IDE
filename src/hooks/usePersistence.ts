@@ -4,7 +4,7 @@ import type { AppState } from '../../shared/schema'
 import { queueStateSave, saveState } from '../api'
 import type { LoadStatus, SaveStatus } from '../app-helpers'
 import {
-  collectPendingDraftsEvent,
+  collectPendingStateEvent,
   createQueuedPersistenceStateSnapshot,
   createQueuedStateSaveScheduler,
   defaultQueuedStateSaveDelayMs,
@@ -88,7 +88,7 @@ export function usePersistence(
     // 只在生命周期边界同步收齐草稿并等 React 提交。若只读 applyActions 的临时 ref，
     // React 重跑 reducer 后还会再排同一份，beforeunload 时又向已关闭的后台发送。
     flushSync(() => {
-      window.dispatchEvent(new Event(collectPendingDraftsEvent))
+      window.dispatchEvent(new Event(collectPendingStateEvent))
     })
     const nextState = appStateRef.current
     const version = getPersistenceVersion(nextState)

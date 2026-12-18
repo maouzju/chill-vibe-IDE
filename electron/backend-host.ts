@@ -339,6 +339,9 @@ export const createBackendHost = <T extends object>(options: BackendHostOptions)
     restartCount: () => restarts,
 
     shutdown: () => {
+      // 2026-12-17：窗口关闭时后台的 exit 还没送达，第二次 shutdown 实测同步阻塞 60 秒。
+      // 不能删 will-quit 这个超时兜底；在宿主入口拦重复请求，而非等待 exit 再判重。
+      if (stopped) return
       // `child` 刻意**不**清空：清了的话随后到达的 exit 会被 launch() 里的
       // "旧 child 迟到"分支吃掉，`stopped` 那道闸门就永远跑不到、变成没人测得
       // 到的死代码。留着让退出走同一条 handleExit，由 stopped 一处决定不重启。

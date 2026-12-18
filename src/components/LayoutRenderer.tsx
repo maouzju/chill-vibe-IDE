@@ -25,7 +25,8 @@ import type {
 } from './automation-board-host'
 import type { GitAgentSessionHandle, GitAgentSessionRequest } from './git-operation-hub'
 import type { SubagentTabSummary } from './subagent-cross-column-navigation'
-import { PaneView } from './PaneView'
+import { PaneView, type PaneViewProps } from './PaneView'
+import type { ContinueLoopRun } from './repeat-loop'
 import { SplitResizeHandle } from './SplitResizeHandle'
 
 type LayoutRendererProps = {
@@ -99,24 +100,7 @@ type LayoutRendererProps = {
   stickyNoteArchivedViewState?: StickyNoteViewState
   automationBoardActions?: AutomationBoardActions
   automationBoardWorkspace?: AutomationBoardWorkspaceView
-  onPatchCard: (
-    cardId: string,
-    patch: Partial<
-      Pick<
-        BoardColumn['cards'][string],
-        | 'status'
-        | 'sessionId'
-        | 'brainstorm'
-        | 'autoUrgeActive'
-        | 'autoUrgeProfileId'
-        | 'repeatLoopActive'
-        | 'wakeTimerActive'
-        | 'wakeTimerMode'
-        | 'wakeTimerDurationMinutes'
-        | 'profileId'
-      >
-    >,
-  ) => void
+  onPatchCard: PaneViewProps['onPatchCard']
   onChangeCardTitle: (cardId: string, title: string) => void
   onSendMessage: (
     cardId: string,
@@ -132,6 +116,7 @@ type LayoutRendererProps = {
   onWakeTimerBatchNow?: (cardId: string) => void
   onManualRecoverStream?: (cardId: string) => Promise<unknown>
   onForkConversation?: (cardId: string, messageId: string) => void
+  onContinueLoopRun?: ContinueLoopRun
   onOpenFile?: (paneId: string, relativePath: string, options?: { line?: number }) => void
   onOpenAgentSession?: (paneId: string, request: GitAgentSessionRequest) => boolean | GitAgentSessionHandle
   cardRecoveryStatuses?: ReadonlyMap<string, CardRecoveryStatus>

@@ -35,12 +35,14 @@ import {
   updateStickyNoteArchiveViewState,
 } from '../shared/default-state'
 import { createDefaultBrainstormState } from '../shared/brainstorm'
-import { isRepeatLoopRoundDue, recordRepeatLoopRound } from './components/repeat-loop'
+import {
+  getRepeatLoopResult, isRepeatLoopRoundDue, recordRepeatLoopRound, withRepeatLoopPrefix, type RepeatLoopForkSource,
+} from './components/repeat-loop'
 import { automationBoardHasActiveRun } from './components/automation-board-transitions'
 import { hasRunningSubagentsCached } from './components/layout-memoization'
 import { retireUntrackedClaudeAgents } from '../shared/claude-agent-push'
 import { getChatMessageAttachments } from '../shared/chat-attachments'
-import { getDuplicateColumnTitle, getForkConversationTitle, getWorkspaceTitle } from '../shared/i18n'
+import { getDuplicateColumnTitle, getForkConversationTitle, getLocaleText, getWorkspaceTitle } from '../shared/i18n'
 import {
   AUTOMATIONBOARD_TOOL_MODEL,
   buildLocalModelToken,
@@ -61,6 +63,7 @@ import {
   readRouteSessionSyncCursor,
   routeSessionSyncAfterAtKey,
   routeSessionSyncAfterKey,
+  sessionModelKey,
   withoutRouteSessionSyncCursor,
 } from './route-session-sync'
 import type {
@@ -215,9 +218,6 @@ export const selectDockedColumnStatus = (
   return { running, hasNewResult: unread.length > 0 }
 }
 
-const cardHasHistoricalImageAttachments = (card: Pick<ChatCard, 'messages'>) =>
-  card.messages.some((message) => getChatMessageAttachments(message).length > 0)
-
 const providerRoutingSignature = (settings: AppSettings, provider: Provider) => {
   const collection = settings.providerProfiles[provider]
   const activeProfile = collection.profiles.find((profile) => profile.id === collection.activeProfileId)
@@ -241,9 +241,10 @@ const hashRoutingSignature = (signature: string) => {
 const routeSessionStashPrefix = (provider: Provider) => `${provider}@route:`
 const routeSessionStashKey = (provider: Provider, signature: string) =>
   `${routeSessionStashPrefix(provider)}${hashRoutingSignature(signature)}`
-const routeSessionStashModelKey = (key: string) => `${key}#model`
 const routeSessionStashAfterKey = (key: string) => `${key}#after`
 const routeSessionStashAfterAtKey = (key: string) => `${key}#afterAt`
+const parkedProfileKey = (provider: Provider) => `${provider}#profile`
+const parkedRouteKey = (provider: Provider) => `${provider}#route`
 
 // 症状：2026-12-03 用户把 Claude 中转站 A→B→A 来回切了一次，所有 Claude 卡（含几天没动的
 //   空闲卡）会话号全被清空；2026-12-05 用户追问：在 B 发过消息后再切回 A，只要能接回 A 的
@@ -255,14 +256,12 @@ const routeSessionStashAfterAtKey = (key: string) => `${key}#afterAt`
 //   别家新增了消息，则把游标写到 @sync-after，下一次发送时把期间增量附在用户消息前发给原会话
 //   （保住原前缀命中缓存）；期间没新增消息则纯净恢复。
 // 卡片自己的路由签名（docs/specs/per-card-provider-profile）：卡钉住了可用的 profile 就用那个 profile，
-// 否则跟随全局。钉住只管卡自己的服务商；寄存在 providerSessions 里的别家会话仍按全局算。
+// 切换服务商会替换卡上的 profileId；寄存的会话仍须按原来的钉选计算路由。
 const cardRoutingSignature = (settings: AppSettings, card: ChatCard, provider: Provider) => {
-  if (card.provider === provider) {
-    const pinned = getCardPinnedProviderProfile(settings, provider, card.profileId)
-    if (pinned) {
-      // 与 providerRoutingSignature 同形：钉住的正好是全局启用项时，两边算作同一条路由，会话不动。
-      return [pinned.id, pinned.baseUrl.trim(), pinned.apiKey.trim()].join('\0')
-    }
+  const pin = card.provider === provider ? card.profileId : card.providerSessions[parkedProfileKey(provider)]
+  const pinned = getCardPinnedProviderProfile(settings, provider, pin)
+  if (pinned) {
+    return [pinned.id, pinned.baseUrl.trim(), pinned.apiKey.trim()].join('\0')
   }
   return providerRoutingSignature(settings, provider)
 }
@@ -279,7 +278,7 @@ const swapCardRouteSession = (
   }
   const ownsProvider = card.provider === provider
   const currentSessionId = (ownsProvider ? card.sessionId : card.providerSessions[provider])?.trim() || undefined
-  const currentSessionModel = ownsProvider ? card.sessionModel?.trim() || undefined : undefined
+  const currentSessionModel = ownsProvider ? card.sessionModel?.trim() || undefined : card.providerSessions[sessionModelKey(provider)]
   const previousKey = routeSessionStashKey(provider, previousSignature)
   const nextKey = routeSessionStashKey(provider, nextSignature)
   const existingSyncCursor = readRouteSessionSyncCursor(card.providerSessions, provider)
@@ -287,13 +286,15 @@ const swapCardRouteSession = (
 
   const providerSessions = withoutRouteSessionSyncCursor({ ...card.providerSessions }, provider)
   delete providerSessions[provider]
+  delete providerSessions[sessionModelKey(provider)]
+  delete providerSessions[parkedRouteKey(provider)]
 
   if (currentSessionId) {
     providerSessions[previousKey] = currentSessionId
     if (currentSessionModel) {
-      providerSessions[routeSessionStashModelKey(previousKey)] = currentSessionModel
+      providerSessions[sessionModelKey(previousKey)] = currentSessionModel
     } else {
-      delete providerSessions[routeSessionStashModelKey(previousKey)]
+      delete providerSessions[sessionModelKey(previousKey)]
     }
     // 若当前会话自己就还带着未发出的同步游标（例如 A→B(聊了)→A(未发)→B），离开时必须沿用旧游标，
     // 否则 A 会误以为自己已经见过 B 聊过的那几轮。
@@ -308,17 +309,19 @@ const swapCardRouteSession = (
   }
 
   const restoredSessionId = providerSessions[nextKey]?.trim() || undefined
-  const restoredSessionModel = providerSessions[routeSessionStashModelKey(nextKey)]?.trim() || undefined
+  const restoredSessionModel = providerSessions[sessionModelKey(nextKey)]?.trim() || undefined
   const restoredAfter = providerSessions[routeSessionStashAfterKey(nextKey)]?.trim() || undefined
   const restoredAfterAt = providerSessions[routeSessionStashAfterAtKey(nextKey)]?.trim() || undefined
   delete providerSessions[nextKey]
-  delete providerSessions[routeSessionStashModelKey(nextKey)]
+  delete providerSessions[sessionModelKey(nextKey)]
   delete providerSessions[routeSessionStashAfterKey(nextKey)]
   delete providerSessions[routeSessionStashAfterAtKey(nextKey)]
 
   if (restoredSessionId) {
     if (!ownsProvider) {
       providerSessions[provider] = restoredSessionId
+      providerSessions[parkedRouteKey(provider)] = nextKey
+      if (restoredSessionModel) providerSessions[sessionModelKey(provider)] = restoredSessionModel
     }
     const needsCatchUp =
       Boolean(restoredAfter) &&
@@ -402,9 +405,17 @@ const switchProviderNativeSessions = (
             Boolean(entry.sessionId) &&
             !getCardPinnedProviderProfile(previousSettings, provider, entry.profileId)
           const clearsTransfer = entry.contextTransfer?.sourceProvider === provider
-          return clearsSession || clearsTransfer
+          const parked = entry.providerSessions
+          const clearsParked = Boolean(parked?.[provider] || readRouteSessionSyncCursor(parked, provider))
+          const remaining = clearsParked ? withoutRouteSessionSyncCursor({ ...parked }, provider) : undefined
+          if (remaining) {
+            delete remaining[provider]
+            delete remaining[sessionModelKey(provider)]
+          }
+          return clearsSession || clearsTransfer || clearsParked
             ? {
                 ...entry,
+                ...(remaining ? { providerSessions: remaining } : {}),
                 ...(clearsSession ? { sessionId: undefined, sessionModel: undefined } : {}),
                 ...(clearsTransfer ? { contextTransfer: undefined } : {}),
               }
@@ -736,6 +747,15 @@ export type IdeAction =
   | { type: 'stripDuplicateErrorMessages'; columnId: string; cardId: string }
   | { type: 'resetCardConversation'; columnId: string; cardId: string; title?: string }
   | {
+      type: 'forkRepeatLoopRun'
+      columnId: string
+      cardId: string
+      branchCardId: string
+      run: number
+      source: RepeatLoopForkSource
+      forkedSessionId?: string
+    }
+  | {
       type: 'forkConversation'
       columnId: string
       cardId: string
@@ -768,6 +788,8 @@ export type IdeAction =
         Pick<
           ChatCard,
           | 'title'
+          | 'toolTabTitle'
+          | 'tabPinned'
           | 'status'
           | 'sessionId'
           | 'sessionModel'
@@ -1861,116 +1883,85 @@ const selectCardModel = (
         Boolean(message.meta?.structuredData?.trim()) ||
         getChatMessageAttachments(message).length > 0),
   )
+  const previousSessionId = card.sessionModel?.trim() === previousEffectiveModel
+    ? card.sessionId?.trim() || undefined : undefined
+  const chatSwitch = !toolCardModels.has(normalizedModel) && !toolCardModels.has(card.model)
+  const compatible = (from: string, to: string) =>
+    !isLocalModelToken(from) && !isLocalModelToken(to)
   const existingTransfer = card.contextTransfer
-  const returnsToTransferSource = Boolean(
-    existingTransfer &&
-      provider === existingTransfer.sourceProvider &&
-      nextEffectiveModel === normalizeStoredModel(existingTransfer.sourceProvider, existingTransfer.sourceModel),
-  )
-  const shouldInvalidateSessionsForImageReplay =
-    modelChanged && cardHasHistoricalImageAttachments(card)
-  // 症状：2026-10-12 用户实证 Claude 卡里已读过的截图，之后换个模型再发一条，agent 又把
-  //   截图 Read 了一遍（haiku→sonnet、sonnet→opus 各一次），原生 CLI 的 /model 不会这样。
-  // 根因：同 provider 换模型一律清 sessionId，下一条只能 seeded 冷启动，
-  //   collectSeededChatAttachments 把历史图片全部重新附上，模型只能再读。
-  //   真 CLI 探针：haiku 会话读图后 `claude -p -r <同会话> --model claude-sonnet-5-5`
-  //   0 次工具调用答出图中细节；keepalive 签名含 model，换模型本就会换进程带 --model 续传。
-  //   Codex 同理（2026-10-12 scripts/probe-codex-model-switch-resume.mjs，codex-cli 0.156.1）：
-  //   gpt-5.5 读图后 thread/resume 带 model=gpt-5.6-sol、gpt-5.6-sol→gpt-6.1-sol 两组都
-  //   0 次工具调用答出图中暗号；跨代时 CLI 自己先做一次交接压缩（旧模型写 Handoff Summary
-  //   再插 <model_switch>），等同 Codex TUI 的 /model，不需要我们重发图片。
-  // 被否决的替代：保留 seeded、只剥历史附件 —— 摘要预算会丢早期需求（见 contextTransfer
-  //   注释），且原生会话本来就是超集。只限会话有明确的旧模型标签：无标签的遗留会话来路
-  //   不明（pitfall #47）；本地模型走别的端点、线程不一定认。见 #397。
-  const keepsLiveSessionAcrossModels =
-    modelChanged &&
-    !providerChanged &&
-    (provider === 'claude' || provider === 'codex') &&
-    Boolean(card.sessionId?.trim()) &&
-    card.sessionModel?.trim() === previousEffectiveModel &&
-    !toolCardModels.has(normalizedModel) &&
-    !toolCardModels.has(card.model) &&
-    !isLocalModelToken(normalizedModel) &&
-    !isLocalModelToken(card.model)
-
-  let sessionPatch: Pick<
-    Partial<ChatCard>,
-    'sessionId' | 'sessionModel' | 'providerSessions' | 'contextTransfer'
-  > = {}
-  if (keepsLiveSessionAcrossModels) {
+  let sessionPatch: Pick<Partial<ChatCard>, 'sessionId' | 'sessionModel' | 'providerSessions' | 'contextTransfer' | 'profileId'> = {}
+  if (modelChanged && chatSwitch && !providerChanged && previousSessionId &&
+      compatible(previousEffectiveModel, nextEffectiveModel)) {
+    // Each CLI can resume its own tagged native conversation when only the model changes.
+    // Do not replace a live session with an older anchor (pitfall #397).
     sessionPatch = {
       sessionModel: nextEffectiveModel,
-      // 同 provider 的旧锚点比活会话少了锚定之后的所有轮次，切回去反而丢上下文；
-      // 跨 provider 的返程锚点照留。
       contextTransfer: existingTransfer?.sourceProvider === provider ? undefined : existingTransfer,
     }
-  } else if (modelChanged && returnsToTransferSource && existingTransfer) {
-    const savedSessions = { ...card.providerSessions }
-    delete savedSessions[provider]
-    const currentSessionId =
-      card.sessionModel?.trim() === previousEffectiveModel
-        ? card.sessionId?.trim() || undefined
-        : undefined
-    sessionPatch = {
-      sessionId: existingTransfer.sourceSessionId,
-      sessionModel: existingTransfer.sourceSessionId
-        ? normalizeStoredModel(existingTransfer.sourceProvider, existingTransfer.sourceModel)
-        : undefined,
-      providerSessions: savedSessions,
-      contextTransfer: currentSessionId
-        ? {
-            sourceProvider: card.provider,
-            sourceModel: card.sessionModel?.trim() || previousEffectiveModel,
-            sourceSessionId: currentSessionId,
-          }
-        : undefined,
+  } else if (modelChanged && chatSwitch) {
+    const saved = { ...card.providerSessions }
+    // A → B → C → A 时 B 的钉选不能把 A 的原生会话带到另一接口。
+    // 归档正文可能早于设置修改，恢复时也核对接口，不能只靠切配置时清理预览。
+    const route = saved[parkedRouteKey(provider)]
+    const routeMatches = !route || route === routeSessionStashKey(provider, cardRoutingSignature(nextState.settings, card, provider))
+    const targetPin = getCardPinnedProviderProfile(nextState.settings, provider, saved[parkedProfileKey(provider)])
+    const parkedModel = saved[sessionModelKey(provider)]
+    const parked = parkedModel && compatible(parkedModel, nextEffectiveModel) ? saved[provider] : undefined
+    const anchor = existingTransfer?.sourceProvider === provider &&
+      normalizeStoredModel(provider, existingTransfer.sourceModel) === nextEffectiveModel &&
+      !isLocalModelToken(nextEffectiveModel) ? existingTransfer : undefined
+    const restored = routeMatches ? parked || anchor?.sourceSessionId : undefined
+    delete saved[provider]
+    delete saved[sessionModelKey(provider)]
+    delete saved[parkedRouteKey(provider)]
+    if (providerChanged) {
+      delete saved[parkedProfileKey(provider)]
+      if (card.profileId) saved[parkedProfileKey(card.provider)] = card.profileId
+      else delete saved[parkedProfileKey(card.provider)]
     }
-  } else if (shouldInvalidateSessionsForImageReplay) {
-    sessionPatch = {
-      sessionId: undefined,
-      sessionModel: undefined,
-      providerSessions: {},
+
+    // 2026-12-17: merely swapping the A/B session IDs lost all intervening work on return.
+    // Reuse route catch-up cursors. Leaving again before sending must keep the OLD cursor;
+    // otherwise A → B → A (no send) → C → A omits B. Never revive an untagged session.
+    if (providerChanged && previousSessionId && !isLocalModelToken(previousEffectiveModel)) {
+      saved[card.provider] = previousSessionId
+      saved[sessionModelKey(card.provider)] = previousEffectiveModel
+      saved[parkedRouteKey(card.provider)] = routeSessionStashKey(card.provider,
+        cardRoutingSignature(nextState.settings, card, card.provider))
+      if (!readRouteSessionSyncCursor(saved, card.provider)) {
+        const last = card.messages.at(-1)
+        saved[routeSessionSyncAfterKey(card.provider)] = last?.id ?? ROUTE_SYNC_FROM_START
+        if (last) saved[routeSessionSyncAfterAtKey(card.provider)] = last.createdAt
+      }
     }
-  } else if (providerChanged) {
-    const savedSessions = { ...card.providerSessions }
-    if (card.sessionId) {
-      savedSessions[card.provider] = card.sessionId
+    // Older archives have only contextTransfer. A recorded native ID is a safe
+    // boundary; do not guess one from assistant prose or from another session.
+    if (restored && !readRouteSessionSyncCursor(saved, provider)) {
+      const last = card.messages.findLast(message => message.meta?.contextUsageSessionId === restored &&
+        message.meta.contextUsageProvider === provider)
+      if (last) {
+        saved[routeSessionSyncAfterKey(provider)] = last.id
+        saved[routeSessionSyncAfterAtKey(provider)] = last.createdAt
+      }
     }
-    const restoredSessionId = savedSessions[provider]
-    delete savedSessions[provider]
+    const cursor = readRouteSessionSyncCursor(saved, provider)
+    const needsSync = restored && cursor && cursor.afterMessageId !== card.messages.at(-1)?.id
+    const source = previousSessionId || !existingTransfer
+      ? {
+          sourceProvider: card.provider,
+          sourceModel: previousEffectiveModel,
+          ...(previousSessionId ? { sourceSessionId: previousSessionId } : {}),
+        }
+      : existingTransfer.sourceProvider !== provider || (!restored && routeMatches) ? existingTransfer : undefined
     sessionPatch = {
-      sessionId: restoredSessionId,
-      sessionModel: undefined,
-      providerSessions: savedSessions,
+      ...(providerChanged ? { profileId: targetPin?.id } : {}),
+      sessionId: restored,
+      sessionModel: restored ? nextEffectiveModel : undefined,
+      providerSessions: needsSync ? saved : withoutRouteSessionSyncCursor(saved, provider),
+      contextTransfer: hasTransferableContext ? source : undefined,
     }
   } else if (modelChanged) {
-    sessionPatch = {
-      sessionId: undefined,
-      sessionModel: undefined,
-      providerSessions: {},
-    }
-  }
-
-  if (
-    modelChanged &&
-    !keepsLiveSessionAcrossModels &&
-    !returnsToTransferSource &&
-    hasTransferableContext &&
-    !toolCardModels.has(normalizedModel) &&
-    !toolCardModels.has(card.model)
-  ) {
-    const currentSessionId =
-      card.sessionModel?.trim() === previousEffectiveModel
-        ? card.sessionId?.trim() || undefined
-        : undefined
-    sessionPatch.contextTransfer =
-      currentSessionId || !existingTransfer
-        ? {
-            sourceProvider: card.provider,
-            sourceModel: card.sessionModel?.trim() || previousEffectiveModel,
-            ...(currentSessionId ? { sourceSessionId: currentSessionId } : {}),
-          }
-        : existingTransfer
+    sessionPatch = { sessionId: undefined, sessionModel: undefined, providerSessions: {}, contextTransfer: undefined }
   }
 
   const updatedState = updateColumn(nextState, columnId, (currentColumn) => {
@@ -1994,6 +1985,7 @@ const selectCardModel = (
           ...currentCard,
           provider,
           model: normalizedModel,
+          toolTabTitle: currentCard.model === normalizedModel ? currentCard.toolTabTitle : undefined,
           stickyNoteId:
             normalizedModel === STICKYNOTE_TOOL_MODEL
               ? currentCard.stickyNoteId?.trim() || currentCard.id
@@ -2030,7 +2022,7 @@ const buildRestoredCard = (state: AppState, entry: SessionHistoryEntry): ChatCar
   sessionId: entry.sessionId,
   sessionModel: entry.sessionModel,
   contextTransfer: entry.contextTransfer,
-  providerSessions: {},
+  providerSessions: { ...entry.providerSessions },
   streamId: undefined,
   status: 'idle',
   provider: entry.provider,
@@ -3032,15 +3024,12 @@ const ideReducerCore = (state: AppState, action: IdeAction): AppState => {
 
       // 标签和输入框属于整批，原生 session、消息和压缩归档只属于这一轮。
       // 只隐藏旧标签仍会积累运行时、旧循环开关和完成提醒；换轮时直接归档旧会话。
-      const visibleIds = action.archivedPrefix && new Set(card.messages.map(message => message.id))
       const historyCard = {
         ...card,
         // 换轮已经按轮次键取回前缀；不能再用共用的标签 ID 拼入第一轮。
         messageWindowTrimmed: action.archivedPrefix ? undefined : card.messageWindowTrimmed,
         repeatLoopBatch: card.repeatLoopBatch?.finished ? card.repeatLoopBatch : undefined,
-        messages: action.archivedPrefix
-          ? [...action.archivedPrefix.filter(message => !visibleIds?.has(message.id)), ...card.messages]
-          : card.messages,
+        messages: withRepeatLoopPrefix(card.messages, action.archivedPrefix),
       }
       const archived = archiveChats(state, [{ card: historyCard, entryId: action.archiveEntryId }], column.workspacePath)
       return touchState(updateCard(archived, column.id, card.id, (current) => ({
@@ -3728,7 +3717,7 @@ const ideReducerCore = (state: AppState, action: IdeAction): AppState => {
         sessionId: action.entry.sessionId,
         sessionModel: action.entry.sessionModel,
         contextTransfer: action.entry.contextTransfer,
-        providerSessions: {},
+        providerSessions: { ...action.entry.providerSessions },
         streamId: undefined,
         status: 'idle',
         provider: action.entry.provider,
@@ -3776,6 +3765,7 @@ const ideReducerCore = (state: AppState, action: IdeAction): AppState => {
         sessionHistory: [action.entry, ...next.sessionHistory],
       })
     }
+    case 'forkRepeatLoopRun':
     case 'forkConversation': {
       const column = state.columns.find((c) => c.id === action.columnId)
       if (!column) return state
@@ -3783,34 +3773,42 @@ const ideReducerCore = (state: AppState, action: IdeAction): AppState => {
       const sourceCard = column.cards[action.cardId]
       if (!sourceCard) return state
 
-      const forkPoint = resolveForkPointMessage(sourceCard.messages, action.messageId)
-      if (!forkPoint) return state
-
-      const { messageIndex, message: forkPointMessage } = forkPoint
-      // Messages BEFORE the fork point —the selected user prompt is restored into the composer instead.
+      const loop = action.type === 'forkRepeatLoopRun' ? action : null
+      const forkPoint = action.type === 'forkConversation'
+        ? resolveForkPointMessage(sourceCard.messages, action.messageId) : null
+      if (loop) {
+        const result = getRepeatLoopResult(sourceCard.repeatLoopBatch, loop.run)
+        if (!result?.messageId || result.messageId !== loop.source.messages.at(-1)?.id ||
+          result.archiveEntryId !== loop.source.archiveEntryId || column.cards[loop.branchCardId]) return state
+      } else if (!forkPoint) return state
+      const context = loop?.source ?? sourceCard
       // 症状：分叉出的卡已空闲，子代理面板却一直写「运行中」（2026-10-15 实证，Workflow wbnohzxd3）。
       // 根因：源会话的子代理只属于源进程，分叉卡永远收不到它的终态通知，复制过来的 running 永不收敛。
       // 不能只靠启动时的 retireUntrackedClaudeAgents：不重启应用就一直挂着。
-      const forkedMessages = settleStoppedStreamMessages(sourceCard.messages.slice(0, messageIndex))
-      const forkedDraft = forkPointMessage.content
-      const forkedDraftAttachments = getChatMessageAttachments(forkPointMessage)
+      const forkedMessages = settleStoppedStreamMessages(context.messages.slice(0, forkPoint?.messageIndex))
       const language = state.settings.language
 
-      const forkedSessionId = action.forkedSessionId?.trim() || undefined
+      const requestedSession = action.forkedSessionId?.trim()
+      const forkedSessionId = requestedSession && requestedSession !== context.sessionId &&
+        requestedSession !== sourceCard.sessionId ? requestedSession : undefined
       const forkedCard: ChatCard = {
-        id: createId(),
-        title: getForkConversationTitle(language, sourceCard.title),
+        id: loop?.branchCardId ?? createId(),
+        title: loop
+          ? [getLocaleText(language).repeatLoopRun(loop.run), sourceCard.title].filter(Boolean).join(' · ')
+          : getForkConversationTitle(language, sourceCard.title),
+        ...(loop?.source.messageCount ? { messageCount: loop.source.messageCount, messageWindowTrimmed: true } : {}),
         sessionId: forkedSessionId,
         // A natively forked session carries the source model's context, so the
         // resume guard (pitfall 47) must keep the same session model tag.
-        sessionModel: forkedSessionId ? sourceCard.sessionModel : undefined,
+        sessionModel: forkedSessionId ? context.sessionModel : undefined,
         providerSessions: {},
         streamId: undefined,
         status: 'idle',
-        provider: sourceCard.provider,
-        model: sourceCard.model,
-        ...(sourceCard.profileId ? { profileId: sourceCard.profileId } : {}),
-        reasoningEffort: sourceCard.reasoningEffort,
+        provider: context.provider,
+        model: context.model,
+        ...(context.profileId ? { profileId: context.profileId } : {}),
+        reasoningEffort: context.provider === sourceCard.provider && context.model === sourceCard.model
+          ? sourceCard.reasoningEffort : getPreferredReasoningEffort(state.settings, context.provider, context.model),
         thinkingEnabled: sourceCard.thinkingEnabled,
         planMode: false,
         autoUrgeActive: false,
@@ -3818,8 +3816,8 @@ const ideReducerCore = (state: AppState, action: IdeAction): AppState => {
         repeatLoopActive: false,
         collapsed: false,
         unread: false,
-        draft: forkedDraft,
-        draftAttachments: forkedDraftAttachments,
+        draft: forkPoint?.message.content ?? '',
+        draftAttachments: forkPoint ? getChatMessageAttachments(forkPoint.message) : [],
         queuedSends: [],
         wakeTimerActive: false,
         wakeTimerAutoActivated: false,

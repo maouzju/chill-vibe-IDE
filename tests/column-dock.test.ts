@@ -449,3 +449,15 @@ describe('docked column chip order', () => {
     )
   })
 })
+
+it('a result summary does not pick a sample close notice from the tail of a long code block', () => {
+  const content = 'Example:\n~~~xml\n' + 'sample line\n'.repeat(390) +
+    '<chill-vibe-confident-close>Wrong.</chill-vibe-confident-close>\n~~~\nActual result.'
+  assert.equal(latestResultSummary([{ id: 'long', role: 'assistant', content, createdAt: '' }]), 'Actual result.')
+})
+
+it('a result summary cannot trust a close example after a replay gap', () => {
+  const content = '<chill-vibe-confident-close>Wrong.</chill-vibe-confident-close>\n~~~\nActual result.'
+  assert.equal(latestResultSummary([{ id: 'short', role: 'assistant', content, createdAt: '',
+    meta: { streamGap: '20' } }]), 'Actual result.')
+})

@@ -48,6 +48,30 @@ describe('state-store persistence', () => {
     assert.ok(loaded.columns.length > 0)
   })
 
+  it('trimming an already truncated Claude replay prefix preserves its absolute position on disk', async () => {
+    const { saveState, loadState } = await import('../server/state-store.ts')
+    const state = createDefaultState('D:/truncated')
+    const card = getFirstCard(state)!
+    card.provider = 'claude'
+    card.messages = [{
+      id: 'tail', role: 'assistant', createdAt: new Date().toISOString(), content: '\r\n  甲乙',
+      meta: { provider: 'claude', itemId: 'a', streamGap: '50' },
+    }, {
+      id: 'code', role: 'assistant', createdAt: new Date().toISOString(), content: '    <chill-vibe-pending>example</chill-vibe-pending>  ',
+      meta: { provider: 'claude', itemId: 'b', streamGap: '50' },
+    }]
+    await saveState(state)
+    const restored = await loadState()
+    const tail = getFirstCard(restored)!.messages[0]!
+    assert.equal(tail.content, '甲乙')
+    assert.equal(tail.meta?.streamGap, '54')
+    const code = getFirstCard(restored)!.messages[1]!
+    assert.equal(code.content, '    <chill-vibe-pending>example</chill-vibe-pending>')
+    assert.equal(code.meta?.streamGap, '50')
+    await saveState(restored)
+    assert.equal(getFirstCard(await loadState())!.messages[0]?.meta?.streamGap, '54')
+  })
+
   it('renderer startup retires stale Claude agent panels even when the old card was idle', async () => {
     const { saveState, loadStateForRenderer } = await import('../server/state-store.ts')
     const state = createDefaultState('D:/stale-workflow')
@@ -375,19 +399,24 @@ describe('state-store persistence', () => {
   })
   // 2026-12-05：工具卡默认固定，用户显式「取消固定」存的是 false。剥成 undefined
   // 重启就又被固定回去。
-  it('loadState keeps an explicit unpin (false) on tool tabs', async () => {
+  it('loadState keeps an explicit unpin (false) and custom tool tab title on tool tabs', async () => {
     const { GIT_TOOL_MODEL } = await import('../shared/models.ts')
     const state = createDefaultState('D:/unpinned-tool-tab')
     const column = state.columns[0]!
     const pane = getFirstPane(column.layout)!
     const tool = createCard('tool', undefined, 'codex', GIT_TOOL_MODEL)
-    column.cards[tool.id] = { ...tool, tabPinned: false }
+    column.cards[tool.id] = { ...tool, tabPinned: false, toolTabTitle: '发布分支' }
     pane.tabs.push(tool.id)
     await writeFile(path.join(tmpDir, 'state.json'), JSON.stringify(state, null, 2), 'utf8')
 
-    const { loadState } = await import('../server/state-store.ts')
+    const { loadState, saveState, loadStateForRenderer } = await import('../server/state-store.ts')
     const loaded = await loadState()
     assert.equal(loaded.columns[0]?.cards[tool.id]?.tabPinned, false)
+    assert.equal(loaded.columns[0]?.cards[tool.id]?.toolTabTitle, '发布分支')
+    await saveState(loaded)
+    const restored = (await loadStateForRenderer()).state.columns[0]?.cards[tool.id]
+    assert.equal(restored?.toolTabTitle, '发布分支')
+    assert.equal(restored?.title, 'tool')
   })
   // 2026-11-11：Claude CLI 2.1.322 起 ultracode 是与档位正交的会话勾选项，卡片上
   // 存独立布尔。normalizePersistedCard 是手抄白名单，漏掉它重启即丢勾选。

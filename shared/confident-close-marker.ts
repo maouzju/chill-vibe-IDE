@@ -7,6 +7,7 @@
 //   这里只认 Agent 显式写下的独立标记，再叠一层 Chill Vibe 侧的硬条件（resolveConfidentClose）。
 
 import { parseAgentPendingMarker } from './agent-pending-marker.js'
+import { readAssistantMarkers } from './assistant-control-markers.js'
 import type { AppLanguage, ChatCard } from './schema.js'
 
 export const CONFIDENT_CLOSE_TAG = 'chill-vibe-confident-close'
@@ -16,40 +17,24 @@ export type ConfidentCloseMarker = {
   summary: string
 }
 
-// 只认独占一行的闭合标记：行中间 / 行内代码里出现的是在「讲」约定，不是在「用」约定。
-const ownLineMarkerPattern =
-  /^[ \t]*<chill-vibe-confident-close\b[^>]*>([\s\S]*?)<\/chill-vibe-confident-close\s*>[ \t]*$/gim
-// 流式中还没写完的标记：必须从最后一行行首开始。不能跨行吞、也不能吞行中间的提及（pitfall #509 同款教训）。
-const unclosedTailPattern = /(^|\n)[ \t]*<chill-vibe-confident-close\b[^\n]*$/i
-const fencedCodePattern = /```[\s\S]*?(?:```|$)/g
-
 export const parseConfidentCloseMarker = (text: string | undefined | null): ConfidentCloseMarker | null => {
   if (!text || !text.includes(CONFIDENT_CLOSE_TAG)) {
     return null
   }
 
-  const visible = text.replace(fencedCodePattern, '')
-  let last: RegExpExecArray | null = null
-  for (const match of visible.matchAll(ownLineMarkerPattern)) {
-    last = match
-  }
+  const { last } = readAssistantMarkers(text, 'close')
   if (!last) {
     return null
   }
 
-  return { summary: (last[1] ?? '').replace(/\s+/g, ' ').trim().slice(0, SUMMARY_MAX_LENGTH) }
+  return { summary: last.body.replace(/\s+/g, ' ').trim().slice(0, SUMMARY_MAX_LENGTH) }
 }
 
 export const stripConfidentCloseMarkers = (text: string) => {
   if (!text.includes('<chill-vibe-confident-close')) {
     return text
   }
-  return text
-    .replace(ownLineMarkerPattern, '')
-    .replace(unclosedTailPattern, '')
-    .replace(/[ \t]+\n/g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim()
+  return readAssistantMarkers(text, 'close').visible
 }
 
 type ConfidentCloseCard = Pick<

@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 
-import { createCard, createDefaultState, createPane, createSplit } from '../shared/default-state.ts'
+import { createAutomationBoardCard, createCard, createDefaultState, createPane, createSplit } from '../shared/default-state.ts'
 import { installMockElectronBridge } from './electron-bridge.ts'
 import { createPlaywrightState } from './playwright-state.ts'
 import { appUrl } from './playwright-app-url.ts'
@@ -83,10 +83,43 @@ const installMockApis = async (page: Page, initialState?: ReturnType<typeof crea
   })
 
   return {
+    readState: () => state,
     readSaveStateRequests: () => saveStateRequests,
     readSnapshotRequests: () => snapshotRequests,
   }
 }
+
+test('closing a focused board with Ctrl+W archives the confirmed draft before unmount', async ({ page }) => {
+  const state = createDraftState('Draft', 'Other')
+  const col = state.columns[0]!
+  col.cards['card-1'] = { ...createAutomationBoardCard(), id: 'card-1' }
+  const mock = await installMockApis(page, state)
+  await page.goto(appUrl)
+  const input = page.locator('.automation-board-lane-compose textarea')
+  await input.fill('保留最后一句')
+  await input.dispatchEvent('compositionstart', { bubbles: true })
+  await input.fill('保留最后一句lin')
+  await input.press('Control+w')
+  await expect(input).toHaveCount(0)
+  await page.evaluate(() => window.dispatchEvent(new Event('pagehide')))
+  await expect.poll(() => mock.readState().columns[0]!.cards['card-1']).toBeUndefined()
+  expect(mock.readState().automationBoards[col.workspacePath]?.board?.draft).toBe('保留最后一句')
+})
+
+test('closing the workspace collects a focused draft even if neither button took focus', async ({ page }) => {
+  await installMockApis(page)
+  await page.route('**/api/closed-workspace', route => route.fulfill({ json: route.request().postDataJSON() }))
+  await page.goto(appUrl)
+  const input = page.locator('.composer textarea')
+  await input.fill('未到空闲时间的草稿')
+  await page.locator('.column-close-button').evaluate(button => (button as HTMLElement).click())
+  const confirm = page.locator('.close-workspace-dialog .settings-danger-button-confirm')
+  await confirm.waitFor()
+  await expect(input).toBeFocused()
+  const request = page.waitForRequest('**/api/closed-workspace')
+  await confirm.evaluate(button => (button as HTMLElement).click())
+  expect((await request).postDataJSON().column.cards['card-1'].draft).toBe('未到空闲时间的草稿')
+})
 
 test('a lifecycle flush includes the focused draft synchronously, including clearing it', async ({ page }) => {
   await installMockApis(page)
@@ -115,6 +148,102 @@ test('a lifecycle flush includes the focused draft synchronously, including clea
   expect(await snapshotDrafts('beforeunload')).toEqual(['下一段'])
   await input.fill('')
   expect(await snapshotDrafts('pagehide')).toEqual([''])
+})
+
+for (const board of [false, true]) {
+  test(`${board ? 'board' : 'chat'} saves the confirmed prefix during IME and the final word in the compositionend tick`, async ({ page }) => {
+    const state = createDraftState('Draft')
+    if (board) state.columns[0]!.cards['card-1'] = { ...createAutomationBoardCard(), id: 'card-1' }
+    await installMockApis(page, state)
+    await page.goto(appUrl)
+    const input = page.locator(board ? '.automation-board-lane-compose textarea' : '.composer textarea')
+    await input.fill('已经确认')
+    const result = await input.evaluate((node, isBoard) => {
+      const field = node as HTMLTextAreaElement
+      const values: string[] = []
+      const api = window.electronAPI!
+      const original = api.queueStateSave
+      api.queueStateSave = snapshot => {
+        const card = snapshot.columns[0]!.cards['card-1']!
+        values.push((isBoard ? card.automationBoard?.draft : card.draft) ?? '')
+      }
+      const type = (value: string) => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, value)
+        field.dispatchEvent(new InputEvent('input', { bubbles: true, isComposing: true }))
+      }
+      try {
+        field.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+        type('已经确认ni')
+        window.dispatchEvent(new Event('pagehide'))
+        const interim = field.value
+        type('已经确认你')
+        field.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '你' }))
+        field.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Enter', code: 'Enter' }))
+        window.dispatchEvent(new Event('chill-vibe:flush-state-before-quit'))
+        window.dispatchEvent(new Event('beforeunload'))
+        return { values, interim, focused: document.activeElement === field }
+      } finally {
+        api.queueStateSave = original
+      }
+    }, board)
+    expect(result).toEqual({ values: ['已经确认', '已经确认你'], interim: '已经确认ni', focused: true })
+    await expect(input).toHaveValue('已经确认你')
+  })
+}
+
+test('an abandoned composition does not lock input across blur/refocus', async ({ page }) => {
+  await installMockApis(page)
+  await page.goto(appUrl)
+  const input = page.locator('.composer textarea')
+  await input.fill('前文')
+  await input.dispatchEvent('compositionstart', { bubbles: true })
+  await input.fill('前文lin')
+  await input.blur()
+  await expect(input).toHaveValue('前文')
+  await input.fill('前文继续输入')
+  const saved = await page.evaluate(() => {
+    const drafts: string[] = []
+    window.electronAPI!.queueStateSave = state => {
+      drafts.push(state.columns[0]!.cards['card-1']!.draft ?? '')
+    }
+    window.dispatchEvent(new Event('pagehide'))
+    return drafts
+  })
+  expect(saved).toEqual(['前文继续输入'])
+})
+
+test('chat IME confirmation cannot accept a highlighted slash command', async ({ page }) => {
+  await installMockApis(page)
+  await page.route('**/api/slash-commands', route => route.fulfill({
+    json: [{ name: 'review', description: 'Review', source: 'app' }],
+  }))
+  await page.goto(appUrl)
+  const input = page.locator('.composer textarea')
+  await input.fill('/re')
+  await expect(page.locator('.slash-command-menu')).toBeVisible()
+  await input.dispatchEvent('compositionstart', { bubbles: true })
+  await input.press('Enter')
+  await expect(input).toHaveValue('/re')
+})
+
+test('board IME confirmation does not submit the requirement or persist unconfirmed text on blur', async ({ page }) => {
+  const state = createDraftState('Draft')
+  state.columns[0]!.cards['card-1'] = { ...createAutomationBoardCard(), id: 'card-1' }
+  await installMockApis(page, state)
+  await page.goto(appUrl)
+  const input = page.locator('.automation-board-lane-compose textarea')
+  await input.fill('保留')
+  await input.dispatchEvent('compositionstart', { bubbles: true })
+  await input.fill('保留pin')
+  await input.press('Enter')
+  await expect(input).toHaveValue('保留pin')
+  const saved = page.waitForRequest(request => request.url().endsWith('/api/state') && request.method() === 'PUT')
+  await input.blur()
+  expect((await saved).postDataJSON().columns[0].cards['card-1'].automationBoard.draft).toBe('保留')
+  await expect(input).toHaveValue('保留')
+  await input.fill('恢复正常输入')
+  await input.press('Enter')
+  await expect(input).toHaveValue('')
 })
 
 test('chat drafts survive a reload only after a durable save', async ({ page }) => {

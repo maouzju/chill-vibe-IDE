@@ -90,6 +90,8 @@
 | 12-06 | 高危命令防护大量误报 | 宿主 | 回放 2,673 份会话 45,225 条命令；`Remove-Item` 未查 `-Recurse` 等（Pitfall #541） |
 | 12-06 | 攻击形状规则误杀正常会话 | 宿主 | 回放 25,362 份会话；规则按实证收敛（Pitfall #542） |
 | 12-07 | 子 agent 面板「已回来 0/5」但实际 8 路在跑 | 宿主 | CLI 2.1.322 的并行派发是 async 启动，批次分母按消息重置（Pitfall #543） |
+| 12-17 | Claude 转 Codex 上下文骤降 | 宿主 | 用原始工具 ID 补回保存预览缺失的结果，超窗按线程回查。真机探针 probe-codex-transfer.mts 验证首发与续聊。 |
+| 12-17 | 多跳切回漏中间轮次；其他目标仍只接到预览 | 宿主 | 复用增量游标，三家读各自原生工具记录。probe-model-transfer.mjs 验证六向首次发送和续聊。 |
 | 12-15 | Claude 无法把子任务派给 Astra | CLI + 宿主 | 原生 Agent 只认四个别名；跨类型改用独立 MCP 调目标 CLI，见 probe-cross-provider-subagents.mjs |
 | 12-17 | Codex 空继续反复换号却没有模型请求 | 宿主 | 0.177.3 在 thread/resume 拒绝空文件或缺失线程。换号前由卡片重放历史和图片；权限错误保留原号（Pitfall #92） |
 

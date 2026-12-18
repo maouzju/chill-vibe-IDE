@@ -1,6 +1,7 @@
 import { getChatMessageAttachments } from '../shared/chat-attachments.js'
 import { isPreviouslyRejectedUpstreamMessage } from '../shared/previously-rejected-upstream.js'
 import { isRequestTooLarge } from '../shared/request-too-large.js'
+import { activeWriterThread, isRetryableStreamDisconnect } from '../shared/stream-error-text.js'
 import { providerSupportsLosslessSessionFork } from '../shared/provider-session-fork.js'
 import type {
   ChatMessage,
@@ -10,6 +11,27 @@ import type {
   StreamErrorEvent,
   StreamErrorRecoveryMode,
 } from '../shared/schema.js'
+
+// 批量恢复的按钮禁用要到下一次渲染才生效，先同步占位。
+export const claimSingleFlight = (flight: { current: boolean }) => {
+  if (flight.current) {
+    return false
+  }
+
+  flight.current = true
+  return true
+}
+
+// 单卡重连包含异步停流、查档和启动，连点不能重入，其他卡不必等它。
+export const runManualRecoveryOnce = async (pending: Set<string>, cardId: string, start: () => Promise<boolean>) => {
+  if (pending.has(cardId)) return false
+  pending.add(cardId)
+  try {
+    return await start()
+  } finally {
+    pending.delete(cardId)
+  }
+}
 
 const transientRecoveryPlaceholderPattern = /^reconnecting(?:\s*(?:\.{3}|\u2026))?(?:\s+\d+\s*\/\s*\d+)?$/i
 const transientRecoveryPlaceholderSequencePattern =
@@ -122,6 +144,7 @@ export const shouldScheduleFallbackRetryAfterStreamFailure = ({
   !sensitiveWordRejection &&
   !relaySessionBlocked &&
   !modelSafeguardRefusal &&
+  !activeWriterThread(message) &&
   !isRequestTooLarge(message)
 
 export const resolveStreamRecoveryMode = (
@@ -440,7 +463,8 @@ const sessionIndependentUpstreamFailurePatterns = [
 
 export const isSessionIndependentUpstreamFailure = (message: string) => {
   const normalized = message.trim().toLowerCase()
-  return sessionIndependentUpstreamFailurePatterns.some((pattern) => normalized.includes(pattern))
+  return isRetryableStreamDisconnect(normalized) ||
+    sessionIndependentUpstreamFailurePatterns.some((pattern) => normalized.includes(pattern))
 }
 
 // 症状（2026-09-29 / 2026-12-05）：中转持续 503 / 429 / 吐空 200 / 首字前 120s 看门狗超时时，

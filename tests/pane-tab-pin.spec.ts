@@ -96,10 +96,71 @@ const mockAppApis = async (page: Page) => {
 
   return {
     readTabs: () => state.columns[0]?.layout?.tabs ?? [],
-    readCard: (id: string) => (state.columns[0]?.cards as Record<string, { tabPinned?: boolean }> | undefined)?.[id],
+    readCard: (id: string) => (state.columns[0]?.cards as Record<string, {
+      tabPinned?: boolean; title: string; toolTabTitle?: string; stickyNote?: string
+    }> | undefined)?.[id],
   }
 }
 
+
+test('rename a background tab, cancel, confirm with IME, and reload without switching chats', async ({ page }) => {
+  const mock = await mockAppApis(page)
+  await page.goto(appUrl)
+  const first = page.locator('.pane-tab[data-pane-tab-id="chat-1"]')
+  const active = page.locator('.pane-tab[data-pane-tab-id="chat-2"]')
+  const rename = page.getByRole('button', { name: 'Rename Tab', exact: true })
+  const input = page.getByRole('textbox', { name: 'Rename Tab' })
+  await first.click({ button: 'right' })
+  await expect(rename).toBeVisible()
+  await rename.click()
+  await expect(input).toBeFocused()
+  await expect(input).toHaveValue('First')
+  expect(await input.evaluate((el: HTMLInputElement) => [el.selectionStart, el.selectionEnd])).toEqual([0, 5])
+  await input.fill('Discard')
+  await input.press('Escape')
+  await expect(input).toBeHidden()
+  await expect(first).toContainText('First')
+  await first.click({ button: 'right' })
+  await rename.click()
+  await input.fill('  发布计划  ')
+  await input.dispatchEvent('keydown', { key: 'Enter', isComposing: true })
+  await expect(input).toBeFocused()
+  await input.press('Enter')
+  await expect(first).toHaveAttribute('title', '发布计划')
+  await expect(active).toHaveClass(/is-active/)
+  await expect.poll(() => mock.readCard('chat-1')?.title).toBe('发布计划')
+  await page.reload()
+  await expect(first.locator('.pane-tab-label')).toHaveText('发布计划')
+  await expect(active).toHaveClass(/is-active/)
+})
+
+test('rename pinned tools and clear a note alias without editing the note', async ({ page }) => {
+  const mock = await mockAppApis(page)
+  await page.setViewportSize({ width: 640, height: 520 })
+  await page.goto(appUrl)
+  const tab = page.locator('.pane-tab[data-pane-tab-id="note-1"]')
+  const rename = page.getByRole('button', { name: 'Rename Tab', exact: true })
+  const input = page.getByRole('textbox', { name: 'Rename Tab' })
+  await tab.click({ button: 'right' })
+  await rename.click()
+  await expect(input).toHaveValue('hi')
+  await input.fill('备忘录')
+  await page.locator('.pane-tab[data-pane-tab-id="chat-2"]').click()
+  await expect(tab).toHaveAttribute('title', '备忘录')
+  await expect(tab).toHaveClass(/is-pinned/)
+  await expect.poll(() => mock.readCard('note-1')?.toolTabTitle).toBe('备忘录')
+  expect(mock.readCard('note-1')).toMatchObject({ title: 'Note', stickyNote: 'hi' })
+  await page.reload()
+  await tab.click({ button: 'right' })
+  await page.getByRole('button', { name: 'Unpin', exact: true }).click()
+  await expect(tab.locator('.pane-tab-label')).toHaveText('备忘录')
+  await tab.click({ button: 'right' })
+  await rename.click()
+  await input.fill('   ')
+  await input.press('Enter')
+  await expect(tab.locator('.pane-tab-label')).toHaveText('hi')
+  await expect.poll(() => mock.readCard('note-1')?.toolTabTitle).toBeUndefined()
+})
 
 test('pinning a tab collapses it to an icon without a close button and protects it from closing', async ({ page }) => {
   const mock = await mockAppApis(page)

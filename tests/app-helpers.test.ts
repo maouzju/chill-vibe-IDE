@@ -35,12 +35,34 @@ import {
 } from '../src/components/wake-timer.ts'
 import { AUTOMATIONBOARD_TOOL_MODEL, BRAINSTORM_TOOL_MODEL, GIT_TOOL_MODEL, STICKYNOTE_TOOL_MODEL } from '../shared/models.ts'
 import type { ChatMessage } from '../shared/schema.ts'
+import { getLatestAssistantReply, getLatestAssistantTurnText } from '../src/components/chat-auto-urge.ts'
 
 const makeMessage = (role: ChatMessage['role'], content = ''): ChatMessage => ({
   id: `msg-${role}-${content || 'empty'}`,
   role,
   content,
   createdAt: '2026-06-28T00:00:00.000Z',
+})
+
+test('a full replacement repairs a replay gap even if its visible text is unchanged', () => {
+  const message = {
+    ...makeMessage('assistant', 'end'), id: 'codex:s:item:a',
+    meta: { provider: 'codex', itemId: 'a', streamGap: '42', model: 'test' },
+  }
+  const [repaired] = finalizeStreamedAssistantMessage([message], message.id, 'codex', 's', { itemId: 'a', content: 'end' })
+  assert.deepEqual(repaired?.meta, { provider: 'codex', itemId: 'a', model: 'test' })
+  assert.equal(message.meta.streamGap, '42')
+})
+
+test('a replay gap blocks controls, not the judge excerpt, until the full frame arrives', () => {
+  const text = '<chill-vibe-pending>example</chill-vibe-pending>'
+  const previous = makeMessage('assistant', '<chill-vibe-confident-close>older</chill-vibe-confident-close>')
+  const tail = { ...makeMessage('assistant', text), meta: { streamGap: '16' } }
+  const messages = [previous, tail]
+  assert.equal(getLatestAssistantReply(messages), '')
+  assert.equal(getLatestAssistantTurnText(messages), text)
+  const restored = finalizeStreamedAssistantMessage(messages, tail.id, 'codex', 's', { itemId: 'a', content: text })
+  assert.equal(getLatestAssistantReply(restored), text)
 })
 
 test('streamed text checks the live tail without walking history or trusting a stale active item', () => {
@@ -61,6 +83,16 @@ test('streamed text checks the live tail without walking history or trusting a s
   }), expected)
   const stale = resolveStreamedAssistantMessageTarget({ ...target, messages: history })
   assert.equal(stale.messageToAppend?.id, tail.id)
+})
+
+test('anonymous chunks cannot target a vanished bubble after a restore', () => {
+  const target = { provider: 'claude' as const, streamId: 'stream', activeMessageId: 'missing' }
+  const restored = resolveStreamedAssistantMessageTarget({ ...target, messages: [makeMessage('user')] })
+  assert.ok(restored.messageToAppend)
+  assert.equal(restored.messageToAppend.id, restored.messageId)
+  assert.deepEqual(resolveStreamedAssistantMessageTarget({
+    ...target, messages: [restored.messageToAppend], activeMessageId: restored.messageId,
+  }), { messageId: restored.messageId })
 })
 
 test('agent-done sound URL respects the active base path', () => {
@@ -1214,6 +1246,13 @@ test('tool tabs keep their fixed labels regardless of queued wake-timer sends', 
     ),
     'Brainstorm',
   )
+})
+
+test('a custom tool tab title overrides derived labels without changing their sources', () => {
+  for (const model of [GIT_TOOL_MODEL, STICKYNOTE_TOOL_MODEL]) {
+    const card = { title: '原名', model, stickyNote: '正文', toolTabTitle: '发布清单' }
+    assert.equal(resolvePaneTabTitle(card, paneTabLabels), '发布清单')
+  }
 })
 
 test('sticky note tabs use the first content line as their title', () => {

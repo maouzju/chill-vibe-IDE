@@ -1,4 +1,5 @@
 import { isToolCardModel } from '../../shared/models'
+import { canInterpretAssistantMarkers } from '../../shared/assistant-control-markers'
 import type {
   AutoUrgeJudgeMode,
   AutoUrgeProfile,
@@ -98,25 +99,32 @@ export const latestTurnEndedByManualStop = (messages: ChatMessage[]) => {
 
 const judgeTextTailLimit = 4000
 
-export const getLatestAssistantTurnText = (messages: ChatMessage[]) => {
-  const latestUserMessageIndex = findLastUserMessageIndex(messages)
-  const turnMessages = messages.slice(latestUserMessageIndex + 1)
-
-  for (let index = turnMessages.length - 1; index >= 0; index -= 1) {
-    const entry = turnMessages[index]
+// 先读完整原文。2026-12-17 实测：先截 4,000 字会丢掉围栏起点，示例会真的关卡或挂起。
+// 只有发给鞭策判断的文本需要限长，不把同一限制用到本地控制标记上。
+const getLatestAssistantMessage = (messages: ChatMessage[]) => {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const entry = messages[index]
+    if (entry?.role === 'user') break
     if (
       entry?.role === 'assistant' &&
       entry.meta?.kind !== 'ask-user' &&
       typeof entry.content === 'string' &&
       entry.content.trim()
     ) {
-      const content = entry.content.trim()
-      return content.length > judgeTextTailLimit ? content.slice(-judgeTextTailLimit) : content
+      return entry
     }
   }
 
-  return ''
+  return undefined
 }
+
+export const getLatestAssistantReply = (messages: ChatMessage[]) => {
+  const latest = getLatestAssistantMessage(messages)
+  return latest && canInterpretAssistantMarkers(latest) ? latest.content : ''
+}
+
+export const getLatestAssistantTurnText = (messages: ChatMessage[]) =>
+  getLatestAssistantMessage(messages)?.content.trim().slice(-judgeTextTailLimit) ?? ''
 
 export type EffectiveAutoUrgeSource = 'card' | 'global' | 'none'
 

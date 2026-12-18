@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import test from 'node:test'
 import type { ChatMessage } from '../shared/schema.ts'
 import { buildRenderableMessages } from '../src/components/chat-card-parsing.ts'
@@ -34,6 +35,51 @@ const makeAssistantMessage = (id: number, content: string): ChatMessage => ({
   content,
   createdAt: new Date(0).toISOString(),
   meta: { provider: 'claude' },
+})
+
+test('a cold streaming tail cannot lock the renderer on marker lines, padding or XML in code', () => {
+  // A synchronous regexp cannot be interrupted by a node:test timeout. Keep
+  // the deadline outside the parser process, even if backtracking returns.
+  const messages = [
+    'start\n' + 'count  \n'.repeat(23) + 'end',
+    '```txt\n' + 'court   \n'.repeat(21) + 'rest\n```',
+    'start\n' + ' '.repeat(40_000) + 'end',
+    'start\n<invoke' + ' '.repeat(40_000) + 'end',
+    '<invoke '.repeat(90_000) + '\nunfinished attributes',
+    '`x <parameter name="a">` y\n'.repeat(7_000).trim(),
+  ].map((content, id) => makeAssistantMessage(id, content))
+  const child = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', `
+    import { readFileSync } from 'node:fs'
+    import { buildRenderableMessages } from './src/components/chat-card-parsing.ts'
+    const input = JSON.parse(readFileSync(0, 'utf8'))
+    const start = performance.now()
+    const result = buildRenderableMessages(input)
+    if (result.length !== input.length || result.some((m, i) => m.message.content !== input[i].content))
+      throw new Error('non-protocol text was corrupted')
+    console.log(performance.now() - start)
+  `], { input: JSON.stringify(messages), encoding: 'utf8', timeout: 8_000, windowsHide: true })
+  assert.ifError(child.error)
+  assert.equal(child.status, 0, child.stderr)
+  assert.ok(Number(child.stdout) < 500, `cold transcript stalled for ${child.stdout.trim()} ms`)
+})
+
+test('strong text caches do not pin hundreds of versions of a growing answer', () => {
+  const child = spawnSync(process.execPath, ['--expose-gc', '--import', 'tsx', '--input-type=module', '-e', `
+    import { buildRenderableMessages } from './src/components/chat-card-parsing.ts'
+    const render = i => buildRenderableMessages([{
+      id: 'tail', role: 'assistant', createdAt: '', meta: { provider: 'claude' },
+      content: '字'.repeat(80_000 + i * 50),
+    }])
+    render(0)
+    global.gc()
+    const before = process.memoryUsage().heapUsed
+    for (let i = 1; i <= 160; i++) render(i)
+    global.gc()
+    console.log(process.memoryUsage().heapUsed - before)
+  `], { encoding: 'utf8', timeout: 15_000, windowsHide: true })
+  assert.ifError(child.error)
+  assert.equal(child.status, 0, child.stderr)
+  assert.ok(Number(child.stdout) < 20 * 1024 * 1024, `retained ${child.stdout.trim()} bytes of obsolete text`)
 })
 
 const paragraph =

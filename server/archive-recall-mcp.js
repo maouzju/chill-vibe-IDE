@@ -19,7 +19,7 @@ const toolDefinitions = [
   {
     name: searchToolName,
     description:
-      "Search the current thread's compacted history hidden behind the latest /compact boundary. Use this when the user refers to an earlier hidden screenshot, log, or message.",
+      "Search the current thread's compacted or transferred history. Use this when the user refers to an earlier hidden screenshot, log, or message.",
     inputSchema: {
       type: 'object',
       properties: {
@@ -41,13 +41,18 @@ const toolDefinitions = [
   {
     name: readToolName,
     description:
-      "Read one archived message from the current thread's compacted history and inline its attached images when available.",
+      "Read one archived message from the current thread's compacted or transferred history. For long results, pass nextOffset as offset to continue.",
     inputSchema: {
       type: 'object',
       properties: {
         itemId: {
           type: 'string',
           description: 'The archived message id returned by search_compacted_history.',
+        },
+        offset: {
+          type: 'integer',
+          minimum: 0,
+          description: 'Character offset from the previous page (nextOffset).',
         },
       },
       required: ['itemId'],
@@ -125,7 +130,10 @@ export const searchArchiveMessages = (snapshot, query, limit = 5) => {
 
   const ranked = snapshot.messages
     .map((message) => {
-      const attachments = parseImageAttachments(message)
+      const attachmentNames = parseImageAttachments(message).map(attachment => attachment.fileName)
+      if (message?.meta?.kind === 'tool-image' && message.meta.transferImage) {
+        attachmentNames.push('Tool screenshot')
+      }
       const haystack = buildMessageSearchText(message)
       let score = 0
 
@@ -139,7 +147,7 @@ export const searchArchiveMessages = (snapshot, query, limit = 5) => {
         }
       }
 
-      if (genericImageQuery && attachments.length > 0) {
+      if (genericImageQuery && attachmentNames.length > 0) {
         score += 80
       }
 
@@ -152,7 +160,7 @@ export const searchArchiveMessages = (snapshot, query, limit = 5) => {
         role: message.role,
         createdAt: message.createdAt,
         excerpt: excerptText(message.content || message?.meta?.structuredData || message?.meta?.kind || ''),
-        attachmentNames: attachments.map((attachment) => attachment.fileName),
+        attachmentNames,
         score,
       }
     })
@@ -245,7 +253,7 @@ const readAttachmentAsBase64 = (attachmentsDir, attachment) => {
   }
 }
 
-const buildReadToolResult = async (snapshot, itemId, options = {}) => {
+const buildReadToolResult = async (snapshot, itemId, options = {}, offset = 0) => {
   const message = findArchiveMessage(snapshot, itemId)
   if (!message) {
     return {
@@ -258,6 +266,11 @@ const buildReadToolResult = async (snapshot, itemId, options = {}) => {
   const attachmentsDir = options.attachmentsDir || process.env[archiveRecallAttachmentsDirEnvKey] || ''
   const attachmentStatuses = []
   const imageContent = []
+  const image = message.meta?.transferImage
+  if (typeof image === 'string' && message.meta?.kind === 'tool-image') {
+    const parts = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/]+={0,2})$/.exec(image)
+    if (parts) imageContent.push({ type: 'image', mimeType: parts[1], data: parts[2] })
+  }
 
   for (const attachment of attachments) {
     if (!attachmentsDir) {
@@ -272,8 +285,12 @@ const buildReadToolResult = async (snapshot, itemId, options = {}) => {
     }
   }
 
+  const body = buildReadText(message, attachmentStatuses)
+  let end = Math.min(offset + 12_000, body.length)
+  if (end < body.length && /[\uD800-\uDBFF]/.test(body[end - 1])) end -= 1
+  const text = body.slice(offset, end) + (end < body.length ? '\nnextOffset: ' + end : '')
   return {
-    content: [{ type: 'text', text: buildReadText(message, attachmentStatuses) }, ...imageContent],
+    content: [{ type: 'text', text }, ...(offset === 0 ? imageContent : [])],
     isError: false,
   }
 }
@@ -291,7 +308,8 @@ export const callArchiveRecallTool = async (name, args, snapshot, options = {}) 
 
   if (name === readToolName) {
     const itemId = typeof args?.itemId === 'string' ? args.itemId : ''
-    return buildReadToolResult(snapshot, itemId, options)
+    const offset = Number.isSafeInteger(args?.offset) && args.offset >= 0 ? args.offset : 0
+    return buildReadToolResult(snapshot, itemId, options, offset)
   }
 
   return {
@@ -373,7 +391,9 @@ const handleRequest = async (request, snapshot) => {
 }
 
 const startStdioServer = () => {
-  const snapshot = loadSnapshotFromEnv()
+  let snapshot = loadSnapshotFromEnv()
+  const file = process.env[archiveRecallContextPathEnvKey]
+  let modified = file && fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs
   let pending = ''
   process.stdin.setEncoding('utf8')
   process.stdin.on('data', (chunk) => {
@@ -391,6 +411,14 @@ const startStdioServer = () => {
         continue
       }
 
+      // A pooled Claude process can live across a second handoff to the same session.
+      if (file && request.method === 'tools/call') {
+        const current = fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs
+        if (current && current !== modified) {
+          snapshot = loadSnapshotFromEnv()
+          modified = current
+        }
+      }
       void handleRequest(request, snapshot)
     }
   })

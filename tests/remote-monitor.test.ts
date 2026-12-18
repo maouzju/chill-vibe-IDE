@@ -256,6 +256,15 @@ test('remote monitor page renders every activity kind with real content, not a b
   }
 })
 
+test('monitor history carries only a valid replay gap, not arbitrary message metadata', () => {
+  const history = buildRemoteMonitorCardHistory(['80', '-2', 'NaN'].map((gap, i) => ({
+    id: String(i), role: 'assistant', createdAt: new Date().toISOString(), content: '尾段',
+    meta: { streamGap: gap, privateNote: 'not for the monitor' },
+  })))
+  assert.deepEqual(history.map(item => Reflect.get(item, 'streamGap')), [80, undefined, undefined])
+  assert.ok(!JSON.stringify(history).includes('privateNote'))
+})
+
 test('buildRemoteMonitorCardHistory maps persisted messages into renderable history entries', () => {
   const bigOutput = 'x'.repeat(9_000)
   const history = buildRemoteMonitorCardHistory([

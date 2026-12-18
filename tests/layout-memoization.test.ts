@@ -286,6 +286,7 @@ test('pane memoization rerenders when inactive tab chrome changes', () => {
   const backgroundCard = previous.column.cards[backgroundTabId]!
   const chromeChanges = [
     { title: 'Renamed Background Chat' },
+    { toolTabTitle: 'Renamed tool' },
     { provider: 'claude' as const },
     { model: '__weather_tool__' },
     { status: 'streaming' as const },

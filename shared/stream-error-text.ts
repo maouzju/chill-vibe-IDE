@@ -6,9 +6,35 @@
 //   有续传判定要认的原文，改了会让续传名单失配。
 export const maxStreamErrorMessageChars = 4_000
 
+// The same prefix can wrap permanent errors. Only a transport ending or an explicit
+// retryable gateway status warrants resuming in place, even on consecutive failures.
+export const isRetryableStreamDisconnect = (message: string) =>
+  /^stream disconnected before completion:(?:[^\r\n]*:)?[ \t]*(?:(?:unexpected )?EOF(?: \(50[0234]: you can retry your request\))?|upstream stream ended without a terminal event)\.?$/i.test(message.trim())
+
+export const activeWriterThread = (message: string) =>
+  /^thread ([\w-]+) already has an active writer\.?$/i.exec(message.trim())?.[1]
+
 const htmlDocumentPattern = /^\s*(?:<!doctype\s+html|<html[\s>])/i
 const htmlTitlePattern = /<title[^>]*>([^<]{1,200})<\/title>/i
 const numberFormat = new Intl.NumberFormat('en-US')
+
+// 2026-12-17：旧归档的长空白和截断的 request id 使逐条去重超过 8 秒。
+// 正则反复从每个空格或未闭合标记重扫尾部；先定界再去空白，没闭合就保留原文。
+// 分类时保留原间距，只有比较两次报错时才忽略编号前的空白。
+export const stripRequestIds = (text: string, trimPadding = false) => {
+  const open = /\(request id:/gi
+  let cursor = 0
+  let output = ''
+  let match: RegExpExecArray | null
+  while ((match = open.exec(text))) {
+    const end = text.indexOf(')', open.lastIndex)
+    if (end === -1) break
+    const prefix = text.slice(cursor, match.index)
+    output += trimPadding ? prefix.trimEnd() : prefix
+    cursor = open.lastIndex = end + 1
+  }
+  return cursor ? output + text.slice(cursor) : text
+}
 
 export const compactStreamErrorMessage = (message: string, language: 'zh-CN' | 'en' = 'zh-CN'): string => {
   if (message.length <= maxStreamErrorMessageChars) {

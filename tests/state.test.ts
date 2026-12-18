@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
 import { attachImagesToMessageMeta } from '../shared/chat-attachments.ts'
+import { resolveChatRequestPayloadForCard } from '../src/chat-request-seeding.ts'
+import { withoutRouteSessionSyncCursor } from '../src/route-session-sync.ts'
 import { archiveCardToHistory, createDefaultSettings } from '../shared/default-state.ts'
 import { getDuplicateColumnTitle } from '../shared/i18n.ts'
 import {
@@ -891,6 +893,18 @@ describe('ideReducer pane layout', () => {
     assert.equal(selected.settings.requestModels.claude, before.settings.requestModels.claude)
     assert.equal(selected.settings.lastModel?.model, before.settings.lastModel?.model)
     assert.equal(selected.columns[1]?.model, before.columns[1]?.model)
+  })
+
+  it('drops the custom tool tab title when switching away from the tool', () => {
+    const before = createState()
+    const card = before.columns[1]!.cards['card-3']!
+    card.model = STICKYNOTE_TOOL_MODEL
+    card.toolTabTitle = '工作便签'
+    const selected = ideReducer(before, {
+      type: 'selectCardModel', columnId: 'column-2', cardId: card.id,
+      provider: 'claude', model: 'claude-sonnet-4-6',
+    })
+    assert.equal(selected.columns[1]!.cards[card.id]!.toolTabTitle, undefined)
   })
 
   it('remembers the last selected chat model for future tabs in the same provider column', () => {
@@ -2314,6 +2328,141 @@ describe('ideReducer pane layout', () => {
       sourceModel: 'gpt-5.6-sol',
       sourceSessionId: 'sol-session-active',
     })
+  })
+
+  it('multi-hop returns restore each provider pin but never resume a session on a different route', () => {
+    let state = createState()
+    const target = {columnId: 'column-1', cardId: 'card-1'}
+    const models = {codex: DEFAULT_CODEX_MODEL, claude: 'claude-fable-5-2', gemini: DEFAULT_GEMINI_MODEL}
+    for (const provider of ['codex', 'claude'] as const) {
+      state.settings.providerProfiles[provider] = {
+        activeProfileId: provider + '-global',
+        profiles: ['global', 'pinned'].map(name => ({
+          id: provider + '-' + name, name, baseUrl: 'https://example.com/' + name, apiKey: 'fixture',
+        })),
+      }
+    }
+    const card = () => state.columns[0]!.cards[target.cardId]!
+    const select = (provider: keyof typeof models) => {
+      state = ideReducer(state, {type: 'selectCardModel', ...target, provider, model: models[provider]})
+    }
+    for (const provider of ['codex', 'claude', 'gemini'] as const) {
+      select(provider)
+      if (provider !== 'gemini') state = ideReducer(state, {
+        type: 'setCardProviderProfile', ...target, profileId: provider + '-pinned',
+      })
+      state = ideReducer(state, { type: 'updateCard', ...target, patch: {
+        sessionId: provider + '-thread', sessionModel: card().model,
+      }})
+      state = ideReducer(state, { type: 'appendMessages', ...target, messages: [
+        {id: provider, role: 'user', content: provider, createdAt: timestamp},
+      ] })
+    }
+    const parked = structuredClone(state)
+    select('codex')
+    assert.equal(card().profileId, 'codex-pinned')
+    assert.equal(card().sessionId, 'codex-thread')
+    select('claude')
+    assert.equal(card().profileId, 'claude-pinned')
+    assert.equal(card().sessionId, 'claude-thread')
+    state = parked
+    state.settings.providerProfiles.codex.profiles[1]!.baseUrl = 'https://changed.example.com'
+    select('codex')
+    assert.equal(card().sessionId, undefined)
+    assert.ok(!JSON.stringify(card().providerSessions).includes('fixture'))
+  })
+
+  it('multi-hop model switches keep unseen turns once even through unsent intermediate selections', () => {
+    let state = createState()
+    const columnId = 'column-1'
+    const cardId = 'card-1'
+    const models = {claude: 'claude-fable-5-2', codex: DEFAULT_CODEX_MODEL, gemini: DEFAULT_GEMINI_MODEL}
+    const card = () => state.columns[0]!.cards[cardId]!
+    const step = (provider: keyof typeof models, model = models[provider]) => {
+      state = ideReducer(state, {type:'selectCardModel', columnId, cardId, provider, model})
+    }
+    const turn = (id: string) => {
+      const current = card()
+      state = ideReducer(state, {type:'updateCard', columnId, cardId, patch: {
+        sessionId: current.provider + '-thread', sessionModel: current.model,
+        providerSessions: withoutRouteSessionSyncCursor(current.providerSessions,current.provider),
+      }})
+      state = ideReducer(state, {type:'appendMessages', columnId, cardId, messages:[
+        {id, role:'assistant', content:id, createdAt:timestamp, meta:{provider:current.provider}},
+      ]})
+    }
+    const request = () => resolveChatRequestPayloadForCard({
+      card: card(), language:'en', resumeSessionId:card().sessionId, prompt:'next', attachments:[],
+    })
+    state.columns[0]!.cards[cardId] = createCard({
+      id:cardId, provider:'claude', model:models.claude, messages:[
+        {id:'root', role:'user', content:'START-ONLY', createdAt:timestamp},
+      ],
+    })
+    turn('SEEN-BY-CLAUDE')
+    step('codex')
+    turn('CODEX-DELTA')
+    step('claude')
+    assert.equal(card().sessionId, 'claude-thread')
+    assert.ok(request().prompt.includes('CODEX-DELTA'))
+    assert.ok(!request().prompt.includes('START-ONLY'))
+    step('gemini')
+    turn('GEMINI-DELTA')
+    step('codex')
+    assert.equal(card().sessionId, 'codex-thread')
+    assert.equal(request().usedRouteCatchUp,true)
+    assert.deepEqual(request().modelTransfer?.messages.map(m => m.id),['GEMINI-DELTA'])
+    step('claude')
+    assert.equal(card().sessionId, 'claude-thread')
+    assert.deepEqual(request().modelTransfer?.messages.map(m => m.id),['CODEX-DELTA','GEMINI-DELTA'])
+    turn('CLAUDE-RETURNED')
+    assert.equal(request().prompt,'next')
+    assert.equal(request().modelTransfer,undefined)
+    step('gemini')
+    assert.equal(card().sessionId,'gemini-thread')
+    assert.deepEqual(request().modelTransfer?.messages.map(m => m.id),['CLAUDE-RETURNED'])
+    turn('GEMINI-RETURNED')
+    step('gemini','gemini-4-carbon')
+    assert.equal(card().sessionId, 'gemini-thread')
+    assert.equal(request().prompt,'next')
+  })
+
+  it('legacy return anchors use a matching recorded native boundary rather than skipping later work', () => {
+    const state = createState()
+    state.columns[0]!.cards['card-1'] = createCard({
+      provider:'codex', model:DEFAULT_CODEX_MODEL, sessionId:'B', sessionModel:DEFAULT_CODEX_MODEL,
+      contextTransfer:{sourceProvider:'claude',sourceModel:'claude-sonnet-5-5',sourceSessionId:'A'},
+      messages:[
+        {id:'a',role:'assistant',content:'old text',createdAt:timestamp,meta:{provider:'claude'}},
+        {id:'end',role:'system',content:'',createdAt:timestamp,meta:{kind:'run-duration',contextUsageSessionId:'A',contextUsageProvider:'claude'}},
+        {id:'b',role:'user',content:'intervening question',createdAt:timestamp},
+        {id:'new',role:'assistant',content:'new text',createdAt:timestamp,meta:{provider:'codex'}},
+      ],
+    })
+    const next = ideReducer(state, {type:'selectCardModel',columnId:'column-1',cardId:'card-1',
+      provider:'claude',model:'claude-sonnet-5-5'})
+    const restored = next.columns[0]!.cards['card-1']!
+    assert.equal(restored.sessionId,'A')
+    assert.equal(restored.providerSessions['claude@sync-after'],'end')
+    const [entry] = archiveCardToHistory([],restored,'D:/repo/one')
+    assert.deepEqual(entry!.providerSessions,restored.providerSessions)
+    const opened = ideReducer({...next,sessionHistory:[entry!]},{type:'restoreSession',columnId:'column-1',entryId:entry!.id})
+    const panel = opened.columns[0]!.layout as PaneNode
+    assert.deepEqual(opened.columns[0]!.cards[panel.activeTabId]!.providerSessions,restored.providerSessions)
+  })
+
+  it('even unsent switches back to a sessionless source keep the full model-transfer path', () => {
+    const state = createState()
+    state.columns[0]!.cards['card-1'] = createCard({
+      provider:'gemini',model:DEFAULT_GEMINI_MODEL,sessionId:undefined,sessionModel:undefined,
+      messages:[{id:'task',role:'user',content:'original',createdAt:timestamp}],
+      contextTransfer:{sourceProvider:'codex',sourceModel:DEFAULT_CODEX_MODEL},
+    })
+    const next = ideReducer(state, {type:'selectCardModel',columnId:'column-1',cardId:'card-1',
+      provider:'codex',model:DEFAULT_CODEX_MODEL})
+    const card = next.columns[0]!.cards['card-1']!
+    const request = resolveChatRequestPayloadForCard({card,resumeSessionId:undefined,language:'en',prompt:'',attachments:[]})
+    assert.ok(request.modelTransfer)
   })
 
   it('does not make an unknown-model legacy session resumable through a transfer anchor', () => {

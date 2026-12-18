@@ -286,6 +286,9 @@ test('the registry cleans up by owner and on shutdown without leaking subscripti
 
   // will-quit 的兜底清理：此时表已空，不应该再重复退订。
   registry.unsubscribeAll()
+  // The final IPC batch can contain a terminal event. Its renderer-side close
+  // can arrive after the main process has already shut down the routes.
+  registry.unsubscribe('sub-a')
   assert.equal(unsubscribed.length, 3)
 })
 
@@ -315,4 +318,195 @@ test('a backend subscribe that throws leaves no ghost route behind', async () =>
 
   assert.equal(registry.size(), 0, 'a throwing subscribe left a route nothing can clean up')
   assert.deepEqual(unsubscribed, [], 'the backend never registered, so do not call unsubscribe')
+})
+
+test('late subscribe results cannot deliver after shutdown or delete the replacement route', async () => {
+  for (const failure of ['missing', 'rejected']) {
+    const calls: string[] = []
+    const registry = createChatStreamSubscriptionRegistry<string>({
+      subscribe: async stream => {
+        calls.push(stream)
+        if (stream === 'old' && failure === 'rejected') throw new Error('old backend disconnected')
+        return { subscribed: stream !== 'old' }
+      },
+      unsubscribe: () => {},
+      deliver: (target, payload) => calls.push(target + ':' + payload.event),
+    })
+    const old = registry.subscribe('old', 'same', 1, 'old-window')
+    registry.unsubscribe('same')
+    await registry.subscribe('new', 'same', 2, 'new-window')
+    assert.deepEqual(await old, { subscribed: false })
+    registry.handleEvent({ subscriptionId: 'same', event: 'delta', data: {} })
+    assert.deepEqual(calls, ['old', 'new', 'new-window:delta'])
+    registry.unsubscribeAll()
+    await registry.subscribe('after-quit', 'late', 2, 'new-window')
+    assert.equal(registry.size(), 0)
+    assert.equal(calls.length, 3)
+  }
+})
+
+test('a subscribe in flight when the quit snapshot starts cannot emit a late failure', async () => {
+  const calls: string[] = []
+  const registry = createChatStreamSubscriptionRegistry<string>({
+    subscribe: async () => ({ subscribed: false }),
+    unsubscribe: id => calls.push('drop:' + id),
+    deliver: (_, event) => calls.push(event.event),
+  })
+  const result = registry.subscribe('s', 'sub', 1, 'owner')
+  registry.unsubscribeAll()
+  await result
+  assert.deepEqual(calls, ['drop:sub'])
+  await registry.subscribe('after-quit', 'late', 2, 'another')
+  assert.equal(registry.size(), 0)
+  assert.deepEqual(calls, ['drop:sub'])
+})
+
+test('desktop backlog distinguishes a replay from identical live characters after head eviction', async () => {
+  const harness = createBackendHarness()
+  harness.manager.createStream(buildRequest('stream-replay'))
+  await waitFor(() => harness.getSink() !== null, 'provider sink was never handed over')
+  const sink = harness.getSink()!
+  try {
+    harness.backend.subscribeChatStream('stream-replay', 'old')
+    for (let i = 0; i < 2010; i++) sink.onDelta('哈', 'keyed')
+    sink.onDelta('答')
+    sink.onDelta('哈', 'keyed')
+    sink.onDelta('复')
+    const live = harness.events.filter(e => e.event === 'delta')
+    harness.backend.unsubscribeChatStream('old')
+    harness.backend.subscribeChatStream('stream-replay', 'new')
+    const replay = harness.events.filter(e => e.subscriptionId === 'new' && e.event === 'delta')
+    assert.equal(replay.length, 2000)
+    assert.deepEqual(replay[0]?.data, { content: '哈', itemId: 'keyed', replayOffset: 13 })
+    assert.deepEqual(replay.at(-2)?.data, { content: '哈', itemId: 'keyed', replayOffset: 2010 })
+    const segmentId = (live.at(-1)?.data as { segmentId?: string }).segmentId
+    assert.ok(segmentId)
+    assert.deepEqual(replay.at(-3)?.data, { content: '答', segmentId, replayOffset: 0 })
+    assert.deepEqual(replay.at(-1)?.data, { content: '复', segmentId, replayOffset: 1 })
+    sink.onDelta('哈', 'keyed')
+    assert.deepEqual(harness.events.at(-1)?.data, { content: '哈', itemId: 'keyed' })
+  } finally {
+    harness.manager.closeAll()
+  }
+})
+
+test('late item ids retain the anonymous segment through coalescing, eviction and retraction', async () => {
+  const harness = createBackendHarness()
+  const id = 'stream-rebind'
+  harness.manager.createStream(buildRequest(id))
+  await waitFor(() => harness.getSink() !== null, 'provider sink was never handed over')
+  const sink = harness.getSink()!
+  try {
+    harness.backend.subscribeChatStream(id, 'live')
+    sink.onDelta('草稿')
+    const { segmentId } = harness.events.at(-1)!.data as { segmentId: string }
+    assert.ok(segmentId)
+    sink.onAssistantMessage({ itemId: 'late', content: '旧答' })
+    sink.onAssistantMessage({ itemId: 'late', content: '旧答复' })
+    for (let i = 0; i < 2000; i++) sink.onDelta('.', 'other')
+    sink.onDelta('！', 'late')
+    sink.onDelta('下一')
+    sink.onAssistantMessage({ itemId: 'late', content: '' })
+    sink.onDelta('条')
+    harness.backend.subscribeChatStream(id, 'replay')
+    const replay = harness.events.filter(e => e.subscriptionId === 'replay')
+    const next = (replay.at(-3)!.data as { segmentId: string }).segmentId
+    assert.notEqual(next, segmentId)
+    assert.deepEqual(replay.at(-4)?.data, { content: '！', itemId: 'late', segmentId, replayOffset: 3 })
+    assert.deepEqual(replay.at(-2)?.data, { itemId: 'late', segmentId, content: '' })
+    assert.deepEqual(replay.at(-1)?.data, { content: '条', segmentId: next, replayOffset: 2 })
+  } finally {
+    harness.manager.closeAll()
+  }
+})
+
+test('reusing a retracted item allocates one distinct bubble for each generation, including after reattach', async () => {
+  const harness = createBackendHarness()
+  const id = 'reused-item'
+  harness.manager.createStream(buildRequest(id))
+  await waitFor(() => harness.getSink() !== null, 'provider sink was never handed over')
+  const sink = harness.getSink()!
+  try {
+    harness.backend.subscribeChatStream(id, 'live')
+    const full = (content: string) => sink.onAssistantMessage({ itemId: 'same', content })
+    sink.onDelta('first', 'same')
+    full('')
+    sink.onDelta('second', 'same')
+    full('second!')
+    full('')
+    full('')
+    full('third')
+    sink.onDelta('!', 'same')
+    harness.backend.subscribeChatStream(id, 'replay')
+    const ids = (sub: string) => harness.events.filter(e => e.subscriptionId === sub)
+      .map(e => (e.data as { segmentId?: string }).segmentId)
+    const first = ids('live')[0]
+    const second = ids('live')[2]
+    const third = ids('live')[6]
+    assert.equal(new Set([first, second, third]).size, 3)
+    assert.deepEqual(ids('live'), [first, first, second, second, second, second, third, third])
+    assert.deepEqual(ids('replay'), [first, first, second, second, second, third, third])
+  } finally {
+    harness.manager.closeAll()
+  }
+})
+
+test('each log emission keeps its own identity when delivered to a second subscriber', async () => {
+  const harness = createBackendHarness()
+  const id = 'log-stream'
+  harness.manager.createStream(buildRequest(id))
+  await waitFor(() => harness.getSink() !== null, 'provider sink was never handed over')
+  try {
+    harness.backend.subscribeChatStream(id, 'live')
+    harness.getSink()!.onLog('status')
+    harness.getSink()!.onLog('status')
+    harness.backend.subscribeChatStream(id, 'replay')
+    const ids = (sub: string) => harness.events
+      .filter(e => e.subscriptionId === sub && e.event === 'log')
+      .map(e => (e.data as { messageId?: string }).messageId)
+    assert.deepEqual(ids('live'), ids('replay'))
+    assert.ok(ids('live').every(Boolean))
+    assert.equal(new Set(ids('live')).size, 2)
+  } finally {
+    harness.manager.closeAll()
+  }
+})
+
+test('backlog positions retain the leading space removed on disk even if it has rolled off', async () => {
+  const harness = createBackendHarness()
+  harness.manager.createStream({ ...buildRequest('stream-trim'), provider: 'claude' })
+  await waitFor(() => harness.getSink() !== null, 'provider sink was never handed over')
+  const sink = harness.getSink()!
+  try {
+    sink.onDelta('\r\n', 'item')
+    sink.onDelta('  甲', 'item')
+    for (let i = 0; i < 2000; i++) sink.onDelta('乙', 'item')
+    harness.backend.subscribeChatStream('stream-trim', 'replay')
+    assert.deepEqual(harness.events[0]?.data, {
+      itemId: 'item', content: '乙', replayOffset: 5, replayLeading: 4,
+    })
+  } finally {
+    harness.manager.closeAll()
+  }
+})
+
+test('a just-completed answer survives a full desktop replay window and keeps its first position', async () => {
+  const harness = createBackendHarness()
+  const id = 'full-window'
+  harness.manager.createStream(buildRequest(id))
+  try {
+    await waitFor(() => harness.getSink() !== null, 'provider sink was never handed over')
+    const sink = harness.getSink()!
+    sink.onAssistantMessage({ itemId: 'a', content: '未完成' })
+    for (let i = 0; i < 1999; i++) sink.onDelta('哈', 'other')
+    sink.onAssistantMessage({ itemId: 'a', content: '完整答案' })
+    sink.onDelta('！', 'other')
+    harness.backend.subscribeChatStream(id, 'replay')
+    const replay = harness.events.filter(e => e.subscriptionId === 'replay')
+    assert.equal(replay.length, 2000)
+    assert.deepEqual(replay[0]?.data, { itemId: 'a', content: '完整答案' })
+    assert.deepEqual(replay.at(-1)?.data, { itemId: 'other', content: '！', replayOffset: 1999 })
+  } finally {
+    harness.manager.closeAll()
+  }
 })

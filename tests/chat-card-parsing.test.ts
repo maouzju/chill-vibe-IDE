@@ -591,6 +591,20 @@ test('buildRenderableMessages keeps real markdown lists while removing only empt
   }
 })
 
+test('transcript cleanup preserves nested fence examples and indented controls', () => {
+  for (const provider of ['claude', 'codex']) {
+    for (const content of [
+      '- ~~~xml\n  call\n  -\n  <invoke name="Write">inside</invoke>\n  ~~~',
+      '    <chill-vibe-pending>example</chill-vibe-pending>',
+      '~~~xml\n```\ncall\n-\n```\n~~~',
+    ]) {
+      const [entry] = buildRenderableMessages([makeMessage({ content, meta: { provider } })])
+      assert.ok(entry?.type === 'message')
+      assert.equal(entry.message.content, content)
+    }
+  }
+})
+
 test('buildRenderableMessages keeps standalone dash inside fenced code blocks', () => {
   const message = makeMessage({
     id: 'code-block-dash',

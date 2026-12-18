@@ -15,6 +15,10 @@ import type { Provider } from './schema.js'
 // between Claude 2.1.322, Codex 0.177.3 and Gemini 0.72.0, including Claude keepalive reuse.
 // 2026-12-17: probe-codex-stale-resume.mts — 0.177.3 rejects empty and missing rollouts before
 // turn/start. Verified replay with an image and native resume in a second process; no version change.
+// 2026-12-17: probe-codex-transfer.mts — 0.177.3 accepted a 329k-character tool result and
+// an inline image, then resumed without replay. turn/start input limit: 1,048,576 characters.
+// 2026-12-17: probe-model-transfer.mjs — Claude 2.1.322, Codex 0.177.3 and Gemini 0.72.0
+// accepted six-way handoffs and native follow-ups, including a Gemini --resume model change.
 // 2026-09-29 升级实测：claude 2.1.280→2.1.284 --help 只增不删，stream-json/软打断/--resume 全通；
 // codex 0.156.1→0.158.0 app-server 协议 schema 只增不删（gatewayOAuth 等），工具表逐项一致，真实回合通过。
 // 2026-11-10 claude 2.1.284→2.1.322：用到的 21 个参数 --help 全在，stream-json 实跑 + stream-json 输入 --resume 通过。

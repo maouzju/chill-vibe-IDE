@@ -20,7 +20,7 @@ type StreamContextUsageEvent = { used?: number; size?: number; reset?: true }
 | `result` | `modelUsage[*].contextWindow` → `size` |
 | `system` / `compact_boundary` | `reset`；`trigger !== 'manual'` 时另发 `compaction` 活动 |
 
-只认 `parent_tool_use_id` 为空的事件（主线程）。`message_delta` 没带输入侧字段时不报，避免占用骤降成只有输出。
+只认 `parent_tool_use_id` 为空的事件（主线程），缺省、`null` 和空白字符串按同一口径处理。`message_delta` 没带输入侧字段时不报，避免占用骤降成只有输出。
 手动 `/compact` 回合**不发** `compaction` 活动：渲染端已经为用户敲的 `/compact` 建了边界，再发会重复。
 
 被否决：把阈值传给 CLI（`CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`）——实测 `-p` 模式下不生效。
@@ -49,6 +49,8 @@ type StreamContextUsageEvent = { used?: number; size?: number; reset?: true }
   一个纯文字气泡不值得再抄一遍斜杠菜单那套定位。
 
 ### 最近一次回落（D3，2026-12-14）
+
+恢复请求发出前就对齐目标会话。Codex 的已知线程不一定再发 session 通知；等通知才清掉旧号会把新读数持久化到错误的会话。原地续传保留未结算的实时值，换号重新等实测；丢档重放不借用旧读数。
 
 - 只比较同一原生会话的主线程实测用量：窗口相同且百分比下降时显示百分比；窗口未知时按 token 比，窗口确定改变时不连线。没有明确原因只显示「最近回落」和数字。
 - reset 表明实际发生了压缩；CLI 声明手动/自动时才标注类型。发送前压缩还需要请求上已有的 `origin: auto-compact`，不能由看到 `/compact` 字样反推。reset 到新读数之间保留旧读数和「等待新读数」，不出百分比或阈值提示。

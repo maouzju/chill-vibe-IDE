@@ -13,8 +13,9 @@ import type {
   StreamCompletion,
 } from '../shared/schema'
 import { findPaneInLayout, hasChatMessageId } from './state'
+import { claudeQuestionBlocks } from '../shared/claude-text-context'
 import { getLocaleText } from '../shared/i18n'
-import { AUTOMATIONBOARD_TOOL_MODEL, BRAINSTORM_TOOL_MODEL, GIT_TOOL_MODEL, STICKYNOTE_TOOL_MODEL } from '../shared/models'
+import { AUTOMATIONBOARD_TOOL_MODEL, BRAINSTORM_TOOL_MODEL, GIT_TOOL_MODEL, STICKYNOTE_TOOL_MODEL, isToolCardModel } from '../shared/models'
 import type { ChatStreamSource } from './api'
 import type { SendMessageOrigin } from './components/deferred-send-queue'
 import { selectDockedAgentStatus } from './components/chat-card-parsing'
@@ -41,6 +42,7 @@ export type ActiveStream = {
   source: ChatStreamSource
   assistantMessageId?: string
   assistantItemId?: string
+  assistantSegmentId?: string
   suppressOutputAfterAskUser?: boolean
 }
 
@@ -207,11 +209,16 @@ export const resolvePaneTabTitle = (
   card: {
     title: string
     model: string
+    toolTabTitle?: string
     stickyNote?: string
     wakeTimerQueuedSends?: readonly unknown[]
   },
   labels: { fallbackTitle: string; pendingWakeTitle: string },
 ) => {
+  if (card.toolTabTitle && isToolCardModel(card.model)) {
+    return card.toolTabTitle
+  }
+
   if (card.model === GIT_TOOL_MODEL) {
     return 'Git'
   }
@@ -438,10 +445,10 @@ export const isFirstOpenState = (state: AppState) => {
   return matchesDefaultLayout && allCardsIdle
 }
 
-export const createLogMessages = (provider: Provider, message: string) => {
+export const createLogMessages = (provider: Provider, message: string, messageId?: string) => {
   const normalized = message
     .split(/\r?\n/)
-    .map((line) => line.replace(/\s+$/g, ''))
+    .map((line) => line.trimEnd())
     .join('\n')
     .trim()
 
@@ -449,12 +456,9 @@ export const createLogMessages = (provider: Provider, message: string) => {
     return []
   }
 
-  return [
-    createMessage('system', normalized, {
-      kind: 'log',
-      provider,
-    }),
-  ]
+  const log = createMessage('system', normalized, { kind: 'log', provider })
+  if (messageId) log.id = messageId
+  return [log]
 }
 
 // 症状：把一张正在跑的卡片拖到另一个工作区后，reducer 会 rebind 卡片（清 session、状态置 idle），
@@ -648,6 +652,38 @@ export const createStoppedRunMessage = (
 export const createStructuredMessageId = (provider: Provider, streamId: string, itemId: string) =>
   `${provider}:${streamId}:item:${itemId}`
 
+// 2026-12-17：首次接入只剩第 50 字后的「尾巴」，第二次重挂成了「尾巴尾巴」。
+// 只在真的缺了一段时记下绝对位置差，不保存额外正文。整条覆盖后基准重新归零。
+// 不能按尾部文字去重：完全相同的下一片可能正是用户要看到的第三个「哈」。
+export const alignStreamReplay = (
+  saved: ChatMessage,
+  content: string,
+  offset: number,
+  leading: number,
+): { content: string; repaired?: ChatMessage } => {
+  const gap = Number(saved.meta?.streamGap)
+  let start = offset
+  if (Number.isSafeInteger(gap) && gap > 0) {
+    start -= gap
+    if (start < 0) {
+      content = content.slice(-start)
+      start = 0
+    }
+  } else if (saved.meta?.provider === 'claude' && saved.content && !/^\s/.test(saved.content)) {
+    start -= leading
+    if (!start) content = content.trimStart()
+  }
+  if (start > saved.content.length) {
+    return {
+      content,
+      repaired: { ...saved, meta: { ...saved.meta, streamGap: String(offset - saved.content.length) } },
+    }
+  }
+  const overlap = Math.min(content.length, saved.content.length - start)
+  return { content: overlap > 0 && saved.content.startsWith(content.slice(0, overlap), start)
+    ? content.slice(overlap) : content }
+}
+
 export const resolveStreamedAssistantMessageTarget = ({
   messages,
   provider,
@@ -695,11 +731,13 @@ export const resolveStreamedAssistantMessageTarget = ({
     }
   }
 
-  if (activeMessageId && !activeItemId) {
-    return { messageId: activeMessageId }
+  const anonymousId = linkedMessageId ?? (!activeItemId ? activeMessageId : undefined)
+  if (anonymousId && hasChatMessageId(messages, anonymousId)) {
+    return { messageId: anonymousId }
   }
 
   const message = createMessage('assistant', '', { provider })
+  if (linkedMessageId) message.id = linkedMessageId
   return {
     messageId: message.id,
     messageToAppend: {
@@ -734,7 +772,7 @@ export const createStructuredAssistantMessage = (
   payload: StreamAssistantMessage,
   model?: string,
 ): ChatMessage => ({
-  id: createStructuredMessageId(provider, streamId, getStructuredMessageKey(payload)),
+  id: payload.segmentId ?? createStructuredMessageId(provider, streamId, getStructuredMessageKey(payload)),
   role: 'assistant',
   content: payload.content,
   createdAt: new Date().toISOString(),
@@ -773,15 +811,17 @@ export const finalizeStreamedAssistantMessage = (
 
     if (existingIndex >= 0) {
       const existing = messages[existingIndex]!
-      const nextMeta = {
+      const nextMeta: NonNullable<ChatMessage['meta']> = {
         ...(existing.meta ?? {}),
         provider,
         itemId: payload.itemId,
         ...(normalizedModel ? { model: normalizedModel } : {}),
       }
+      delete nextMeta.streamGap
 
       if (
         existing.content === payload.content &&
+        !existing.meta?.streamGap &&
         existing.meta?.provider === provider &&
         existing.meta?.itemId === payload.itemId &&
         (!normalizedModel || existing.meta?.model === normalizedModel)
@@ -811,6 +851,7 @@ export const finalizeStreamedAssistantMessage = (
 
   if (
     messages[existingIndex]?.content === nextMessage.content &&
+    !messages[existingIndex]?.meta?.streamGap &&
     messages[existingIndex]?.meta?.provider === nextMessage.meta?.provider &&
     messages[existingIndex]?.meta?.itemId === nextMessage.meta?.itemId &&
     (!normalizedModel || messages[existingIndex]?.meta?.model === normalizedModel)
@@ -845,18 +886,22 @@ export const createStructuredActivityMessage = (
   },
 })
 
-// 末块可能还在传，缺闭合时一直消费到文末；不能为每个起点回溯余下全文。
-const askUserXmlBlockGlobalPattern = /<ask-user-question>[\s\S]*?(?:<\/ask-user-question>|$)/gi
-const askUserXmlStartPattern = /<ask-user-question>/i
 const emptyMarkdownFencePattern = /```[a-zA-Z0-9]*\s*```/g
 
-const stripAskUserXmlBlocksFromAssistantText = (content: string) =>
-  content
-    .replace(askUserXmlBlockGlobalPattern, '')
+const stripAskUserXmlBlocksFromAssistantText = (content: string) => {
+  let cursor = 0
+  let result = ''
+  for (const { from, to } of claudeQuestionBlocks(content)) {
+    result += content.slice(cursor, from)
+    cursor = to
+  }
+  if (!cursor) return content
+  return (result + content.slice(cursor))
     .replace(emptyMarkdownFencePattern, '')
     .replace(/(?<![ \t])[ \t]+\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim()
+}
 
 export const finalizeStructuredActivityMessage = (
   messages: ChatMessage[],
@@ -873,13 +918,11 @@ export const finalizeStructuredActivityMessage = (
   const existingStructuredIndex = messages.findIndex((message) => message.id === nextMessage.id)
   const streamingContent =
     streamingIndex >= 0 ? messages[streamingIndex]?.content ?? '' : ''
-  const streamingHasAskUserXmlBlock =
-    payload.kind === 'ask-user' &&
-    askUserXmlStartPattern.test(streamingContent)
   const strippedStreamingContent =
-    streamingHasAskUserXmlBlock
+    payload.kind === 'ask-user'
       ? stripAskUserXmlBlocksFromAssistantText(streamingContent)
       : streamingContent
+  const streamingHasAskUserXmlBlock = strippedStreamingContent !== streamingContent
   // Only drop the live streaming bubble when it is purely a synthetic
   // <ask-user-question> XML blob that the structured card is replacing. If Claude
   // produced real prose before that XML, keep the prose and strip only the XML so

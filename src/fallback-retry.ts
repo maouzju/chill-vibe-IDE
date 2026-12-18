@@ -1,4 +1,5 @@
 import type { ChatMessage } from '../shared/schema'
+import { stripRequestIds } from '../shared/stream-error-text'
 
 // 兜底重试：断线续传（短间隔、有预算）兜不住的终态报错不再停在「错误中断」，
 // 而是按 5 → 10 → … → 30 分钟（封顶）的间隔无限自动续传，直到成功或用户接手。
@@ -34,8 +35,7 @@ const isErrorMessage = (message: ChatMessage) =>
   (message.role === 'assistant' && !message.meta?.structuredData && /^\s*API Error\b/i.test(message.content))
 
 // 中转站每次失败的 request id 都不同，但对用户是同一句报错，比较前剥掉。
-const errorKey = (message: ChatMessage) =>
-  message.content.replace(/\s*\(request id:[^)]*\)/gi, '').trim()
+const errorKey = (message: ChatMessage) => stripRequestIds(message.content, true).trim()
 
 // 症状：429/503 中转抽风时，每次兜底续传 CLI 都先做几步工具/命令再撞上同一句报错，
 //   2026-11-18 截图一轮里堆了 15 条同文「API Error: …(429)」，聊天流被刷屏。

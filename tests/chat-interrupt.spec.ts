@@ -776,6 +776,104 @@ for (const firstKeyed of [true, false]) {
   }
 }
 
+test('replayed deltas for earlier items cannot split or steal the active unkeyed reply', async ({ page }) => {
+  const mock = await installMockApis(page)
+  await page.goto(appUrl)
+  await emitStreamEvent(page, 'stream-1', 'session', { sessionId: 'session-1' })
+  const snapshots = await page.evaluate(() => {
+    const bridge = window as StreamTestWindow
+    const send = (name: string, payload: unknown) => bridge.__emitMockChatStreamEvent('stream-1', name, payload)
+    const api = window.electronAPI!
+    const original = api.queueStateSave
+    const history: string[][] = []
+    api.queueStateSave = state => {
+      history.push(state.columns[0]!.cards['card-1']!.messages.map(m => m.content))
+      return original(state)
+    }
+    try {
+      send('delta', { itemId: 'a', content: 'A' })
+      send('delta', { content: 'B' })
+      send('delta', { itemId: 'a', content: '1' })
+      send('delta', { content: '2' })
+      window.dispatchEvent(new Event('chill-vibe:flush-state-before-quit'))
+      send('assistant_message', { itemId: 'b', content: 'B2' })
+      send('delta', { content: 'C' })
+      send('delta', { itemId: 'b', content: '3' })
+      send('assistant_message', { itemId: 'b', content: 'B3' })
+      send('delta', { content: '4' })
+      window.dispatchEvent(new Event('chill-vibe:flush-state-before-quit'))
+    } finally {
+      api.queueStateSave = original
+    }
+    return history
+  })
+  expect.soft(snapshots).toEqual([['Still answering', 'A1', 'B2'], ['Still answering', 'A1', 'B3', 'C4']])
+  await expect(page.getByText('C4', { exact: true }).first()).toBeVisible()
+  await page.evaluate(() => window.dispatchEvent(new Event('pagehide')))
+  await expect.poll(() => mock.readState().columns[0]!.cards['card-1']!.messages.map(m => m.content))
+    .toEqual(['Still answering', 'A1', 'B3', 'C4'])
+})
+
+test('a quit snapshot drains pending tools and text together with the focused draft, without a second write', async ({ page }) => {
+  await installMockApis(page)
+  await page.goto(appUrl)
+  await emitStreamEvent(page, 'stream-1', 'session', { sessionId: 'session-1' })
+  const input = getActiveComposerTextarea(page)
+  await input.fill('正在打字')
+  const snapshots = await page.evaluate(async () => {
+    const bridge = window as typeof window & {
+      __emitMockChatStreamEvent: (streamId: string, eventName: string, data: unknown) => number
+    }
+    const api = window.electronAPI!
+    const original = api.queueStateSave
+    const saved: Array<{ draft: string; entries: string[] }> = []
+    api.queueStateSave = state => {
+      const card = state.columns[0]!.cards['card-1']!
+      saved.push({ draft: card.draft ?? '', entries: card.messages.map(m => m.meta?.kind ?? m.content) })
+    }
+    try {
+      const send = (event: string, data: unknown) => bridge.__emitMockChatStreamEvent('stream-1', event, data)
+      send('activity', { kind: 'command', itemId: 'cmd', status: 'completed', command: 'echo hi' })
+      send('delta', { itemId: 'reply', content: '最后一段' })
+      window.dispatchEvent(new Event('chill-vibe:flush-state-before-quit'))
+      await new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done())))
+      window.dispatchEvent(new Event('beforeunload'))
+      return saved
+    } finally {
+      api.queueStateSave = original
+    }
+  })
+  expect(snapshots).toEqual([{ draft: '正在打字', entries: ['Still answering', 'command', '最后一段'] }])
+  await expect(input).toBeFocused()
+})
+
+test('a burst of tool events keeps arrival order across log, compaction and new text boundaries', async ({ page }) => {
+  const mock = await installMockApis(page)
+  await page.goto(appUrl)
+  await emitStreamEvent(page, 'stream-1', 'session', { sessionId: 'session-1' })
+  await page.evaluate(() => {
+    const bridge = window as typeof window & {
+      __emitMockChatStreamEvent: (streamId: string, eventName: string, data: unknown) => number
+    }
+    const send = (event: string, data: unknown) => bridge.__emitMockChatStreamEvent('stream-1', event, data)
+    const command = (itemId: string) => send('activity', { kind: 'command', itemId, status: 'completed', command: 'echo hi' })
+    command('before-log')
+    send('log', { message: 'log' })
+    command('before-compact')
+    send('activity', { kind: 'compaction', itemId: 'boundary', trigger: 'manual' })
+    command('before-reply')
+    send('delta', { itemId: 'reply', content: 'a' })
+    send('assistant_message', { itemId: 'reply', content: 'answer' })
+  })
+  await expect(page.getByText('answer', { exact: true }).first()).toBeVisible()
+  await page.evaluate(() => window.dispatchEvent(new Event('pagehide')))
+  const history = () => mock.readState().columns[0]!.cards['card-1']!.messages
+  await expect.poll(() => history().some(m => m.content === 'answer')).toBe(true)
+  const keys = history().map(m => m.meta?.itemId ?? m.content)
+  expect(keys.filter(key => ['before-log', 'log', 'before-compact', '/compact', 'before-reply', 'reply'].includes(key)))
+    .toEqual(['before-log', 'log', 'before-compact', '/compact', 'before-reply', 'reply'])
+})
+
 test('idle Claude send clears and refocuses the composer before slow request startup finishes', async ({
   page,
 }) => {
@@ -2711,3 +2809,261 @@ test('Astra sends a dropped WAV and a single explicit persistent task', async ({
   expect(body.prompt).toBe('/persistent review this clip')
   expect(body.attachments).toEqual([{ id: 'sample.wav', fileName: 'take.WAV', mimeType: 'audio/wav', sizeBytes: 32044 }])
 })
+
+test('a late stop failure cannot take over a new stream on the same card', async ({ page }) => {
+  const mock = await installMockApis(page)
+  await page.goto(appUrl)
+  await emitStreamEvent(page, 'stream-1', 'session', { sessionId: 'session-1' })
+  await page.evaluate(() => {
+    window.electronAPI!.stopChat = () => new Promise((_, reject) => {
+      window.addEventListener('test:late-stop-failure', () => reject(new Error('late-stop-error')), { once: true })
+    })
+  })
+  await page.locator('.pane-tab-panel.is-active .composer').getByRole('button', { name: /Stop/ }).first().click()
+  await emitStreamEvent(page, 'stream-1', 'done', { stopped: true })
+  await getActiveComposerTextarea(page).fill('Start a new reply')
+  await page.getByRole('button', { name: 'Send message' }).click()
+  await expect.poll(() => mock.readChatRequests().length).toBe(1)
+  const next = mock.requestStreamId(0)
+  await emitStreamEvent(page, next, 'delta', { itemId: 'next', content: 'new' })
+  await page.evaluate(() => window.dispatchEvent(new Event('test:late-stop-failure')))
+  await emitStreamEvent(page, next, 'delta', { itemId: 'next', content: ' answer' })
+  await page.evaluate(() => window.dispatchEvent(new Event('pagehide')))
+  await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.messages.at(-1)?.content).toBe('new answer')
+  expect(mock.readState().columns[0]?.cards['card-1']).toMatchObject({ status: 'streaming', streamId: next })
+})
+
+test('two reconnects after missing the start of a long reply never append its retained suffix twice', async ({ page }) => {
+  const mock = await installMockApis(page, { initialCard: {
+    status: 'streaming', streamId: 'stream-1', sessionId: 'session-1', messages: [],
+  } })
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt) await page.reload()
+    else await page.goto(appUrl)
+    await emitStreamEvent(page, 'stream-1', 'session', { sessionId: 'session-1' })
+    await page.evaluate((again) => {
+      const send = (data: unknown) => (window as StreamTestWindow).__emitMockChatStreamEvent('stream-1', 'delta', data)
+      send({ itemId: 'a', content: '尾巴', replayOffset: 50 })
+      send({ segmentId: 'anon', content: '哈', replayOffset: 70 })
+      if (again) {
+        send({ itemId: 'a', content: '！', replayOffset: 52 })
+        send({ segmentId: 'anon', content: '哈' })
+      }
+      window.dispatchEvent(new Event('pagehide'))
+    }, attempt)
+    await expect.poll(() => mock.readState().columns[0]!.cards['card-1']!.messages.map(m => m.content))
+      .toEqual(attempt ? ['尾巴！', '哈哈'] : ['尾巴', '哈'])
+  }
+})
+
+test('a terminal for an evicted item cannot adopt a server-identified anonymous reply', async ({ page }) => {
+  const mock = await installMockApis(page, { initialCard: {
+    status: 'streaming', streamId: 'stream-1', sessionId: 'session-1', messages: [],
+  } })
+  await page.goto(appUrl)
+  await emitStreamEvent(page, 'stream-1', 'session', { sessionId: 'session-1' })
+  await page.evaluate(() => {
+    const send = (name: string, data: unknown) =>
+      (window as StreamTestWindow).__emitMockChatStreamEvent('stream-1', name, data)
+    send('delta', { segmentId: 'new', content: '这一', replayOffset: 0 })
+    send('assistant_message', { itemId: 'evicted', content: '早先的答复' })
+    send('delta', { segmentId: 'new', content: '句' })
+    window.dispatchEvent(new Event('pagehide'))
+  })
+  await expect.poll(() => mock.readState().columns[0]!.cards['card-1']!.messages.map(m => [m.id, m.content]))
+    .toEqual([['new', '这一句'], ['codex:stream-1:item:evicted', '早先的答复']])
+})
+
+test('a reattached stream appends only the unseen replay suffix and retains real repeated words', async ({ page }) => {
+  const mock = await installMockApis(page, { initialCard: {
+    status: 'streaming', streamId: 'stream-1', sessionId: 'session-1',
+    messages: ['哈哈', '这是正文', '已有文字'].map((content, i) => ({
+      id: i === 2 ? 'anon' : 'codex:stream-1:item:' + i,
+      role: 'assistant' as const, content, createdAt: new Date().toISOString(),
+      meta: i === 2 ? { provider: 'codex' } : { provider: 'codex', itemId: String(i) },
+    })),
+  } })
+  await page.goto(appUrl)
+  await emitStreamEvent(page, 'stream-1', 'session', { sessionId: 'session-1' })
+  const saved = await page.evaluate(() => {
+    const bridge = window as StreamTestWindow
+    const delta = (payload: unknown) => bridge.__emitMockChatStreamEvent('stream-1', 'delta', payload)
+    const api = window.electronAPI!
+    const snapshots: string[][] = []
+    const original = api.queueStateSave
+    api.queueStateSave = state => {
+      snapshots.push(state.columns[0]!.cards['card-1']!.messages.map(m => m.content))
+      return original(state)
+    }
+    try {
+      delta({ itemId: '0', content: '哈', replayOffset: 0 })
+      delta({ itemId: '1', content: '正文。', replayOffset: 2 })
+      delta({ itemId: '0', content: '哈', replayOffset: 1 })
+      delta({ segmentId: 'anon', content: '已有文字', replayOffset: 0 })
+      delta({ itemId: '0', content: '哈' })
+      delta({ segmentId: 'anon', content: '继续' })
+      window.dispatchEvent(new Event('chill-vibe:flush-state-before-quit'))
+    } finally { api.queueStateSave = original }
+    return snapshots
+  })
+  expect(saved).toEqual([['哈哈哈', '这是正文。', '已有文字继续']])
+  await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.messages.map(m => m.content))
+    .toEqual(saved[0])
+})
+
+test('a replayed replacement resets only its own saved prefix before later deltas', async ({ page }) => {
+  await installMockApis(page, { initialCard: {
+    status: 'streaming', streamId: 'stream-1', sessionId: 'session-1',
+    messages: ['A22', 'B3', 'C4'].map(content => ({
+      id: 'codex:stream-1:item:' + content[0], role: 'assistant' as const, content,
+      createdAt: new Date().toISOString(), meta: { provider: 'codex', itemId: content[0]! },
+    })),
+  } })
+  await page.goto(appUrl)
+  await emitStreamEvent(page, 'stream-1', 'session', { sessionId: 'session-1' })
+  const saved = await page.evaluate(() => {
+    const send = (event: string, data: unknown) =>
+      (window as StreamTestWindow).__emitMockChatStreamEvent('stream-1', event, data)
+    const snapshots: string[][] = []
+    const api = window.electronAPI!
+    const original = api.queueStateSave
+    api.queueStateSave = state => {
+      snapshots.push(state.columns[0]!.cards['card-1']!.messages.map(m => m.content))
+      return original(state)
+    }
+    try {
+      // First replay event is already a full frame (the previous delta rolled off).
+      send('assistant_message', { itemId: 'A', content: 'A' })
+      send('delta', { itemId: 'A', content: '2', replayOffset: 1 })
+      send('delta', { itemId: 'B', content: 'B', replayOffset: 0 })
+      send('assistant_message', { itemId: 'B', content: 'B' })
+      send('delta', { itemId: 'B', content: '3', replayOffset: 1 })
+      send('delta', { itemId: 'C', content: '4!', replayOffset: 1 })
+      send('delta', { itemId: 'A', content: '2', replayOffset: 2 })
+      send('delta', { itemId: 'A', content: '2' })
+      window.dispatchEvent(new Event('chill-vibe:flush-state-before-quit'))
+    } finally { api.queueStateSave = original }
+    return snapshots
+  })
+  expect(saved).toEqual([['A222', 'B3', 'C4!']])
+})
+
+test('a late-keyed reply survives a rolled-off start and its retraction leaves the next reply alone', async ({ page }) => {
+  const mock = await installMockApis(page, { initialCard: {
+    status: 'streaming', streamId: 'stream-1', sessionId: 'session-1',
+    messages: [{ id: 'original', role: 'assistant', content: '旧答', createdAt: new Date().toISOString(),
+      meta: { provider: 'codex', itemId: 'late' } }],
+  } })
+  await page.goto(appUrl)
+  await emitStreamEvent(page, 'stream-1', 'session', { sessionId: 'session-1' })
+  await page.evaluate(() => {
+    const send = (event: string, data: unknown) =>
+      (window as StreamTestWindow).__emitMockChatStreamEvent('stream-1', event, data)
+    send('delta', { itemId: 'late', segmentId: 'original', content: '答复', replayOffset: 1 })
+    send('delta', { segmentId: 'next', content: '下一', replayOffset: 0 })
+    window.dispatchEvent(new Event('pagehide'))
+  })
+  await expect.poll(() => mock.readState().columns[0]!.cards['card-1']!.messages.map(m => m.content))
+    .toEqual(['旧答复', '下一'])
+  await page.evaluate(() => {
+    const send = (event: string, data: unknown) =>
+      (window as StreamTestWindow).__emitMockChatStreamEvent('stream-1', event, data)
+    send('assistant_message', { itemId: 'late', segmentId: 'original', content: '' })
+    send('delta', { segmentId: 'next', content: '条' })
+    window.dispatchEvent(new Event('pagehide'))
+  })
+  await expect.poll(() => mock.readState().columns[0]!.cards['card-1']!.messages.map(m => m.content))
+    .toEqual(['下一条'])
+})
+
+test('stream log replay reuses its saved message but accepts a new identical line', async ({ page }) => {
+  const mock = await installMockApis(page, { initialCard: {
+    status: 'streaming', streamId: 'stream-1', sessionId: 'session-1',
+    messages: [{ id: 'log-1', role: 'system', content: 'status', createdAt: new Date().toISOString(),
+      meta: { provider: 'codex', kind: 'log' } }],
+  } })
+  await page.goto(appUrl)
+  await emitStreamEvent(page, 'stream-1', 'log', { messageId: 'log-1', message: 'status' })
+  await emitStreamEvent(page, 'stream-1', 'log', { messageId: 'log-2', message: 'status' })
+  await page.evaluate(() => window.dispatchEvent(new Event('pagehide')))
+  await expect.poll(() => mock.readState().columns[0]!.cards['card-1']!.messages.map(m => m.id))
+    .toEqual(['log-1', 'log-2'])
+})
+
+test('a retraction without a visible matching item cannot delete the current unkeyed answer', async ({ page }) => {
+  const mock = await installMockApis(page)
+  await page.goto(appUrl)
+  await emitStreamEvent(page, 'stream-1', 'session', { sessionId: 'session-1' })
+  await page.evaluate(() => {
+    const send = (event: string, data: unknown) =>
+      (window as StreamTestWindow).__emitMockChatStreamEvent('stream-1', event, data)
+    send('delta', { content: '保留' })
+    send('assistant_message', { itemId: 'never-shown', content: '' })
+    send('delta', { content: '这句话' })
+    send('assistant_message', { itemId: 'never-shown', content: '' })
+    window.dispatchEvent(new Event('pagehide'))
+  })
+  await expect.poll(() => mock.readState().columns[0]!.cards['card-1']!.messages.map(m => m.content))
+    .toEqual(['Still answering', '保留这句话'])
+})
+
+test('replay offsets survive leading whitespace trimmed by Claude persistence across separate chunks', async ({ page }) => {
+  const mock = await installMockApis(page, { initialCard: {
+    status: 'streaming', streamId: 'stream-1', sessionId: 'session-1', provider: 'claude',
+    messages: [{ id: 'claude:stream-1:item:a', role: 'assistant', content: '第一行', createdAt: new Date().toISOString(),
+      meta: { provider: 'claude', itemId: 'a' } }],
+  } })
+  await page.goto(appUrl)
+  await emitStreamEvent(page, 'stream-1', 'session', { sessionId: 'session-1' })
+  await page.evaluate(() => {
+    const send = (content: string, replayOffset?: number, replayLeading?: number) => (window as StreamTestWindow)
+      .__emitMockChatStreamEvent('stream-1', 'delta', { itemId: 'a', content, replayOffset, replayLeading })
+    send('\r\n', 0)
+    send('  第一', 2, 2)
+    send('行\n第二行', 6, 4)
+    send('。')
+    window.dispatchEvent(new Event('pagehide'))
+  })
+  await expect.poll(() => mock.readState().columns[0]!.cards['card-1']!.messages.map(m => m.content))
+    .toEqual(['第一行\n第二行。'])
+})
+
+for (const kind of ['pending', 'confident-close'] as const) {
+  test('a replay gap before a ' + kind + ' example cannot control the session', async ({ page }) => {
+    const mock = await installMockApis(page, {
+      confidentCloseEnabled: true,
+      initialCard: { status: 'streaming', streamId: 'stream-1', sessionId: 'session-1', messages: [] },
+    })
+    await page.goto(appUrl)
+    const missing = 'Example:\n~~~xml\n'
+    const content = '<chill-vibe-' + kind + '>not a command</chill-vibe-' + kind + '>\n~~~\nEnd.'
+    await emitStreamEvent(page, 'stream-1', 'delta', { itemId: 'a', content, replayOffset: missing.length })
+    await page.evaluate(() => window.dispatchEvent(new Event('pagehide')))
+    const current = () => mock.readState().columns[0]?.cards['card-1']
+    await expect.poll(() => current()?.messages[0]?.meta?.streamGap).toBe(String(missing.length))
+    await emitStreamEvent(page, 'stream-1', 'done', {})
+    await expect.poll(() => current()?.status).toBe('idle')
+    await page.waitForTimeout(2500)
+    expect(current()).toBeTruthy()
+    expect(current()?.backgroundWorkPending).not.toBe(true)
+    await expect(page.locator('.message-assistant').first()).toContainText('not a command')
+  })
+
+  test('a long fenced ' + kind + ' example cannot take over the completed session', async ({ page }) => {
+    const mock = await installMockApis(page, {
+      confidentCloseEnabled: true,
+      initialCard: { status: 'streaming', streamId: 'stream-1', sessionId: 'session-1', messages: [] },
+    })
+    await page.goto(appUrl)
+    const content = 'Example:\n~~~xml\n' + 'sample line\n'.repeat(390) +
+      '<chill-vibe-' + kind + '>not a command</chill-vibe-' + kind + '>\n~~~\nEnd.'
+    await emitStreamEvent(page, 'stream-1', 'delta', { content })
+    await emitStreamEvent(page, 'stream-1', 'done', {})
+    await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.status).toBe('idle')
+    await page.waitForTimeout(2500)
+    await expect(page.locator('.confident-close-notice')).toHaveCount(0)
+    const card = mock.readState().columns[0]?.cards['card-1']
+    expect(card).toBeTruthy()
+    expect(card?.backgroundWorkPending).not.toBe(true)
+  })
+}

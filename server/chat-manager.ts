@@ -65,6 +65,8 @@ type StreamAssistantMessageEnvelope = {
 
 type StreamSubscriber = (payload: StreamEnvelope) => void
 
+type TextPosition = { length: number; leading: number; segmentId?: string; retracted?: boolean }
+
 type StreamRecord = {
   id: string
   cardId?: string
@@ -72,6 +74,8 @@ type StreamRecord = {
   // ChatStopLogFields 里已有一个意思不同的 origin（停止来源，只进日志）。
   requestOrigin?: ChatRequest['origin']
   backlog: StreamEnvelope[]
+  textOffsets?: Map<string, TextPosition>
+  anonymousText?: TextPosition & { segmentId: string }
   listeners: Set<Response>
   subscribers: Set<StreamSubscriber>
   child?: ChildProcess
@@ -184,6 +188,65 @@ const logChatStop = (fields: ChatStopLogFields) => {
 }
 
 const maxBacklogSize = 2000
+
+// 2026-12-17：在 22 个事件的每个间隙保存再重挂，旧的撤回会删除同编号的新回复，
+// 使它重新排到后来的工具之后。晚编号沿用原气泡；撤回后首次再写才换身份。
+// 只靠窗口端记绑定不够：回放队首滚出时，最初的无编号片段可能已不在队列中。
+const getTextPosition = (stream: StreamRecord, key: string, action: 'delta' | 'replace' | 'retract') => {
+  const offsets = stream.textOffsets ??= new Map<string, TextPosition>()
+  const previous = offsets.get(key)
+  if (previous && (!previous.retracted || action === 'retract')) return previous
+  const position: TextPosition = { length: 0, leading: 0 }
+  if (previous) {
+    position.segmentId = crypto.randomUUID()
+  } else if (action !== 'retract') {
+    if (action === 'replace') position.segmentId = stream.anonymousText?.segmentId
+    stream.anonymousText = undefined
+  }
+  offsets.set(key, position)
+  return position
+}
+
+// 2026-12-17：已有「哈哈」的窗口重挂，重放两片再来一个「哈」会变成五个字。
+// 只给回放副本记位置；按字面去重会吞掉真实的重复字，从队首计数则在 2000 项滚出后失准。
+// 无编号段用独立身份而非冒充 itemId，仍允许终态补发真正的编号。
+const recordStreamEvent = (stream: StreamRecord, payload: StreamEnvelope) => {
+  if (payload.event === 'delta') {
+    const data = payload.data as StreamEventMap['delta']
+    const key = data.itemId?.trim()
+    let cursor: TextPosition
+    if (key) {
+      cursor = getTextPosition(stream, key, 'delta')
+    } else {
+      cursor = stream.anonymousText ??= { segmentId: crypto.randomUUID(), length: 0, leading: 0 }
+    }
+    if (cursor.segmentId) data.segmentId = cursor.segmentId
+    const { length: replayOffset, leading } = cursor
+    if (leading === replayOffset) cursor.leading += data.content.length - data.content.trimStart().length
+    cursor.length += data.content.length
+    appendStreamEnvelopeToBacklog(stream.backlog, {
+      event: 'delta', data: { ...data, replayOffset, ...(leading ? { replayLeading: leading } : {}) },
+    })
+    return payload
+  }
+  if (payload.event === 'log') {
+    // 同一条日志重挂时仍用原 ID；两次完全相同的真实输出却是两个事件。
+    const data = payload.data as StreamEventMap['log']
+    payload = { event: 'log', data: { ...data, messageId: crypto.randomUUID() } }
+  }
+  if (payload.event === 'activity') stream.anonymousText = undefined
+  if (payload.event === 'assistant_message') {
+    const message = payload.data as StreamAssistantMessage
+    const key = message.itemId.trim()
+    const { content } = message
+    const position = getTextPosition(stream, key, content ? 'replace' : 'retract')
+    position.length = content.length
+    position.leading = content.length - content.trimStart().length
+    position.retracted = !content
+    if (position.segmentId) payload = { event: 'assistant_message', data: { ...message, segmentId: position.segmentId } }
+  }
+  return appendStreamEnvelopeToBacklog(stream.backlog, payload)
+}
 export const maxBacklogCommandOutputChars = 16 * 1024
 const backlogCommandOutputHeadChars = 8 * 1024
 const backlogCommandOutputTailChars = 8 * 1024
@@ -278,6 +341,11 @@ const mergeBacklogEntry = (existing: StreamEnvelope, incoming: StreamEnvelope): 
   return incoming
 }
 
+// 2026-12-17：首条在第 2,000 项后改成完整答案，下一片就挤掉了它。
+// 回放按首次出现排序，淘汰按最后更新排序；把更新移到队尾会打乱正文和工具。
+// 仅首次原位合并后维护第二份引用顺序，随队列释放，不复制正文或增加回放容量。
+const backlogState = new WeakMap<StreamEnvelope[], { recent?: StreamEnvelope[]; sessionId?: string }>()
+
 export const appendStreamEnvelopeToBacklog = (
   backlog: StreamEnvelope[],
   payload: StreamEnvelope,
@@ -285,16 +353,26 @@ export const appendStreamEnvelopeToBacklog = (
 ) => {
   const compactedPayload = compactStreamEnvelopeForBacklog(payload)
   const coalesceKey = getBacklogCoalesceKey(compactedPayload)
+  let state = backlogState.get(backlog)
+  if (!state || !backlog.length || (state.recent && state.recent.length !== backlog.length)) {
+    state = {}
+    backlogState.set(backlog, state)
+  }
+  let recent = state.recent
   let retainedUsageTotals: StreamEnvelope | undefined
 
   if (compactedPayload.event === 'session') {
-    const previous = backlog.findLast((entry) => entry.event === 'session')
-    if (previous && (previous.data as StreamEventMap['session']).sessionId !== (compactedPayload.data as StreamEventMap['session']).sessionId) {
+    // session 本身可能比最后一次占用更新早 2,000 项。只保留归属，不跨会话继承窗口大小。
+    const previous = state.sessionId ??
+      (backlog.findLast(entry => entry.event === 'session')?.data as StreamEventMap['session'] | undefined)?.sessionId
+    state.sessionId = (compactedPayload.data as StreamEventMap['session']).sessionId
+    if (previous !== undefined && previous !== state.sessionId) {
       const usageIndex = backlog.findLastIndex((entry) => entry.event === 'context_usage')
       if (usageIndex >= 0) {
         // D3: in-stream native reconnection can change the session. The readings belong to the old one;
         // cumulative costs still belong to the whole stream and must survive the switch and replay.
         const { retryCount, cacheRewriteCount, cacheRewriteTokens } = backlog[usageIndex]!.data as StreamContextUsageEvent
+        if (recent) recent.splice(recent.indexOf(backlog[usageIndex]!), 1)
         backlog.splice(usageIndex, 1)
         if (retryCount !== undefined || cacheRewriteCount !== undefined || cacheRewriteTokens !== undefined) {
           retainedUsageTotals = { event: 'context_usage', data: { retryCount, cacheRewriteCount, cacheRewriteTokens } }
@@ -304,21 +382,43 @@ export const appendStreamEnvelopeToBacklog = (
   }
 
   if (coalesceKey) {
-    const existingIndex = backlog.findLastIndex(
-      (entry) => getBacklogCoalesceKey(entry) === coalesceKey,
+    // 同条消息在两份终态之间仍可能补字。若把新终态挪回旧位置，重挂会
+    // 把 A、补 2、终态 A2 放成 A2、补 2，甚至会在撤回之后重新显示残片。
+    const assistantId = compactedPayload.event === 'assistant_message'
+      ? (compactedPayload.data as StreamAssistantMessage).itemId
+      : undefined
+    const existingIndex = backlog.findLastIndex(entry =>
+      getBacklogCoalesceKey(entry) === coalesceKey ||
+      (assistantId !== undefined && entry.event === 'delta' && (entry.data as StreamEventMap['delta']).itemId === assistantId),
     )
 
-    if (existingIndex >= 0) {
+    const previous = backlog[existingIndex]
+    // 撤回是真正的删除；之后复用同一编号时，气泡应重新排在末尾。
+    const crossesRetraction = previous?.event === 'assistant_message' &&
+      Boolean((previous.data as StreamAssistantMessage).content) !== Boolean((compactedPayload.data as StreamAssistantMessage).content)
+    if (previous && previous.event !== 'delta' && !crossesRetraction) {
       // 返回的是**这一条**事件（发给在线订阅者），backlog 里留的是折叠后的那条（给重放用）。
-      backlog[existingIndex] = mergeBacklogEntry(backlog[existingIndex]!, compactedPayload)
+      if (!recent) {
+        recent = backlog.slice()
+        state.recent = recent
+      }
+      const merged = mergeBacklogEntry(previous, compactedPayload)
+      recent.splice(recent.indexOf(previous), 1)
+      recent.push(merged)
+      backlog[existingIndex] = merged
       return compactedPayload
     }
   }
 
   backlog.push(compactedPayload)
-  if (retainedUsageTotals) backlog.push(retainedUsageTotals)
-  if (backlog.length > maxSize) {
-    backlog.splice(0, backlog.length - maxSize)
+  recent?.push(compactedPayload)
+  if (retainedUsageTotals) {
+    backlog.push(retainedUsageTotals)
+    recent?.push(retainedUsageTotals)
+  }
+  while (backlog.length && backlog.length > maxSize) {
+    const index = recent ? backlog.indexOf(recent.shift()!) : 0
+    backlog.splice(index, 1)
   }
 
   return compactedPayload
@@ -1054,7 +1154,7 @@ export class ChatManager {
       return
     }
 
-    const payload = appendStreamEnvelopeToBacklog(stream.backlog, { event, data } as StreamEnvelope)
+    const payload = recordStreamEvent(stream, { event, data } as StreamEnvelope)
 
     for (const listener of stream.listeners) {
       writeEvent(listener, payload.event, payload.data)

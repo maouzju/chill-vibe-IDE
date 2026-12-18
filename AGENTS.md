@@ -98,6 +98,7 @@ This section governs agents working on **this Chill Vibe IDE repository**. It is
 - When a repeated collaboration issue, review comment, or operating preference becomes clear, convert it into a durable rule in `AGENTS.md` instead of relying on the user to restate it.
 - For larger tasks (multi-step, cross-cutting, broad audits/migrations, release sweeps, or any job too big to hold comfortably in one linear pass), drive the work through an orchestration harness instead of a single long linear run: **Claude** uses the `Workflow` tool (fan-out subagents, pipeline/parallel stages, adversarial verify + synthesis); **Codex** uses its goal mode. Scout inline first to discover the work-list, then orchestrate over it. Small, well-scoped changes stay linear.
 - Prefer proactive process improvement and memory capture over reactive compliance on repetitive issues.
+- **Repeated reviews:** Keep independent judgment, not repeated setup. For a multi-round audit, map the change and highest-impact failure modes first; on subsequent passes check the actual delta and choose a different unproven boundary or combination. For example, vary ordering, interruption, or recovery instead of rerunning the same happy path. Use the relevant SPEC task log to record a short scope → evidence → remaining gap entry, not a new report each round. Challenge prior conclusions; never defer a known issue to a future run, skip required gates, or invent findings to fill a round. Separate regressions from pre-existing issues using the same reproducer on the baseline when available; count user-visible causes, not failed assertions.
 - **Relay neutrality (this is an open-source repo):** do not name a specific third-party relay / API reseller in code, comments, tests, docs, or commit messages — write「一家第三方中转站」. When a failure comes from one relay's own behavior, the deliverable is a diagnosis plus a report the user can forward to that relay's operator; do not add relay-specific workarounds, probes, health-check scripts, or request rewriting to Chill Vibe on your own initiative (user decision, 2026-12-05).
 - For state, restore, persistence, and provider stream recovery work, optimize for small reversible slices: document the intended slice, add the narrow proving test first when behavior can regress, make one recovery-path change at a time, and keep a clear rollback point before starting the next adjacent fix.
 
@@ -209,6 +210,10 @@ This section governs agents working on **this Chill Vibe IDE repository**. It is
 - When adding a new color or spacing value, check for an existing token before introducing a literal. If the literal appears more than twice, promote it to a CSS custom property.
 
 ## Known Pitfalls
+
+- 模拟桌面流时，mock 的请求记录或状态包含新 streamId 不代表页面已订阅。没有重放缓冲的夹具须等 `hasDesktopStreamSubscription` 再发终态；见 `tests/stream-recovery-runtime.spec.ts`。
+
+- **2026-12-18：Codex 续传的两个边界**。已知线程不一定再报 session，切原生分叉时要先把用量绑定到目标号，不能等通知。stop 的回执不代表写锁已经释放：只在同号 thread/resume 明确拒绝时短暂等候，不能重发 turn/start。见 `stream-recovery-feedback`、`context-usage-auto-compact`。
 
 A living list of traps that have wasted time before. **When you hit a new pitfall during a task, add it here before finishing** — this list is part of the project's institutional memory.
 
@@ -934,5 +939,26 @@ A living list of traps that have wasted time before. **When you hit a new pitfal
 | 564 | Windows PowerShell 5.1 会把重定向的正常 stderr 包装为异常，check-all 可能被 Babel 提示打断；高负载下默认 14 个浏览器进程也会挤掉短动画。 | 以子进程退出码判定，检查 summary.json；可设 PW_WORKERS=3 限并发，不跳用例、不放宽断言。 |
 | 565 | 遮住时间仍有截图偏差：AM/PM 宽度不同，工作区名称跟着平移 1px；另有消息断言恰好在 5 秒保存延时到点时超时。 | 固定本地起始时刻但保留计时器，先等实际流 ID 持久化再查消息，不以重录截图或放宽断言替代。见 chat-interrupt。 |
 | 566 | 单栏流式基准很快，多栏却反复清洗全部正文。6 栏各 80 条回复会轮番挤掉 400 项的全局内容缓存。 | 按不可变消息对象复用独立解析结果，邻接判断和分组必须重算；按 ID 缓存会吞掉同 ID 的工具更新。见 streaming-transcript-cost、chat-card-parsing-perf。 |
+| 566A | 只测热缓存会漏掉卡死。193 个字符的带空格 count 行加正文，尾标记正则回溯，打包版重启 35 秒仍进不了看板；缓存 350 版长回复，GC 后仍占约 179 MiB。 | 显示、存档和流处理共用逐行扫描；先判代码区再找 XML 闭合。强缓存同时限字符数和条数。首次解析用独立进程计时，主线程的超时回调中断不了同步正则。守卫 chat-card-parsing-perf、claude-protocol-residue。 |
+| 566B | 正文占位符、日志、压缩分界先落地，排队的工具就会跑到后面；退出时直接取全局状态还会漏掉缓冲里的最后一段。 | 插入新条目前先落地该卡的活动；全局保存一次收齐所有列和已确认草稿，不能把输入法防回车锁当成保存锁。守卫 chat-interrupt、chat-draft-persistence、persistence-queue。 |
 | 566C | 混合有编号和无编号的回复时，A 的迟到终态会冲掉 B 的首段；跨列先搬卡再停流会把草稿和尾段写到空位置。 | 先查本流内已有的消息绑定；移动前在源列收齐该卡。协议冷解析另测反引号后的任意切点和两端截断的长空白，不能只测整段输出。见 chat-interrupt、streaming-text-boundaries。 |
+| 566D | 仅测迟到终态仍会漏掉迟到增量，A、B、补 A、续 B 变成三个气泡。另有截断调用吃掉下一块、示例弹出真提问。 | 旧增量也不能改写当前目标；工具计数与解析残片分开，后者只活在原文本块。对照正常结束、无结束重试、逐字分片和整条消息。见 chat-interrupt、claude-stream-text-continuity、streaming-text-boundaries。 |
+| 566E | 保持焦点点关闭，渲染线程忙 1.6 秒就把草稿存成空串。固定等 750ms 不能证明窗口已交出快照；只加回执也会漏掉继续进来的流（实测 20 次迟退订、2 次迟保存）。 | 确定退出先停新投递，再发出已收批次，按窗口和轮次等收集回执后冲刷后台。用标题栏入口、磁盘和关闭日志一起验。见 renderer-state-flush、electron-automation-board-restart-runtime、electron-chat-stream-performance。 |
+| 566F | 同流重挂时「哈哈」再来一个「哈」变成五个字；把终态放回第一次出现的位置还会把 A2 回放成 A22。 | 只有回放按原位置扣掉已保存部分，首空白清洗、队首滚出、无编号段和终态之间补字都要测。旧订阅或停止请求的回执按原归属检查。短词暂存还须在进程异常退出前交付。见 streaming-transcript-cost。 |
+| 566G | 已存 A22，重挂时整条覆盖成 A 后还抵扣旧快照，两个 2 都消失；队首滚出时，晚编号又把旧答复拆成两条。 | 整条覆盖即切换该条的回放基准。原始气泡身份跟随补字与撤回，日志也按事件身份而非内容去重。桌面和监工都用相同的交错顺序复测。见 chat-interrupt、chat-stream-subscription-protocol、remote-monitor-page。 |
+| 566H | 正文冷解析很快，长报错或日志仍能让界面卡住。8 万个行内空格后还有字符，两个原处理器分别超过 8 秒。 | 逐行去尾空白用 trimEnd；request id 先定位边界再删除，不从每个空格或未闭合起点重扫。守卫 fallback-retry、streaming-text-boundaries。 |
+| 566I | 首次只收到第 50 字之后的尾段，再连一次反而重复；没见到开头的旧答复还会抢掉另一条。 | 缺口按绝对位置差记，不凭内容猜；服务端已有身份的气泡不再认领无绑定终态。监工按条补历史，不能按整流隐藏。见 chat-interrupt、remote-monitor-page。 |
+| 566J | 只测正文清洗会漏掉回合结算与命令回显；残缺起点冷测分别卡约 2s 和 4s，围栏示例还会触发自动关闭。 | 控制标签与显示共用代码范围，单向读边界；命令输出分通道记失败的查找。见 streaming-text-boundaries。 |
+| 566K | 满 2,000 项时更新第一条回复，紧跟一片就把刚更新的整条挤掉；只验回放长度发现不了。监工还会把补写的首句搬到用户插话后，或从旧存档复活“运行中”。 | 首次出现管顺序，最近更新管留存。队首会话号滚出后仍需隔离上下文。按原位置比对早期回应、完成的命令、首份旧历史和后续新字。见 chat-manager-backlog、chat-stream-subscription-protocol、remote-monitor-page。 |
+| 566L | 标记解析器认得围栏，4,000 字后的示例还是让标签自动消失或被挂起。4,096 字的结果摘要会把样例当结果。 | 验证实际回合入口。先在完整原文中确定代码范围，再截取鞭策输入或摘要；不能先 trim 掉缩进。见 chat-interrupt、column-dock、streaming-text-boundaries。 |
+| 566M | 压力测试全绿，窗口关掉后主进程却等了一分钟。后台 exit 尚未送达，正常退出和 will-quit 各终止了一次同一进程，分段实测分别花了 3ms 和 60,016ms。 | 不能删除超时兜底；在宿主入口保证只执行一次。核对 will-quit 至 process exit 的日志时间，不把测试驱动等待模拟 CLI 管道当成主进程耗时。见 backend-host-wiring、electron-chat-stream-performance。 |
+| 566N | 转录准备很快，思考摘要、表格和监工的最后一步却会在残缺输入上卡数秒。深层标签还会使渲染栈溢出。 | 冷测到真正显示的入口，单独覆盖不闭合的两端、连续空行、代码示例和深层嵌套。守卫 streaming-text-boundaries、markdown-unclosed-spans、remote-monitor-page。 |
+| 566O | 回放窗口挤掉代码围栏开头后，余下的示例足以触发自动关卡或后台自查。只测完整的长围栏发现不了。 | 有 streamGap 的消息仍是正文，不能当成完整控制指令，也不要倒找上一条。整条覆盖清掉缺口才恢复判定。见 chat-interrupt、app-helpers。 |
+| 566P | 创建 Markdown 元素只需几毫秒，真正执行 React 时单行不足千字的 187 行日志仍可卡超 8 秒，深层列表还会栈溢出。 | 冷测必须到生成最终 HTML。长标签避开逐词回查，异常行保留原文；用正常长文的完整网址和后续表格作对照。见 streaming-text-boundaries、markdown-unclosed-spans。 |
+| 566Q | 嵌套在列表和引用里的围栏示例触发关卡或挂起，恢复时去掉首行四个空格也会把代码变成指令。 | 共享围栏边界和缩进规则，读档只平移实际去掉的首空白；逐字分片验证示例之后真工具仍生效。见 streaming-transcript-cost。 |
+| 567A | 聚焦看板按 Ctrl+W 没有先失焦，卸载时提交的需求已找不到卡。 | 在交回工作区副本或取关闭快照前收集对应输入框的确认值；验证键盘入口，不能只测鼠标。见 chat-draft-persistence。 |
 | 567 | 输入中文未满 3 秒就退出，聊天和自动化看板的草稿都可能留在组件里。只在 pagehide 提交已晚；只读临时状态又会在 React 重算后向已关闭的后台重复写入。 | 全局保存先同步收集草稿并完成提交，再统一发出快照。验证时保持输入框聚焦直接退出，重开查值并检查没有晚到的保存错误。见 chat-draft-persistence、electron-automation-board-restart-runtime。 |
+| 568 | 循环汇总把相同答复合为一行，行上的结果只代表最后一轮；普通分叉又会退到提问之前。 | 续聊按绝对轮号找原归档和答复 ID，保留答复、不带后续追问。窄列展开长答复别重复显示摘要，实测会把续聊按钮挤出可视区。守卫 repeat-loop、session-fork。 |
+| 569 | Claude 长会话转 Codex 从 86% 跌到 5%，不是分母变了。交接只留每段 1100 字符，存档命令甚至只余 512 字符预览。 | 只用同工作区、同会话、主链匹配的工具 ID 补原文，不按顺序配对（实测 78 次调用有 156 条记录）。超窗按原生线程归档；0.177.3 turn/start 硬限 1,048,576 字符。见 model-transfer 测试、probe-codex-transfer.mts。 |
+| 570 | 切回 A 能 resume，也可能完全不知道 B、C 做了什么。只交换 sessionId 缺少进度，或者用时间戳二次切分时误删同毫秒回复。 | 复用每家未消费的同步游标，界面只给增量，后端仅对早期归档切分。Codex 0.177.3 实测 58/58 条命令匹配 item_completed.item.id，外层 call_id 匹配 0。见 state、model-transfer 和 probe-model-transfer.mjs。 |
+| 571 | 用实际归档验证 Gemini → Codex 时，工具 ID 全部对得上却 0/86 条长结果被补回。 | 隔离进程的 os.homedir() 可能是临时 USERPROFILE；交接读取复用原生会话探测的候选家目录后 86/86。显式 GEMINI_CLI_HOME、CODEX_HOME 或 CLAUDE_CONFIG_DIR 不得跨目录兜底。守卫 model-transfer 的 isolated USERPROFILE。 |

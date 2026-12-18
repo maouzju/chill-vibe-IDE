@@ -28,7 +28,7 @@ const bench = (label: string, run: () => number, expected: number) => {
 
 const createdAt = '2026-12-17T00:00:00Z'
 const board = (turns: number) => {
-  const base = createChatStreamStressState('D:/synthetic')
+  const base = createChatStreamStressState('synthetic-workspace')
   const cards = base.columns.map(({ id: columnId, cards }, i) => {
     const cardId = getChatStreamStressForegroundCardId(i + 1)
     const card = cards[cardId]!

@@ -893,3 +893,22 @@ test('topbar pointer drag forwards begin/move/end to the bridge and stays silent
     endWindowPointerDrag()
   })
 })
+
+test('closing a desktop stream detaches delayed subscribe failures as well as events', async () => {
+  const window = new EventTarget() as ElectronBridgeWindow
+  const errors: string[] = []
+  const closed: string[] = []
+  window.electronAPI = {
+    subscribeChatStream: async stream => { throw new Error(stream) },
+    unsubscribeChatStream: async id => { closed.push(id) },
+  }
+  setWindow(window)
+  const handlers = { onError: ({ message }: { message: string }) => errors.push(message) }
+  const retired = openChatStream('retired', handlers)
+  retired.close()
+  retired.close()
+  openChatStream('current', handlers)
+  await new Promise<void>(resolve => queueMicrotask(resolve))
+  assert.deepEqual(errors, ['current'])
+  assert.equal(closed.length, 1)
+})

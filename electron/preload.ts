@@ -56,8 +56,9 @@ ipcRenderer.on('workspace-admin:command', (_event, payload) => {
   )
 })
 
-ipcRenderer.on('app:flush-state-before-quit', () => {
+ipcRenderer.on('app:flush-state-before-quit', (_event, requestId?: number) => {
   window.dispatchEvent(new Event('chill-vibe:flush-state-before-quit'))
+  if (requestId !== undefined) ipcRenderer.send('app:state-collected', requestId)
 })
 
 contextBridge.exposeInMainWorld('electronAPI', {

@@ -62,10 +62,10 @@ export const extractGeminiSessionContextUsage = (
   return undefined
 }
 
-export const extractGeminiJsonlSessionContextUsage = (
+export const readGeminiJsonlMessages = (
   raw: string,
   sessionId: string,
-): StreamContextUsageEvent | undefined => {
+) => {
   let detectedSessionId = ''
   const messages = new Map<string, Record<string, unknown>>()
   let fallbackIndex = 0
@@ -114,10 +114,12 @@ export const extractGeminiJsonlSessionContextUsage = (
   if (detectedSessionId !== sessionId) {
     return undefined
   }
-  return extractGeminiSessionContextUsage(
-    { sessionId: detectedSessionId, messages: Array.from(messages.values()) },
-    sessionId,
-  )
+  return Array.from(messages.values())
+}
+
+export const extractGeminiJsonlSessionContextUsage = (raw: string, sessionId: string) => {
+  const messages = readGeminiJsonlMessages(raw, sessionId)
+  return messages ? extractGeminiSessionContextUsage({ sessionId, messages }, sessionId) : undefined
 }
 
 // 症状（2026-12-09）：真实长会话 .jsonl 可达 30–53 MB，全量 readFile + 逐行 JSON.parse 耗时过百毫秒，
@@ -247,7 +249,7 @@ const resolveGeminiTmpDir = (env: NodeJS.ProcessEnv) =>
 
 type GeminiSessionCandidate = { file: string; mtimeMs: number; size: number; isJsonl: boolean }
 
-const findGeminiSessionCandidates = async (
+export const findGeminiSessionCandidates = async (
   id: string,
   env: NodeJS.ProcessEnv,
 ): Promise<GeminiSessionCandidate[]> => {

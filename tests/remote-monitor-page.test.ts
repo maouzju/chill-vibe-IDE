@@ -1219,6 +1219,133 @@ test('回合结束、主机落盘后重拉历史：流里的内容不重复，�
   assert.deepEqual(page.pageErrors, [])
 })
 
+for (const [kind, content] of [
+  ['残缺链接', '['.repeat(50_000) + '原文'],
+  ['未闭合网址', '[x](https://'.repeat(14_000) + '原文'],
+  ['表格分隔行', '|标题|\n|' + ' '.repeat(45_000) + '原文'],
+  ['思考中的空行', '上文' + '\n'.repeat(45_000) + '原文'],
+] as const) {
+  test('监工冷显示不因' + kind + '卡住或丢字', async () => {
+    const page = await bootMonitorPage()
+    await page.openCard(CARD_TITLE)
+    const payload = kind === '思考中的空行'
+      ? userTurnEvent('s', 'activity', { kind: 'reasoning', itemId: 'r', text: content })
+      : userTurnEvent('s', 'assistant_message', { itemId: 'a', content })
+    const before = performance.now()
+    runInNewContext('emit(payload)', { emit: page.emit, payload }, { timeout: 8_000 })
+    const elapsed = performance.now() - before
+    page.assertNoPageErrors()
+    assert.ok(page.detailText().includes('原文'))
+    assert.ok(elapsed < 500, 'cold monitor render stalled for ' + elapsed + ' ms')
+  })
+}
+
+test('监工保留残缺链接，后面的链接与图片仍正常处理', async () => {
+  const page = await bootMonitorPage()
+  await page.openCard(CARD_TITLE)
+  page.emit(userTurnEvent('s', 'assistant_message', {
+    itemId: 'a', content: '[未完](https://bad path [说明](https://example.test) ![图例](local.png) [原文](local.txt)',
+  }))
+  page.assertNoPageErrors()
+  assert.ok(page.detailText().includes('[未完](https://bad path 说明 图片 · 图例 [原文](local.txt)'))
+})
+
+test('监工断线重挂：回放只接新字，真实重复字、交错回答和开场消息各归原位', async () => {
+  const page = await bootMonitorPage()
+  await page.openCard(CARD_TITLE)
+  await page.fireOpen()
+  const emit = (event: string, data: unknown) => page.emit(userTurnEvent('s-replay', event, data))
+  emit('user_message', { content: '讲个笑话' })
+  emit('delta', { itemId: 'a', content: '哈哈' })
+  emit('delta', { segmentId: 'b', content: '答' })
+  await page.fireError(false)
+  await page.fireOpen()
+  emit('user_message', { content: '讲个笑话' })
+  emit('delta', { itemId: 'a', content: '哈哈', replayOffset: 0 })
+  emit('delta', { segmentId: 'b', content: '答复', replayOffset: 0 })
+  emit('delta', { itemId: 'a', content: '哈' })
+  assert.equal(page.countInDetail('讲个笑话'), 1)
+  assert.match(page.detailText(), /哈哈哈答复/)
+  emit('assistant_message', { itemId: 'a', content: '已修改' })
+  emit('delta', { segmentId: 'b', content: '完毕' })
+  assert.match(page.detailText(), /已修改答复完毕/)
+  emit('assistant_message', { itemId: 'a', content: '' })
+  assert.doesNotMatch(page.detailText(), /已修改|哈哈/)
+  assert.equal(page.countInDetail('答复完毕'), 1)
+  page.assertNoPageErrors()
+})
+
+test('监工重挂：中间断开的文字由历史补齐，未存完的历史不能抢走终态', async () => {
+  const page = await bootMonitorPage()
+  await page.openCard(CARD_TITLE)
+  const emit = (event: string, data: unknown) => page.emit(userTurnEvent('gone', event, data))
+  emit('delta', { itemId: 'a', content: '甲' })
+  await page.fireError(false)
+  await page.fireOpen()
+  emit('delta', { itemId: 'a', content: '丁', replayOffset: 3 })
+  page.server.history = [{ id: 'claude:gone:item:a', role: 'assistant', itemId: 'a', content: '甲乙丙' }]
+  page.server.revision = '1:claude:gone:item:a:3'
+  await page.settle()
+  assert.match(page.detailText(), /甲乙丙丁/)
+  emit('assistant_message', { itemId: 'a', content: '最终版。' })
+  emit('done', {})
+  await page.settle()
+  assert.match(page.detailText(), /最终版。/)
+  assert.doesNotMatch(page.detailText(), /甲乙丙/)
+  page.assertNoPageErrors()
+})
+
+test('监工补前缀：对齐 Claude 存档已去掉的首空白，不把首字母当空白', async () => {
+  const page = await bootMonitorPage()
+  page.server.history = [{ id: 'claude:late:item:a', role: 'assistant', itemId: 'a', content: 'start' }]
+  page.server.revision = '1:claude:late:item:a:5'
+  await page.settle()
+  await page.openCard(CARD_TITLE)
+  page.emit(userTurnEvent('late', 'delta', { itemId: 'a', content: 'rt!', replayOffset: 7, replayLeading: 4 }))
+  assert.match(page.detailText(), /start!/)
+  assert.equal(page.countInDetail('rt'), 1)
+})
+
+test('监工晚加入：只收到本轮尾段时按位置拼回历史，不遮住同轮较早的答复', async () => {
+  const page = await bootMonitorPage()
+  page.server.history = [
+    { id: 'claude:long:item:old', role: 'assistant', content: '前一步。', itemId: 'old' },
+    { id: 'claude:long:item:a', role: 'assistant', content: '完整前缀尾', itemId: 'a' },
+    { id: 'part', role: 'assistant', content: '哈哈' },
+  ]
+  page.server.revision = '3:part:2'
+  await page.settle()
+  await page.openCard(CARD_TITLE)
+  const emit = (data: unknown) => page.emit(userTurnEvent('long', 'delta', data))
+  emit({ itemId: 'a', content: '尾段', replayOffset: 4 })
+  emit({ segmentId: 'part', content: '哈', replayOffset: 1 })
+  emit({ segmentId: 'part', content: '哈' })
+  assert.match(page.detailText(), /前一步。完整前缀尾段哈哈哈/)
+  assert.equal(page.countInDetail('前一步。'), 1)
+  assert.equal(page.countInDetail('哈哈'), 1)
+  page.emit(userTurnEvent('long', 'assistant_message', { itemId: 'a', content: '' }))
+  assert.doesNotMatch(page.detailText(), /前缀|尾段/)
+  assert.match(page.detailText(), /前一步。哈哈哈/)
+  page.assertNoPageErrors()
+})
+
+test('监工回放：旧轮同编号不遮新回答，无编号片段与本轮已存历史不重复', async () => {
+  const page = await bootMonitorPage()
+  page.server.history = [
+    { id: 'claude:past:item:0', role: 'assistant', content: '上一轮', itemId: '0' },
+    { id: 'segment', role: 'assistant', content: '当前' },
+  ]
+  page.server.revision = '2:segment:2'
+  await page.settle()
+  await page.openCard(CARD_TITLE)
+  page.emit(userTurnEvent('this-turn', 'delta', { segmentId: 'segment', content: '当前', replayOffset: 0 }))
+  page.emit(userTurnEvent('this-turn', 'assistant_message', { segmentId: 'segment', itemId: '0', content: '当前答案' }))
+  assert.equal(page.countInDetail('上一轮'), 1)
+  assert.equal(page.countInDetail('当前答案'), 1)
+  assert.equal(page.countInDetail('当前'), 1)
+  page.assertNoPageErrors()
+})
+
 test('回合中途重拉到半截历史：实时流优先，同一段回答不出现两遍', async () => {
   const page = await bootMonitorPage()
   page.emit(userTurnEvent('s-1', 'user_message', { content: '写个总结' }))
@@ -1648,4 +1775,67 @@ test('新建会话默认用这台设备上次用过的模型和档位；刷新�
     { type: 'add-tab', columnId: 'col-1', provider: 'claude', model: 'claude-fable-5' },
   ])
   reloaded.assertNoPageErrors()
+})
+
+test('监工晚加入：补写较早回复不改变它和后面已存回答的顺序', async () => {
+  const page = await bootMonitorPage()
+  page.server.history = [
+    { id: 'claude:late:item:first', role: 'assistant', content: '步骤甲', itemId: 'first' },
+    { id: 'claude:late:item:second', role: 'assistant', content: '步骤乙', itemId: 'second' },
+    { id: 'u', role: 'user', content: '随后插话' },
+  ]
+  page.server.revision = '3:u'
+  await page.settle()
+  await page.openCard(CARD_TITLE)
+  const emit = (event: string, data: unknown) => page.emit(userTurnEvent('late', event, data))
+  emit('delta', { itemId: 'first', content: '补', replayOffset: 3 })
+  assert.match(page.detailText(), /步骤甲补[\s\S]*步骤乙[\s\S]*随后插话/)
+  emit('assistant_message', { itemId: 'second', content: '乙完成' })
+  emit('delta', { itemId: 'third', content: '步骤丙' })
+  assert.match(page.detailText(), /步骤甲补[\s\S]*乙完成[\s\S]*随后插话[\s\S]*步骤丙/)
+  assert.equal(page.countInDetail('步骤甲'), 1)
+  emit('assistant_message', { itemId: 'first', content: '' })
+  assert.doesNotMatch(page.detailText(), /步骤甲/)
+  page.assertNoPageErrors()
+})
+
+test('监工收到完成后不能拿尚未落盘的命令状态替换已完成的命令', async () => {
+  const page = await bootMonitorPage()
+  await page.openCard(CARD_TITLE)
+  const activity = { kind: 'command', itemId: 'tool', command: 'git status', status: 'completed' }
+  page.emit(userTurnEvent('work', 'activity', activity))
+  page.emit(userTurnEvent('work', 'done'))
+  // 定时器是虚拟时间，历史的 fetchedAt 用真实时钟。必须真的跨过结束时刻。
+  await new Promise(resolve => setTimeout(resolve, 10))
+  page.server.history = [
+    { id: 'opening', role: 'user', content: '查一下' },
+    { id: 'claude:work:item:tool', role: 'assistant', content: '', itemId: 'tool', activity: { ...activity, status: 'in_progress' } },
+  ]
+  page.server.revision = '2:work'
+  await page.settle()
+  assert.equal(page.countInDetail('查一下'), 1)
+  assert.equal(page.countInDetail('git status'), 1)
+  assert.equal(page.paneEl('.pane-body').querySelectorAll('.cmd-status').length, 0)
+  page.assertNoPageErrors()
+})
+
+test('监工结束后已存前言不代表之后的工具已经落盘', async () => {
+  const page = await bootMonitorPage()
+  await page.openCard(CARD_TITLE)
+  page.emit(userTurnEvent('late-act', 'assistant_message', { itemId: 'a', content: '正在核对。' }))
+  page.emit(userTurnEvent('late-act', 'activity', {
+    kind: 'command', itemId: 'tool', command: 'git diff', status: 'completed',
+  }))
+  page.emit(userTurnEvent('late-act', 'done'))
+  await new Promise(resolve => setTimeout(resolve, 10))
+  page.server.history = [
+    { id: 'u', role: 'user', content: '检查改动' },
+    { id: 'claude:late-act:item:a', role: 'assistant', content: '正在核对。', itemId: 'a' },
+  ]
+  page.server.revision = '2:late-act'
+  await page.settle()
+  assert.equal(page.countInDetail('检查改动'), 1)
+  assert.equal(page.countInDetail('正在核对。'), 1)
+  assert.equal(page.countInDetail('git diff'), 1)
+  page.assertNoPageErrors()
 })

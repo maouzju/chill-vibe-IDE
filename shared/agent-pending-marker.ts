@@ -7,6 +7,7 @@
 // 被否决：从回复文本猜「还在等」——误判面太大；这里只认 agent 显式写下的标记，且必有上界（到点自查）。
 
 import type { AppLanguage, CardStatus } from './schema.js'
+import { readAssistantMarkers } from './assistant-control-markers.js'
 
 export const AGENT_PENDING_TAG = 'chill-vibe-pending'
 export const AGENT_PENDING_DEFAULT_MINUTES = 30
@@ -31,16 +32,7 @@ export type AgentPendingMarker = {
   minutes: number
 }
 
-const markerGlobalPattern = /<chill-vibe-pending\b([^>]*)>([\s\S]*?)<\/chill-vibe-pending\s*>/gi
-// 症状（2026-11-30 用户报「Gemini 会话截断」）：回复正文里只是提到 `<chill-vibe-pending>`（讲约定、
-//   没有闭合标签），界面就从那里一直吃到消息结尾，看起来像回复被截断；原文在 state.json 里是完整的。
-// 根因：旧写法 `[\s\S]*$` 把「没闭合」一律当成流式中还没写完的标记，跨行吞到底。
-// 现在只认真正的流式尾巴：标记必须从某一行行首开始（流式写标记时总是独占一行），且拖到消息结尾。
-//   行中间出现的（讲约定、包在反引号里）一律保留。审计 P3 指出「最后一行正文里带标签」仍会被吞，
-//   故再加行首约束；否则同一症状只是从跨行缩到了最后一行。
-const unclosedTailPattern = /^[ \t]*<chill-vibe-pending\b[^\n]*$/im
 const minutesAttributePattern = /\bminutes\s*=\s*["']?([^"'\s>]*)/i
-const fencedCodePattern = /```[\s\S]*?(?:```|$)/g
 
 const clampMinutes = (raw: string | undefined) => {
   const value = Number.parseInt(raw ?? '', 10)
@@ -55,18 +47,13 @@ export const parseAgentPendingMarker = (text: string | undefined | null): AgentP
     return null
   }
 
-  // 代码块里的标记是在「讲」约定，不是在「用」约定。
-  const visible = text.replace(fencedCodePattern, '')
-  let last: RegExpExecArray | null = null
-  for (const match of visible.matchAll(markerGlobalPattern)) {
-    last = match
-  }
+  const { last } = readAssistantMarkers(text, 'pending')
   if (!last) {
     return null
   }
 
-  const attributes = last[1] ?? ''
-  const reason = (last[2] ?? '').replace(/\s+/g, ' ').trim().slice(0, 200)
+  const { attributes, body } = last
+  const reason = body.replace(/\s+/g, ' ').trim().slice(0, 200)
   return {
     reason: reason || 'Background work',
     minutes: clampMinutes(minutesAttributePattern.exec(attributes)?.[1]),
@@ -77,12 +64,7 @@ export const stripAgentPendingMarkers = (text: string) => {
   if (!text.includes('<chill-vibe-pending')) {
     return text
   }
-  return text
-    .replace(markerGlobalPattern, '')
-    .replace(unclosedTailPattern, '')
-    .replace(/[ \t]+\n/g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim()
+  return readAssistantMarkers(text, 'pending').visible
 }
 
 type PendingCardShape = {

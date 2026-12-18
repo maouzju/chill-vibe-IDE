@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent, type PointerEvent } from 'react'
+import { createPortal } from 'react-dom'
 
 import { getLocaleText } from '../../shared/i18n'
 import { resolveVisiblePaneTabIds, useRemoteTabsHidden } from '../remote-tabs-visibility'
@@ -16,6 +17,7 @@ import {
   TEXTEDITOR_TOOL_MODEL,
   WEATHER_TOOL_MODEL,
   WHITENOISE_TOOL_MODEL,
+  isToolCardModel,
   type ModelPickerCustomization,
 } from '../../shared/models'
 import type {
@@ -32,6 +34,8 @@ import type {
 } from '../../shared/schema'
 import { clearDragPayload, readDragPayload, releaseDragPayloadIfStale, writeDragPayload } from '../dnd'
 import { resolvePaneTabTitle } from '../app-helpers'
+import { clampFilePathContextMenuPosition } from './file-path-context-menu'
+import { useComposerIme } from './useComposerIme'
 import { isProviderStatusExplicitlyUnavailable } from '../app-initial-load'
 import type { CardRecoveryStatus } from '../stream-recovery-feedback'
 import {
@@ -62,6 +66,7 @@ import { getAutomationBoard, getLayoutTabIds } from '../../shared/default-state'
 import { getAutoReadCardId } from './pane-read-state'
 import { syncMessageListElementToBottom } from './pane-scroll'
 import { ChatCard } from './ChatCard'
+import type { ContinueLoopRun } from './repeat-loop'
 import {
   CloseIcon,
   PlusIcon,
@@ -75,7 +80,7 @@ type DropEdge = 'left' | 'right' | 'top' | 'bottom'
 type DropPlacement = 'before' | 'after'
 const tabPointerDownFallbackDelayMs = 80
 
-type PaneViewProps = {
+export type PaneViewProps = {
   column: BoardColumn
   subagentColumns?: BoardColumn[]
   pane: PaneNode
@@ -169,6 +174,7 @@ type PaneViewProps = {
         | 'wakeTimerMode'
         | 'wakeTimerDurationMinutes'
         | 'tabPinned'
+        | 'toolTabTitle'
         | 'profileId'
       >
     >,
@@ -188,6 +194,7 @@ type PaneViewProps = {
   onWakeTimerBatchNow?: (cardId: string) => void
   onManualRecoverStream?: (cardId: string) => Promise<unknown>
   onForkConversation?: (cardId: string, messageId: string) => void
+  onContinueLoopRun?: ContinueLoopRun
   onOpenFile?: (paneId: string, relativePath: string, options?: { line?: number }) => void
   onOpenAgentSession?: (paneId: string, request: GitAgentSessionRequest) => boolean | GitAgentSessionHandle
   cardRecoveryStatuses?: ReadonlyMap<string, CardRecoveryStatus>
@@ -264,6 +271,38 @@ const isTabCloseTarget = (target: EventTarget | null) =>
 const isTabChromeActionTarget = (target: EventTarget | null) =>
   target instanceof Element &&
   (target.closest('.pane-tab') !== null || target.closest('.pane-add-tab') !== null)
+
+function TabTitleInput({ label, initial, onFinish }: {
+  label: string
+  initial: string
+  onFinish: (value?: string) => void
+}) {
+  const { begin, end, consumesKey } = useComposerIme()
+  return (
+    <input
+      className="pane-tab-title-input"
+      aria-label={label}
+      autoFocus
+      defaultValue={initial}
+      onFocus={(event) => event.currentTarget.select()}
+      onCompositionStart={(event) => begin(event.currentTarget.value)}
+      onCompositionEnd={() => end()}
+      onKeyDown={(event) => {
+        event.stopPropagation()
+        if (consumesKey(event)) return
+        if (event.key === 'Escape' || event.key === 'Enter') {
+          event.preventDefault()
+          if (event.key === 'Escape') event.currentTarget.value = initial
+          event.currentTarget.blur()
+        }
+      }}
+      onBlur={(event) => {
+        const value = event.currentTarget.value
+        onFinish(value === initial ? undefined : value.trim())
+      }}
+    />
+  )
+}
 
 const cardUsesComposer = (card: ChatCardState) =>
   ![
@@ -372,12 +411,14 @@ const PaneViewView = ({
   onWakeTimerBatchNow,
   onManualRecoverStream,
   onForkConversation,
+  onContinueLoopRun,
   onOpenFile,
   onOpenAgentSession,
   cardRecoveryStatuses,
   queuedSendSummaries,
 }: PaneViewProps) => {
   const text = getLocaleText(language)
+  const tabTitleLabels = { fallbackTitle: text.newChat, pendingWakeTitle: text.wakeTimerPendingStatus }
   const tabStripRef = useRef<HTMLDivElement | null>(null)
   const paneContentRef = useRef<HTMLDivElement | null>(null)
   const [tabDropHint, setTabDropHint] = useState<{ tabId: string; placement: DropPlacement } | null>(null)
@@ -510,8 +551,11 @@ const PaneViewView = ({
     }
   }, [])
 
-  const [contextMenu, setContextMenu] = useState<{ tabId: string; x: number; y: number } | null>(null)
+  const [contextMenu, setContextMenu] = useState<{
+    tabId: string; x: number; y: number; editingTitle?: string
+  } | null>(null)
   const contextMenuRef = useRef<HTMLDivElement | null>(null)
+  const contextCard = contextMenu && column.cards[contextMenu.tabId]
   const activeCard = pane.activeTabId ? column.cards[pane.activeTabId] : undefined
   const activeTabMounted = pane.activeTabId ? pane.tabs.includes(pane.activeTabId) : false
   // 项目栏头「收起对方开的会话」：只影响 tab 条显示，卡片仍全部挂载照常跑。
@@ -529,7 +573,7 @@ const PaneViewView = ({
         .map((id) => {
           const card = column.cards[id]
           const pendingWake = (card?.wakeTimerQueuedSends?.length ?? 0) > 0 ? '1' : '0'
-          return `${card?.title ?? ''}${pendingWake}`
+          return `${card?.toolTabTitle ?? card?.title ?? ''}${pendingWake}`
         })
         .join('\0'),
     [pane.tabs, column.cards],
@@ -1177,9 +1221,26 @@ const PaneViewView = ({
     clearHints()
   }
 
-  // Close context menu on outside click or Escape
+  useLayoutEffect(() => {
+    const menu = contextMenuRef.current
+    if (!contextMenu || !menu) return
+    const position = () => {
+      const { width, height } = menu.getBoundingClientRect()
+      const { left, top } = clampFilePathContextMenuPosition({
+        x: contextMenu.x, y: contextMenu.y, width, height,
+        viewportWidth: window.innerWidth, viewportHeight: window.innerHeight,
+      })
+      menu.style.left = `${left}px`
+      menu.style.top = `${top}px`
+    }
+    position()
+    window.addEventListener('resize', position)
+    return () => window.removeEventListener('resize', position)
+  }, [contextMenu])
+
+  // 编辑时交给输入框 blur 提交；mousedown 先卸载它会吞掉点击外部的改名。
   useEffect(() => {
-    if (!contextMenu) return
+    if (!contextMenu || contextMenu.editingTitle !== undefined) return
     const handleClick = (event: globalThis.MouseEvent) => {
       if (contextMenuRef.current && !contextMenuRef.current.contains(event.target as Node)) {
         setContextMenu(null)
@@ -1199,7 +1260,8 @@ const PaneViewView = ({
   const handleTabContextMenu = (tabId: string) => (event: MouseEvent<HTMLButtonElement>) => {
     event.preventDefault()
     event.stopPropagation()
-    setContextMenu({ tabId, x: event.clientX, y: event.clientY })
+    const tab = event.currentTarget.getBoundingClientRect()
+    setContextMenu({ tabId, x: event.clientX || tab.left, y: tab.bottom })
   }
 
   const contextMenuActions = contextMenu
@@ -1362,10 +1424,7 @@ const PaneViewView = ({
               return null
             }
 
-            const tabTitle = resolvePaneTabTitle(card, {
-              fallbackTitle: text.newChat,
-              pendingWakeTitle: text.wakeTimerPendingStatus,
-            })
+            const tabTitle = resolvePaneTabTitle(card, tabTitleLabels)
 
             const isActive = tabId === pane.activeTabId
             // 看板 tab 的橙色是**派生**的：任何 running 道项或监工在跑就点亮。
@@ -1718,6 +1777,7 @@ const PaneViewView = ({
                       ? () => onManualRecoverStream(card.id)
                       : undefined
                   }
+                  onContinueLoopRun={onContinueLoopRun}
                   onForkConversation={
                     onForkConversation
                       ? (messageId) => onForkConversation(card.id, messageId)
@@ -1757,60 +1817,83 @@ const PaneViewView = ({
         {!activeCard && <div className="empty-pane" />}
       </div>
 
-      {contextMenu && contextMenuActions ? (
+      {contextMenu && contextMenuActions && contextCard ? createPortal(
         <div
           ref={contextMenuRef}
           className="pane-tab-context-menu"
-          style={{ left: contextMenu.x, top: contextMenu.y }}
         >
-          <button type="button" onClick={contextMenuActions.togglePin}>
-            {contextMenuActions.pinned ? text.paneTabUnpin : text.paneTabPin}
-          </button>
-          <hr className="pane-tab-context-divider" />
-          <button
-            type="button"
-            disabled={!contextMenuActions.close}
-            onClick={contextMenuActions.close ?? undefined}
-          >
-            {language === 'zh-CN' ? '\u5173\u95ed' : 'Close'}
-          </button>
-          <button
-            type="button"
-            disabled={!contextMenuActions.closeOthers}
-            onClick={contextMenuActions.closeOthers ?? undefined}
-          >
-            {language === 'zh-CN' ? '\u5173\u95ed\u5176\u4ed6' : 'Close Others'}
-          </button>
-          <button
-            type="button"
-            disabled={!contextMenuActions.closeLeft}
-            onClick={contextMenuActions.closeLeft ?? undefined}
-          >
-            {language === 'zh-CN' ? '\u5173\u95ed\u5de6\u4fa7' : 'Close to the Left'}
-          </button>
-          <button
-            type="button"
-            disabled={!contextMenuActions.closeRight}
-            onClick={contextMenuActions.closeRight ?? undefined}
-          >
-            {language === 'zh-CN' ? '\u5173\u95ed\u53f3\u4fa7' : 'Close to the Right'}
-          </button>
-          <hr className="pane-tab-context-divider" />
-          <button type="button" onClick={contextMenuActions.splitRight}>
-            {language === 'zh-CN' ? '\u62c6\u5206\u5230\u53f3\u4fa7' : 'Split Right'}
-          </button>
-          <button type="button" onClick={contextMenuActions.splitDown}>
-            {language === 'zh-CN' ? '\u62c6\u5206\u5230\u4e0b\u65b9' : 'Split Down'}
-          </button>
-          <hr className="pane-tab-context-divider" />
-          <button
-            type="button"
-            disabled={!contextMenuActions.absorbIntoBoard}
-            onClick={contextMenuActions.absorbIntoBoard ?? undefined}
-          >
-            {text.automationBoardAbsorbTabAction}
-          </button>
-        </div>
+          {contextMenu.editingTitle !== undefined ? (
+            <TabTitleInput
+              label={text.paneTabRename}
+              initial={contextMenu.editingTitle}
+              onFinish={(title) => {
+                setContextMenu(null)
+                if (title === undefined) return
+                if (isToolCardModel(contextCard.model)) {
+                  onPatchCard(contextMenu.tabId, { toolTabTitle: title || undefined })
+                } else {
+                  onChangeCardTitle(contextMenu.tabId, title)
+                }
+              }}
+            />
+          ) : (
+            <>
+              <button type="button" onClick={() => setContextMenu({
+                ...contextMenu, editingTitle: resolvePaneTabTitle(contextCard, tabTitleLabels),
+              })}>
+                {text.paneTabRename}
+              </button>
+              <button type="button" onClick={contextMenuActions.togglePin}>
+                {contextMenuActions.pinned ? text.paneTabUnpin : text.paneTabPin}
+              </button>
+              <hr className="pane-tab-context-divider" />
+              <button
+                type="button"
+                disabled={!contextMenuActions.close}
+                onClick={contextMenuActions.close ?? undefined}
+              >
+                {language === 'zh-CN' ? '\u5173\u95ed' : 'Close'}
+              </button>
+              <button
+                type="button"
+                disabled={!contextMenuActions.closeOthers}
+                onClick={contextMenuActions.closeOthers ?? undefined}
+              >
+                {language === 'zh-CN' ? '\u5173\u95ed\u5176\u4ed6' : 'Close Others'}
+              </button>
+              <button
+                type="button"
+                disabled={!contextMenuActions.closeLeft}
+                onClick={contextMenuActions.closeLeft ?? undefined}
+              >
+                {language === 'zh-CN' ? '\u5173\u95ed\u5de6\u4fa7' : 'Close to the Left'}
+              </button>
+              <button
+                type="button"
+                disabled={!contextMenuActions.closeRight}
+                onClick={contextMenuActions.closeRight ?? undefined}
+              >
+                {language === 'zh-CN' ? '\u5173\u95ed\u53f3\u4fa7' : 'Close to the Right'}
+              </button>
+              <hr className="pane-tab-context-divider" />
+              <button type="button" onClick={contextMenuActions.splitRight}>
+                {language === 'zh-CN' ? '\u62c6\u5206\u5230\u53f3\u4fa7' : 'Split Right'}
+              </button>
+              <button type="button" onClick={contextMenuActions.splitDown}>
+                {language === 'zh-CN' ? '\u62c6\u5206\u5230\u4e0b\u65b9' : 'Split Down'}
+              </button>
+              <hr className="pane-tab-context-divider" />
+              <button
+                type="button"
+                disabled={!contextMenuActions.absorbIntoBoard}
+                onClick={contextMenuActions.absorbIntoBoard ?? undefined}
+              >
+                {text.automationBoardAbsorbTabAction}
+              </button>
+            </>
+          )}
+        </div>,
+        document.body,
       ) : null}
     </section>
   )

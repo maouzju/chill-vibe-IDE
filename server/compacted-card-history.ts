@@ -16,7 +16,7 @@ const getHistoryDir = (dataDir: string) => path.join(dataDir, compactedCardHisto
 
 const encodeCardId = (cardId: string) => Buffer.from(cardId, 'utf8').toString('base64url')
 
-const getHistoryPath = (dataDir: string, cardId: string) =>
+export const getHistoryPath = (dataDir: string, cardId: string) =>
   path.join(getHistoryDir(dataDir), `${encodeCardId(cardId)}.json`)
 
 const isChatMessage = (value: unknown): value is ChatMessage => {
@@ -70,7 +70,7 @@ const mergeMessagesWithoutDowngrading = (
   return merged
 }
 
-const atomicWriteHistoryFile = async (
+export const atomicWriteHistoryFile = async (
   dataDir: string,
   cardId: string,
   messages: ChatMessage[],

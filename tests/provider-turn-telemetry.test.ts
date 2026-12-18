@@ -436,6 +436,18 @@ test('sub-agent requests never count toward the main thread context occupancy', 
   )
 })
 
+test('blank parent tool ids still count as the main thread in multi-turn streams', () => {
+  // 空字符串与 null/缺省一样不标识子 Agent。
+  assert.equal(
+    readClaudeRequestContextUsage({ ...realMessageStart, parent_tool_use_id: '' }),
+    10 + 44278 + 0 + 1,
+  )
+  assert.equal(
+    readClaudeRequestContextUsage({ ...realMessageDelta, parent_tool_use_id: '  ' }),
+    10 + 44278 + 0 + 89,
+  )
+})
+
 test('a message_delta without input-side tokens is not reported as occupancy', () => {
   // 只有输出的 delta 会把 45k 的占用报成 89 —— 宁可不报，沿用 message_start 的值。
   assert.equal(

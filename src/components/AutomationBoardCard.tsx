@@ -70,7 +70,7 @@ import {
   buildRenderableMessages,
   type RenderableMessage,
 } from './chat-card-parsing'
-import { buildToolGroupSummary, renderMarkdown } from './chat-card-rendering'
+import { buildToolGroupSummary, renderMessageMarkdown } from './chat-card-rendering'
 import {
   automationBoardItemMessageWindow,
   defaultAutomationBoardItemMessageLimit,
@@ -91,7 +91,8 @@ import {
   filterAutomationBoardSlashCommands,
 } from './automation-board-slash-commands'
 import { updateAutomationBoardDraft } from './automation-board-draft'
-import { collectPendingDraftsEvent } from '../hooks/persistence-queue'
+import { collectCardDraftEvent, collectPendingStateEvent } from '../hooks/persistence-queue'
+import { useComposerIme } from './useComposerIme'
 
 /**
  * Ctrl+回车在需求框里插一个换行。
@@ -448,7 +449,7 @@ const AutomationBoardItemTranscript = ({
             key={entryKey(entry, index)}
             className={`automation-board-item-line is-${message.role}`}
           >
-            {renderMarkdown(message.content, workspacePath, language)}
+            {renderMessageMarkdown(message, workspacePath, language)}
           </div>
         )
       })}
@@ -1007,7 +1008,7 @@ const AutomationBoardCardView = (props: AutomationBoardCardProps) => {
   const [draft, setDraft] = useState(board.draft ?? '')
   const draftRef = useRef(draft)
   const committedDraftRef = useRef(draft)
-  const composingDraftRef = useRef(false)
+  const { getConfirmedPrefix, begin, end, cancel, consumesKey } = useComposerIme()
   const commitDraftRef = useRef(props.onSetComposerDraft)
   // callback ref 只能在 effect 里更新（react-hooks/refs 禁止 render 期赋值）。这个
   // effect 刻意不带依赖数组：每次渲染后都把最新值推进去；draftRef 则在输入事件
@@ -1016,25 +1017,28 @@ const AutomationBoardCardView = (props: AutomationBoardCardProps) => {
     draftRef.current = draft
     commitDraftRef.current = props.onSetComposerDraft
   })
-  const commitDraft = (source?: 'snapshot') => {
-    if (committedDraftRef.current === draftRef.current) return
-    committedDraftRef.current = draftRef.current
-    commitDraftRef.current(draftRef.current, source)
-  }
+  const commitDraft = useCallback((source?: 'snapshot') => {
+    // 失焦、卸载、退出都只能写已确认的部分，不能因为在拼下一个字而丢掉整段。
+    const confirmed = getConfirmedPrefix() ?? draftRef.current
+    if (committedDraftRef.current === confirmed) return
+    committedDraftRef.current = confirmed
+    commitDraftRef.current(confirmed, source)
+  }, [getConfirmedPrefix])
 
   // 卸载即落盘：看板不在 `cardKeepsPaneRuntimeWhenInactive` 白名单里，切 tab 会
   // 把整棵子树卸载掉，textarea 根本没机会 blur。ref 转发是为了让这个 effect 保持
-  // 空依赖 —— 挂上 draft 依赖的话每敲一个字符都要拆装一次订阅。
+  // 稳定 —— 挂上 draft 依赖的话每敲一个字符都要拆装一次订阅。
   useEffect(() => {
-    const collect = () => {
-      if (!composingDraftRef.current) commitDraft('snapshot')
-    }
-    window.addEventListener(collectPendingDraftsEvent, collect)
+    const collect = () => commitDraft('snapshot')
+    const collectBoard = collectCardDraftEvent(boardCardId)
+    window.addEventListener(collectPendingStateEvent, collect)
+    window.addEventListener(collectBoard, collect)
     return () => {
-      window.removeEventListener(collectPendingDraftsEvent, collect)
+      window.removeEventListener(collectPendingStateEvent, collect)
+      window.removeEventListener(collectBoard, collect)
       commitDraft()
     }
-  }, [])
+  }, [boardCardId, commitDraft])
   // 症状：这组选择原本只活在组件 useState 里（理由写的是"落盘会让用户被上次的
   //   一次性选择绑住"），实际是连着加十个需求项要重选十次，切走再回来还回到列默认。
   // 根因：把它当成一次性意图，而用户的真实用法是"这张看板就用这套参数"。
@@ -1731,11 +1735,19 @@ const AutomationBoardCardView = (props: AutomationBoardCardProps) => {
                     }
                     updateAutomationBoardDraft(draftRef, setDraft, nextDraft)
                   }}
-                  onCompositionStart={() => { composingDraftRef.current = true }}
-                  onCompositionEnd={() => { composingDraftRef.current = false }}
-                  onBlur={() => commitDraft()}
+                  onCompositionStart={() => begin(draftRef.current)}
+                  onCompositionEnd={(event) => {
+                    end()
+                    updateAutomationBoardDraft(draftRef, setDraft, event.currentTarget.value)
+                  }}
+                  onBlur={() => {
+                    const confirmed = cancel()
+                    if (confirmed !== null) updateAutomationBoardDraft(draftRef, setDraft, confirmed)
+                    commitDraft()
+                  }}
                   onPaste={handleDraftPaste}
                   onKeyDown={(event) => {
+                    if (consumesKey(event)) return
                     // 排在 slash 菜单之前：用户按住 Ctrl 打回车是明确要换行，
                     // 这时候把菜单高亮项补全进去是抢答。
                     if (event.key === 'Enter' && event.ctrlKey) {

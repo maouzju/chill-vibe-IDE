@@ -1,9 +1,62 @@
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
 import { test } from 'node:test'
 
 import { createChatStreamBatcher } from '../electron/chat-stream-batcher.ts'
+import { requestRendererSnapshots } from '../electron/renderer-state-flush.ts'
 
 type Delivery = { key: number; items: unknown[] }
+
+const mockRenderer = (send: (channel: string, id: number) => void) =>
+  Object.assign(new EventEmitter(), {
+    ipc: new EventEmitter(), send, isDestroyed: () => false, isCrashed: () => false,
+  }) as unknown as Electron.WebContents
+
+test('the final snapshot follows same-frame events and only accepts matching window receipts', async () => {
+  const scheduler = createManualScheduler()
+  const order: string[] = []
+  const batcher = createChatStreamBatcher({
+    schedule: scheduler.schedule,
+    deliver: (_, items) => order.push(...items.map(item => item.event)),
+  })
+  const ids: number[] = []
+  const windows = [0, 1].map(i => mockRenderer((channel, id) => {
+    ids[i] = id
+    order.push(channel)
+  }))
+  batcher.enqueue(1, { subscriptionId: 'sub', event: 'delta', data: 'tail' })
+  batcher.enqueue(2, { subscriptionId: 'sub2', event: 'activity', data: 'tool' })
+  const snapshot = requestRendererSnapshots(batcher, windows, 1000)
+  assert.deepEqual(order, ['delta', 'activity', 'app:flush-state-before-quit', 'app:flush-state-before-quit'])
+  windows[0]!.ipc.emit('app:state-collected', {}, ids[0])
+  windows[1]!.ipc.emit('app:state-collected', {}, -1)
+  assert.equal(windows[1]!.ipc.listenerCount('app:state-collected'), 1)
+  windows[1]!.ipc.emit('app:state-collected', {}, ids[1])
+  assert.equal(await snapshot, true)
+  scheduler.runAll()
+  assert.equal(order.length, 4)
+  for (const win of windows) assert.equal(win.ipc.listenerCount('app:state-collected'), 0)
+})
+
+test('a missing or destroyed renderer never blocks exit and leaves no acknowledgement handlers', async () => {
+  const batcher = { flushNow: () => {} }
+  const window = mockRenderer(() => {})
+  assert.equal(await requestRendererSnapshots(batcher, [window], 5), false)
+  const gone = requestRendererSnapshots(batcher, [window], 1000)
+  window.emit('destroyed')
+  assert.equal(await gone, false)
+  assert.equal(await requestRendererSnapshots(batcher, [window], 0), true)
+  assert.equal(window.ipc.listenerCount('app:state-collected'), 0)
+  assert.equal(window.listenerCount('destroyed'), 0)
+})
+
+test('a renderer going away during session end does not prevent the remaining windows from flushing', async () => {
+  const gone = mockRenderer(() => { throw new Error('renderer gone') })
+  let notified = 0
+  const live = mockRenderer(() => { notified++ })
+  assert.equal(await requestRendererSnapshots({ flushNow() {} }, [gone, live], 0), false)
+  assert.equal(notified, 1)
+})
 
 // 手动驱动的调度器：把「16ms 窗口」变成测试里可确定触发的一步，
 // 避免真实计时器带来的不稳定。

@@ -51,6 +51,88 @@ const createParser = () => {
 
 const line = (value: unknown) => JSON.stringify(value)
 
+const startText = (id: string, text: string) => [
+  { type: 'message_start', message: { id } },
+  { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+  { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } },
+]
+
+for (const completed of [true, false]) {
+  test(`a ${completed ? 'closed' : 'retried'} Claude block cannot own the following message's text or quoting state`, () => {
+    for (const tail of ['<in', '<invoke name="Read">', '<ask-user-question>{', '`', '工具调用失败，重试。']) {
+      const { parser, record } = createParser()
+      for (const event of [
+        ...startText('old', tail),
+        ...(completed ? [{ type: 'content_block_stop', index: 0 }] : []),
+        ...startText('new', '新回答。<invoke name="Read">hidden</invoke>完成。'),
+        { type: 'content_block_stop', index: 0 },
+      ]) parser.handleLine(line({ type: 'stream_event', event }))
+      const visible = record.deltas.filter(d => d.itemId === 'new:text:0').map(d => d.content).join('')
+      parser.cancel()
+      assert.equal(visible, '新回答。完成。', tail)
+      if (tail === '<in') {
+        assert.equal(record.deltas.filter(d => d.itemId === 'old:text:0').map(d => d.content).join(''), completed ? tail : '')
+      }
+    }
+  })
+}
+
+test('a short retry phrase cannot hold an entire long answer until the end of the stream', () => {
+  const { parser, record } = createParser()
+  const text = '工具调用失败的原因如下。' + '这里是具体分析。'.repeat(600)
+  for (const event of startText('msg', text)) parser.handleLine(line({ type: 'stream_event', event }))
+  parser.cancel()
+  assert.equal(record.deltas.map(d => d.content).join('').length, text.length)
+})
+
+test('a short final answer after a real tool is not the tool marker of the previous block', () => {
+  for (const answer of ['Yes', '好', 'Done', 'The answer is\nblue']) {
+    const { parser, record } = createParser()
+    parser.handleLine(line({ type: 'assistant', message: {
+      id: 'tool', content: [{ type: 'tool_use', id: 'id', name: 'Read', input: { file_path: 'file.ts' } }],
+    } }))
+    for (const event of [...startText('new', answer), { type: 'content_block_stop', index: 0 }]) {
+      parser.handleLine(line({ type: 'stream_event', event }))
+    }
+    parser.handleLine(line({ type: 'result', subtype: 'success', is_error: false }))
+    assert.equal(record.deltas.map(d => d.content).join(''), answer)
+  }
+})
+
+test('two legacy text blocks without a start still own separate residual prefixes', () => {
+  const { parser, record } = createParser()
+  for (const [index, text] of ['1<in', '2<ask'].entries()) {
+    parser.handleLine(line({ type: 'stream_event', event: {
+      type: 'content_block_delta', index, delta: { type: 'text_delta', text },
+    } }))
+    parser.handleLine(line({ type: 'stream_event', event: { type: 'content_block_stop', index } }))
+  }
+  parser.cancel()
+  const keys = [...new Set(record.deltas.map(d => d.itemId))]
+  assert.deepEqual(keys.map(id => record.deltas.filter(d => d.itemId === id).map(d => d.content).join('')), ['1<in', '2<ask'])
+})
+
+test('whole assistant messages cannot carry a previous tool retry into a valid answer', () => {
+  const { parser, record } = createParser()
+  for (const [id, text] of [
+    ['bad', '工具调用格式坏了，重新发。<invoke name="Read">hidden</invoke>'],
+    ['real', '真正的回答。'],
+  ]) {
+    parser.handleLine(line({ type: 'assistant', message: { id, content: [{ type: 'text', text }] } }))
+  }
+  parser.handleLine(line({ type: 'result', subtype: 'success', is_error: false }))
+  assert.deepEqual(record.deltas, [{ itemId: 'real:text', content: '真正的回答。' }])
+})
+
+test('a tool prefix cannot remove the last word of the prose after its closing tag', () => {
+  const { parser, record } = createParser()
+  for (const event of [...startText('msg', '<invoke name="Read">hidden</invoke>Done'), { type: 'content_block_stop', index: 0 }]) {
+    parser.handleLine(line({ type: 'stream_event', event }))
+  }
+  parser.handleLine(line({ type: 'result', subtype: 'success', is_error: false }))
+  assert.deepEqual(record.deltas, [{ itemId: 'msg:text:0', content: 'Done' }])
+})
+
 test('Claude text deltas in one content block keep a stable itemId across interleaved activity', () => {
   const { record, parser } = createParser()
 
@@ -421,4 +503,93 @@ test('a real reply after the CLI retry is not swallowed by a half-open tool-call
 
   const visible = base.record.deltas.map((d) => d.content).join('')
   assert.ok(visible.includes('真正的回复'), `real reply was swallowed; visible=${JSON.stringify(visible)}`)
+})
+
+test('a streamed Claude message does not mute a later whole reply or duplicate its own echo', () => {
+  const { parser, record } = createParser()
+  const whole = (id: string, text: string) => parser.handleLine(line({
+    type: 'assistant', message: { id, content: [{ type: 'text', text }] },
+  }))
+  for (const event of [...startText('first', '第一段。'), { type: 'content_block_stop', index: 0 }]) {
+    parser.handleLine(line({ type: 'stream_event', event }))
+  }
+  whole('first', '第一段。')
+  whole('next', '第二段。')
+  whole('first', '第一段。')
+  parser.handleLine(line({ type: 'result', subtype: 'success' }))
+  assert.deepEqual(record.deltas.map(d => d.content), ['第一段。', '第二段。'])
+})
+
+test('a whole assistant envelope cannot join independent text blocks before stripping protocol', () => {
+  for (const broken of ['<invoke name="Read">hidden', '<ask-user-question>{', '<function_calls><invoke>']) {
+    const { parser, record } = createParser()
+    parser.handleLine(line({ type: 'assistant', message: {
+      id: 'whole', content: [
+        { type: 'text', text: '前言。' + broken }, { type: 'text', text: '真正的回答。' },
+      ],
+    } }))
+    parser.handleLine(line({ type: 'result', subtype: 'success' }))
+    assert.equal(record.deltas.map(d => d.content).join(''), '前言。真正的回答。', broken)
+  }
+})
+
+test('a Claude transport failure releases the pending text but never half a tool payload', () => {
+  for (const [text, expected] of [['最后一个字\n好', '最后一个字\n好'], ['Done', 'Done'], ['看这里。<invoke name="Read">secret', '看这里。']]) {
+    const { parser, record } = createParser()
+    for (const event of startText('msg', text)) parser.handleLine(line({ type: 'stream_event', event }))
+    parser.handleProcessClosed(1)
+    assert.equal(record.errors.length, 1)
+    assert.equal(record.deltas.map(d => d.content).join(''), expected)
+  }
+})
+
+test('a typed tool without a real activity still resumes whether earlier prose was committed or retracted', () => {
+  for (const keepPriorAnswer of [false, true]) {
+    const { parser, record } = createParser()
+    parser.handleLine(line({ type: 'system', subtype: 'init', session_id: 'session' }))
+    const stream = (events: unknown[]) => {
+      for (const event of events) parser.handleLine(line({ type: 'stream_event', event }))
+    }
+    if (keepPriorAnswer) stream([...startText('ok', '已确认的答复。'), { type: 'content_block_stop', index: 0 }])
+    stream(startText('old', '不再有效的残句。'))
+    stream([...startText('new', '<invoke name="Read">ignored</invoke>'), { type: 'content_block_stop', index: 0 }])
+    parser.handleLine(line({ type: 'result', subtype: 'success' }))
+    assert.equal(record.done, false)
+    assert.equal(record.errors.length, 1)
+  }
+})
+
+test('a tool event from another message cannot commit the current interrupted text block', () => {
+  const { record, sink } = createRecordingSink()
+  const retracted: string[] = []
+  const parser = createClaudeTurnParser({
+    request: { prompt: 'go', provider: 'claude' } as ChatRequest, language: 'zh-CN', killChild() {},
+    sink: { ...sink, onAssistantMessage: item => retracted.push(item.itemId) },
+  })
+  for (const event of startText('partial', '这是一段残句。')) parser.handleLine(line({ type: 'stream_event', event }))
+  parser.handleLine(line({ type: 'assistant', message: { id: 'other', content: [
+    { type: 'tool_use', id: 'tool', name: 'Read', input: {} },
+  ] } }))
+  for (const event of startText('retry', '完整的答复。')) parser.handleLine(line({ type: 'stream_event', event }))
+  parser.handleLine(line({ type: 'result', subtype: 'success' }))
+  assert.equal(record.activities.length, 1)
+  assert.deepEqual(retracted, ['partial:text:0'])
+})
+
+test('a retry nudge retracts only the last complete unstreamed answer', () => {
+  const { record, sink } = createRecordingSink()
+  const retracted: string[] = []
+  const parser = createClaudeTurnParser({
+    request: { prompt: 'go', provider: 'claude' } as ChatRequest, language: 'zh-CN', killChild() {},
+    sink: { ...sink, onAssistantMessage: item => retracted.push(item.itemId) },
+  })
+  for (const id of ['good', 'discard']) {
+    parser.handleLine(line({ type: 'assistant', message: { id, content: [{ type: 'text', text: id + ' answer.' }] } }))
+  }
+  parser.handleLine(line({ type: 'user', isMeta: true, message: {
+    role: 'user', content: 'The previous response failed to produce a valid tool call. Please retry the tool call now.',
+  } }))
+  parser.handleLine(line({ type: 'result', subtype: 'success' }))
+  assert.equal(record.deltas.length, 2)
+  assert.deepEqual(retracted, ['discard:text'])
 })

@@ -3,6 +3,7 @@ import { after, describe, it } from 'node:test'
 import fs from 'fs'
 import path from 'path'
 import os from 'os'
+import { forkSessionRequestSchema } from '../shared/schema.ts'
 
 import {
   forkProviderSession,
@@ -346,6 +347,49 @@ const buildCodexFixture = () =>
     codexUserLine('问题二', '2026-07-01T10:05:00.000Z'),
     codexAssistantLine('回答二', '2026-07-01T10:05:30.000Z'),
   ].join('\n') + '\n'
+
+describe('inclusive assistant boundary for completed loop runs', () => {
+  const assistant = (content: string) => ({
+    newSessionId: newCodexId,
+    forkPoint: { content, afterAssistant: true as const, createdAtMs: Date.parse('2026-07-01T10:00:29.000Z') },
+  })
+  it('keeps the answer and excludes later input, including when the answer was the last turn', () => {
+    const claude = planClaudeSessionFork(buildClaudeFixture(), assistant('第一个回答'))
+    assert.ok(claude && claude.includes('第一个回答'))
+    assert.ok(!claude.includes('第二个问题'))
+    const codex = planCodexSessionFork(buildCodexFixture(), assistant('回答一'))
+    assert.ok(codex && codex.includes('回答一'))
+    assert.ok(!codex.includes('问题二'))
+    assert.ok(planCodexSessionFork(buildCodexFixture(), assistant('回答二'))?.includes('回答二'))
+    const gemini = JSON.stringify({ sessionId: 'old', messages: [
+      { type: 'user', content: 'ask' }, { type: 'gemini', content: [{ text: 'reply' }] },
+      { type: 'user', content: 'later', timestamp: '2026-07-01T10:00:20.000Z' },
+    ] })
+    const plan = planGeminiSessionFork(gemini, assistant('reply'))
+    assert.ok(plan && plan.includes('reply'))
+    assert.ok(!plan.includes('later'))
+    assert.equal(planGeminiSessionFork(gemini, assistant('missing')), null)
+  })
+  it('does not guess from user text, ambiguous answers or partial matches', () => {
+    assert.equal(planClaudeSessionFork(buildClaudeFixture(), assistant('第二个问题')), null)
+    assert.equal(planCodexSessionFork(buildCodexFixture(), assistant('回答')), null)
+    assert.equal(planCodexSessionFork(buildCodexFixture().replace('回答二', '回答一'), assistant('回答一')), null)
+  })
+  it('passes the new boundary through the bridge schema and writes a separate native session', async () => {
+    const folder = fs.mkdtempSync(path.join(tmpDir, 'loop-'))
+    const file = path.join(folder, 'rollout-2026-07-01T10-00-00-' + srcCodexId + '.jsonl')
+    fs.writeFileSync(file, buildCodexFixture())
+    const request = forkSessionRequestSchema.parse({
+      provider: 'codex', workspacePath: folder, sessionId: srcCodexId,
+      forkPoint: { content: '回答一', afterAssistant: true, createdAt: '2026-07-01T10:00:29.000Z' },
+    })
+    const id = await forkProviderSession(request, { findCodexRolloutFile: () => file })
+    assert.ok(id && id !== srcCodexId)
+    assert.equal(fs.readFileSync(file, 'utf8'), buildCodexFixture())
+    const fork = fs.readFileSync(file.replace(srcCodexId, id), 'utf8')
+    assert.ok(fork.includes(id) && fork.includes('回答一') && !fork.includes('问题二'))
+  })
+})
 
 describe('planCodexSessionFork', () => {
   it('rewrites the session_meta id and truncates before the fork point', () => {

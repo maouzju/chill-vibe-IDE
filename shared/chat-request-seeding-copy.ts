@@ -76,6 +76,30 @@ export const getRouteCatchUpPromptCopy = (language: AppLanguage) =>
           '上面的新增对话是压缩过的流水记录，不是回复风格的示范：照常思考，不要每调一次工具就汇报一句，有发现、计划变化或最终结果时再说。',
       }
 
+export const buildSeededPromptBody = (
+  language: AppLanguage,
+  transcript: string,
+  latestTurn: string,
+  catchUp = false,
+) => {
+  const copy = catchUp ? getRouteCatchUpPromptCopy(language) : getSeededPromptCopy(language)
+  return [
+    copy.intro,
+    copy.context,
+    '',
+    copy.transcriptLabel,
+    transcript,
+    '',
+    copy.latestMessageLabel,
+    latestTurn || copy.emptyLatestMessage,
+    '',
+    copy.replyInstruction,
+    copy.doNotMentionFork,
+    // 2026-12-03：重开的会话里一批模型照着 transcript 的流水账格式不再思考、每步报一句（pitfall #523）。
+    copy.workStyleNote,
+  ].join('\n')
+}
+
 /** 重放壳子里「当前用户消息」段末尾的附图说明行；统计提示词字符数时要剥掉。 */
 export const getLatestTurnAttachmentLine = (language: AppLanguage, count: number, names: string) =>
   language === 'en'

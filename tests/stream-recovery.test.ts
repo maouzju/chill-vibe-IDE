@@ -6,6 +6,7 @@ import { classifyProviderStreamErrorRecovery, isClaudePoisonedHistoryError } fro
 import { forkProviderSession } from '../server/session-fork.ts'
 import { providerSupportsLosslessSessionFork } from '../shared/provider-session-fork.ts'
 import {
+  claimSingleFlight,
   createStreamRecoveryRetryScheduler,
   resolveManualRecoveryPlan,
   resolveRecoverySessionAction,
@@ -28,6 +29,23 @@ import {
   shouldResetStreamRecoveryAttemptsForActivity,
   shouldResetStreamRecoveryAttemptsForText,
 } from '../src/stream-recovery.ts'
+
+test('recovery actions are single-flight while the first request is still starting', () => {
+  const flight = { current: false }
+
+  assert.equal(claimSingleFlight(flight), true)
+  assert.equal(claimSingleFlight(flight), false, 'a fast second click must not start another --resume')
+
+  flight.current = false
+  assert.equal(claimSingleFlight(flight), true, 'a later deliberate retry can start after the first settles')
+})
+
+test('an active writer is not a failed model turn to resume later', () => {
+  assert.equal(shouldScheduleFallbackRetryAfterStreamFailure({
+    message: 'thread session-1 already has an active writer', previouslyRejectedUpstream: false,
+    lostStreamStopReason: false, sensitiveWordRejection: false,
+  }), false, 'an unaccepted prompt must not turn into an empty continuation minutes later')
+})
 
 test('lost history belongs only to the one-shot card replay, never to transport retries', () => {
   assert.equal(resolveStreamRecoveryMode({ recoverable: true, recoveryMode: 'replay-history' }, true), null)

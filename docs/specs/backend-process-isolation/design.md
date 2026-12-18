@@ -113,3 +113,7 @@ main.ts:  const desktopBackend = createBackendProxy(port)   // 唯一替换点
 
 - 不重写 `server/` 内部实现
 - 不解决 9195 个 sidecar / 1.1GB 数据目录体积问题（另立）
+
+## 退出幂等性补验（2026-12-17）
+
+正常路径先收集渲染器回执、冲刷写入，再处置后台；will-quit 仍要在前一步被超时跳过时兜底。两处共用后台宿主的 stopped 锁，不能等异步 exit 才判重，也不提前清空 child。见 streaming-transcript-cost 的复核记录。

@@ -1,6 +1,8 @@
 import type { ChatMessage } from '../shared/schema'
+import { canInterpretAssistantMarkers } from '../shared/assistant-control-markers'
 import { parseConfidentCloseMarker, stripConfidentCloseMarkers } from '../shared/confident-close-marker'
 import { stripAgentPendingMarkers } from '../shared/agent-pending-marker'
+import { previewLinkLabels } from './markdown-preview'
 
 const sentences = new Intl.Segmenter(undefined, { granularity: 'sentence' })
 
@@ -10,12 +12,12 @@ export const latestResultSummary = (messages: readonly ChatMessage[]): string =>
     const message = messages[i]!
     if (message.role === 'user') break
     if (message.role !== 'assistant' || !message.content.trim() || message.meta?.kind) continue
-    const tail = message.content.slice(-4096)
-    const summary = parseConfidentCloseMarker(tail)?.summary
-    const lines = stripAgentPendingMarkers(stripConfidentCloseMarkers(tail)).split(/\r?\n/)
+    const interpret = canInterpretAssistantMarkers(message)
+    const summary = interpret ? parseConfidentCloseMarker(message.content)?.summary : undefined
+    const visible = interpret ? stripAgentPendingMarkers(stripConfidentCloseMarkers(message.content)) : message.content
+    const lines = visible.slice(-4096).split(/\r?\n/)
     const line = lines.reverse().find(item => item.trim() && !/^\s*(?:\*\*)?已解决[。！!]?(?:\*\*)?\s*$/u.test(item))
-    const text = (summary || line || lines[0] || '')
-      .replace(/!?\[([^\]]*)\]\([^)]+\)/g, '$1')
+    const text = previewLinkLabels(summary || line || lines[0] || '', 'result')
       .replace(/^[\s#>*-]+|\*\*|\x60/g, '')
       .replace(/\s+/g, ' ').trim()
     let result = text

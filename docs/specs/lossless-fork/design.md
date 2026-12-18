@@ -64,6 +64,12 @@ The handler never throws to the client; all errors map to `{ sessionId: null }`.
 
 ## Renderer flow
 
+Loop results add an opt-in `forkPoint.afterAssistant: true` boundary. The content is
+the original assistant reply, not the summary. Copy through the unique matching
+main-conversation reply (inclusive), never through a later follow-up. Missing or
+ambiguous matches return null, including for Gemini where the unwritten-user-tail
+fallback must not apply. Ordinary user forks and stream recovery remain exclusive.
+
 `App.tsx` `onForkConversation` becomes async-ish: it dispatches nothing until the fork-session call
 resolves (fast local IO; UI latency negligible). Then dispatches
 `{ type: 'forkConversation', ..., forkedSessionId?, sessionModel? }`.

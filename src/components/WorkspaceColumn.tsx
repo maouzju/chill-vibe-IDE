@@ -62,6 +62,8 @@ import type {
 } from './automation-board-host'
 import type { GitAgentSessionHandle, GitAgentSessionRequest } from './git-operation-hub'
 import { LayoutRenderer } from './LayoutRenderer'
+import type { PaneViewProps } from './PaneView'
+import type { ContinueLoopRun } from './repeat-loop'
 import {
   countRemoteCards,
   resolveActiveTabFallbacks,
@@ -200,24 +202,7 @@ type WorkspaceColumnProps = {
   automationBoardActions?: AutomationBoardActions
   automationBoardWorkspace?: AutomationBoardWorkspaceView
   stickyNoteArchivedViewState?: import('../../shared/schema').StickyNoteViewState
-  onPatchCard: (
-    cardId: string,
-    patch: Partial<
-      Pick<
-        BoardColumn['cards'][string],
-        | 'status'
-        | 'sessionId'
-        | 'brainstorm'
-        | 'autoUrgeActive'
-        | 'autoUrgeProfileId'
-        | 'repeatLoopActive'
-        | 'wakeTimerActive'
-        | 'wakeTimerMode'
-        | 'wakeTimerDurationMinutes'
-        | 'profileId'
-      >
-    >,
-  ) => void
+  onPatchCard: PaneViewProps['onPatchCard']
   onChangeCardTitle: (cardId: string, title: string) => void
   onReorderColumn: (sourceColumnId: string, targetColumnId: string, placement: Placement) => void
   onRemoveColumn: () => void
@@ -268,6 +253,7 @@ type WorkspaceColumnProps = {
   onWakeTimerBatchNow?: (cardId: string) => void
   onManualRecoverStream?: (cardId: string) => Promise<unknown>
   onForkConversation?: (cardId: string, messageId: string) => void
+  onContinueLoopRun?: ContinueLoopRun
   onOpenFile?: (paneId: string, relativePath: string, options?: { line?: number }) => void
   onOpenAgentSession?: (paneId: string, request: GitAgentSessionRequest) => boolean | GitAgentSessionHandle
   recentWorkspaces: RecentWorkspace[]
@@ -355,6 +341,7 @@ const WorkspaceColumnView = ({
   onWakeTimerBatchNow,
   onManualRecoverStream,
   onForkConversation,
+  onContinueLoopRun,
   onOpenFile,
   onOpenAgentSession,
   recentWorkspaces,
@@ -1472,6 +1459,7 @@ const WorkspaceColumnView = ({
           onWakeTimerBatchNow={onWakeTimerBatchNow}
           onManualRecoverStream={onManualRecoverStream}
           onForkConversation={onForkConversation}
+          onContinueLoopRun={onContinueLoopRun}
         onOpenFile={onOpenFile}
         onOpenAgentSession={onOpenAgentSession}
         cardRecoveryStatuses={cardRecoveryStatuses}

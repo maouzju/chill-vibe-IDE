@@ -293,10 +293,11 @@ test('Electron quit flow flushes renderer persistence and waits for queued state
     readFile(path.join(projectRoot, 'src', 'hooks', 'usePersistence.ts'), 'utf8'),
   ])
 
-  assert.match(mainBody, /webContents\.send\('app:flush-state-before-quit'\)/)
-  assert.match(mainBody, /await desktopBackend\.flushStateWrites\(\)/)
+  assert.match(mainBody, /scheduleQuitAfterFlush\(\) \{[\s\S]+?await collectRendererState\(\)\s+await desktopBackend\.flushStateWrites\(\)/)
+  assert.match(mainBody, /requestRendererSnapshots\(chatStreamBatcher, /)
   assert.match(preloadBody, /ipcRenderer\.on\('app:flush-state-before-quit'/)
   assert.match(preloadBody, /window\.dispatchEvent\(new Event\('chill-vibe:flush-state-before-quit'\)\)/)
+  assert.match(preloadBody, /dispatchEvent\(new Event\('chill-vibe:flush-state-before-quit'\)\)[\s\S]+?ipcRenderer\.send\('app:state-collected', requestId\)/)
   assert.match(persistenceBody, /window\.addEventListener\('chill-vibe:flush-state-before-quit', handlePageHide\)/)
 })
 
@@ -310,6 +311,7 @@ test('Electron marks a clean exit when Windows ends the session', async () => {
     /const handleWindowsSessionEnd = createSessionEndHandler\(\{[\s\S]+?markCleanExit: \(\) => writeRunSentinel\(true\)/,
   )
   assert.match(mainBody, /win\.on\('session-end', handleWindowsSessionEnd\)/)
+  assert.match(mainBody, /requestFlush: async \(\) => \{\s*await collectRendererState\(0\)\s*return desktopBackend\.flushStateWrites\(\)/)
   // query-session-end 可能被别的程序否决，关机取消后应用还在跑，那时标 clean 会把真被杀误判成正常退出。
   assert.doesNotMatch(mainBody, /'query-session-end'/)
 })
@@ -347,7 +349,7 @@ test('Electron update install flushes renderer and queued main-process state bef
   assert.match(mainBody, /async function flushStateBeforeUpdate\(\)/)
   assert.match(
     mainBody,
-    /flushStateBeforeUpdate[\s\S]+webContents\.send\('app:flush-state-before-quit'\)[\s\S]+desktopBackend\.flushStateWrites\(\)/,
+    /async function flushStateBeforeUpdate\(\)[\s\S]+?await collectRendererState\(\)[\s\S]+?desktopBackend\.flushStateWrites\(\)/,
   )
   // 断言里带上 markCleanExit 不是为了跟实现签名，而是因为它本身就是一条独立的
   // 正确性要求：更新退出走 app.exit(0)，will-quit 不跑，sentinel 必须在这条路上

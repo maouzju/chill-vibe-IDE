@@ -200,6 +200,7 @@ const haveSameInactivePaneTabChrome = (previous: ChatCard | undefined, next: Cha
     next !== undefined &&
     previous.id === next.id &&
     previous.title === next.title &&
+    previous.toolTabTitle === next.toolTabTitle &&
     previous.provider === next.provider &&
     previous.model === next.model &&
     previous.status === next.status &&

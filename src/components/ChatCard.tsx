@@ -1,4 +1,4 @@
-import { isMessageWindowTrimmed } from './repeat-loop'
+import { isMessageWindowTrimmed, type ContinueLoopRun } from './repeat-loop'
 import { memo, useCallback, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { dispatchCliMissing, getCliMissingCopy } from '../cli-missing-prompt'
 import { clearHistoryFocus, getHistoryFocus } from '../session-history-restore'
@@ -166,7 +166,8 @@ import {
 } from '../diagnostics/stuck-pane-forensics'
 import { RepeatLoopStatus } from './RepeatLoopStatus'
 import { createDraftEchoTracker, createDraftSyncScheduler, draftSyncIdleMs } from './chat-draft-sync'
-import { collectCardDraftEvent, collectPendingDraftsEvent } from '../hooks/persistence-queue'
+import { collectCardDraftEvent, collectPendingStateEvent } from '../hooks/persistence-queue'
+import { useComposerIme } from './useComposerIme'
 import {
   evaluateAutoUrge,
   getLatestAssistantTurnText,
@@ -528,6 +529,7 @@ type ChatCardProps = {
   ) => void
   onChangeTitle: (title: string) => void
   onForkConversation?: (messageId: string) => void
+  onContinueLoopRun?: ContinueLoopRun
   onOpenFile?: (relativePath: string, options?: { line?: number }) => void
   onOpenAgentSession?: (request: GitAgentSessionRequest) => boolean | GitAgentSessionHandle
   isRestored: boolean
@@ -1636,6 +1638,7 @@ const ChatCardView = ({
   onPatchCard,
   onChangeTitle,
   onForkConversation,
+  onContinueLoopRun,
   onOpenFile,
   onOpenAgentSession,
   onManualRecoverStream,
@@ -1779,9 +1782,8 @@ const ChatCardView = ({
     pendingAttachmentsRef.current = [...next]
     setPendingAttachments([...next])
   }, [])
-  const composingRef = useRef(false)
+  const { getConfirmedPrefix, begin, end, cancel, consumesKey } = useComposerIme()
   const submitUploadInFlightRef = useRef(false)
-  const compositionEndUnlockHandleRef = useRef<number | null>(null)
   const composerRef = useRef<HTMLDivElement>(null)
   const hasWorkspacePath = workspacePath.trim().length > 0
   const openFileHandlerRef = useRef(onOpenFile)
@@ -2019,13 +2021,7 @@ const ChatCardView = ({
   const scheduleDraftSync = (nextValue: string) => {
     draftSyncSchedulerRef.current?.schedule(nextValue)
   }
-  const flushPendingDraftSync = () => {
-    if (composingRef.current) {
-      return false
-    }
-
-    return draftSyncSchedulerRef.current?.flush() ?? false
-  }
+  const flushPendingDraftSync = () => draftSyncSchedulerRef.current?.flush() ?? false
   const discardPendingDraftSync = () => {
     draftSyncSchedulerRef.current?.cancel()
   }
@@ -2057,31 +2053,24 @@ const ChatCardView = ({
       setSlashDraft(nextSlashDraft)
     }
   }, [])
-  const syncLocalDraft = (nextValue: string, persist = true) => {
+  const syncLocalDraft = (nextValue: string) => {
     draftValueRef.current = nextValue
     syncDraftDerivedState(nextValue)
-    if (persist) {
-      scheduleDraftSync(nextValue)
-    } else {
-      holdDraftSync(nextValue)
-    }
+    // 组词时保留开始前的确认值。临时拼音只更新输入框，不覆盖可安全收集的草稿。
+    if (getConfirmedPrefix() === null) scheduleDraftSync(nextValue)
     setSelectedSlashIndex(0)
     scheduleComposerResize()
   }
   useEffect(() => {
     const collectDraft = collectCardDraftEvent(card.id)
+    window.addEventListener(collectPendingStateEvent, flushPendingDraftSync)
     window.addEventListener(collectDraft, flushPendingDraftSync)
-    window.addEventListener(collectPendingDraftsEvent, flushPendingDraftSync)
 
     return () => {
+      window.removeEventListener(collectPendingStateEvent, flushPendingDraftSync)
       window.removeEventListener(collectDraft, flushPendingDraftSync)
-      window.removeEventListener(collectPendingDraftsEvent, flushPendingDraftSync)
       flushPendingDraftSync()
       discardPendingDraftSync()
-      if (compositionEndUnlockHandleRef.current !== null) {
-        window.clearTimeout(compositionEndUnlockHandleRef.current)
-        compositionEndUnlockHandleRef.current = null
-      }
     }
   }, [card.id])
 
@@ -2089,7 +2078,7 @@ const ChatCardView = ({
     (nextDraft: string) => {
       // 自己刚同步出去的旧值回来时不回写，见 createDraftEchoTracker。
       const isOwnEcho = draftEchoTrackerRef.current?.consumeIncoming(nextDraft) ?? false
-      if (composingRef.current) return
+      if (getConfirmedPrefix() !== null) return
       if (draftValueRef.current === nextDraft || isOwnEcho) {
         return
       }
@@ -2101,7 +2090,7 @@ const ChatCardView = ({
       syncDraftDerivedState(nextDraft)
       scheduleComposerResize()
     },
-    [scheduleComposerResize, syncDraftDerivedState],
+    [getConfirmedPrefix, scheduleComposerResize, syncDraftDerivedState],
   )
   const onPatchCardRef = useRef(onPatchCard)
   const onSendRef = useRef(onSend)
@@ -2400,6 +2389,14 @@ const ChatCardView = ({
   const lastPointerDownOutsideComposerAtRef = useRef(Number.NEGATIVE_INFINITY)
   const handleComposerBlur = useCallback(
     (event: FocusEvent<HTMLTextAreaElement>) => {
+      // 焦点切走未收到 compositionend 时，不能让下次聚焦一直处于组词态。
+      const confirmed = cancel()
+      if (confirmed !== null) {
+        draftValueRef.current = confirmed
+        event.currentTarget.value = confirmed
+        syncDraftDerivedState(confirmed)
+        scheduleComposerResize()
+      }
       flushPendingDraftSync()
       if (!usesPaneChrome || isToolCard || !isActive || isCollapsed) {
         return
@@ -2458,7 +2455,7 @@ const ChatCardView = ({
       // flushPendingDraftSync is a stable ref-backed closure (no reactive
       // captures), so it is intentionally omitted to keep this callback stable.
     },
-    [isActive, isCollapsed, isToolCard, usesPaneChrome],
+    [cancel, isActive, isCollapsed, isToolCard, scheduleComposerResize, syncDraftDerivedState, usesPaneChrome],
   )
 
   useEffect(() => {
@@ -3947,29 +3944,20 @@ const ChatCardView = ({
   }
 
   const handleCompositionStart = () => {
+    if (getConfirmedPrefix() !== null) return
     holdDraftSync(draftValueRef.current)
-    if (compositionEndUnlockHandleRef.current !== null) {
-      window.clearTimeout(compositionEndUnlockHandleRef.current)
-      compositionEndUnlockHandleRef.current = null
-    }
-    composingRef.current = true
+    begin(draftValueRef.current)
   }
 
   const handleCompositionEnd = (event: CompositionEvent<HTMLTextAreaElement>) => {
     const committedValue = event.currentTarget.value
-    if (compositionEndUnlockHandleRef.current !== null) {
-      window.clearTimeout(compositionEndUnlockHandleRef.current)
-    }
-    compositionEndUnlockHandleRef.current = window.setTimeout(() => {
-      compositionEndUnlockHandleRef.current = null
+    end(() => {
       const nextValue = textareaRef.current?.value ?? committedValue
-      composingRef.current = false
       if (draftValueRef.current !== nextValue) {
         syncLocalDraft(nextValue)
-        return
       }
-      scheduleDraftSync(nextValue)
-    }, 0)
+    })
+    syncLocalDraft(committedValue)
   }
 
   const brainstormRequestTarget = resolveBrainstormRequestTarget(card.brainstorm, brainstormRequestModel)
@@ -4872,6 +4860,7 @@ const ChatCardView = ({
   }
 
   const handleTextareaKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (consumesKey(event)) return
     if (slashMenuOpen) {
       if (event.key === 'ArrowDown' && filteredSlashCommands.length > 0) {
         event.preventDefault()
@@ -4895,17 +4884,6 @@ const ChatCardView = ({
     }
 
     if (event.key !== 'Enter') return
-    const nativeEvent = event.nativeEvent as globalThis.KeyboardEvent & { which?: number }
-    if (
-      composingRef.current ||
-      nativeEvent.isComposing ||
-      nativeEvent.keyCode === 229 ||
-      nativeEvent.which === 229
-    ) {
-      event.preventDefault()
-      return
-    }
-
     if (event.ctrlKey) {
       event.preventDefault()
       const textarea = event.currentTarget
@@ -5282,6 +5260,7 @@ const ChatCardView = ({
               {repeatLoopControlsAutomation || card.repeatLoopBatch ? (
                 <RepeatLoopStatus
                   card={card}
+                  onContinueLoopRun={onContinueLoopRun}
                   active={repeatLoopControlsAutomation}
                   language={language}
                   workspacePath={workspacePath}
@@ -5475,7 +5454,7 @@ const ChatCardView = ({
                   onFocus={providerReady ? undefined : () => dispatchCliMissing(card.provider)}
                   defaultValue={draftValueRef.current}
                   onChange={(event) => {
-                    syncLocalDraft(event.target.value, !composingRef.current)
+                    syncLocalDraft(event.target.value)
                   }}
                   onPaste={handlePaste}
                   onCompositionStart={handleCompositionStart}

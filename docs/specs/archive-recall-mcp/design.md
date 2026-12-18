@@ -29,7 +29,16 @@
 ## MCP Surface
 
 - `search_compacted_history(query, limit?)`
-- `read_compacted_history(itemId)`
+- `read_compacted_history(itemId, offset?)`：长条目按字符翻页；按返回的 nextOffset 续读，图片只在第一页返回。
+
+跨模型交接（2026-12-17，见 cross-provider-context-transfer）另有一种来源。首轮把放不下的
+原文合入只读快照，拿到实际会话号后将溢出条目原子写入独立的 `<provider>-transfer` 目录，
+按 CLI、工作区和会话号隔离。续聊时优先取这里的原文，避免较短的聊天预览覆盖它。该目录不参与
+向上滚动、主状态或普通卡片归档。仅按当前卡片 ID 绑定会串到 /new 或新一轮，不能用。
+
+Claude、Gemini 使用各自现有的 MCP 配置入口；同一原生会话再次交接时合并已有记录。
+Claude 常驻进程在工具调用时按文件修改时间刷新快照。绑定写入与用量补读共用回合结束
+窗口，不延迟终态通知。两者无交接溢出时不额外注入 MCP。
 
 工具保持只读、仅限当前卡片。图片只在显式 `read` 时以内联 MCP image block 返回，避免搜索结果膨胀。
 

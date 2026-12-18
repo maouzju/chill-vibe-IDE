@@ -38,10 +38,11 @@ export const createChatStreamSubscriptionRegistry = <Target>(
   deps: ChatStreamSubscriptionRegistryDeps<Target>,
 ) => {
   const entries = new Map<string, { ownerId: number; target: Target }>()
+  let closed = false
 
   const drop = (subscriptionId: string) => {
-    entries.delete(subscriptionId)
-    deps.unsubscribe(subscriptionId)
+    // 最后一批里可能有 done：窗口收到后会再退订一次，不能向已退出的后台重复发 RPC。
+    if (entries.delete(subscriptionId)) deps.unsubscribe(subscriptionId)
   }
 
   return {
@@ -63,7 +64,9 @@ export const createChatStreamSubscriptionRegistry = <Target>(
     // 在 Promise 上恒为 undefined —— "流不存在"分支会对**每一条**订阅命中，聊天流
     // 全线静默失效。这也是 `ipcMain.handle` 拿到 Promise 后自然会 await 的形状。
     async subscribe(streamId: string, subscriptionId: string, ownerId: number, target: Target) {
-      entries.set(subscriptionId, { ownerId, target })
+      if (closed) return { subscribed: false }
+      const entry = { ownerId, target }
+      entries.set(subscriptionId, entry)
 
       // 「先登记后调用」的代价：subscribe 抛错时这条路由没有任何清理路径能命中
       // ——后端从未登记过这个 id（unsubscribe 是 no-op），渲染进程拿到的是一个
@@ -74,10 +77,14 @@ export const createChatStreamSubscriptionRegistry = <Target>(
       try {
         result = await deps.subscribe(streamId, subscriptionId)
       } catch (error) {
+        if (entries.get(subscriptionId) !== entry) return { subscribed: false }
         entries.delete(subscriptionId)
         throw error
       }
 
+      // 2026-12-17：订阅等待 IPC 期间可能已退订、换绑或开始退出。迟到的失败
+      // 不能删掉同名的新登记，也不能越过最终快照再给已关闭窗口发送错误。
+      if (entries.get(subscriptionId) !== entry) return { subscribed: false }
       if (!result.subscribed) {
         entries.delete(subscriptionId)
         deps.deliver(target, {
@@ -104,7 +111,9 @@ export const createChatStreamSubscriptionRegistry = <Target>(
       }
     },
 
+    // 只在确定退出时封口；后台重启走可重新订阅的 invalidateAll。
     unsubscribeAll() {
+      closed = true
       for (const subscriptionId of [...entries.keys()]) {
         drop(subscriptionId)
       }

@@ -6344,12 +6344,16 @@ for (const theme of ['dark', 'light'] as const) {
     const results = [
       { reply: '复现了登录超时。刷新令牌后，第二个请求还在用旧令牌。' },
       { reply: '**修复了并发刷新。** 现在两个请求共用新令牌，登录测试 12 项全部通过。\n\n还需要验证断网后重试。' },
-      { reply: '断网重试通过，恢复连接后只登录了一次。' },
+      ...[3, 4, 5].map(run => ({
+        reply: '断网重试通过，恢复连接后只登录了一次。',
+        messageId: run === 5 ? 'reply' : 'answer-' + run,
+        archiveEntryId: run === 5 ? undefined : 'history-' + run,
+      })),
     ]
     state.columns[0]!.cards[0] = {
       ...state.columns[0]!.cards[0]!,
       title: '登录流程回归',
-      repeatLoopBatch: { historyKey: 'third', completed: 3, finished: true, results },
+      repeatLoopBatch: { historyKey: 'fifth', completed: 5, finished: true, results },
       messages: [
         { id: 'ask', role: 'user', content: '检查登录流程，修复问题后跑回归。', createdAt: '2026-12-15T12:00:00.000Z' },
         { id: 'reply', role: 'assistant', content: results[2]!.reply, createdAt: '2026-12-15T12:01:00.000Z' },
@@ -6362,19 +6366,35 @@ for (const theme of ['dark', 'light'] as const) {
     await expect(toggle).toHaveAttribute('aria-expanded', 'true')
     await expect(panel.locator('.repeat-loop-row')).toHaveCount(3)
     await expect(panel).toHaveScreenshot(`repeat-loop-results-${theme}.png`)
-    await panel.locator('button.repeat-loop-row').click()
+    await panel.locator('.repeat-loop-row').nth(1).click()
     await expect(panel.locator('.repeat-loop-reply')).toContainText('还需要验证断网后重试')
+    await page.mouse.move(0, 0)
+    await expect(panel.locator('.repeat-loop-expanded')).toHaveScreenshot(`repeat-loop-answer-${theme}.png`)
     await toggle.click()
     await expect(panel.locator('.repeat-loop-results')).toBeHidden()
     await toggle.press('Enter')
     await page.mouse.move(0, 0)
     await toggle.blur()
+    const grouped = panel.locator('.repeat-loop-row').first()
+    await grouped.press('Enter')
+    const select = panel.getByRole('combobox', { name: '选择轮次' })
+    const action = panel.getByRole('button', { name: '接着这轮聊' })
+    await expect(action).toBeDisabled()
+    await select.selectOption('3')
+    await expect(action).toBeEnabled()
+    await action.hover()
+    await action.focus()
+    await expect(action).toBeFocused()
+    await page.mouse.move(0, 0)
+    await action.blur()
+    await expect(panel).toHaveScreenshot(`repeat-loop-continue-${theme}.png`)
     await page.setViewportSize({ width: 420, height: 720 })
     await expect(panel).toHaveScreenshot(`repeat-loop-results-${theme}-narrow.png`)
     await page.setViewportSize({ width: 1440, height: 900 })
     await panel.evaluate(node => { node.parentElement!.style.width = '210px' })
     await expect.poll(() => panel.evaluate(node => node.scrollWidth <= node.clientWidth &&
-      [...node.querySelectorAll('.repeat-loop-row')].every(row => row.scrollWidth <= row.clientWidth))).toBe(true)
+      [...node.querySelectorAll('.repeat-loop-row, .repeat-loop-actions, .repeat-loop-actions button')].every(row =>
+        row.scrollWidth <= row.clientWidth))).toBe(true)
   })
 
   test(`repeat loop status and composer setting stay clear in ${theme} theme`, async ({ page }) => {
@@ -10626,6 +10646,47 @@ for (const theme of ['dark', 'light'] as const) {
     await ownTab.locator('.pane-tab-close').click()
     await expect(dialog).toHaveCount(0)
     await expect(ownTab).toHaveCount(0)
+  })
+}
+
+for (const theme of ['dark', 'light'] as const) {
+  test(`rename tab from its context menu in ${theme}`, async ({ page }) => {
+    const state = createMockState()
+    state.settings.theme = theme
+    state.columns[0]!.cards[0]!.title = '首页改版'
+    await mockAppApis(page, { state })
+    await page.setViewportSize({ width: 1280, height: 720 })
+    await page.goto(appUrl)
+    const tab = page.locator('.pane-tab').first()
+    await tab.click({ button: 'right' })
+    const menu = page.locator('.pane-tab-context-menu')
+    const rename = menu.getByRole('button', { name: '重命名标签页' })
+    await rename.hover()
+    await expect(menu).toHaveScreenshot(`tab-rename-menu-${theme}.png`)
+    if (process.env.TAB_RENAME_SHOTS) {
+      const box = (await tab.boundingBox())!
+      await page.screenshot({
+        path: `${process.env.TAB_RENAME_SHOTS}/rename-${theme}.png`,
+        clip: { x: 0, y: box.y - 44, width: 380, height: 360 },
+      })
+    }
+    await rename.click()
+    const input = menu.getByRole('textbox', { name: '重命名标签页' })
+    await expect(input).toBeFocused()
+    await expect(menu).toHaveScreenshot(`tab-rename-input-${theme}.png`)
+    await input.fill('首页交互验收')
+    await input.press('Enter')
+    await expect(tab).toContainText('首页交互验收')
+
+    await page.setViewportSize({ width: 420, height: 480 })
+    await tab.evaluate((node) => node.dispatchEvent(new MouseEvent('contextmenu', {
+      bubbles: true, cancelable: true, clientX: window.innerWidth - 1, button: 2,
+    })))
+    await expect(menu).toBeInViewport({ ratio: 1 })
+    await rename.click()
+    await expect(input).toBeInViewport({ ratio: 1 })
+    await input.press('Escape')
+    await expect(tab).toContainText('首页交互验收')
   })
 }
 

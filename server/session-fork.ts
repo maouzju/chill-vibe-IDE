@@ -5,7 +5,7 @@ import path from 'path'
 import { providerSupportsLosslessSessionFork } from '../shared/provider-session-fork.js'
 
 // Lossless conversation fork: copy the provider's own native session file,
-// truncated strictly before the fork-point user turn, under a fresh session id.
+// cut before a user prompt or through a completed loop answer, under a fresh session id.
 // The forked card then resumes through the provider's normal native resume path
 // (`claude -r` / `codex exec resume`) with full pre-fork context. Anything that
 // cannot be mapped confidently returns null so the caller falls back to the
@@ -14,13 +14,14 @@ import { providerSupportsLosslessSessionFork } from '../shared/provider-session-
 export type SessionForkPoint = {
   content: string
   createdAtMs?: number | null
+  afterAssistant?: true
 }
 
 export type ForkProviderSessionOptions = {
   provider: 'claude' | 'codex' | 'gemini'
   workspacePath: string
   sessionId: string
-  forkPoint: { content: string; createdAt?: string | null }
+  forkPoint: { content: string; createdAt?: string | null; afterAssistant?: true }
 }
 
 type ForkProviderSessionDependencies = {
@@ -299,6 +300,40 @@ const trimTrailingResidue = (
   return end
 }
 
+// 循环末轮后仍能追问。直接克隆整个文件会把后来对话带进分支；
+// 答复相同或未落盘时宁可用已按消息 ID 截好的转录，不猜最近的一条。
+const findAssistantEnd = (
+  entries: unknown[],
+  point: SessionForkPoint,
+  getText: (entry: Record<string, unknown>) => string | null,
+) => {
+  const wanted = point.content.trim()
+  if (!wanted) return null
+  let end: number | null = null
+  for (const [index, entry] of entries.entries()) {
+    if (!isRecord(entry) || getText(entry)?.trim() !== wanted) continue
+    const timestamp = parseTimestampMs(entry.timestamp)
+    if (end !== null || (timestamp !== null && point.createdAtMs != null &&
+        Math.abs(timestamp - point.createdAtMs) > matchToleranceMs)) return null
+    end = index + 1
+  }
+  return end
+}
+
+const jsonlForkCut = (
+  entries: unknown[],
+  candidates: UserTurnCandidate[],
+  point: SessionForkPoint,
+  isResidue: (entry: unknown) => boolean,
+  getAssistantText: (entry: Record<string, unknown>) => string | null,
+) => {
+  if (point.afterAssistant) return findAssistantEnd(entries, point, getAssistantText)
+  const matched = findForkCutIndex(candidates, point)
+  if (matched === null) return null
+  const duplicates = collectDuplicateDeliveryIndexes(candidates, point)
+  return trimTrailingResidue(matched, entries, isResidue, index => duplicates.has(index))
+}
+
 export const planClaudeSessionFork = (
   sourceContent: string,
   options: PlanOptions,
@@ -314,18 +349,15 @@ export const planClaudeSessionFork = (
     }
   })
 
-  const matchedIndex = findForkCutIndex(candidates, options.forkPoint)
-  if (matchedIndex === null) {
-    return null
-  }
-  const duplicateDeliveryIndexes = collectDuplicateDeliveryIndexes(candidates, options.forkPoint)
-  const cutIndex = trimTrailingResidue(matchedIndex, parsed, isClaudeTurnBoundaryResidue, (index) =>
-    duplicateDeliveryIndexes.has(index),
+  const cutIndex = jsonlForkCut(parsed, candidates, options.forkPoint, isClaudeTurnBoundaryResidue, entry =>
+    entry.type === 'assistant' && !entry.isSidechain && !isClaudeTurnBoundaryResidue(entry) &&
+      isRecord(entry.message) && entry.message.role === 'assistant'
+      ? collectTextBlocks(entry.message.content, 'text') : null,
   )
 
   // A fork whose native context holds no earlier user turn carries nothing
   // worth resuming; let the caller fall back to a plain fresh session.
-  if (!carriesConversation(candidates, cutIndex)) {
+  if (cutIndex === null || !carriesConversation(candidates, cutIndex)) {
     return null
   }
 
@@ -362,15 +394,11 @@ export const planCodexSessionFork = (
     }
   })
 
-  const matchedIndex = findForkCutIndex(candidates, options.forkPoint)
-  if (matchedIndex === null || matchedIndex <= metaIndex) {
-    return null
-  }
-  const duplicateDeliveryIndexes = collectDuplicateDeliveryIndexes(candidates, options.forkPoint)
-  const cutIndex = trimTrailingResidue(matchedIndex, parsed, isCodexTurnBoundaryResidue, (index) =>
-    duplicateDeliveryIndexes.has(index),
+  const cutIndex = jsonlForkCut(parsed, candidates, options.forkPoint, isCodexTurnBoundaryResidue, entry =>
+    entry.type === 'response_item' && isRecord(entry.payload) && entry.payload.type === 'message' &&
+      entry.payload.role === 'assistant' ? collectTextBlocks(entry.payload.content, 'output_text') : null,
   )
-  if (cutIndex <= metaIndex) {
+  if (cutIndex === null || cutIndex <= metaIndex) {
     return null
   }
 
@@ -390,7 +418,7 @@ export const planCodexSessionFork = (
   return `${keptLines.join('\n')}\n`
 }
 
-const extractGeminiUserText = (content: unknown): string => {
+const extractGeminiMessageText = (content: unknown): string => {
   if (typeof content === 'string') {
     return content
   }
@@ -496,7 +524,7 @@ export const planGeminiSessionFork = (
     if (entry.type !== 'user') {
       return
     }
-    const text = extractGeminiUserText(entry.content)
+    const text = extractGeminiMessageText(entry.content)
     // gemini-cli 将含图片的工具返回写成 type: 'user' 且以 `[Function Response:` 开头，不是用户输入。
     if (text.trimStart().startsWith('[Function Response:')) {
       return
@@ -508,7 +536,10 @@ export const planGeminiSessionFork = (
     })
   })
 
-  const matchedCutIndex = findForkCutIndex(candidates, options.forkPoint)
+  const matchedCutIndex = options.forkPoint.afterAssistant
+    ? findAssistantEnd(allMessages, options.forkPoint, entry =>
+        entry.type === 'gemini' ? extractGeminiMessageText(entry.content) : null)
+    : findForkCutIndex(candidates, options.forkPoint)
   const forkCreatedAtMs = options.forkPoint.createdAtMs ?? null
   // 症状：用户在 Gemini 首轮读完一批文件后追发消息、数秒内点分叉修改错字（或追问首轮未落盘就出错恢复），
   // 分叉卡丢失原生会话退回 seeded 冷启动并把全部文件重读一遍（2026-12-03 实证：5b7d3ce9 -> e3c48eb9）。
@@ -518,7 +549,7 @@ export const planGeminiSessionFork = (
   const cutIndex =
     matchedCutIndex !== null
       ? matchedCutIndex
-      : forkCreatedAtMs !== null &&
+      : !options.forkPoint.afterAssistant && forkCreatedAtMs !== null &&
           latestPersistedMs !== null &&
           latestPersistedMs <= forkCreatedAtMs &&
           allMessages.length > 0
@@ -706,6 +737,7 @@ export const forkProviderSession = async (
   try {
     const forkPoint: SessionForkPoint = {
       content: options.forkPoint.content,
+      afterAssistant: options.forkPoint.afterAssistant,
       createdAtMs: parseTimestampMs(options.forkPoint.createdAt ?? undefined),
     }
     const newSessionId = crypto.randomUUID()

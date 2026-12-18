@@ -302,6 +302,57 @@ test('renderMarkdown does not join paragraphs whose inline-code spans are alread
   )
 })
 
+test('tables in code stay literal without swallowing the next real table', () => {
+  const sample = '<table><tr><td>example</td></tr></table>'
+  const actual = '<table><tr><th>title</th><td>real</td></tr></table>'
+  for (const inline of ['`' + sample + '`', '~~~html\n' + sample + '\n~~~', '  ```html\n<table>\n  ```']) {
+    const html = renderToStaticMarkup(renderMarkdown(inline + '\n\n' + actual))
+    assert.equal(html.match(/<table>/g)?.length, 1, html)
+    assert.match(html, /&lt;table&gt;/)
+    assert.match(html, /<th>title<\/th><td>real<\/td>/)
+  }
+})
+
+test('long normal answers retain complete bare URLs with Markdown punctuation', () => {
+  const link = 'https://example.test/a*abc*b'
+  const answer = '[目录](https://example.test)\n\n' + '普通内容。'.repeat(3500) + '\n\n' + link
+  assert.ok(renderToStaticMarkup(renderMarkdown(answer)).includes('href="' + link + '"'))
+})
+
+test('deep Markdown lists, quotes and emphasis cannot take down surrounding content', () => {
+  for (const sample of ['> '.repeat(2200) + 'kept', '- '.repeat(1000) + 'kept', '*'.repeat(3500) + 'kept' + '*'.repeat(3500)]) {
+    const html = renderToStaticMarkup(renderMarkdown('**before**\n\n' + sample + '\n\n**after**'))
+    assert.match(html, /<strong>before<\/strong>[\s\S]*kept[\s\S]*<strong>after<\/strong>/)
+  }
+  const ordinary = renderToStaticMarkup(renderMarkdown('> - **kept**'))
+  assert.match(ordinary, /<blockquote>[\s\S]*<li><strong>kept<\/strong><\/li>/)
+})
+
+test('a list can contain a table example before an actual table', () => {
+  const sample = '<table><tr><td>example</td></tr></table>'
+  for (const fence of ['```', '~~~']) {
+    const raw = '- ' + fence + 'html\n  ' + sample + '\n  ' + fence + '\n\n' + sample.replace('example', 'actual')
+    const html = renderToStaticMarkup(renderMarkdown(raw))
+    assert.match(html, /&lt;td&gt;example&lt;\/td&gt;/)
+    assert.match(html, /<td>actual<\/td>/)
+    assert.equal(html.match(/<table>/g)?.length, 1)
+  }
+})
+
+test('deep inline formatting inside a table cannot overflow the render stack', () => {
+  const cell = '<strong>'.repeat(6_000) + 'kept' + '</strong>'.repeat(6_000)
+  const html = renderToStaticMarkup(renderMarkdown('<table>\n<tr><td>\n' + cell.replaceAll('>', '>\n') + '</td></tr>\n</table>'))
+  assert.match(html, /kept/)
+})
+
+test('less-than signs inside attributes cannot hide a row or a cell', () => {
+  const html = renderToStaticMarkup(renderMarkdown(
+    '<table><tr title="a < b"><th>Range</th></tr><tr><td title="x < y">Low</td><td>High</td></tr></table>',
+  ))
+  assert.match(html, /<th>Range<\/th>/)
+  assert.match(html, /<td>Low<\/td><td>High<\/td>/)
+})
+
 test('renderMarkdown keeps out-of-range numeric entities in safe HTML tables instead of throwing', () => {
   const content = [
     '<table><tr><td style="color:&#9999999;">&#x110000; &#1114112; &#99999999; &#x41;</td></tr></table>',

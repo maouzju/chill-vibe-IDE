@@ -1,9 +1,27 @@
 import { MODEL_PICKER_HIDDEN_TOOL_MODELS } from '../../shared/models'
+import { canInterpretAssistantMarkers } from '../../shared/assistant-control-markers'
 import { stripAgentPendingMarkers } from '../../shared/agent-pending-marker'
 import { parseConfidentCloseMarker, stripConfidentCloseMarkers } from '../../shared/confident-close-marker'
-import { repeatLoopReplyLimit, repeatLoopResultLimit, type ChatCard, type RepeatLoopBatch } from '../../shared/schema'
+import {
+  repeatLoopReplyLimit, repeatLoopResultLimit, type ChatCard, type ChatRequest, type RepeatLoopBatch, type SessionHistoryEntry,
+} from '../../shared/schema'
 
 export type RepeatLoopCompletionKind = 'terminal' | 'background-pending' | 'stopped'
+export type ContinueLoopRun = (card: ChatCard, run: number) => Promise<boolean>
+
+// 结果窗口只保留最近 50 轮，不能按行数计数；剩余 0 仍在执行末轮。
+export const getRepeatLoopProgress = (card: ChatCard): NonNullable<ChatRequest['repeatLoopRound']> => {
+  const batch = card.repeatLoopBatch
+  const run = batch && !batch.finished ? batch.completed + 1 : 1
+  return card.repeatLoopRemaining === undefined ? { run } : { run, total: run + card.repeatLoopRemaining }
+}
+
+export const getRepeatLoopRequestContext = (card: ChatCard, enabled: boolean) => ({
+  archiveRecallCardId: card.repeatLoopBatch?.historyKey,
+  ...(enabled && card.repeatLoopActive && !MODEL_PICKER_HIDDEN_TOOL_MODELS.has(card.model)
+    ? { repeatLoopRound: getRepeatLoopProgress(card) }
+    : {}),
+})
 
 export const getEarliestRepeatLoopPrompt = (
   messages: ChatCard['messages'],
@@ -90,11 +108,12 @@ export const getRepeatLoopReply = (messages: ChatCard['messages']) => {
     const message = messages[index]!
     if (message.role === 'user') break
     if (message.role !== 'assistant' || message.meta?.kind || message.meta?.structuredData) continue
-    const text = stripConfidentCloseMarkers(stripAgentPendingMarkers(message.content)).trim()
-      || parseConfidentCloseMarker(message.content)?.summary
+    const text = canInterpretAssistantMarkers(message)
+      ? stripConfidentCloseMarkers(stripAgentPendingMarkers(message.content)).trim() || parseConfidentCloseMarker(message.content)?.summary
+      : message.content.trim()
     if (text) return { reply: text, messageId: message.id }
   }
-  return { reply: '' }
+  return { reply: '', messageId: messages.at(-1)?.id }
 }
 
 export const recordRepeatLoopRound = (card: ChatCard, archiveEntryId?: string): RepeatLoopBatch => {
@@ -113,6 +132,52 @@ export const recordRepeatLoopRound = (card: ChatCard, archiveEntryId?: string): 
         ...(archiveEntryId ? { archiveEntryId } : {}),
       },
     ],
+  }
+}
+
+export const getRepeatLoopResult = (batch: RepeatLoopBatch | undefined, run: number) =>
+  batch && run > 0 ? batch.results[batch.results.length - (batch.completed - run) - 1] : undefined
+
+export type RepeatLoopForkSource = Pick<ChatCard,
+  'messages' | 'sessionId' | 'sessionModel' | 'provider' | 'model' | 'profileId' | 'messageCount'
+> & { archiveEntryId?: string }
+
+export const withRepeatLoopPrefix = (messages: ChatCard['messages'], prefix?: ChatCard['messages']) => {
+  if (!prefix?.length) return messages
+  const liveIds = new Set(messages.map(message => message.id))
+  return [...prefix.filter(message => !liveIds.has(message.id)), ...messages]
+}
+
+export const resolveRepeatLoopForkSource = (
+  card: ChatCard,
+  run: number,
+  archive?: SessionHistoryEntry,
+  prefix?: ChatCard['messages'],
+): RepeatLoopForkSource | null => {
+  const batch = card.repeatLoopBatch
+  const result = getRepeatLoopResult(batch, run)
+  if (!batch || !result?.messageId || result.archiveEntryId !== archive?.id || archive?.messagesPreview) return null
+  // 每轮独立归档；只有已结算的末轮留在本卡。不能拿当前轮或合并行的代表答复兜底。
+  if (!archive && (!batch.finished || run !== batch.completed ||
+    (isMessageWindowTrimmed(card) && !prefix?.length))) return null
+  const source = archive ?? card
+  const all = withRepeatLoopPrefix(source.messages, prefix)
+  const end = all.findIndex(message => message.id === result.messageId)
+  if (end < 0) return null
+  const messages = all.slice(0, end + 1)
+  const actual = getRepeatLoopReply(messages)
+  if (actual.messageId !== result.messageId || actual.reply.slice(0, repeatLoopReplyLimit) !== result.reply) return null
+  const hiddenCount = archive ? Math.max(0, (archive.messageCount ?? 0) - all.length) : 0
+  if (!hiddenCount && !messages.some(message => message.role === 'user')) return null
+  return {
+    archiveEntryId: archive?.id,
+    messages,
+    ...(hiddenCount ? { messageCount: hiddenCount + messages.length } : {}),
+    sessionId: source.sessionId,
+    sessionModel: source.sessionModel,
+    provider: source.provider,
+    model: source.model,
+    profileId: source.profileId,
   }
 }
 

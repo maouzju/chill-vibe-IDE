@@ -29,6 +29,7 @@ import {
   getStreamingLabel,
   getStructuredLabels,
   renderMarkdown,
+  renderMessageMarkdown,
   summarizeReasoningPreview,
 } from './chat-card-rendering'
 import { describeTurnWaste, describeTurnWasteInline, readTurnWasteMeta } from './turn-waste'
@@ -327,7 +328,7 @@ const MessageContent = ({
           <p className="message-streaming-plain">{message.content}</p>
         ) : (
           <MessageImageSnapshotContext.Provider value={message.id}>
-            {renderMarkdown(message.content, workspacePath, language)}
+            {renderMessageMarkdown(message, workspacePath, language)}
           </MessageImageSnapshotContext.Provider>
         )
       ) : null}

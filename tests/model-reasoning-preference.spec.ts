@@ -109,6 +109,7 @@ const installMockApis = async (
       json: [
         { provider: 'codex', available: true, command: 'codex' },
         { provider: 'claude', available: true, command: 'claude' },
+        { provider: 'gemini', available: true, command: 'gemini' },
       ],
     })
   })
@@ -127,7 +128,46 @@ const installMockApis = async (
   })
 }
 
+const routes = [
+  {provider:'claude',model:'claude-sonnet-5-5',label:'Sonnet 5.5'},
+  {provider:'codex',model:'gpt-6.3-astra',label:'GPT-6.3 Astra'},
+  {provider:'gemini',model:'gemini-3.8-flash',label:'Gemini 3.8 Flash'},
+]
 for (const theme of ['dark', 'light'] as const) {
+  for (const from of routes) for (const to of routes) {
+    if (from.provider === to.provider) continue
+    test(`switching a long ${from.provider} chat to ${to.provider} sends the original tool record in ${theme}`, async ({ page }) => {
+    const createdAt = new Date().toISOString()
+    const sourceSessionId = '11111111-1234-4234-8234-123456789012'
+    const output = 'a'.repeat(34_000) + 'evidence in the middle' + 'b'.repeat(34_000)
+    await installMockApis(page, theme, { cardOverrides: {
+      provider: from.provider, model: from.model, sessionModel: from.model, sessionId: sourceSessionId,
+      draft: 'continue from this result',
+      messages: [
+        { id: 'start', role: 'user', content: 'check the output', createdAt },
+        { id: 'result', role: 'assistant', content: '', createdAt, meta: {
+          provider: from.provider, itemId: 'tool-a', kind: 'command', structuredData: JSON.stringify({
+            itemId: 'tool-a', kind: 'command', status: 'completed', command: 'inspect', output, exitCode: 0,
+          }),
+        } },
+      ],
+    } })
+    await page.route('**/api/chat/message', route => route.fulfill({ json: { streamId: 'transfer-test' } }))
+    await page.route('**/api/chat/stream/*', route => route.fulfill({ status: 204 }))
+    await page.goto(appUrl)
+    const panel = page.locator('.pane-tab-panel.is-active').first()
+    await selectModel(page, panel.locator('.model-select').first(), to.label)
+    const sending = page.waitForRequest('**/api/chat/message')
+    await panel.getByRole('button', { name: '发送消息', exact: true }).click()
+    const sent = (await sending).postDataJSON()
+    expect(sent.provider).toBe(to.provider)
+    expect(sent.sessionId).toBeUndefined()
+    expect(sent.modelTransfer.source).toMatchObject({sourceProvider:from.provider,sourceSessionId})
+    expect(sent.modelTransfer.latestTurn).toBe('continue from this result')
+    expect(JSON.parse(sent.modelTransfer.messages[1].meta.structuredData).output.includes('evidence in the middle')).toBe(true)
+    })
+  }
+
   test(`rapid reasoning steps followed immediately by Send use the final effort in ${theme}`, async ({ page }) => {
     await installMockApis(page, theme, { cardOverrides: { draft: 'check effort', thinkingEnabled: false } })
     const sent: { reasoningEffort: string; thinkingEnabled: boolean }[] = []

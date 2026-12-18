@@ -1062,6 +1062,21 @@ test('twenty simultaneous Electron agent tabs stay responsive while typing, queu
   console.log(`CHAT_STREAM_STRESS_METRICS ${JSON.stringify(metrics)}`)
 
   assertPersistedMessagesRemainComplete(initialState, persistedState)
+  const failedHandoffs = logBody.split('\n').filter(line =>
+    /Queued state save failed|Pending state flush timed out|Failed to unsubscribe a chat stream|Renderer state collection was not acknowledged/.test(line),
+  )
+  assert.equal(failedHandoffs.length, 0, failedHandoffs.slice(0, 3).join('\n'))
+  // 2026-12-17：窗口已关、保存成功、交互指标全绿，第二次终止后台却同步卡了 60s。
+  // 只计主进程 will-quit 到 exit，不把 Playwright 等待模拟 CLI 的管道关闭算在里面。
+  const quitLogTime = (event: string) => {
+    const line = logBody.split('\n').find(row => row.includes('[main] ' + event + '.'))
+    const timestamp = line?.match(/^\[([\d-]+ [\d:.]+)\]/)?.[1]
+    assert.ok(timestamp, 'missing main process timestamp for ' + event)
+    return Date.parse(timestamp.replace(' ', 'T'))
+  }
+  const shutdownMs = quitLogTime('process exit') - quitLogTime('will-quit')
+  console.log('CHAT_FINAL_SHUTDOWN_MS', shutdownMs)
+  assert.ok(shutdownMs >= 0 && shutdownMs < 5000, 'final shutdown took ' + shutdownMs + 'ms')
   assert.equal(metrics.interactionError, null, metrics.interactionError ?? undefined)
   assert.equal(metrics.unresponsiveCount, 0, `renderer became unresponsive: ${JSON.stringify(metrics)}`)
   assert.equal(metrics.rendererGoneCount, 0, `renderer process exited: ${JSON.stringify(metrics)}`)

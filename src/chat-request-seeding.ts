@@ -1,7 +1,7 @@
 import { getChatMessageAttachments } from '../shared/chat-attachments.ts'
 import {
+  buildSeededPromptBody,
   getLatestTurnAttachmentLine,
-  getRouteCatchUpPromptCopy,
   getSeededPromptCopy,
 } from '../shared/chat-request-seeding-copy'
 import type {
@@ -9,11 +9,12 @@ import type {
   CardStatus,
   ChatCard,
   ChatMessage,
+  ChatRequest,
   ImageAttachment,
   Provider,
 } from '../shared/schema.ts'
 import { supportsArchiveRecall } from './archive-recall'
-import { readRouteSessionSyncCursor, sliceMessagesAfterRouteSync } from './route-session-sync'
+import { readRouteSessionSyncCursor, sessionModelKey, sliceMessagesAfterRouteSync, type RouteSessionSyncCursor } from './route-session-sync'
 import { getCompactMessageWindow, isHiddenCompactBoundaryMessage } from './components/chat-card-compaction'
 import {
   parseStructuredAskUserMessage,
@@ -496,28 +497,8 @@ const buildBoundedTranscript = (
   return transcript
 }
 
-const buildSeededPromptBody = (
-  language: AppLanguage,
-  transcript: string,
-  latestTurn: string,
-) => {
-  const copy = getSeededPromptCopy(language)
-  return [
-    copy.intro,
-    copy.context,
-    '',
-    copy.transcriptLabel,
-    transcript,
-    '',
-    copy.latestMessageLabel,
-    latestTurn || copy.emptyLatestMessage,
-    '',
-    copy.replyInstruction,
-    copy.doNotMentionFork,
-    // 2026-12-03：重开的会话里一批模型照着 transcript 的流水账格式不再思考、每步报一句（pitfall #523）。
-    copy.workStyleNote,
-  ].join('\n')
-}
+const formatLatestTurn = (language: AppLanguage, prompt: string, attachments: ImageAttachment[]) =>
+  [prompt.trim(), getAttachmentLine(language, attachments, 'latest-turn')].filter(Boolean).join('\n')
 
 export const collectSeededChatAttachments = ({
   messages,
@@ -597,18 +578,7 @@ export const buildSeededChatPrompt = ({
     return prompt
   }
 
-  const latestTurnParts: string[] = []
-  const latestPrompt = prompt.trim()
-  if (latestPrompt) {
-    latestTurnParts.push(latestPrompt)
-  }
-
-  const latestAttachmentLine = getAttachmentLine(language, attachments, 'latest-turn')
-  if (latestAttachmentLine) {
-    latestTurnParts.push(latestAttachmentLine)
-  }
-
-  const latestTurn = latestTurnParts.join('\n')
+  const latestTurn = formatLatestTurn(language, prompt, attachments)
   const emptyTranscriptPrompt = buildSeededPromptBody(language, '', latestTurn)
   const protectedTranscriptChars = transcriptEntries
     .filter((entry) => entry.protected)
@@ -679,27 +649,8 @@ export const buildSeededChatPromptForCard = ({
     mode: resolveChatReplayMode(card, resumeSessionId),
   })
 
-const buildRouteCatchUpPromptBody = (
-  language: AppLanguage,
-  transcript: string,
-  latestTurn: string,
-) => {
-  const copy = getRouteCatchUpPromptCopy(language)
-  return [
-    copy.intro,
-    copy.context,
-    '',
-    copy.transcriptLabel,
-    transcript,
-    '',
-    copy.latestMessageLabel,
-    latestTurn || copy.emptyLatestMessage,
-    '',
-    copy.replyInstruction,
-    copy.doNotMentionFork,
-    copy.workStyleNote,
-  ].join('\n')
-}
+const buildRouteCatchUpPromptBody = (language: AppLanguage, transcript: string, latestTurn: string) =>
+  buildSeededPromptBody(language, transcript, latestTurn, true)
 
 export const buildRouteCatchUpPrompt = ({
   language,
@@ -725,18 +676,7 @@ export const buildRouteCatchUpPrompt = ({
     return prompt
   }
 
-  const latestTurnParts: string[] = []
-  const latestPrompt = prompt.trim()
-  if (latestPrompt) {
-    latestTurnParts.push(latestPrompt)
-  }
-
-  const latestAttachmentLine = getAttachmentLine(language, attachments, 'latest-turn')
-  if (latestAttachmentLine) {
-    latestTurnParts.push(latestAttachmentLine)
-  }
-
-  const latestTurn = latestTurnParts.join('\n')
+  const latestTurn = formatLatestTurn(language, prompt, attachments)
   const emptyTranscriptPrompt = buildRouteCatchUpPromptBody(language, '', latestTurn)
   const protectedTranscriptChars = transcriptEntries
     .filter((entry) => entry.protected)
@@ -815,17 +755,43 @@ export const resolveChatRequestPayloadForCard = ({
   attachments: ImageAttachment[]
   seedsTranscript: boolean
   usedRouteCatchUp: boolean
+  modelTransfer?: ChatRequest['modelTransfer']
 } => {
   const task = card.provider === 'codex' && model === 'gpt-6.3-astra'
     ? /^\/persistent\s+([\s\S]+)$/i.exec(prompt.trim())?.[1] : undefined
   const wrap = (text: string) => task ? `/persistent ${text}` : text
-  if (hasSeededChatTranscript({ sessionId: resumeSessionId, messages: card.messages })) {
+  const handoff = (messages: ChatMessage[], after?: RouteSessionSyncCursor): ChatRequest['modelTransfer'] => {
+    const source = card.contextTransfer
+    if (!source || skipCatchUp) return
+    const prior = after && resumeSessionId ? card.messages.findLast(message =>
+      message.meta?.contextUsageProvider === card.provider &&
+      message.meta?.contextUsageSessionId === resumeSessionId)?.meta : undefined
+    const used = Number(prior?.contextUsageUsed)
+    const size = Number(prior?.contextUsageSize)
+    const otherSources = (['claude', 'codex', 'gemini'] as const).flatMap(sourceProvider => {
+      const sourceSessionId = card.providerSessions[sourceProvider]
+      const sourceModel = card.providerSessions[sessionModelKey(sourceProvider)]
+      return sourceSessionId && sourceModel && sourceSessionId !== source.sourceSessionId
+        ? [{ sourceProvider, sourceSessionId, sourceModel }] : []
+    })
     return {
+      source,
+      ...(otherSources.length ? { otherSources } : {}),
+      ...(after ? { after } : {}),
+      ...(Number.isFinite(used) && used >= 0 && Number.isFinite(size) && size > 0 ? { priorUsage: { used, size } } : {}),
+      latestTurn: formatLatestTurn(language, task ?? prompt, attachments),
+      messages: messages.filter(message => message.meta?.kind !== 'reasoning' && isReplayableMessage(message)),
+    }
+  }
+  if (hasSeededChatTranscript({ sessionId: resumeSessionId, messages: card.messages })) {
+    const transfer = card.contextTransfer ? handoff(getSeedingWindow(card)) : undefined
+    return {
+      ...(transfer ? { modelTransfer: transfer } : {}),
       prompt: wrap(buildSeededChatPrompt({
         language,
         prompt: task ?? prompt,
         attachments,
-        messages: card.messages,
+        messages: transfer?.messages ?? card.messages,
         provider: card.provider,
         status: card.status,
         mode: lostNativeSession ? 'model-transfer' : resolveChatReplayMode(card, resumeSessionId),
@@ -846,12 +812,14 @@ export const resolveChatRequestPayloadForCard = ({
     if (syncCursor) {
       const deltaMessages = sliceMessagesAfterRouteSync(card.messages, syncCursor)
       if (deltaMessages.some(isReplayableMessage)) {
+        const transfer = handoff(deltaMessages, syncCursor)
         return {
+          ...(transfer ? { modelTransfer: transfer } : {}),
           prompt: wrap(buildRouteCatchUpPrompt({
             language,
             prompt: task ?? prompt,
             attachments,
-            messages: deltaMessages,
+            messages: transfer?.messages ?? deltaMessages,
           })),
           attachments: collectRouteCatchUpAttachments({
             messages: deltaMessages,

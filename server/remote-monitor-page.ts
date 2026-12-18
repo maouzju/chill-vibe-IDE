@@ -292,7 +292,7 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
     if (eventSource) { eventSource.close() }
   }
 
-  // streamId -> { cardId, liveText, items, texts, acts, state }
+  // streamId -> { cardId, items, texts, acts, state }
   var streams = new Map()
   // cardId -> [streamId...]（按首次出现顺序，对话区串联渲染多轮）
   var cardStreams = new Map()
@@ -392,7 +392,7 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
   function getStream(streamId, cardId, origin) {
     var entry = streams.get(streamId)
     if (!entry) {
-      entry = { cardId: cardId, liveText: '', items: [], texts: new Map(), acts: new Map(), state: 'streaming', endedAt: 0 }
+      entry = { cardId: cardId, items: [], texts: new Map(), acts: new Map(), state: 'streaming', endedAt: 0 }
       streams.set(streamId, entry)
       scheduleSnapshot()
     }
@@ -406,6 +406,61 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
     return entry
   }
 
+  // 2026-12-17：断网重挂会再次收到同一批文字。全流共用一个临时串还会让 A 的
+  // 终态抹掉 B。按气泡的绝对位置消费回放，不能按相同文字去重（真实的「哈哈」）。
+  function applyStreamText(entry, data, delta) {
+    var key = data.segmentId ? 'segment:' + data.segmentId : data.itemId ? 'item:' + data.itemId : ''
+    var item = entry.texts.get(key)
+    var text = data.content || ''
+    if (!delta && !text) {
+      if (item) { entry.items.splice(entry.items.indexOf(item), 1) }
+      // 已撤回的无编号段仍须挡住主机中途保存的半截历史。
+      entry.texts.set(key, null)
+      return
+    }
+    if (!delta && !item && !data.segmentId && entry.texts.has('')) {
+      item = entry.texts.get('')
+      entry.texts.delete('')
+    }
+    if (!item) {
+      item = { type: 'text', spans: [], end: 0 }
+      entry.items.push(item)
+    }
+    entry.texts.set(key, item)
+    item.live = delta
+    if (!delta) {
+      item.spans = [{ start: 0, content: text }]
+      item.end = text.length
+      return
+    }
+    var start = typeof data.replayOffset === 'number' ? data.replayOffset : item.end
+    var span = item.spans[item.spans.length - 1]
+    if (!span || start > item.end) {
+      span = { start: start, leading: data.replayLeading || 0, content: '' }
+      item.spans.push(span)
+    }
+    span.content += text.slice(Math.max(0, item.end - start))
+    item.end = Math.max(item.end, start + text.length)
+  }
+
+  // 2026-12-17：重连只剩「丁」时整轮遮掉历史，原来的「甲乙丙丁」只剩「甲丁」。
+  // 正常出流始终只有一段。只在回放出现缺口时按原位置借用历史，不能拿旧正文覆盖终态。
+  function joinedStreamText(item, saved) {
+    var spans = item.spans
+    if (spans.length === 1 && spans[0].start === 0) { return spans[0].content }
+    var result = ''
+    var end = 0
+    spans.forEach(function (span) {
+      if (saved && span.start > end) {
+        var gap = saved.streamGap || (saved.content.trimStart() === saved.content ? span.leading || 0 : 0)
+        result += saved.content.slice(Math.max(0, end - gap), Math.max(0, span.start - gap))
+      }
+      result += span.content
+      end = span.start + span.content.length
+    })
+    return result
+  }
+
   function handleStreamEvent(payload) {
     var entry = getStream(payload.streamId, payload.cardId, payload.origin)
     // 自动压缩回合是 App 替用户跑的，紧接着就是用户真正那条消息：跟电脑端一样不响铃、
@@ -414,16 +469,13 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
     var kind = payload.event
     var data = payload.data || {}
 
-    if (kind === 'delta') {
-      entry.liveText += (data.content || '')
+    if (kind === 'delta' || kind === 'assistant_message') {
+      applyStreamText(entry, data, kind === 'delta')
     } else if (kind === 'user_message') {
-      // 每轮的用户需求（手机或电脑发的都有）：进块列表，渲染时与落库
-      // 历史里的同文 user 消息去重。
-      entry.items.push({ type: 'user', content: data.content || '' })
-    } else if (kind === 'assistant_message') {
-      if (!entry.texts.has(data.itemId)) { entry.items.push({ type: 'text', id: data.itemId }) }
-      entry.texts.set(data.itemId, data.content || '')
-      entry.liveText = ''
+      // ChatManager 只在建流时广播开场消息；另一轮即便同文也必须保留。
+      if (!entry.items.some(function (item) { return item.type === 'user' })) {
+        entry.items.unshift({ type: 'user', content: data.content || '' })
+      }
     } else if (kind === 'activity') {
       if (!entry.acts.has(data.itemId)) { entry.items.push({ type: 'act', id: data.itemId }) }
       entry.acts.set(data.itemId, data)
@@ -590,7 +642,7 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
   function reasoningPreview(text) {
     return String(text || '')
       .replace(/^#{1,6}\\s+/gm, '')
-      .replace(/^\\s*[-*+]\\s+/gm, '')
+      .replace(/^[^\\S\\r\\n\\u2028\\u2029]*[-*+]\\s+/gm, '')
       .replace(/\\*\\*([^*]+)\\*\\*/g, '$1')
       .replace(/\\r?\\n+/g, ' ')
       .replace(/\\s+/g, ' ')
@@ -609,19 +661,47 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
       .replace(/"/g, '&quot;')
   }
 
+  // 2026-12-18：低于 20 万字上限的残缺链接也会卡住监工。先取到下一个 ]，
+  // 网址遇到空白就记下失败范围，不从每个内层 [ 或 ]( 起反复查找同一个结尾。
+  function replaceInlineLinks(text, image) {
+    var labels = image ? /!\\[([^\\]]*)/g : /\\[([^\\]]+)/g
+    var end = /[)\\s]/g
+    var result = ''
+    var cursor = 0
+    var invalidUntil = 0
+    var label
+    while ((label = labels.exec(text))) {
+      var start = labels.lastIndex + 2
+      if (text.slice(labels.lastIndex, start) !== '](' || start < invalidUntil) { continue }
+      var external = /^https?:\\/\\//.test(text.slice(start, start + 8))
+      if (!image && !external) { continue }
+      end.lastIndex = start
+      var close = end.exec(text)
+      if (!close) { break }
+      if (close[0] !== ')') { invalidUntil = close.index; continue }
+      if (close.index === start) { continue }
+      var url = text.slice(start, close.index)
+      if (!image && (url === 'http://' || url === 'https://')) { continue }
+      result += text.slice(cursor, label.index)
+      if (!image) {
+        result += '<a href="' + url + '" target="_blank" rel="noopener noreferrer">' + label[1] + '</a>'
+      } else if (external || url.indexOf('data:image/') === 0) {
+        result += '<img src="' + url + '" alt="' + label[1] + '" />'
+      } else {
+        result += '<span class="md-img-note">图片 · ' + (label[1] || url) + '</span>'
+      }
+      cursor = labels.lastIndex = end.lastIndex
+    }
+    return result + text.slice(cursor)
+  }
+
   // 与电脑端一样按 Markdown 渲染助手正文（先转义再拼安全的少量标签）。
   function inlineMarkdown(text) {
-    return escapeHtml(text)
+    var escaped = escapeHtml(text)
       .replace(INLINE_CODE_RE, function (_, code) { return '<code>' + code + '</code>' })
-      .replace(/!\\[([^\\]]*)\\]\\(([^)\\s]+)\\)/g, function (_, alt, src) {
-        // 远端读不到主机工作区里的文件；只有外链/内联图能直接显示。
-        if (/^https?:\\/\\//.test(src) || src.indexOf('data:image/') === 0) {
-          return '<img src="' + src + '" alt="' + alt + '" />'
-        }
-        return '<span class="md-img-note">图片 · ' + (alt || src) + '</span>'
-      })
+    var images = replaceInlineLinks(escaped, true)
       .replace(/\\*\\*([^*]+)\\*\\*/g, '<strong>$1</strong>')
-      .replace(/\\[([^\\]]+)\\]\\((https?:\\/\\/[^)\\s]+)\\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
+    return replaceInlineLinks(images, false)
       .replace(/(^|[^*])\\*([^*\\n]+)\\*/g, '$1<em>$2</em>')
   }
 
@@ -630,7 +710,7 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
   }
 
   function isTableSeparator(line) {
-    return /^\\s*\\|[\\s:|-]+\\|?\\s*$/.test(line)
+    return /^\\s*\\|[\\s:|-]+$/.test(line)
   }
 
   // 单条超长正文（中转站把整页网页塞进一条消息时可达几十万字）不再逐段跑 Markdown 正则：
@@ -2059,7 +2139,16 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
   // 主机给每条助手消息 / 活动的落库 id 里都带着它所属回合的 streamId
   //（src/app-helpers.ts createStructuredMessageId），据此认出「历史里的这条属于哪一轮」。
   function entryBelongsToStream(entry, streamId) {
-    return typeof entry.id === 'string' && entry.id.indexOf(':' + streamId + ':') >= 0
+    return typeof entry.id === 'string' && (entry.id.indexOf(':' + streamId + ':') >= 0 ||
+      streams.get(streamId).texts.has('segment:' + entry.id))
+  }
+
+  function historyTextKey(row, streamId) {
+    var segment = 'segment:' + row.id
+    if (streams.get(streamId).texts.has(segment)) { return segment }
+    var marker = ':' + streamId + ':item:'
+    var pos = row.id.indexOf(marker)
+    return 'item:' + (pos < 0 ? row.itemId : row.id.slice(pos + marker.length))
   }
 
   function attachmentUrls(attachments) {
@@ -2079,9 +2168,30 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
     var liveIds = knownStreamIds.filter(function (id) {
       var entry = streams.get(id)
       if (entry.state === 'streaming' || !history || history.loading || fetchedAt <= entry.endedAt) { return true }
-      var hasOutput = Boolean(entry.liveText) || entry.items.some(function (item) { return item.type !== 'user' })
+      if (entry.handedOver) { return false }
+      // 第一份结束后取到的历史仍可能只是上一次节流写盘的结果。
+      var confirmed = new Set()
+      var stale = entries.some(function (row) {
+        if (!entryBelongsToStream(row, id)) { return false }
+        if (row.activity) {
+          var act = entry.acts.get(row.itemId || row.activity.itemId)
+          if (!act) { return false }
+          confirmed.add(act)
+          return row.activity.status === 'in_progress' && act.status && act.status !== 'in_progress'
+        }
+        var item = entry.texts.get(historyTextKey(row, id))
+        if (item === null) { return true }
+        if (!item) { return false }
+        confirmed.add(item)
+        return joinedStreamText(item, row).trim() !== row.content.trim()
+      })
+      if (stale || entry.items.some(function (item) {
+        return item.type !== 'user' && !confirmed.has(item.type === 'act' ? entry.acts.get(item.id) : item)
+      })) { return true }
+      var hasOutput = entry.items.some(function (item) { return item.type !== 'user' })
       if (hasOutput) {
-        return !entries.some(function (historyEntry) { return entryBelongsToStream(historyEntry, id) })
+        entry.handedOver = entries.some(function (historyEntry) { return entryBelongsToStream(historyEntry, id) })
+        return !entry.handedOver
       }
       // 只有一句用户消息、没有任何输出的回合：历史里有这句话才算交接完。
       return entry.items.some(function (item) {
@@ -2091,57 +2201,60 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
       })
     })
 
-    var shown = entries.filter(function (historyEntry) {
-      return !liveIds.some(function (id) { return entryBelongsToStream(historyEntry, id) })
-    })
-    var shownItemIds = new Set()
-    shown.forEach(function (historyEntry) {
-      if (historyEntry.itemId) { shownItemIds.add(historyEntry.itemId) }
-      if (historyEntry.activity) {
-        blocks.push({ type: 'act', act: historyEntry.activity, key: historyEntry.itemId || historyEntry.id })
+    // 2026-12-17：补发甲的尾段时，先删历史再追加会把「甲、乙、插话」变成「乙、插话、甲」。
+    // 用历史位置承接回放的现值，只追加没存过的项。撤回是删除，不是缺失。
+    var shown = new Set()
+    var started = new Set()
+    var tailUsers = []
+    function beginTurn(id) {
+      if (started.has(id)) { return }
+      started.add(id)
+      var first = streams.get(id).items[0]
+      if (!first || first.type !== 'user') { return }
+      var seenAt = tailUsers.indexOf((first.content || '').trim())
+      if (seenAt >= 0) { tailUsers.splice(seenAt, 1); return }
+      blocks.push({ type: 'msg', role: 'user', content: first.content })
+    }
+    function showText(entry, item, saved) {
+      var content = joinedStreamText(item, saved)
+      blocks.push(item.live && entry.state === 'streaming'
+        ? { type: 'live', text: content }
+        : { type: 'msg', role: 'assistant', content: content })
+    }
+    entries.forEach(function (row) {
+      var id = liveIds.find(function (key) { return entryBelongsToStream(row, key) })
+      var entry = id && streams.get(id)
+      if (entry) { beginTurn(id) }
+      if (row.role === 'user') { tailUsers.push((row.content || '').trim()) }
+      else if (row.role === 'assistant' || row.activity) { tailUsers = [] }
+      if (row.activity) {
+        var key = row.itemId || row.activity.itemId
+        var act = entry && entry.acts.get(key)
+        if (act) { shown.add(act) }
+        blocks.push({ type: 'act', act: act || row.activity, key: act ? id + ':' + key : row.itemId || row.id })
+        return
+      }
+      var item = entry ? entry.texts.get(historyTextKey(row, id)) : undefined
+      if (item === null) { return }
+      if (item) {
+        shown.add(item)
+        showText(entry, item, row)
       } else {
-        blocks.push({
-          type: 'msg',
-          role: historyEntry.role,
-          content: historyEntry.content,
-          images: attachmentUrls(historyEntry.attachments),
-        })
+        blocks.push({ type: 'msg', role: row.role, content: row.content, images: attachmentUrls(row.attachments) })
       }
     })
     if (history && history.loading) { blocks.push({ type: 'loading' }) }
 
-    // 历史末尾、最后一条助手输出之后的用户消息：就是还在画的这几轮的开场白（主机一发就落库了），
-    // 流里的同一句不再重复。只看末尾这一段，更早的同文消息（比如又一次「继续」）不会误伤。
-    var tailUsers = []
-    for (var index = shown.length - 1; index >= 0; index -= 1) {
-      var tail = shown[index]
-      if (tail.role === 'user') { tailUsers.push((tail.content || '').trim()) }
-      else if (tail.role === 'assistant' || tail.activity) { break }
-    }
-
     liveIds.forEach(function (id) {
       var entry = streams.get(id)
+      beginTurn(id)
       entry.items.forEach(function (item) {
-        if (item.type === 'user') {
-          var seenAt = tailUsers.indexOf((item.content || '').trim())
-          if (seenAt >= 0) { tailUsers.splice(seenAt, 1); return }
-          blocks.push({ type: 'msg', role: 'user', content: item.content })
-        } else if (item.type === 'text') {
-          if (shownItemIds.has(item.id)) { return }
-          blocks.push({ type: 'msg', role: 'assistant', content: entry.texts.get(item.id) || '' })
-        } else {
-          if (shownItemIds.has(item.id)) { return }
+        if (item.type === 'text' && !shown.has(item)) {
+          showText(entry, item)
+        } else if (item.type === 'act' && !shown.has(entry.acts.get(item.id))) {
           blocks.push({ type: 'act', act: entry.acts.get(item.id) || {}, key: id + ':' + item.id })
         }
       })
-      if (entry.liveText) {
-        // 回合结束后还留着的增量文本就是最终文本，不再画成「正在输出」。
-        blocks.push(
-          entry.state === 'streaming'
-            ? { type: 'live', text: entry.liveText }
-            : { type: 'msg', role: 'assistant', content: entry.liveText },
-        )
-      }
     })
 
     // 自动压缩回合跑完 / 出错不落「本轮已完成 / 出错结束」；被停照常显示「已停止」。

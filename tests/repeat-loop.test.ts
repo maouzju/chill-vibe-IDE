@@ -15,15 +15,109 @@ import { appSettingsSchema, type ChatCard } from '../shared/schema.ts'
 import { WEATHER_TOOL_MODEL } from '../shared/models.ts'
 import {
   getEarliestRepeatLoopPrompt,
+  getRepeatLoopReply,
+  getRepeatLoopRequestContext,
   groupRepeatLoopResults,
   needsArchivedRepeatLoopPrompt,
   planRepeatLoopRound,
   recordRepeatLoopRound,
+  resolveRepeatLoopForkSource,
   resolveRepeatLoopCompletion,
 } from '../src/components/repeat-loop.ts'
 import { ideReducer, type IdeAction } from '../src/state.ts'
 
 const timestamp = '2026-08-06T00:00:00.000Z'
+
+it('a loop keeps possible code samples after a replay gap, but strips confirmed instructions', () => {
+  const content = 'result\n<chill-vibe-confident-close>sample</chill-vibe-confident-close>'
+  const message = { id: 'a', role: 'assistant' as const, content, createdAt: timestamp }
+  assert.equal(getRepeatLoopReply([{ ...message, meta: { streamGap: '20' } }]).reply, content)
+  assert.equal(getRepeatLoopReply([message]).reply, 'result')
+})
+
+describe('continue a completed loop run', () => {
+  const messages = (run: number) => [
+    { id: 'u' + run, role: 'user' as const, content: 'check', createdAt: timestamp },
+    { id: 'a' + run, role: 'assistant' as const, content: 'same', createdAt: timestamp },
+  ]
+  const entry = (run: number) => ({
+    id: 'archive-' + run, messages: messages(run), archivedAt: timestamp, title: 'test',
+    workspacePath: 'D:/loop', provider: 'claude' as const, model: 'claude-opus-4-7',
+    sessionId: 'old-' + run, sessionModel: 'claude-opus-4-7', profileId: 'original',
+  })
+  const setup = () => {
+    const state = createDefaultState('D:/loop')
+    const column = state.columns[0]!
+    const card = column.cards[getFirstPane(column.layout).activeTabId]!
+    card.repeatLoopBatch = {
+      completed: 65, historyKey: 'archive-65', finished: false,
+      results: [63, 64, 65].map(run => ({ reply: 'same', messageId: 'a' + run, archiveEntryId: 'archive-' + run })),
+    }
+    Object.assign(card, { status: 'streaming', streamId: 'running', repeatLoopActive: true,
+      sessionId: 'live', messages: messages(66), draft: 'keep this', repeatLoopRemaining: 4 })
+    state.sessionHistory = [entry(64)]
+    return { state, column, card }
+  }
+
+  it('uses the absolute run inside a grouped, windowed batch and leaves the running source untouched', () => {
+    const { state, column, card } = setup()
+    const source = resolveRepeatLoopForkSource(card, 64, entry(64))
+    assert.ok(source)
+    assert.equal(source.sessionId, 'old-64')
+    const action: IdeAction = { type: 'forkRepeatLoopRun', columnId: column.id, cardId: card.id,
+      run: 64, branchCardId: 'new-card', source, forkedSessionId: 'independent' }
+    const before = structuredClone(card)
+    const next = ideReducer(state, action)
+    const target = next.columns[0]!
+    const fork = target.cards['new-card']!
+    assert.equal(getFirstPane(target.layout).activeTabId, fork.id)
+    assert.match(fork.title, /64/)
+    assert.deepEqual(fork.messages, messages(64))
+    assert.equal(fork.sessionId, 'independent')
+    assert.equal(fork.provider, 'claude')
+    assert.equal(fork.profileId, 'original')
+    assert.equal(fork.sessionModel, entry(64).sessionModel)
+    assert.deepEqual(fork.providerSessions, {})
+    assert.equal(fork.status, 'idle')
+    assert.equal(fork.draft, '')
+    assert.deepEqual(fork.draftAttachments, [])
+    assert.deepEqual(fork.queuedSends, [])
+    assert.equal(fork.repeatLoopActive, false)
+    assert.equal(fork.repeatLoopBatch, undefined)
+    assert.equal(fork.repeatLoopRemaining, undefined)
+    assert.equal(fork.autoUrgeActive, false)
+    assert.equal(fork.wakeTimerActive, false)
+    assert.deepEqual(target.cards[card.id], before)
+    assert.deepEqual(next.sessionHistory, state.sessionHistory)
+    const fallback = ideReducer(state, { ...action, forkedSessionId: 'old-64' })
+    assert.equal(fallback.columns[0]!.cards['new-card']!.sessionId, undefined)
+    card.repeatLoopBatch!.results[1]!.archiveEntryId = 'different-batch'
+    assert.equal(ideReducer(state, action), state)
+  })
+
+  it('never substitutes the last run or an archive preview for an unavailable run', () => {
+    const { card } = setup()
+    assert.equal(resolveRepeatLoopForkSource(card, 62, entry(62)), null)
+    assert.equal(resolveRepeatLoopForkSource(card, 64), null)
+    assert.equal(resolveRepeatLoopForkSource(card, 64, entry(65)), null)
+    assert.equal(resolveRepeatLoopForkSource(card, 64, { ...entry(64), messages: messages(65) }), null)
+    assert.equal(resolveRepeatLoopForkSource(card, 64, { ...entry(64), messagesPreview: true }), null)
+    assert.equal(resolveRepeatLoopForkSource(card, 64, { ...entry(64), messages: [
+      ...messages(64).slice(0, 1), { ...messages(64)[1]!, content: 'changed' },
+    ] }), null)
+  })
+
+  it('cuts at the frozen final answer, even after follow-ups and window trimming', () => {
+    const { card } = setup()
+    card.repeatLoopBatch = recordRepeatLoopRound(card)
+    card.messages = [...messages(66).slice(1), ...messages(67)]
+    card.messageWindowTrimmed = true
+    assert.equal(resolveRepeatLoopForkSource(card, 66), null)
+    const source = resolveRepeatLoopForkSource(card, 66, undefined, messages(66))
+    assert.deepEqual(source?.messages, messages(66))
+    assert.equal(resolveRepeatLoopForkSource(card, 65), null)
+  })
+})
 
 describe('agent repeat loop state', () => {
   let tmpDir = ''
@@ -40,6 +134,19 @@ describe('agent repeat loop state', () => {
   afterEach(async () => {
     delete process.env.CHILL_VIBE_DATA_DIR
     await rm(tmpDir, { recursive: true, force: true })
+  })
+
+  it('repeat loop round uses the absolute count, resets on re-enable and stays out of ordinary requests', () => {
+    const card = { ...createCard(), repeatLoopActive: true, repeatLoopRemaining: 0,
+      repeatLoopBatch: { historyKey: 'h', completed: 51, results: [], finished: false } }
+    assert.deepEqual(getRepeatLoopRequestContext(card, true).repeatLoopRound, { run: 52, total: 52 })
+    assert.equal(getRepeatLoopRequestContext(card, false).repeatLoopRound, undefined)
+    assert.equal(getRepeatLoopRequestContext({ ...card, repeatLoopActive: false }, true).repeatLoopRound, undefined)
+    assert.equal(getRepeatLoopRequestContext({ ...card, model: WEATHER_TOOL_MODEL }, true).repeatLoopRound, undefined)
+    card.repeatLoopBatch.finished = true
+    card.repeatLoopRemaining = 2
+    assert.deepEqual(getRepeatLoopRequestContext(card, true).repeatLoopRound, { run: 1, total: 3 })
+    assert.equal(getRepeatLoopRequestContext(card, false).archiveRecallCardId, 'h')
   })
 
   it('defaults the global and per-card repeat switches off while preserving explicit settings', () => {
@@ -211,6 +318,43 @@ describe('agent repeat loop state', () => {
       systemPrompt: '', modelPromptRules: [], crossProviderSkillReuseEnabled: false, prompt: 'retry', attachments: [],
     })
     assert.equal(runtime, null)
+  })
+
+  it('transfers the archived prefix to the branch after restart without consuming the original run', async () => {
+    const { loadState, saveState, loadSessionHistoryEntry } = await import('../server/state-store.ts')
+    const { loadCompactedCardHistorySnapshot } = await import('../server/compacted-card-history.ts')
+    const state = createDefaultState('D:/loop')
+    const column = state.columns[0]!
+    const card = column.cards[getFirstPane(column.layout).activeTabId]!
+    state.settings.repeatLoopEnabled = true
+    card.repeatLoopActive = true
+    card.messages = [
+      { id: 'first-prompt', role: 'user', content: 'original request', createdAt: timestamp },
+      ...Array.from({ length: 499 }, (_, i) => ({
+        id: 'detail-' + i, role: 'assistant' as const, content: 'detail ' + i, createdAt: timestamp,
+      })),
+      { id: 'answer', role: 'assistant', content: 'done'.repeat(180), createdAt: timestamp },
+    ]
+    const next = ideReducer(state, { type: 'completeRepeatLoopRound', columnId: column.id, cardId: card.id,
+      expectedHistoryKey: card.id, archiveEntryId: 'long-run' })
+    await saveState(next)
+    const restored = await loadState()
+    const branchCardId = crypto.randomUUID()
+    const { entry } = await loadSessionHistoryEntry({ entryId: 'long-run', restoreCardId: branchCardId })
+    const source = resolveRepeatLoopForkSource(restored.columns[0]!.cards[card.id]!, 1, entry)
+    assert.ok(source)
+    const forked = ideReducer(restored, { type: 'forkRepeatLoopRun', columnId: column.id,
+      cardId: card.id, run: 1, branchCardId, source })
+    const branch = forked.columns[0]!.cards[branchCardId]!
+    assert.equal(branch.messageCount, 501)
+    assert.equal(branch.messages.length, 500)
+    assert.equal(branch.messages.at(-1)?.content, 'done'.repeat(180))
+    assert.equal(branch.messageWindowTrimmed, true)
+    await saveState(forked)
+    const fresh = await loadState()
+    assert.ok(fresh.sessionHistory.some(item => item.id === 'long-run'))
+    assert.equal(fresh.columns[0]!.cards[branchCardId]!.messages.at(-1)?.id, 'answer')
+    assert.equal((await loadCompactedCardHistorySnapshot(tmpDir, branchCardId))?.messages[0]?.id, 'first-prompt')
   })
 
   it('groups only consecutive equal replies, never similar excerpts that may differ at the end', () => {

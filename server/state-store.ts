@@ -3,6 +3,7 @@ import { copyFile, mkdir, open, readdir, readFile, rename, rm, stat, unlink, wri
 import path from 'node:path'
 
 import { getChatMessageAttachments } from '../shared/chat-attachments.js'
+import { stripClaudeProtocolTail } from '../shared/claude-protocol-markers.js'
 import { buildContentIndex } from './history-content-index.js'
 import { retireUntrackedClaudeAgents } from '../shared/claude-agent-push.js'
 import {
@@ -604,10 +605,7 @@ const canContainClaudeProtocolResidue = (message: PersistedChatMessage) => {
 
 // Exported for tests.
 export const stripPersistedClaudeProtocolResidueLines = (content: string) =>
-  content
-    .replace(/(?:[ \t]*(?:\r?\n|^)[ \t]*(?:call:?|court|course|card|课){1,3}[ \t]*(?:\r?\n)?)+$/iu, '')
-    .replace(/(?:[ \t]*(?:\r?\n|^)[ \t]*count[ \t]*(?:\r?\n)?)+$/iu, '')
-    .trim()
+  stripClaudeProtocolTail(content, 'ambiguous')
 
 const sanitizePersistedClaudeProtocolResidue = (
   message: PersistedChatMessage,
@@ -624,7 +622,14 @@ const sanitizePersistedClaudeProtocolResidue = (
     return null
   }
 
-  return content === message.content ? message : { ...message, content }
+  if (content === message.content) return message
+  // 缺口后的首片也可能从空白开始。读档去掉它时，同步平移回放起点，不能再扣原文的首空白。
+  const gap = Number(message.meta?.streamGap)
+  if (Number.isSafeInteger(gap) && gap > 0) {
+    const leading = (message.content.length - message.content.trimStart().length) - (content.length - content.trimStart().length)
+    if (leading) return { ...message, content, meta: { ...message.meta, streamGap: String(gap + leading) } }
+  }
+  return { ...message, content }
 }
 
 const normalizePersistedMessage = (
@@ -1152,6 +1157,7 @@ const normalizePersistedCard = (
     // （工具卡默认固定，见 src/components/pane-tab-pin.ts），false 是用户对工具卡
     // 显式取消固定，剥成 undefined 就会重启后又被固定回去。
     tabPinned: typeof card.tabPinned === 'boolean' ? card.tabPinned : undefined,
+    toolTabTitle: typeof card.toolTabTitle === 'string' ? card.toolTabTitle.trim() || undefined : undefined,
     lastViewedAt: typeof card.lastViewedAt === 'number' && Number.isSafeInteger(card.lastViewedAt) && card.lastViewedAt >= 0
       ? card.lastViewedAt : undefined,
     // 显式关闭不能当作未设置，否则重启后会继承全局的付费加速。
@@ -1241,6 +1247,7 @@ const normalizePersistedSessionHistoryEntry = (
     sessionId: normalizeOptionalString(entry.sessionId),
     sessionModel: normalizeOptionalString(entry.sessionModel),
     contextTransfer: normalizeContextTransfer(entry.contextTransfer),
+    ...(entry.providerSessions ? { providerSessions: normalizeStringRecord(entry.providerSessions) } : {}),
     provider,
     model: typeof entry.model === 'string' ? normalizeStoredModel(provider, entry.model) : getDefaultModel(provider),
     profileId: normalizeOptionalString(entry.profileId),

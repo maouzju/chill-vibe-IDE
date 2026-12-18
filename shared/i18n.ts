@@ -16,6 +16,7 @@ export const settingsScopeText = {
 }
 
 type LocaleText = {
+  paneTabRename: string
   paneTabPin: string
   paneTabUnpin: string
   loadingEyebrow: string
@@ -115,6 +116,10 @@ type LocaleText = {
   repeatLoopEmpty: string
   repeatLoopRecent: (count: number) => string
   repeatLoopUnavailable: string
+  repeatLoopChooseRun: string
+  repeatLoopContinue: string
+  repeatLoopOpening: string
+  repeatLoopOpenFailed: string
   wakeTimerFeatureLabel: string
   wakeTimerFeatureHint: string
   wakeTimerLabel: string
@@ -714,6 +719,7 @@ type LocaleText = {
 
 const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
   'zh-CN': {
+    paneTabRename: '重命名标签页',
     paneTabPin: '固定到标签栏',
     paneTabUnpin: '取消固定',
     loadingEyebrow: 'Chill Vibe',
@@ -818,6 +824,10 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
     repeatLoopEmpty: '本轮没有文字答复',
     repeatLoopRecent: count => `仅显示最近 ${count} 轮，更早的对话可在会话历史查看。`,
     repeatLoopUnavailable: '暂时无法读取完整答复，请在会话历史查看。',
+    repeatLoopChooseRun: '选择轮次',
+    repeatLoopContinue: '接着这轮聊',
+    repeatLoopOpening: '正在打开…',
+    repeatLoopOpenFailed: '没能读取这轮对话，请重试或查看会话历史。',
     wakeTimerFeatureLabel: '计划唤醒',
     wakeTimerFeatureHint: '开启后，每个 Agent 会话的输入设置中会出现计划唤醒模块，可先写好消息，等其他 Agent、左侧 Tab 完成或到时后整批激活。',
     wakeTimerLabel: '计划唤醒',
@@ -1488,6 +1498,7 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
     streamRecoveryManualResume: '手动续传',
   },
   en: {
+    paneTabRename: 'Rename Tab',
     paneTabPin: 'Pin Tab',
     paneTabUnpin: 'Unpin',
     loadingEyebrow: 'Chill Vibe',
@@ -1597,6 +1608,10 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
     repeatLoopEmpty: 'No text reply for this run',
     repeatLoopRecent: count => `Showing the last ${count} runs. See session history for earlier runs.`,
     repeatLoopUnavailable: 'Full reply unavailable. Check session history.',
+    repeatLoopChooseRun: 'Choose a run',
+    repeatLoopContinue: 'Continue this run',
+    repeatLoopOpening: 'Opening…',
+    repeatLoopOpenFailed: 'Could not load this run. Try again or check session history.',
     wakeTimerFeatureLabel: 'Wake Timer',
     wakeTimerFeatureHint: 'Adds a wake-timer module to each agent composer so messages can wait for peer agents, the tab on the left, or a duration, then activate as one batch.',
     wakeTimerLabel: 'Wake timer',

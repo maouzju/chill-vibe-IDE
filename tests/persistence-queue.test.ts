@@ -5,7 +5,7 @@ import { createDefaultState } from '../shared/default-state.ts'
 import {
   createQueuedStateSaveScheduler,
   createQueuedPersistenceStateSnapshot,
-  drainStreamRenderBufferActionsForColumn,
+  drainStreamRenderBufferActions,
   defaultQueuedStateSaveDelayMs,
   enqueueStreamActivity,
   enqueueStreamDeltaBufferEntry,
@@ -165,6 +165,35 @@ describe('persistence queue', () => {
     assert.equal(buffer.size, 0)
   })
 
+  it('isolates equal message IDs across cards for both immediate and scheduled text drains', () => {
+    const buffer = new Map()
+    const entry = { columnId: 'left', cardId: 'a', messageId: 'same', buffer: 'A', model: 'test' }
+    enqueueStreamDeltaBufferEntry(buffer, entry)
+    enqueueStreamDeltaBufferEntry(buffer, { ...entry, columnId: 'right', cardId: 'b', buffer: 'B' })
+    enqueueStreamDeltaBufferEntry(buffer, entry)
+    assert.deepEqual(takeStreamDeltaBufferEntriesForCard(buffer, 'a'), [{ ...entry, buffer: 'AA' }])
+    assert.deepEqual(drainStreamRenderBufferActions(buffer, new Map(), 'right'), [{
+      type: 'appendAssistantDelta', columnId: 'right', cardId: 'b', messageId: 'same', delta: 'B', model: 'test',
+    }])
+    assert.equal(buffer.size, 0)
+  })
+
+  it('preserves first activity time and latest payload even if both arrive within one frame', () => {
+    const first = { id: 'cmd', role: 'assistant' as const, content: 'running', createdAt: '2026-12-17T00:00:00.000Z' }
+    const last = { ...first, content: 'done', createdAt: '2026-12-17T00:00:00.045Z' }
+    const buffer = new Map()
+    for (const cardId of ['a', 'b']) {
+      enqueueStreamActivity(buffer, 'col', cardId, first)
+      enqueueStreamActivity(buffer, 'col', cardId, last)
+    }
+    const messages = [{ ...last, createdAt: first.createdAt }]
+    assert.deepEqual(takeStreamActivitiesForCard(buffer, 'b')?.messages, messages)
+    assert.deepEqual(drainStreamRenderBufferActions(new Map(), buffer, 'col'), [
+      { type: 'upsertMessages', cardId: 'a', columnId: 'col', messages },
+    ])
+    assert.equal(last.createdAt, '2026-12-17T00:00:00.045Z')
+  })
+
   it('drains one column of text and structured work per reducer batch', () => {
     const activityMessage = {
       id: 'tool-1',
@@ -200,7 +229,7 @@ describe('persistence queue', () => {
       'column-2',
     ])
     assert.deepEqual(
-      drainStreamRenderBufferActionsForColumn(deltaBuffer, activityBuffer, 'column-2'),
+      drainStreamRenderBufferActions(deltaBuffer, activityBuffer, 'column-2'),
       [
         {
           type: 'appendAssistantDelta',
@@ -218,7 +247,7 @@ describe('persistence queue', () => {
         },
       ],
     )
-    assert.deepEqual(drainStreamRenderBufferActionsForColumn(deltaBuffer, activityBuffer, 'column-1'), [
+    assert.deepEqual(drainStreamRenderBufferActions(deltaBuffer, activityBuffer, 'column-1'), [
       {
         type: 'appendAssistantDelta',
         columnId: 'column-1',
@@ -250,7 +279,7 @@ describe('persistence queue', () => {
     })
     assert.equal(takeStreamActivitiesForCard(buffer, 'a'), undefined)
     enqueueStreamActivity(buffer, 'col', 'a', events[0]!)
-    const drained = drainStreamRenderBufferActionsForColumn(new Map(), buffer, 'col')
+    const drained = drainStreamRenderBufferActions(new Map(), buffer, 'col')
     assert.deepEqual(drained, ['b', 'a'].map(cardId => ({
       type: 'upsertMessages', columnId: 'col', cardId, messages: [events[0]],
     })))

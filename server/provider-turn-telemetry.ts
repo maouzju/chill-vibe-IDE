@@ -13,6 +13,12 @@ const readRecord = (value: unknown): Record<string, unknown> | undefined =>
 const readFiniteNumber = (value: unknown): number | undefined =>
   typeof value === 'number' && Number.isFinite(value) ? value : undefined
 
+// 与 Claude 流分发保持一致，空白字符串不算父工具 ID。异常的非字符串值仍不采信。
+const isClaudeSidechainEvent = (event: Record<string, unknown>) =>
+  typeof event.parent_tool_use_id === 'string'
+    ? event.parent_tool_use_id.trim().length > 0
+    : event.parent_tool_use_id !== null && event.parent_tool_use_id !== undefined
+
 // 只映射语义明确的取值。刻意不收 `tool_use`：result 级出现它是上游异常
 // （pitfall #141 的空 tool_use 块），映射成 end_turn 会把那个 bug 盖掉。
 const claudeStopReasons: Record<string, ProviderTurnStopReason> = {
@@ -161,7 +167,7 @@ export const readClaudeRequestContextUsage = (
     return undefined
   }
 
-  if (event.parent_tool_use_id !== null && event.parent_tool_use_id !== undefined) {
+  if (isClaudeSidechainEvent(event)) {
     return undefined
   }
 
@@ -209,7 +215,7 @@ export const readClaudeMainThreadRequestStartUsage = (
     return undefined
   }
 
-  if (event.parent_tool_use_id !== null && event.parent_tool_use_id !== undefined) {
+  if (isClaudeSidechainEvent(event)) {
     return undefined
   }
 

@@ -1,4 +1,4 @@
-import { readdir } from 'node:fs/promises'
+import { readdir, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -18,7 +18,7 @@ export type NativeSessionProvider = 'claude' | 'codex' | 'gemini'
 
 export type NativeSessionExists = boolean | undefined
 
-const resolveHomeDirs = (env: NodeJS.ProcessEnv): string[] => {
+export const resolveNativeSessionHomes = (env: NodeJS.ProcessEnv): string[] => {
   const configured = env.CHILL_VIBE_EXTERNAL_HISTORY_HOME?.trim()
   if (configured) {
     return [path.resolve(configured)]
@@ -41,7 +41,7 @@ const resolveHomeDirs = (env: NodeJS.ProcessEnv): string[] => {
 // 与 server/gemini-session-usage.ts 同口径：设了 GEMINI_CLI_HOME 就只认它。
 const resolveGeminiTmpDirs = (env: NodeJS.ProcessEnv): string[] => {
   const configured = env.GEMINI_CLI_HOME?.trim()
-  const homes = configured ? [path.resolve(configured)] : resolveHomeDirs(env)
+  const homes = configured ? [path.resolve(configured)] : resolveNativeSessionHomes(env)
   return homes.map((homeDir) => path.join(homeDir, '.gemini', 'tmp'))
 }
 
@@ -55,7 +55,7 @@ const resolveClaudeProjectsDirs = (env: NodeJS.ProcessEnv): string[] => {
   if (configured.length > 0) {
     return configured.map((dir) => path.join(path.resolve(dir), 'projects'))
   }
-  return resolveHomeDirs(env).map((homeDir) => path.join(homeDir, '.claude', 'projects'))
+  return resolveNativeSessionHomes(env).map((homeDir) => path.join(homeDir, '.claude', 'projects'))
 }
 
 const listDirNames = async (dir: string): Promise<string[] | null> => {
@@ -95,10 +95,12 @@ const geminiSessionExists = async (
   return scannedRoots > 0 ? false : undefined
 }
 
-const claudeSessionExists = async (
+// A missing/unreadable root is inconclusive, just as it is for the resume probe.
+export const locateClaudeSession = async (
   sessionId: string,
   env: NodeJS.ProcessEnv,
-): Promise<NativeSessionExists> => {
+): Promise<string | false | undefined> => {
+  if (!/^[\w-]+$/.test(sessionId)) return undefined
   const fileName = `${sessionId}.jsonl`
   let scannedRoots = 0
 
@@ -107,10 +109,8 @@ const claudeSessionExists = async (
     if (!projects) continue
     scannedRoots += 1
     for (const project of projects) {
-      const files = await listDirNames(path.join(projectsDir, project))
-      if (files?.includes(fileName)) {
-        return true
-      }
+      const candidate = path.join(projectsDir, project, fileName)
+      if (await stat(candidate).then(info => info.isFile(), () => false)) return candidate
     }
   }
 
@@ -135,7 +135,8 @@ export const checkNativeSessionExists = async ({
     return geminiSessionExists(id, env)
   }
   if (provider === 'claude') {
-    return claudeSessionExists(id, env)
+    const file = await locateClaudeSession(id, env)
+    return file === undefined ? undefined : Boolean(file)
   }
   return undefined
 }

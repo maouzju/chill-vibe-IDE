@@ -9,6 +9,8 @@ import {
   type StreamEditedFile,
   type StreamTodoItem,
 } from '../../shared/schema'
+import { stripClaudeProtocolTail } from '../../shared/claude-protocol-markers'
+import { findMarkdownBlocks, findMarkdownCodeRanges, trimMarkdownProse } from '../../shared/markdown-code-ranges'
 import { isHiddenCompactBoundaryMessage } from './chat-card-compaction'
 
 export type StructuredCommandMessage = {
@@ -899,84 +901,60 @@ const isAmbiguousClaudeProtocolMarkerLine = (line: string) => {
   )
 }
 
+// Match the prefix only. Looking for a possibly missing closing tag before
+// checking the code range rescans the entire suffix for each inline example.
 const LEAKED_CLAUDE_TOOL_XML_PATTERNS = [
-  /(?<!`)<function_calls>\s*<invoke(?:\s+[^>\n]*?)?>[\s\S]*?(?:<\/invoke>\s*<\/function_calls>|$)/gi,
-  /(?<!`)<invoke(?:\s+[^>\n]*?)?>[\s\S]*?(?:<\/invoke>|$)/gi,
-  /(?<!`)<?antml:invoke\s+name="[\s\S]*?(?:<\/invoke[^\n<]*?>|$)/gi,
-  /(?<!`)<parameter\s+[^>\n]*?>[\s\S]*?(?:<\/parameter>|$)/gi,
+  { open: /(?<!`)<function_calls>\s*<invoke(?=\s|>)/gi, close: /<\/invoke>\s*<\/function_calls>/gi },
+  { open: /(?<!`)<invoke(?=\s|>)/gi, close: /<\/invoke>/gi },
+  { open: /(?<!`)<?antml:invoke\s+name="/gi, close: /<\/invoke[^\n<>]*>/gi, mangled: true },
+  { open: /(?<!`)<parameter(?=\s)/gi, close: /<\/parameter>/gi },
 ]
-
-const MARKDOWN_FENCE_OPEN_PATTERN = /^ {0,3}(`{3,}|~{3,})/
-const MARKDOWN_BLANK_LINE_PATTERN = /\n[ \t\r]*\n/
-
-// [start, end) offsets of fenced code blocks (``` / ~~~, unclosed runs to the
-// end) and inline code spans (matching backtick runs within one paragraph).
-const findMarkdownCodeRanges = (content: string): Array<[number, number]> => {
-  const fenceRanges: Array<[number, number]> = []
-  let fence: { char: string; length: number; start: number } | null = null
-  let offset = 0
-  for (const line of content.split('\n')) {
-    const lineEnd = offset + line.length
-    if (fence) {
-      const close = line.match(/^ {0,3}(`{3,}|~{3,})[ \t\r]*$/)
-      if (close && close[1][0] === fence.char && close[1].length >= fence.length) {
-        fenceRanges.push([fence.start, lineEnd])
-        fence = null
-      }
-    } else {
-      const open = line.match(MARKDOWN_FENCE_OPEN_PATTERN)
-      if (open && !(open[1][0] === '`' && line.slice(open[0].length).includes('`'))) {
-        fence = { char: open[1][0], length: open[1].length, start: offset }
-      }
-    }
-    offset = lineEnd + 1
-  }
-  if (fence) fenceRanges.push([fence.start, content.length])
-
-  const ranges: Array<[number, number]> = []
-  let gapStart = 0
-  const collectInlineSpans = (gapEnd: number) => {
-    const gap = content.slice(gapStart, gapEnd)
-    const runPattern = /`+/g
-    let opener: RegExpExecArray | null
-    while ((opener = runPattern.exec(gap)) !== null) {
-      const closePattern = new RegExp(`(?<!\`)${opener[0]}(?!\`)`, 'g')
-      closePattern.lastIndex = opener.index + opener[0].length
-      const closer = closePattern.exec(gap)
-      if (!closer || MARKDOWN_BLANK_LINE_PATTERN.test(gap.slice(opener.index, closer.index))) continue
-      const spanEnd = closer.index + closer[0].length
-      ranges.push([gapStart + opener.index, gapStart + spanEnd])
-      runPattern.lastIndex = spanEnd
-    }
-  }
-  for (const [start, end] of fenceRanges) {
-    collectInlineSpans(start)
-    ranges.push([start, end])
-    gapStart = end
-  }
-  collectInlineSpans(content.length)
-  return ranges
-}
 
 // 症状：助手在 ```xml 代码块里贴 `<Parameter Name="x"/>`、BPEL `<invoke partnerLink=…>` 时，从该标签到消息末尾全部消失。
 // 根因（2026-11-20 审查）：剥离正则不识别代码块，未闭合时 `$` 吃到整串结尾。
 // 决策：仍在整串上匹配（泄漏的工具 XML 参数里常带反引号/围栏，先切段会把一次泄漏切碎、剥不干净），只跳过起点落在代码里的匹配。
-const stripPatternOutsideCode = (content: string, pattern: RegExp) => {
+const stripPatternOutsideCode = (
+  content: string,
+  { open, close, mangled }: typeof LEAKED_CLAUDE_TOOL_XML_PATTERNS[number],
+) => {
   let ranges: Array<[number, number]> | null = null
+  let rangeIndex = 0
+  const padding = /\s*/y
+  const tagEnd = /[>\n]/g
+  let noTagEndBefore = 0
   let result = ''
   let cursor = 0
-  pattern.lastIndex = 0
+  open.lastIndex = 0
   let match: RegExpExecArray | null
-  while ((match = pattern.exec(content)) !== null) {
+  while ((match = open.exec(content)) !== null) {
     const matchStart = match.index
     ranges ??= findMarkdownCodeRanges(content)
-    const codeRange = ranges.find(([start, end]) => matchStart >= start && matchStart < end)
-    if (codeRange) {
-      pattern.lastIndex = codeRange[1]
+    while (rangeIndex < ranges.length && ranges[rangeIndex]![1] <= matchStart) rangeIndex++
+    const codeRange = ranges[rangeIndex]
+    if (codeRange && codeRange[0] <= matchStart) {
+      open.lastIndex = codeRange[1]
       continue
     }
+    // Only the mangled antml form is allowed to lack a closing '>'. Other
+    // attributes must end on the same line after the initial whitespace.
+    if (!mangled) {
+      padding.lastIndex = open.lastIndex
+      padding.test(content)
+      // Repeated unfinished openers on a single line share the same failed scan.
+      if (padding.lastIndex < noTagEndBefore) continue
+      tagEnd.lastIndex = padding.lastIndex
+      const end = tagEnd.exec(content)
+      if (!end) break
+      if (end[0] !== '>') {
+        noTagEndBefore = tagEnd.lastIndex
+        continue
+      }
+      open.lastIndex = tagEnd.lastIndex
+    }
     result += content.slice(cursor, matchStart)
-    cursor = matchStart + match[0].length
+    close.lastIndex = open.lastIndex
+    if (!close.test(content)) return result
+    cursor = open.lastIndex = close.lastIndex
   }
   return result + content.slice(cursor)
 }
@@ -1002,11 +980,21 @@ export const stripLeakedClaudeToolXml = (content: string) =>
 // the renderer main thread (the stuck-pane bug family).
 const createBoundedContentCache = <V>(limit: number) => {
   const cache = new Map<string, V>()
+  // 2026-12-17：只限 400 项，350 版增长中的长回复在 GC 后仍占 179 MiB。
+  // 输出也可能是一份新字符串。大于预算的单条仍由不可变消息的弱缓存复用。
+  const maxChars = 2_000_000
+  let retainedChars = 0
   return (key: string, compute: () => V): V => {
     const hit = cache.get(key)
     if (hit !== undefined || cache.has(key)) return hit as V
     const value = compute()
-    if (cache.size >= limit) cache.clear()
+    const chars = key.length + (typeof value === 'string' ? value.length : 0)
+    if (chars > maxChars) return value
+    if (cache.size >= limit || retainedChars + chars > maxChars) {
+      cache.clear()
+      retainedChars = 0
+    }
+    retainedChars += chars
     cache.set(key, value)
     return value
   }
@@ -1017,19 +1005,24 @@ const sanitizeMarkerLines = (
   isMarkerLine: (line: string) => boolean,
 ) => {
   const lines = content.split(/\r?\n/)
-  let inFence = false
+  // 不能靠遇到三个反引号就反转状态：波浪线围栏里的反引号、列表内的围栏都是合法示例。
+  // 只有真遇到候选残留行时才需要找代码范围，多条候选共享同一次扫描。
+  let ranges: Array<[number, number]> | undefined
+  let range = 0
+  let offset = 0
   const cleanedLines = lines.filter((line) => {
-    if (/^(```|~~~)/.test(line.trim())) {
-      inFence = !inFence
-      return true
-    }
-    return inFence || !isMarkerLine(line)
+    const start = offset
+    offset += line.length + (content.startsWith('\r\n', start + line.length) ? 2 : 1)
+    if (!isMarkerLine(line)) return true
+    ranges ??= findMarkdownBlocks(content).fenceRanges
+    while (ranges[range] && ranges[range]![1] <= start) range++
+    return ranges[range] !== undefined && ranges[range]![0] <= start
   })
   if (cleanedLines.length === lines.length) {
     return content
   }
 
-  return cleanedLines.join('\n').trim()
+  return trimMarkdownProse(cleanedLines.join('\n'))
 }
 
 const sanitizeLeakedCallMarkerLines = (content: string) =>
@@ -1046,82 +1039,17 @@ const sanitizeClaudeProtocolMarkerLines = (
       : isClaudeProtocolMarkerLine,
   )
 
-const stripStandaloneEmptyMarkdownBulletResidue = (content: string) => {
-  const lines = content.split(/\r?\n/)
-  let inFence = false
-  const cleaned: string[] = []
-
-  for (const line of lines) {
-    const trimmed = line.trim()
-    const isFence = /^(```|~~~)/.test(trimmed)
-
-    if (isFence) {
-      cleaned.push(line)
-      inFence = !inFence
-      continue
-    }
-
-    if (!inFence && /^[-*]$/.test(trimmed)) {
-      continue
-    }
-
-    cleaned.push(line)
-  }
-
-  return cleaned.join('\n').trim()
-}
+const stripStandaloneEmptyMarkdownBulletResidue = (content: string) =>
+  trimMarkdownProse(sanitizeMarkerLines(content.replace(/\r\n/g, '\n'), line => /^[-*]$/.test(line.trim())))
 
 const stripTrailingEmptyMarkdownFenceResidue = (content: string) => {
-  const lines = content.split(/\r?\n/)
-  let openFence: { marker: '`' | '~'; length: number; lineIndex: number } | null = null
-
-  for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
-    // 只取围栏前缀。连续 ~ 后遇单独 CR 时，贪婪围栏和 .* 曾反复争抢同一行。
-    const line = lines[lineIndex]!
-    const match = line.match(/^[ \t]{0,3}(`{3,}|~{3,})/)
-    if (!match) continue
-
-    const fence = match[1]!
-    const marker = fence[0] as '`' | '~'
-    const suffix = line.slice(match[0].length)
-    if (/[\r\u2028\u2029]/.test(suffix)) continue
-
-    if (!openFence) {
-      openFence = { marker, length: fence.length, lineIndex }
-      continue
-    }
-
-    if (
-      marker === openFence.marker &&
-      fence.length >= openFence.length &&
-      suffix.trim().length === 0
-    ) {
-      openFence = null
-    }
-  }
-
-  if (
-    !openFence ||
-    lines.slice(openFence.lineIndex + 1).some((line) => line.trim().length > 0)
-  ) {
-    return content
-  }
-
-  return lines.slice(0, openFence.lineIndex).join('\n').trim()
-}
-
-const stripTrailingClaudeProtocolResidueLines = (
-  content: string,
-  options: { includeAmbiguousMarkers?: boolean } = {},
-) => {
-  const markerPattern = options.includeAmbiguousMarkers
-    ? /(?:[ \t]*(?:\r?\n|^)[ \t]*(?:call:?|court|course|card|课){1,3}[ \t]*(?:\r?\n)?)+$/iu
-    : /(?:[ \t]*(?:\r?\n|^)[ \t]*(?:call:?|court)[ \t]*(?:\r?\n)?)+$/iu
-
-  return content
-    .replace(markerPattern, '')
-    .replace(/(?:[ \t]*(?:\r?\n|^)[ \t]*count[ \t]*(?:\r?\n)?)+$/i, '')
-    .trim()
+  if (!content.includes('```') && !content.includes('~~~')) return content
+  const { unclosedStart } = findMarkdownBlocks(content, true)
+  if (unclosedStart === undefined) return content
+  const tail = content.slice(unclosedStart)
+  const eol = tail.search(/[\r\n]/)
+  if (eol >= 0 && tail.slice(eol).trim()) return content
+  return trimMarkdownProse(content.slice(0, unclosedStart))
 }
 
 const canContainLeakedClaudeCallMarker = (message: ChatMessage) => {
@@ -1161,9 +1089,7 @@ const sanitizeLeakedClaudeCallMarkerContent = (
     )
 
     return stripTrailingEmptyMarkdownFenceResidue(
-      stripTrailingClaudeProtocolResidueLines(withoutCallMarkers, {
-        includeAmbiguousMarkers: options.includeAmbiguousClaudeMarkers,
-      }),
+      stripClaudeProtocolTail(withoutCallMarkers, options.includeAmbiguousClaudeMarkers ? 'ambiguous' : 'plain'),
     )
   })
 }

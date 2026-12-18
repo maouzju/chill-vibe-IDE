@@ -3,6 +3,8 @@ import { createContext, useContext } from 'react'
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown'
 import { stripAgentPendingMarkers } from '../../shared/agent-pending-marker'
 import { stripConfidentCloseMarkers } from '../../shared/confident-close-marker'
+import { findMarkdownCodeRanges, markdownFencePrefix } from '../../shared/markdown-code-ranges'
+import { canInterpretAssistantMarkers } from '../../shared/assistant-control-markers'
 import remarkGfm from 'remark-gfm'
 
 import type { AppLanguage, ChatMessage, StreamEditedFile } from '../../shared/schema'
@@ -11,6 +13,7 @@ import { MessageImageSnapshotContext } from './message-image-snapshot-context'
 import { MarkdownZoomableImage } from './ImageLightbox'
 import { collectSiblingLightboxImageReferences } from './image-lightbox-math'
 import { openExternalLink, openMessageLocalLink } from '../api'
+import { previewLinkLabels } from '../markdown-preview'
 import { parseStructuredAgentsMessage, readStructuredData, stripLeakedClaudeToolXml } from './chat-card-parsing'
 import type { StructuredToolGroupItem } from './chat-card-parsing'
 import { MessageFileOpenContext } from './message-file-open-context'
@@ -29,6 +32,33 @@ import {
 // Module-level constants prevent ReactMarkdown from re-initializing its plugin
 // pipeline on every render (new array identity = new pipeline).
 const REMARK_PLUGINS = [remarkGfm]
+// 2026-12-18：未闭合 [ 后跟 187 行日志，每行只有 702 字，逐词回查整段仍卡住 8 秒以上。
+// 长段只跳过 micromark 逐词探测，保留 GFM 在语法树上识别网址和邮箱的第二遍处理；
+// 不能靠截断日志或移除整个 GFM（会丢表格和任务列表）。
+function deferLiteralAutolinks(this: { data(): object }) {
+  const data = this.data()
+  if (!('micromarkExtensions' in data) || !Array.isArray(data.micromarkExtensions)) return
+  data.micromarkExtensions.push({
+    disable: { null: ['emailAutolink', 'wwwAutolink', 'protocolAutolink'] },
+  })
+}
+const LONG_MARKDOWN_PLUGINS = [remarkGfm, deferLiteralAutolinks]
+
+const hasLongMarkdownLabel = (text: string) => {
+  const limit = 16_000
+  if (text.length < limit || !text.includes('[')) return false
+  let start = 0
+  let depth = 0
+  for (const token of text.matchAll(/\\.|[[\]]/g)) {
+    if (token[0].length > 1) continue
+    if (depth && token.index - start >= limit) return true
+    if (token[0] === '[') {
+      if (!depth) start = token.index
+      depth++
+    } else if (depth) depth--
+  }
+  return depth > 0 && text.length - start >= limit
+}
 const markdownComponentsCache = new Map<string, ReturnType<typeof createMarkdownComponents>>()
 
 const normalizeLooseStrongMarkersInSegment = (segment: string) =>
@@ -601,14 +631,14 @@ export const closeUnclosedMarkdownSpans = (content: string): string => {
   let fenceStartLine = -1
 
   for (let i = 0; i < lines.length; i += 1) {
-    const fenceMatch = lines[i]!.match(/^\s*(`{3,})/)
+    const fenceMatch = lines[i]!.match(markdownFencePrefix)
     if (fenceMatch) {
       const marker = fenceMatch[1]!
       if (!fenceOpen) {
         fenceOpen = true
         fenceMarker = marker
         fenceStartLine = i
-      } else if (marker.length >= fenceMarker.length) {
+      } else if (marker[0] === fenceMarker[0] && marker.length >= fenceMarker.length) {
         fenceOpen = false
         fenceStartLine = -1
       }
@@ -647,13 +677,13 @@ export const closeUnclosedMarkdownSpans = (content: string): string => {
   let lineFenceOpen = false
   let lineFenceMarker = '```'
   for (const line of normalizedLines) {
-    const fenceMatch = line.match(/^\s*(`{3,})/)
+    const fenceMatch = line.match(markdownFencePrefix)
     if (fenceMatch) {
       const marker = fenceMatch[1]!
       if (!lineFenceOpen) {
         lineFenceOpen = true
         lineFenceMarker = marker
-      } else if (marker.length >= lineFenceMarker.length) {
+      } else if (marker[0] === lineFenceMarker[0] && marker.length >= lineFenceMarker.length) {
         lineFenceOpen = false
       }
       continue
@@ -719,6 +749,7 @@ const HTML_ENTITY_MAP: Record<string, string> = {
 
 const MAX_SAFE_HTML_TABLE_ROWS = 80
 const MAX_SAFE_HTML_TABLE_CELLS = 12
+const MAX_SAFE_INLINE_DEPTH = 32
 
 // 症状：回复里出现 `&#x110000;` 这类越界数字实体时整个渲染进程白屏，消息已落盘重载照样崩。
 // 根因（2026-11-20 审查）：String.fromCodePoint 对 >0x10FFFF 抛 RangeError，渲染期同步调用且只有顶层错误边界。
@@ -860,19 +891,24 @@ const pushSafeInlineText = (target: SafeInlineNode[], text: string) => {
   target.push(decodeHtmlEntities(text))
 }
 
+// 2026-12-18：未闭合的表格、行、单元格和脚本会从每个起点重扫到末尾。
+// 同类起点共享下一个闭合标记；找不到时整段保留给原有的纯文本处理。
+const removeClosedBlocks = (html: string, pattern: RegExp) =>
+  html.replace(pattern, (raw, close: string) => close ? '' : raw)
+
 const parseSafeInlineHtml = (html: string): SafeInlineNode[] => {
-  const cleanedHtml = html
-    .replace(/<script\b[\s\S]*?<\/script>/gi, '')
-    .replace(/<style\b[\s\S]*?<\/style>/gi, '')
+  const withoutScripts = removeClosedBlocks(html, /<script\b[\s\S]*?(<\/script>|$)/gi)
+  const cleanedHtml = removeClosedBlocks(withoutScripts, /<style\b[\s\S]*?(<\/style>|$)/gi)
   const root: SafeInlineNode[] = []
   const stack: Array<{ kind: 'root' | 'strong' | 'em' | 'code'; children: SafeInlineNode[] }> = [
     { kind: 'root', children: root },
   ]
-  const tagPattern = /<\/?(?:b|strong|i|em|code|br)\b[^>]*>|<[^>]+>/gi
+  const tagPattern = /<[^>]+(>|$)/g
+  let flattenedDepth = 0
   let cursor = 0
   let match: RegExpExecArray | null
 
-  while ((match = tagPattern.exec(cleanedHtml)) !== null) {
+  while ((match = tagPattern.exec(cleanedHtml)) !== null && match[1]) {
     pushSafeInlineText(stack.at(-1)!.children, cleanedHtml.slice(cursor, match.index))
 
     const tag = match[0]
@@ -882,6 +918,9 @@ const parseSafeInlineHtml = (html: string): SafeInlineNode[] => {
 
     if (isAllowedTag && tagName === 'br' && !isClosingTag) {
       stack.at(-1)!.children.push({ kind: 'br' })
+    } else if (isAllowedTag && tagName !== 'br' && (flattenedDepth || (!isClosingTag && stack.length > MAX_SAFE_INLINE_DEPTH))) {
+      // 每深一层都会递归一次 React 渲染。超深时只展平样式，正文和换行仍进当前节点。
+      flattenedDepth += isClosingTag ? -1 : 1
     } else if (isAllowedTag && !isClosingTag) {
       const kind = tagName === 'b' || tagName === 'strong'
         ? 'strong'
@@ -922,19 +961,32 @@ const parseSafeHtmlTable = (html: string): SafeHtmlTable | null => {
   }
 
   const rows: SafeHtmlTable = []
-  const rowPattern = /<tr\b[^>]*>([\s\S]*?)<\/tr>/gi
+  const rowPattern = /<tr\b[^>]*>([\s\S]*?)(<\/tr>|$)/gi
   let rowMatch: RegExpExecArray | null
 
-  while ((rowMatch = rowPattern.exec(html)) !== null && rows.length < MAX_SAFE_HTML_TABLE_ROWS) {
+  while (rows.length < MAX_SAFE_HTML_TABLE_ROWS && (rowMatch = rowPattern.exec(html)) !== null && rowMatch[2]) {
     const rowHtml = rowMatch[1] ?? ''
     const cells: SafeHtmlTableCell[] = []
-    const cellPattern = /<(td|th)\b([^>]*)>([\s\S]*?)<\/\1>/gi
+    // 属性值里允许有小于号。缺少 > 时直接读到行末，不从内层的 <td 重新扫描。
+    const cellPattern = /<(td|th)\b([^>]*)(?:>|$)/gi
+    const closers = { td: /<\/td>/gi, th: /<\/th>/gi }
+    let unfinished: SafeHtmlTableCell['kind'] | undefined
     let cellMatch: RegExpExecArray | null
 
-    while ((cellMatch = cellPattern.exec(rowHtml)) !== null && cells.length < MAX_SAFE_HTML_TABLE_CELLS) {
+    while (cells.length < MAX_SAFE_HTML_TABLE_CELLS && (cellMatch = cellPattern.exec(rowHtml)) !== null) {
       const kind = cellMatch[1]?.toLowerCase() === 'th' ? 'th' : 'td'
+      if (kind === unfinished) continue
+      const close = closers[kind]
+      close.lastIndex = cellPattern.lastIndex
+      const end = close.exec(rowHtml)
+      if (!end) {
+        if (unfinished) break
+        unfinished = kind
+        continue
+      }
       const attributes = cellMatch[2] ?? ''
-      const children = parseSafeInlineHtml(cellMatch[3] ?? '')
+      const children = parseSafeInlineHtml(rowHtml.slice(cellPattern.lastIndex, end.index))
+      cellPattern.lastIndex = close.lastIndex
 
       cells.push({
         kind,
@@ -951,33 +1003,28 @@ const parseSafeHtmlTable = (html: string): SafeHtmlTable | null => {
   return rows.length > 0 ? rows : null
 }
 
-const isInsideMarkdownCodeFence = (content: string, index: number) => {
-  const fencePattern = /^```/gm
-  let insideFence = false
-  let match: RegExpExecArray | null
-
-  while ((match = fencePattern.exec(content)) !== null) {
-    if (match.index >= index) {
-      break
-    }
-
-    insideFence = !insideFence
-  }
-
-  return insideFence
-}
-
 const splitMarkdownAndSafeHtmlTables = (content: string): MarkdownRenderChunk[] => {
   const chunks: MarkdownRenderChunk[] = []
-  const tablePattern = /<table\b[\s\S]*?<\/table>/gi
+  const tablePattern = /<table\b/gi
+  const close = /<\/table>/gi
+  let ranges: ReturnType<typeof findMarkdownCodeRanges> | undefined
+  let rangeIndex = 0
   let cursor = 0
   let match: RegExpExecArray | null
 
   while ((match = tablePattern.exec(content)) !== null) {
-    const tableHtml = match[0] ?? ''
-    const table = !isInsideMarkdownCodeFence(content, match.index)
-      ? parseSafeHtmlTable(tableHtml)
-      : null
+    // 先排除代码示例再找结束位置，否则示例里的半截 <table> 会吃掉下一张真表。
+    ranges ??= findMarkdownCodeRanges(content, true)
+    while (ranges[rangeIndex] && ranges[rangeIndex]![1] <= match.index) rangeIndex++
+    const range = ranges[rangeIndex]
+    if (range && range[0] <= match.index) {
+      tablePattern.lastIndex = range[1]
+      continue
+    }
+    close.lastIndex = tablePattern.lastIndex
+    if (!close.test(content)) break
+    tablePattern.lastIndex = close.lastIndex
+    const table = parseSafeHtmlTable(content.slice(match.index, close.lastIndex))
 
     if (!table) {
       continue
@@ -1344,10 +1391,10 @@ const getMarkdownComponents = (workspacePath?: string) => {
   return components
 }
 
-const renderPlainMarkdown = (content: string, workspacePath: string | undefined, key?: string) => (
+const renderMarkdownBlock = (content: string, workspacePath: string | undefined, key?: string) => (
   <ReactMarkdown
     key={key}
-    remarkPlugins={REMARK_PLUGINS}
+    remarkPlugins={hasLongMarkdownLabel(content) ? LONG_MARKDOWN_PLUGINS : REMARK_PLUGINS}
     components={getMarkdownComponents(workspacePath)}
     urlTransform={messageMarkdownUrlTransform}
   >
@@ -1359,18 +1406,53 @@ const renderPlainMarkdown = (content: string, workspacePath: string | undefined,
   </ReactMarkdown>
 )
 
+// 极深列表、引用会在 Markdown 转 HTML 时栈溢出。连续未闭合的 ]( 还会让路径规范化
+// 和 Markdown 解析器各自反复重扫。只将异常行原样展示，不改变代码示例和上下段的排版。
+const needsLiteralMarkdownLine = (line: string) => {
+  if (line.length < 64) return false
+  if (/^(?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])(?=[ \t]))){64}/.test(line)) return true
+  if (/(?:\*{128}|_{128})/.test(line) && !/^\s*(?:\*+|_+)\s*$/.test(line)) return true
+  if (!line.includes('](')) return false
+  let depth = 0
+  for (const token of line.matchAll(/\]\(|\)/g)) {
+    if (token[0] === ')') depth = Math.max(0, depth - 1)
+    else if (++depth > 64) return true
+  }
+  return false
+}
+
+const renderPlainMarkdown = (content: string, workspacePath: string | undefined, key?: string) => {
+  if (content.length < 64) return renderMarkdownBlock(content, workspacePath, key)
+  let ranges: ReturnType<typeof findMarkdownCodeRanges> | undefined
+  let rangeIndex = 0
+  const chunks: ReactNode[] = []
+  let cursor = 0
+  for (const line of content.matchAll(/[^\r\n]+/g)) {
+    if (!needsLiteralMarkdownLine(line[0])) continue
+    ranges ??= findMarkdownCodeRanges(content, true)
+    while (ranges[rangeIndex] && ranges[rangeIndex]![1] <= line.index) rangeIndex++
+    if (ranges[rangeIndex] && ranges[rangeIndex]![0] <= line.index) continue
+    if (cursor < line.index) chunks.push(renderMarkdownBlock(content.slice(cursor, line.index), workspacePath, key + ':' + cursor))
+    chunks.push(<p key={key + ':literal:' + line.index} className="message-streaming-plain">{line[0]}</p>)
+    cursor = line.index + line[0].length
+  }
+  if (!chunks.length) return renderMarkdownBlock(content, workspacePath, key)
+  if (cursor < content.length) chunks.push(renderMarkdownBlock(content.slice(cursor), workspacePath, key + ':' + cursor))
+  return chunks
+}
+
 // Single source of truth lives in chat-card-parsing.ts (shared with the
 // message sanitize chain); keep the old export name for existing callers.
 export const stripLeakedClaudeToolXmlFromMarkdown = stripLeakedClaudeToolXml
 
-export const renderMarkdown = (content: string, workspacePath?: string, language?: AppLanguage) => {
+export const renderMessageMarkdown = (message: ChatMessage, workspacePath?: string, language?: AppLanguage) =>
+  renderMarkdown(message.content, workspacePath, language, canInterpretAssistantMarkers(message))
+
+export const renderMarkdown = (content: string, workspacePath?: string, language?: AppLanguage, interpretMarkers = true) => {
   // <chill-vibe-pending> 是给 Chill Vibe 看的「未完成」标记，状态条已经展示了，正文里藏起来。
   // 超长单行最先截：后面每一步（含这几条正则）都不该再碰几十万字符的行。
-  const safeContent = stripConfidentCloseMarkers(
-    stripAgentPendingMarkers(
-      stripLeakedClaudeToolXmlFromMarkdown(clampOversizedMarkdownLines(content, language)),
-    ),
-  )
+  const cleaned = stripLeakedClaudeToolXmlFromMarkdown(clampOversizedMarkdownLines(content, language))
+  const safeContent = interpretMarkers ? stripConfidentCloseMarkers(stripAgentPendingMarkers(cleaned)) : cleaned
   const chunks = splitMarkdownAndSafeHtmlTables(safeContent)
 
   if (chunks.length === 1 && chunks[0]?.kind === 'markdown') {
@@ -1399,15 +1481,14 @@ const collapsePreviewWhitespace = (text: string) =>
     .trim()
 
 export const summarizeReasoningPreview = (text: string) => {
+  const prose = text
+    .replace(/```([\s\S]*?)```/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
   const normalized = collapsePreviewWhitespace(
-    text
-      .replace(/```([\s\S]*?)```/g, '$1')
-      .replace(/`([^`]+)`/g, '$1')
-      .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
-      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    previewLinkLabels(prose, 'reasoning')
       .replace(/^#{1,6}\s+/gm, '')
-      .replace(/^\s*>\s?/gm, '')
-      .replace(/^\s*[-*+]\s+/gm, '')
+      .replace(/^[^\S\r\n\u2028\u2029]*>\s?/gm, '')
+      .replace(/^[^\S\r\n\u2028\u2029]*[-*+]\s+/gm, '')
       .replace(/\*\*([^*]+)\*\*/g, '$1')
       .replace(/__([^_]+)__/g, '$1')
       .replace(/\*([^*]+)\*/g, '$1')

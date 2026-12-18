@@ -216,6 +216,20 @@ test('the restart budget is bounded and the last loss says it will not come back
   await assert.rejects(host.proxy.fetchState(), /not available/i)
 })
 
+test('the final window shutdown cannot kill the same utility twice before exit arrives', async () => {
+  const { host, children, lost } = createHarness()
+  await host.ensureBackend()
+  // scheduleQuitAfterFlush then will-quit while the utility exit callback is still queued.
+  host.shutdown()
+  host.shutdown()
+  assert.equal(children[0]?.killCount(), 1)
+  children[0]?.exit(0)
+  host.shutdown()
+  assert.equal(children[0]?.killCount(), 1)
+  assert.deepEqual(lost, [])
+  assert.equal(children.length, 1)
+})
+
 test('shutdown stops the child and never resurrects it', { timeout: 10_000 }, async () => {
   const { host, children, lost } = createHarness()
 

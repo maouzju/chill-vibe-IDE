@@ -1917,7 +1917,8 @@ export const openChatStream = (streamId: string, handlers: StreamHandlers): Chat
   attachChatStreamBridge()
 
   void subscribeChatStream(streamId, subscriptionId).catch((error) => {
-    chatStreamHandlers.delete(subscriptionId)
+    // 迁移 / 重挂已解绑时，旧 invoke 的失败也必须和旧流事件一样丢弃。
+    if (!chatStreamHandlers.delete(subscriptionId)) return
     detachChatStreamBridgeIfIdle()
     handlers.onError?.({
       message: error instanceof Error ? error.message : 'The desktop stream could not be opened.',
@@ -1927,7 +1928,7 @@ export const openChatStream = (streamId: string, handlers: StreamHandlers): Chat
 
   return {
     close() {
-      chatStreamHandlers.delete(subscriptionId)
+      if (!chatStreamHandlers.delete(subscriptionId)) return
       detachChatStreamBridgeIfIdle()
       void unsubscribeChatStream(subscriptionId)
     },

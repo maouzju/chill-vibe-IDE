@@ -3,6 +3,7 @@ import { isModelSafeguardRefusal } from '../shared/model-safeguard-refusal.js'
 import { isPreviouslyRejectedUpstreamMessage } from '../shared/previously-rejected-upstream.js'
 import { isRelaySessionBlockedMessage } from '../shared/relay-session-blocked.js'
 import { isRequestTooLarge } from '../shared/request-too-large.js'
+import { isRetryableStreamDisconnect } from '../shared/stream-error-text.js'
 import { isSensitiveWordRejection } from '../shared/sensitive-word-rejection.js'
 
 // Whether a structured activity proves the turn actually produced output for the
@@ -235,6 +236,7 @@ export const classifyProviderStreamErrorRecovery = (
 
   if (
     switchConfigRecoverable ||
+    isRetryableStreamDisconnect(normalizedMessage) ||
     isPreviouslyRejectedUpstreamMessage(message) ||
     recoverableErrorPatterns.some((pattern) => normalizedMessage.includes(pattern)) ||
     zeroExitPattern.test(normalizedMessage) ||

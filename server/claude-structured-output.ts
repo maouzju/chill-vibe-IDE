@@ -1,4 +1,8 @@
 import { basename } from 'node:path'
+import {
+  claudeProtocolBlocks, claudeQuestionBlocks, createClaudeTextContext, findClaudeClose,
+  findTrailingOpenTagPrefix, isClaudeClosePrefix, nextClaudeTag, type StrippedTagPair,
+} from '../shared/claude-text-context.js'
 
 import type {
   AppLanguage,
@@ -38,15 +42,28 @@ const readFirstString = (record: Record<string, unknown>, keys: string[]) => {
 const truncate = (value: string, max = 80) =>
   value.length > max ? `${value.slice(0, max)}...` : value
 
-const extractClaudeLocalCommandOutput = (content: string) => {
-  const matches = [...content.matchAll(/<local-command-(stdout|stderr)>([\s\S]*?)<\/local-command-\1>/g)]
-  const output = matches
-    .map((match) => match[2].trim())
-    .filter(Boolean)
-    .join('\n\n')
-    .trim()
-
-  return output || null
+// 2026-12-17：2.4 万个残缺起点让命令回显冷测阻塞 4.2s。找不到闭合后
+// 该通道的后缀无需再找，但不能直接退出，另一个通道仍可能有完整输出。
+export const extractClaudeLocalCommandOutput = (content: string) => {
+  const open = /<local-command-(stdout|stderr)>/g
+  const output: string[] = []
+  let truncated: string | undefined
+  let match: RegExpExecArray | null
+  while ((match = open.exec(content))) {
+    const channel = match[1]!
+    if (channel === truncated) continue
+    const close = `</local-command-${channel}>`
+    const end = content.indexOf(close, open.lastIndex)
+    if (end < 0) {
+      if (truncated) break
+      truncated = channel
+      continue
+    }
+    const line = content.slice(open.lastIndex, end).trim()
+    if (line) output.push(line)
+    open.lastIndex = end + close.length
+  }
+  return output.join('\n\n') || null
 }
 
 export const summarizeClaudeToolUse = (
@@ -386,142 +403,20 @@ export const buildClaudeEditedFiles = (
   return file ? [file] : []
 }
 
-// Tag pairs that must never reach the chat UI as raw text. `ask-user-question`
-// is our own convention for rendering choice cards. `function_calls` is the
-// container Claude wraps a real tool invocation in, and `invoke` is the tool
-// call itself — the model sometimes emits the bare `<invoke …>…</invoke>`
-// *without* the outer `<function_calls>` wrapper, so that form must be stripped
-// on its own too. When a tool call is typed as prose instead of a structured
-// tool_use block, this raw XML (with nested invoke/parameter tags) would
-// otherwise leak verbatim and then fail to parse in the chat bubble.
-//
-// `bodyStartsWith` lists the byte sequences that legitimately follow the open
-// tag in a *real* block: an ask-user card is always `<ask-user-question>{...`,
-// a wrapped tool call is always `<function_calls><invoke ...`, and a bare
-// invoke is always `<invoke …>` (an attribute space) or `<invoke>` (immediate
-// close). When the open tag is instead followed by anything else — a backtick,
-// punctuation, prose — the model is merely *talking about* the tag, so it must
-// pass through untouched rather than swallow the surrounding explanation.
-const askUserTag = {
-  open: '<ask-user-question>',
-  close: '</ask-user-question>',
-  bodyStartsWith: ['{'],
-  toolCall: false,
-  allowLeadingWhitespace: false,
-} as const
-const STRIPPED_TAG_PAIRS = [
-  askUserTag,
-  {
-    open: '<function_calls>',
-    close: '</function_calls>',
-    bodyStartsWith: ['<invoke'],
-    toolCall: true,
-    // Real Claude output pretty-prints the wrapper, e.g.
-    // `<function_calls>\n  <invoke …>`, so the `<invoke` body marker is not
-    // flush against the container. Tolerate whitespace between the two or the
-    // wrapper leaks (and the inner `<parameter>` text with it).
-    allowLeadingWhitespace: true,
-  },
-  {
-    open: '<invoke',
-    close: '</invoke>',
-    bodyStartsWith: [' ', '>'],
-    toolCall: true,
-    allowLeadingWhitespace: false,
-  },
-  {
-    // Gateway-mangled typed tool call: a bad proxy node can eat the leading `<`
-    // and expose the internal namespace, leaving `antml:invoke name="...">`.
-    // The close tag may arrive intact or mangled (`</invoke">`); a mangled
-    // close never matches, so the block is held and dropped on flush like any
-    // truncated real tool call. Body is pinned to ` name` so prose that merely
-    // mentions antml:invoke (e.g. discussing this very bug) passes through.
-    open: 'antml:invoke',
-    close: '</invoke>',
-    bodyStartsWith: [' name'],
-    toolCall: true,
-    allowLeadingWhitespace: false,
-  },
-  {
-    // If Claude's malformed text loses the outer wrapper/invoke tag, the nested
-    // parameter can still leak by itself. ReactMarkdown hides `<parameter ...>`
-    // but renders the inner value (`count`), so strip attribute-bearing
-    // parameter blocks as tool-call internals too. A plain `<parameter>` mention
-    // is not treated as a real block unless it is backtick-prefixed prose, so
-    // ordinary explanations are not swallowed just for naming the tag.
-    open: '<parameter',
-    close: '</parameter>',
-    bodyStartsWith: [' ', '\t', '\n', '\r'],
-    toolCall: true,
-    allowLeadingWhitespace: false,
-  },
-] as const
+// 分片的起点不一定是行首。只暂存可能成为独立标记的一小行；确定是正文后立即放行。
+const markerPrefix = /^[ \t]*(?:call:|[a-zA-Z]{0,12}|[一-鿿])[ \t]*\r?\n?$/iu
+const markerLine = /^[ \t]*(?:call:|[a-zA-Z]{2,12}|[一-鿿])[ \t]*(?:\r?\n)?$/iu
 
-type StrippedTagPair = (typeof STRIPPED_TAG_PAIRS)[number]
-
-const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-
-// 单个交替匹配器按顺序找起点。2026-12-17 实测：每次对五个标签分别
-// indexOf，2 万个反引号示例会反复扫描整个后缀，单次 push 卡住后台 3.8 秒。
-const openTagPattern = new RegExp(STRIPPED_TAG_PAIRS.map(pair => escapeRegExp(pair.open)).join('|'), 'g')
-const pairsByOpen = new Map<string, StrippedTagPair>(STRIPPED_TAG_PAIRS.map(pair => [pair.open, pair]))
-
-// Some malformed typed tool calls are preceded by a stray one-word marker line
-// (`court`, `card`, …the word keeps mutating) immediately before `<invoke ...>`.
-// That marker is not user prose; it is part of the broken tool-call payload and
-// should disappear with the XML block, while earlier explanatory text stays
-// visible. Because this only ever runs on the text directly touching a stripped
-// tool-call block, any lone short word here is residue, not prose.
-const stripTrailingTypedToolMarkerLine = (text: string): string =>
-  text.replace(
-    /(?:^|\r?\n)[ \t]*(?:call:?|[a-zA-Z]{2,12}|[一-鿿])[ \t]*(?:\r?\n)?$/iu,
-    (match, offset: number) => (offset === 0 ? '' : match.startsWith('\n') ? '\n' : ''),
-  )
-
-// 非流式调用只删除完整块，未闭合时保留原文。找不到闭合就停止该类扫描，
-// 不让每个嵌套的起点从头试一次。流式调用则另有截断时丢弃残块的约定。
+// 非流式调用只删除完整块。流式调用另有截断时丢弃残块的约定。
 export const stripClaudeAskUserXmlBlocks = (text: string) => {
-  for (const { open, close, bodyStartsWith, allowLeadingWhitespace } of STRIPPED_TAG_PAIRS) {
-    const body = bodyStartsWith.map(escapeRegExp).join('|')
-    const opener = new RegExp(`${escapeRegExp(open)}${allowLeadingWhitespace ? '\\s*' : ''}(?:${body})`, 'g')
-    let result = ''
-    let from = 0
-    let match: RegExpExecArray | null
-    while ((match = opener.exec(text))) {
-      const end = text.indexOf(close, opener.lastIndex)
-      if (end < 0) break
-      result += text.slice(from, match.index)
-      from = opener.lastIndex = end + close.length
-    }
-    if (from) text = result + text.slice(from)
+  let cursor = 0
+  let result = ''
+  for (const block of claudeProtocolBlocks(text)) {
+    if (block.bodyEnd === undefined) break
+    result += text.slice(cursor, block.from)
+    cursor = block.to
   }
-  return text
-}
-
-// Returns the index at which a *partial* open tag (for any stripped tag pair)
-// begins at the very end of `text`, or -1 when the tail cannot be the start of
-// one. This lets the incremental stripper hold back a few trailing characters
-// that might still grow into an opening tag instead of leaking e.g. `<ask` or
-// `<function` to the UI. When several tags could match, the earliest start
-// index wins so the longest possible prefix is retained.
-const findTrailingOpenTagPrefix = (text: string): number => {
-  let earliest = -1
-
-  for (const { open } of STRIPPED_TAG_PAIRS) {
-    const maxLen = Math.min(open.length - 1, text.length)
-
-    for (let len = maxLen; len > 0; len -= 1) {
-      if (text.endsWith(open.slice(0, len))) {
-        const start = text.length - len
-        if (earliest === -1 || start < earliest) {
-          earliest = start
-        }
-        break
-      }
-    }
-  }
-
-  return earliest
+  return result + text.slice(cursor)
 }
 
 // A cut can fall inside either tag, after the quoting backtick, or inside the
@@ -529,12 +424,37 @@ const findTrailingOpenTagPrefix = (text: string): number => {
 // be released, so retaining and searching it again on every delta is wasteful.
 export const createClaudeAskUserDeltaStripper = () => {
   let carry = ''
-  let afterBacktick = false
+  let context = createClaudeTextContext()
   let candidate: StrippedTagPair | undefined
+  let opening = ''
   let possibleMarker = ''
+  let lineStart = true
   let padding = ''
   let block: StrippedTagPair | undefined
   let realToolCallBlockCount = 0
+
+  const prose = (part: string) => {
+    if (!part) return ''
+    context.read(part)
+    const text = possibleMarker + part
+    possibleMarker = ''
+    const end = text.endsWith('\n') ? text.length - 1 : text.length
+    const start = end ? text.lastIndexOf('\n', end - 1) + 1 : 0
+    if ((start || lineStart) && text.length - start <= 64 && markerPrefix.test(text.slice(start))) {
+      possibleMarker = text.slice(start)
+      lineStart = true
+      return text.slice(0, start)
+    }
+    lineStart = text.endsWith('\n')
+    return text
+  }
+
+  const releaseMarker = (tool: boolean) => {
+    const visible = tool && markerLine.test(possibleMarker) ? '' : possibleMarker
+    possibleMarker = ''
+    if (visible) lineStart = visible.endsWith('\n')
+    return visible
+  }
 
   return {
     push(text: string): string {
@@ -546,11 +466,11 @@ export const createClaudeAskUserDeltaStripper = () => {
 
       for (;;) {
         if (block) {
-          const end = input.indexOf(block.close, cursor)
+          const end = findClaudeClose(block, input, cursor)
           if (end < 0) {
             // Only a final partial close can matter on the next push.
             const last = input.lastIndexOf('<')
-            if (last >= cursor && block.close.startsWith(input.slice(last))) carry = input.slice(last)
+            if (last >= cursor && isClaudeClosePrefix(block, input.slice(last))) carry = input.slice(last)
             return safe
           }
           if (block.toolCall) realToolCallBlockCount++
@@ -559,7 +479,7 @@ export const createClaudeAskUserDeltaStripper = () => {
         }
 
         if (candidate) {
-          // The wrapper alone allows arbitrary whitespace before <invoke.
+          // The wrapper and the JSON question allow padding before their bodies.
           // Keep it for a possible prose mention, but never scan it twice.
           if (candidate.allowLeadingWhitespace) {
             const start = cursor
@@ -568,42 +488,37 @@ export const createClaudeAskUserDeltaStripper = () => {
           }
           if (candidate.bodyStartsWith.some(prefix => input.startsWith(prefix, cursor))) {
             block = candidate
+            safe += releaseMarker(candidate.toolCall)
           } else if (candidate.bodyStartsWith.some(prefix => prefix.startsWith(input.slice(cursor)))) {
             carry = input.slice(cursor)
             return safe
           } else {
             // A mere mention is not a tool call. Release even a word that
             // would have been a synthetic marker before a confirmed block.
-            safe += possibleMarker + candidate.open + padding
+            safe += prose(opening + padding)
           }
-          possibleMarker = padding = ''
+          padding = ''
           candidate = undefined
           continue
         }
 
-        openTagPattern.lastIndex = cursor
-        const match = openTagPattern.exec(input)
+        const match = nextClaudeTag(input, cursor)
         if (!match) {
           const rest = input.slice(cursor)
           const partial = findTrailingOpenTagPrefix(rest)
           const end = partial < 0 ? input.length : cursor + partial
           carry = input.slice(end)
-          if (end > 0) afterBacktick = input[end - 1] === '`'
-          return safe + input.slice(cursor, end)
+          return safe + prose(input.slice(cursor, end))
         }
 
-        const end = openTagPattern.lastIndex
-        if (match.index === 0 ? afterBacktick : input[match.index - 1] === '`') {
-          safe += input.slice(cursor, end)
+        safe += prose(input.slice(cursor, match.index))
+        if (context.quotesTag(match.pair.toolCall)) {
+          safe += prose(match.actual)
         } else {
-          candidate = pairsByOpen.get(match[0])!
-          const prefix = input.slice(cursor, match.index)
-          const visible = candidate.toolCall ? stripTrailingTypedToolMarkerLine(prefix) : prefix
-          safe += visible
-          possibleMarker = prefix.slice(visible.length)
+          candidate = match.pair
+          opening = match.actual
         }
-        cursor = end
-        afterBacktick = false
+        cursor = match.end
       }
     },
 
@@ -612,10 +527,11 @@ export const createClaudeAskUserDeltaStripper = () => {
       // unterminated block is machine output, including its last partial close.
       const truncated = block ?? candidate
       if (truncated?.toolCall) realToolCallBlockCount++
-      const result = truncated ? '' : carry
+      const result = releaseMarker(!!truncated?.toolCall) + (truncated ? '' : carry)
       block = candidate = undefined
       possibleMarker = padding = carry = ''
-      afterBacktick = false
+      context = createClaudeTextContext()
+      lineStart = true
       return result
     },
 
@@ -677,14 +593,11 @@ const parseClaudeAskUserXmlBlock = (
   }
 
   // 提问可能嵌在正文内，也可能中途截断；先找边界再处理空白，避免共享空白反复回溯。
-  const { open, close } = askUserTag
-  const start = text.indexOf(open)
-  if (start === -1) return null
-  const end = text.indexOf(close, start + open.length)
-  if (end === -1) return null
+  const block = claudeQuestionBlocks(text).next().value
+  if (!block || block.bodyEnd === undefined) return null
 
   try {
-    const parsed = parseClaudeAskUserJson(text.slice(start + open.length, end).trim()) as unknown
+    const parsed = parseClaudeAskUserJson(text.slice(block.body, block.bodyEnd).trim()) as unknown
 
     if (parsed === null) {
       return null
@@ -1045,8 +958,6 @@ export const createClaudeStructuredOutputParser = (
     if (event.type === 'user') {
       const message = isRecord(event.message) ? event.message : null
       const content = typeof message?.content === 'string' ? message.content : ''
-      const output = extractClaudeLocalCommandOutput(content)
-
       if (!lastCommand) {
         return []
       }
@@ -1078,7 +989,7 @@ export const createClaudeStructuredOutputParser = (
                 output: matchedResult.text,
                 exitCode: matchedResult.exitCode,
               }
-            : { output: output ?? '' }),
+            : { output: extractClaudeLocalCommandOutput(content) ?? '' }),
         },
       ]
     }

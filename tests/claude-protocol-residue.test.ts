@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import test from 'node:test'
 
 import type { ChatRequest } from '../shared/schema.ts'
@@ -9,6 +10,32 @@ import {
 } from '../server/providers.ts'
 import { stripPersistedClaudeProtocolResidueLines } from '../server/state-store.ts'
 import { createClaudeAskUserDeltaStripper } from '../server/claude-structured-output.ts'
+
+for (const [path, entry] of [
+  ['state-store', 'stripPersistedClaudeProtocolResidueLines'],
+  ['providers', 'stripTrailingClaudeTypedToolMarkerLines'],
+]) {
+  test(`${path} never blocks on an interior run of space-padded marker lines`, () => {
+    // A hung regexp prevents a timer in the process under test from firing.
+    const child = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', `
+      import { ${entry} as strip } from './server/${path}.ts'
+      const text = 'start\\n' + 'count  \\n'.repeat(23) + 'end'
+      if (strip(text) !== text) throw new Error('interior text was lost')
+      process.exit(0)
+    `], { timeout: 12_000, windowsHide: true, encoding: 'utf8' })
+    assert.ifError(child.error)
+    assert.equal(child.status, 0, child.stderr)
+  })
+}
+
+test('persisted text and raw tool chunks keep their distinct newline and whitespace rules', () => {
+  const prefix = '  正文 \t'
+  assert.equal(stripTrailingClaudeTypedToolMarkerLines(prefix + '\r\ncountcard'), '  正文')
+  assert.equal(stripTrailingClaudeTypedToolMarkerLines(prefix + '\ncard\n'), prefix + '\ncard\n')
+  assert.equal(stripPersistedClaudeProtocolResidueLines(prefix + '\r\ncount\r\n\r\ncard\r\n'), '正文')
+  assert.equal(stripPersistedClaudeProtocolResidueLines(prefix + '\ncountcard'), '正文 \t\ncountcard')
+  assert.equal(stripPersistedClaudeProtocolResidueLines('正文\ncount\n  '), '正文\ncount')
+})
 
 test('isBareClaudeToolCallMarkerText treats the known marker family as bare markers', () => {
   assert.equal(isBareClaudeToolCallMarkerText('call'), true)
@@ -56,6 +83,13 @@ test('stripPersistedClaudeProtocolResidueLines strips trailing card residue at s
   assert.equal(stripPersistedClaudeProtocolResidueLines('正文说明。\n\ncard\n'), '正文说明。')
   assert.equal(stripPersistedClaudeProtocolResidueLines('正文说明。\n\ncourse\n'), '正文说明。')
   assert.equal(stripPersistedClaudeProtocolResidueLines('正文说明。\n\ncount\n'), '正文说明。')
+})
+
+test('persistence preserves Markdown code indentation so examples cannot become instructions after restore', () => {
+  for (const prefix of ['    ', '\t']) {
+    const text = prefix + '<chill-vibe-confident-close>sample</chill-vibe-confident-close>'
+    assert.equal(stripPersistedClaudeProtocolResidueLines(text), text)
+  }
 })
 
 test('stripPersistedClaudeProtocolResidueLines keeps normal prose endings', () => {

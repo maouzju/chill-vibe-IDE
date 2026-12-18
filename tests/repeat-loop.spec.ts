@@ -169,6 +169,11 @@ const finishPendingRun = async (page: Page, stopped = false) => {
   }, stopped)
 }
 
+const readLoopRounds = (page: Page) =>
+  page.evaluate(() => (window as Window & {
+    __repeatLoopRequests: { repeatLoopRound?: { run: number; total?: number } }[]
+  }).__repeatLoopRequests.map(request => request.repeatLoopRound))
+
 const readPrompts = (page: Page) =>
   page.evaluate(() => {
     const win = window as Window & { __repeatLoopPrompts?: string[] }
@@ -202,6 +207,7 @@ test('a checked repeat loop uses one tab, reruns the earliest prompt, and stops 
   await expect(activePanel.locator('.repeat-loop-status')).toBeVisible()
 
   await expect(activePanel.locator('.repeat-loop-status')).toContainText('Run 2')
+  expect(await readLoopRounds(page)).toEqual([{ run: 1 }, { run: 2 }])
   await settingsTrigger.click()
   await expect(settingsMenu).toBeVisible()
   await expect(activeRepeatToggle).toBeChecked()
@@ -282,6 +288,9 @@ test('finite runs preserve the focused composer, stop at the limit and keep a st
   await expect(page.locator('.message-list')).toContainText('Completed repeat iteration 4.')
   await expect(page.locator('.repeat-loop-results')).not.toContainText('iteration 4.')
   expect(await readPrompts(page)).toHaveLength(4)
+  expect(await readLoopRounds(page)).toEqual([
+    { run: 1, total: 3 }, { run: 2, total: 3 }, { run: 3, total: 3 }, undefined,
+  ])
 })
 
 test('manual stop shows prior results without counting the interrupted run', async ({ page }) => {
@@ -310,6 +319,7 @@ test('finishing the batch does not activate an already enabled global urge', asy
 })
 
 test('the report groups identical answers and loads a long reply inline without opening its archive as a tab', async ({ page }) => {
+  await page.setViewportSize({ width: 420, height: 720 })
   const reply = '网络恢复后重试成功，登录测试全部通过。'
   const long = '已修复并发登录。' + '检查缓存和令牌。'.repeat(90) + '原始答复结尾'
   await installMockApis(page, { card: {
@@ -331,9 +341,94 @@ test('the report groups identical answers and loads a long reply inline without 
   const panel = page.locator('.repeat-loop-report')
   await expect(panel.locator('.repeat-loop-row')).toHaveCount(2)
   await expect(panel).toContainText('Runs 2–4')
-  await panel.locator('button.repeat-loop-row').click()
+  await panel.locator('button.repeat-loop-row').filter({ hasText: 'Run 1' }).click()
   await expect(panel.locator('.repeat-loop-reply')).toContainText('原始答复结尾')
+  await expect(panel.getByRole('button', { name: 'Continue this run' })).toBeInViewport({ ratio: 1 })
   await expect(page.locator('.pane-tab')).toHaveCount(1)
+})
+
+test('continue a short grouped reply only from the chosen run, recover from a missing archive and send nothing', async ({ page }) => {
+  const createdAt = new Date().toISOString()
+  const messages = (run: number) => [
+    { id: 'ask-' + run, role: 'user', content: 'Context for run ' + run, createdAt },
+    { id: 'reply-' + run, role: 'assistant', content: 'OK', createdAt },
+  ]
+  await installMockApis(page, { card: {
+    title: 'Login', messages: [...messages(5), ...messages(6)], sessionId: 'current',
+    repeatLoopBatch: { completed: 5, finished: true, historyKey: 'last',
+      results: [3, 4, 5].map(n => ({ reply: 'OK', messageId: 'reply-' + n, archiveEntryId: n < 5 ? 'history-' + n : undefined })) },
+  } })
+  await page.route('**/api/session-history/history-4', route => route.fulfill({ status: 404, json: {} }))
+  await page.route('**/api/session-history/history-3', route => route.fulfill({ json: { entry: {
+    id: 'history-3', title: 'Login', provider: 'codex', model: 'gpt-5.5', workspacePath: 'D:/Git/chill-vibe',
+    sessionId: 'native-3', sessionModel: 'gpt-5.5', archivedAt: createdAt, messages: messages(3),
+  } } }))
+  await page.goto(appUrl)
+  await installMockChatBridge(page)
+  await page.evaluate(() => {
+    window.electronAPI!.forkProviderSession = async request => {
+      Object.assign(window, { __loopFork: request })
+      return { sessionId: 'branch-session' }
+    }
+  })
+  const active = page.locator('.pane-tab-panel.is-active')
+  await active.getByRole('button', { name: /Runs 3–5/ }).click()
+  const choose = active.getByRole('combobox', { name: 'Choose a run' })
+  const action = active.getByRole('button', { name: 'Continue this run' })
+  await expect(action).toBeDisabled()
+  await choose.selectOption('4')
+  await action.click()
+  await expect(active.locator('.repeat-loop-report [role=alert]')).toBeVisible()
+  await expect(page.locator('.pane-tab')).toHaveCount(1)
+  await choose.selectOption('3')
+  await action.click()
+  await expect(page.locator('.pane-tab')).toHaveCount(2)
+  await expect(active.locator('.message-list')).toContainText('Context for run 3')
+  await expect(active.locator('.message-list')).toContainText('OK')
+  await expect(active.locator('.message-list')).not.toContainText('Context for run 5')
+  await expect(active.locator('.composer textarea')).toHaveValue('')
+  await expect(active.locator('.repeat-loop-status')).toHaveCount(0)
+  expect(await page.evaluate(() => Reflect.get(window, '__loopFork'))).toMatchObject({
+    sessionId: 'native-3', forkPoint: { content: 'OK', afterAssistant: true },
+  })
+  expect(await readPrompts(page)).toEqual([])
+  await active.locator('.composer textarea').fill('Change the approach')
+  await active.getByRole('button', { name: 'Send message' }).click()
+  await expect.poll(() => readPrompts(page)).toEqual(['Change the approach'])
+  expect(await page.evaluate(() => Reflect.get(window, '__repeatLoopRequests')[0].sessionId)).toBe('branch-session')
+  await page.locator('.pane-tab').first().click()
+  await active.getByRole('button', { name: /Runs 3–5/ }).click()
+  await choose.selectOption('5')
+  await action.click()
+  await expect(page.locator('.pane-tab')).toHaveCount(3)
+  await expect(active.locator('.message-list')).toContainText('Context for run 5')
+  await expect(active.locator('.message-list')).not.toContainText('Context for run 6')
+  expect(await readPrompts(page)).toEqual(['Change the approach'])
+})
+
+test('continue an archived run while the loop keeps running in the original tab', async ({ page }) => {
+  await installMockApis(page, { card: { repeatLoopActive: true, repeatLoopRemaining: 2 } })
+  await page.goto(appUrl)
+  await installMockChatBridge(page)
+  const active = page.locator('.pane-tab-panel.is-active')
+  await active.locator('.composer textarea').fill('Check login')
+  await active.getByRole('button', { name: 'Send message' }).click()
+  await expect(active.locator('.repeat-loop-heading')).toContainText('Run 2 of 3')
+  await active.locator('.composer textarea').fill('Keep my draft')
+  await active.locator('.repeat-loop-heading').click()
+  await active.locator('.repeat-loop-row').click()
+  await active.getByRole('button', { name: 'Continue this run' }).click()
+  await expect(page.locator('.pane-tab')).toHaveCount(2)
+  await expect(active.locator('.message-list')).toContainText('Completed repeat iteration 1.')
+  await expect(active.locator('.composer textarea')).toHaveValue('')
+  expect(await readPrompts(page)).toEqual(['Check login', 'Check login'])
+  await finishPendingRun(page)
+  await expect.poll(() => readPrompts(page)).toEqual(Array(3).fill('Check login'))
+  await finishPendingRun(page)
+  await expect(active.locator('.message-list')).not.toContainText('iteration 3')
+  await page.locator('.pane-tab').first().click()
+  await expect(active.locator('.repeat-loop-heading')).toContainText('3 runs completed')
+  await expect(active.locator('.composer textarea')).toHaveValue('Keep my draft')
 })
 
 test('native completion after losing done advances the same loop exactly once', async ({ page }) => {

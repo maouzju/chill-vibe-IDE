@@ -98,6 +98,33 @@ test('quitting with a focused composer saves its latest text before the idle del
   assert.doesNotMatch(await readFile(path.join(dataDir, 'logs', 'main.log'), 'utf8'), /Queued state save failed/)
 })
 
+test('quitting waits for a busy renderer to hand off its draft before closing the backend', async () => {
+  await ensureElectronRuntimeBuild()
+  const { dataDir, workspacePath } = await createTempStateDir()
+  const app = await launch(dataDir, workspacePath)
+  const draft = '最后一帧也要保存'
+  try {
+    const page = await app.firstWindow()
+    await page.locator('.pane-tab-panel.is-active .composer textarea').first().fill(draft)
+    const closed = app.waitForEvent('close', { timeout: 15_000 })
+    await page.evaluate(() => {
+      // 用真正的标题栏关闭入口；退出信号排在当前同步工作之后，只卡本测试窗口。
+      setTimeout(() => {
+        void window.electronAPI!.closeWindow!()
+        const until = performance.now() + 1_600
+        while (performance.now() < until) { /* renderer busy */ }
+      }, 0)
+    })
+    await closed
+  } finally {
+    if (app.windows().length) await app.close()
+  }
+  const saved = await readPersistedState(dataDir)
+  assert.equal(Object.values(saved.columns[0]!.cards)[0]?.draft, draft)
+  assert.doesNotMatch(await readFile(path.join(dataDir, 'logs', 'main.log'), 'utf8'),
+    /Queued state save failed|Pending state flush timed out|Renderer state collection was not acknowledged/)
+})
+
 test('a board built through the UI survives an app restart', async () => {
   await ensureElectronRuntimeBuild()
 

@@ -120,3 +120,5 @@ renderer/GPU 高 CPU 是**伴随现象**（它们还在画，只是主进程不�
   内存里仍持有完整 state，退出时 `app:flush-state-before-quit` 会重推给新子进程。
 - 退出握手的**顺序**没有端到端钉住：`tests/electron-runtime.test.ts` 只正则断言了
   `await flushStateWrites()`，把 `shutdown()` 挪到 flush 前面现有测试抓不到。
+
+- [x] 在异步 exit 尚未到达时重复调用 shutdown 的单测，原来 kill 两次，现为一次。保留超时退出的 will-quit 入口；最终退出耗时另由 electron-chat-stream-performance 检查。

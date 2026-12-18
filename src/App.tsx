@@ -57,6 +57,7 @@ import {
   DEFAULT_CLAUDE_MODEL,
   DEFAULT_CODEX_MODEL,
   DEFAULT_GEMINI_MODEL,
+  AUTOMATIONBOARD_TOOL_MODEL,
   FILETREE_TOOL_MODEL,
   IMAGEEDITOR_TOOL_MODEL,
   MODEL_PICKER_HIDDEN_TOOL_MODELS,
@@ -109,6 +110,8 @@ import {
   shouldRecoverPreviouslyRejectedWithNativeCheckpoint,
   resolveStreamRecoveryCheckpointTurn,
   resolveStreamRecoveryMode,
+  claimSingleFlight,
+  runManualRecoveryOnce,
   shouldAbandonFailedAutoCompactRun,
   shouldKeepRecoveringResumeWithFreshSession,
   shouldScheduleFallbackRetryAfterStreamFailure,
@@ -260,6 +263,7 @@ import {
 } from './api'
 import { findDiscoveredNewModels, type DiscoveredModel, type ProviderModelDiscovery } from '../shared/model-discovery'
 import {
+  getLatestAssistantReply,
   getLatestAssistantTurnText,
   planAutoUrgeForCompletedCard,
 } from './components/chat-auto-urge'
@@ -301,6 +305,7 @@ import {
   type SaveStatus,
   type StoppedRunReason,
   createStoppedRunMessage,
+  alignStreamReplay,
   createLogMessages,
   createStructuredActivityMessage,
   createStructuredMessageId,
@@ -462,7 +467,11 @@ const resolveAutomationBoardWorkspace = (
 ): AutomationBoardWorkspaceView =>
   state.automationBoards[workspacePath] ?? getDefaultAutomationBoardWorkspace(state.settings.language)
 import {
+  getRepeatLoopRequestContext,
+  getRepeatLoopResult,
+  isMessageWindowTrimmed,
   planRepeatLoopRound,
+  resolveRepeatLoopForkSource,
   type RepeatLoopCompletionKind,
 } from './components/repeat-loop'
 import { getAutoReadCardIdsForVisiblePanes, shouldMarkCardUnreadOnStreamDone } from './components/pane-read-state'
@@ -476,8 +485,6 @@ import {
   registerTextEditorSettingsPatchHandler,
 } from './components/text-editor-settings'
 import {
-  buildSeededChatPromptForCard,
-  collectSeededChatAttachments,
   resolveChatRequestPayloadForCard,
   resolveMissingSessionReplay,
   shouldProbeNativeSessionExists,
@@ -551,7 +558,8 @@ import {
 } from './components/git-external-change-signal'
 import {
   collectCardDraftEvent,
-  drainStreamRenderBufferActionsForColumn,
+  collectPendingStateEvent,
+  drainStreamRenderBufferActions,
   createQueuedPersistenceStateSnapshot,
   enqueueStreamActivity,
   enqueueStreamDeltaBufferEntry,
@@ -562,6 +570,7 @@ import {
   shouldPersistActionImmediately,
   shouldSyncRuntimeSettings,
   shouldUseQueuedPersistenceForAction,
+  streamDeltaBufferKey,
   streamRenderColumnYieldMs,
   takeStreamActivitiesForCard,
   takeStreamDeltaBufferEntriesForCard,
@@ -928,6 +937,8 @@ function App() {
   const [recentCrashActionError, setRecentCrashActionError] = useState<string | null>(null)
   const [interruptedSessionActionPending, setInterruptedSessionActionPending] = useState(false)
   const [interruptedSessionActionError, setInterruptedSessionActionError] = useState<string | null>(null)
+  const interruptedSessionResumeFlightRef = useRef(false)
+  const manualRecoveryStarts = useRef(new Set<string>())
   const [historyRestoreError, setHistoryRestoreError] = useState<'load' | 'save' | 'cleanup' | null>(null)
   const [switchNotice, setSwitchNotice] = useState<string | null>(null)
   const [routingSubTab, setRoutingSubTab] = useState<'providers' | 'proxy' | 'compare'>('providers')
@@ -2498,6 +2509,23 @@ function App() {
     [applyActions],
   )
 
+  useEffect(() => {
+    // 2026-12-17：连续到达的工具、正文和退出信号可能早于下一次按列刷新。
+    // 保存边界同步排空一次；不能直接调用定时刷新，它可能为输入让路或只取首列。
+    const collect = () => {
+      const actions = drainStreamRenderBufferActions(deltaBufferRef.current, activityBufferRef.current)
+      if (streamRenderFlushHandleRef.current !== null) {
+        window.clearTimeout(streamRenderFlushHandleRef.current)
+        streamRenderFlushHandleRef.current = null
+      }
+      streamRenderCycleColumnIdsRef.current.length = 0
+      streamRenderInteractionDeferralStartedAtRef.current = null
+      if (actions.length) applyActions(actions)
+    }
+    window.addEventListener(collectPendingStateEvent, collect)
+    return () => window.removeEventListener(collectPendingStateEvent, collect)
+  }, [applyActions])
+
   const flushStreamRenderBuffers = useCallback(() => {
     streamRenderFlushHandleRef.current = null
     const cycleColumnIds = streamRenderCycleColumnIdsRef.current
@@ -2536,7 +2564,7 @@ function App() {
 
     const columnId = cycleColumnIds.shift()
     if (columnId) {
-      const actions = drainStreamRenderBufferActionsForColumn(
+      const actions = drainStreamRenderBufferActions(
         deltaBufferRef.current,
         activityBufferRef.current,
         columnId,
@@ -3730,12 +3758,23 @@ function App() {
         return true
       }
 
+      // 旧停止请求可能晚于 done 和下一轮的首字。不得排空新流、删掉新订阅或改写它的状态。
+      const stillOwnsStream = () => {
+        const current = appStateRef.current.columns.find(column => column.cards[cardId])?.cards[cardId]
+        return current?.streamId === streamId && current.status === 'streaming' &&
+          (!active || activeStreamsRef.current.get(cardId)?.source === active.source)
+      }
       try {
         stoppedRunReasonRef.current.set(streamId, reason)
         if (!stopAckByStreamIdRef.current.has(streamId)) {
           stopAckByStreamIdRef.current.set(streamId, 'pending')
         }
         const { settlingWithinMs, interrupted, notRunning } = await stopChat(streamId, reason)
+        if (!stillOwnsStream()) {
+          stoppedRunReasonRef.current.delete(streamId)
+          stopAckByStreamIdRef.current.delete(streamId)
+          return true
+        }
         // 症状：卡片挂在「生成中」，停止键怎么点都没反应，只能关掉这张卡。
         // 根因：2026-11-20 现场，卡上的 streamId 服务端早已没有（新流被 stale-response-guard
         //   误停，见 #431），停止键 19 连点全是 unknown-stream 空操作；手动停止这条路没有
@@ -3765,6 +3804,7 @@ function App() {
       } catch (error) {
         stoppedRunReasonRef.current.delete(streamId)
         stopAckByStreamIdRef.current.delete(streamId)
+        if (!stillOwnsStream()) return false
         flushBufferedAssistantDeltaForCard(cardId)
         flushBufferedActivitiesForCard(cardId)
         active?.source.close()
@@ -6166,15 +6206,22 @@ function App() {
         model,
       })
 
-      activeStreamsRef.current.set(cardId, {
-        cardId,
-        streamId,
-        provider,
-        source,
-        assistantMessageId: target.messageId,
-        assistantItemId: target.assistantItemId,
-        suppressOutputAfterAskUser: active?.suppressOutputAfterAskUser,
-      })
+      // 2026-12-17：A、无编号 B、补发 A、续写 B 会变成三个气泡。
+      // 能定位旧气泡的增量只写它自己，和下方终态一样，不抢当前气泡的后续输入。
+      const revisiting = target.assistantItemId && active?.assistantMessageId && active.assistantMessageId !== target.messageId &&
+        (linkedMessageId !== undefined || !target.messageToAppend)
+      if (!revisiting) {
+        activeStreamsRef.current.set(cardId, {
+          cardId,
+          streamId,
+          provider,
+          source,
+          assistantMessageId: target.messageId,
+          assistantItemId: target.assistantItemId,
+          assistantSegmentId: linkedMessageId,
+          suppressOutputAfterAskUser: active?.suppressOutputAfterAskUser,
+        })
+      }
 
       if (!target.messageToAppend) {
         return target.messageId
@@ -6258,6 +6305,8 @@ function App() {
       // 仅为迟到的编号和撤回过的项保留本流内的绑定。不换已显示的消息 ID，
       // 也不凭别轮可能复用的 itemId 查找历史。
       const itemBindings = new Map<string, string>()
+      // null：该条已追上存档，之后的增量全是新内容。只在回放期间保留尚未抵扣的条目。
+      const replayPrefixes = new Map<string, ChatMessage | null>()
       const source = openChatStream(card.streamId, {
         onSession: ({ sessionId }) => {
           const before = getColumn(columnId)?.cards[card.id]
@@ -6277,7 +6326,7 @@ function App() {
           }
           persistAfterAction(action.type, applyAction(action))
         },
-        onDelta: ({ content, itemId }) => {
+        onDelta: ({ content, itemId, segmentId, replayOffset, replayLeading = 0 }) => {
           const active = activeStreamsRef.current.get(card.id)
           if (active?.suppressOutputAfterAskUser) {
             return
@@ -6292,9 +6341,24 @@ function App() {
             source,
             itemId,
             card.model,
-            itemId ? itemBindings.get(itemId.trim()) : undefined,
+            segmentId ?? (itemId ? itemBindings.get(itemId.trim()) : undefined),
           )
 
+          if (replayOffset !== undefined) {
+            let saved = replayPrefixes.get(messageId)
+            if (saved === undefined) {
+              saved = getColumn(columnId)?.cards[card.id]?.messages.findLast(message => message.id === messageId)
+            }
+            if (saved) {
+              const aligned = alignStreamReplay(saved, content, replayOffset, replayLeading)
+              content = aligned.content
+              if (aligned.repaired) {
+                applyAction({ type: 'upsertMessages', columnId, cardId: card.id, messages: [aligned.repaired] })
+              }
+              replayPrefixes.set(messageId, content ? null : saved)
+              if (!content) return
+            }
+          } else if (replayPrefixes.size) replayPrefixes.clear()
           if (shouldResetStreamRecoveryAttemptsForText(content)) {
             streamRetryCountRef.current.delete(card.id)
             transientRetryStreakRef.current.delete(card.id)
@@ -6303,13 +6367,13 @@ function App() {
           }
           enqueueAssistantDelta(columnId, card.id, messageId, content, card.model)
         },
-        onLog: ({ message }) => {
+        onLog: ({ message, messageId }) => {
           const active = activeStreamsRef.current.get(card.id)
           if (active?.suppressOutputAfterAskUser) {
             return
           }
 
-          const messages = createLogMessages(card.provider, message)
+          const messages = createLogMessages(card.provider, message, messageId)
           if (messages.length === 0) {
             return
           }
@@ -6349,22 +6413,26 @@ function App() {
           // 既有位置，再决定能否认领当前气泡；迟到的旧项不能夺走后续增量的目标。
           const itemId = payload.itemId.trim()
           const canonicalId = createStructuredMessageId(card.provider, card.streamId!, itemId)
-          const linkedId = itemBindings.get(itemId)
+          const linkedId = payload.segmentId ?? itemBindings.get(itemId)
           const knownId = linkedId ?? canonicalId
           const activeId = active?.assistantMessageId
           const earlier = activeId && activeId !== knownId &&
-            (linkedId !== undefined || hasChatMessageId(getColumn(columnId)?.cards[card.id]?.messages ?? [], knownId))
+            (!payload.content || linkedId !== undefined || active.assistantSegmentId !== undefined ||
+              hasChatMessageId(getColumn(columnId)?.cards[card.id]?.messages ?? [], knownId))
           const assistantMessageId = !earlier && activeId && !active.assistantItemId ? activeId : knownId
           // 撤回后气泡已经消失。保留规范 ID，使重复撤回仍指向空位置，而非下一条回复。
           if (!payload.content) itemBindings.set(itemId, canonicalId)
-          else if (assistantMessageId !== knownId) itemBindings.set(itemId, assistantMessageId)
-          deltaBufferRef.current.delete(assistantMessageId)
+          else if (assistantMessageId !== canonicalId) itemBindings.set(itemId, assistantMessageId)
+          // 已保存 A22，再回放整条 A 和两次 2 时，不能沿用旧 A22 抵扣。
+          if (replayPrefixes.size) replayPrefixes.set(assistantMessageId, null)
+          deltaBufferRef.current.delete(streamDeltaBufferKey(card.id, assistantMessageId))
           flushBufferedAssistantDeltaForCard(card.id)
           if (active && !earlier) {
             activeStreamsRef.current.set(card.id, {
               ...active,
               assistantMessageId,
               assistantItemId: itemId,
+              assistantSegmentId: payload.segmentId,
             })
           }
 
@@ -6448,10 +6516,12 @@ function App() {
               ...active,
               assistantMessageId: undefined,
               assistantItemId: undefined,
+              assistantSegmentId: undefined,
             })
           }
 
           if (payload.kind === 'compaction') {
+            flushBufferedActivitiesForCard(card.id)
             const liveCard = getColumn(columnId)?.cards[card.id]
             const pendingCompactBoundary = liveCard
               ? getPendingCompactBoundaryMessage(liveCard.messages)
@@ -6670,7 +6740,7 @@ function App() {
           // 见 docs/specs/agent-declared-pending。
           const agentPendingMarker = !stopped && !isAutoCompactRun
             ? parseAgentPendingMarker(
-                getLatestAssistantTurnText(
+                getLatestAssistantReply(
                   getColumnById(activityFlushedState.columns, columnId)?.cards[card.id]?.messages ?? [],
                 ),
               )
@@ -6941,7 +7011,7 @@ function App() {
             if (
               appStateRef.current.settings.confidentCloseEnabled &&
               !repeatLoopPlan &&
-              parseConfidentCloseMarker(getLatestAssistantTurnText(liveCard?.messages ?? []))
+              parseConfidentCloseMarker(getLatestAssistantReply(liveCard?.messages ?? []))
             ) {
               scheduleConfidentCloseRef.current?.(columnId, card.id)
             }
@@ -8973,8 +9043,9 @@ function App() {
         cardId,
         prompt: requestPrompt,
         attachments: requestAttachments,
+        modelTransfer: resolvedRequestPayload.modelTransfer,
         archiveRecall,
-        archiveRecallCardId: card.repeatLoopBatch?.historyKey,
+        ...getRepeatLoopRequestContext(card, appStateRef.current.settings.repeatLoopEnabled),
         // 超管权限判定放在这里，而不是让调用方带标记。
         //
         // 症状（要防的）：开了超管的会话在"唤醒发车 / 循环重复 / 队列 dispatch /
@@ -9184,7 +9255,8 @@ function App() {
     const column = getColumn(columnId)
     const card = column?.cards[cardId]
 
-    if (!column || !card) {
+    // 启动恢复分批执行，排到这里之前用户可能已经自行接手。
+    if (!column || !card || card.status === 'streaming' || card.streamId || card.provider !== entry.provider) {
       return
     }
 
@@ -9248,6 +9320,10 @@ function App() {
       status: card.status,
     })
     const streamId = crypto.randomUUID()
+    const restoredSession = resumeRequest.sessionId
+    seedContextUsage(cardId, restoredSession ? {
+      ...readPersistedContextUsage(card.messages, card.provider, restoredSession), sessionId: restoredSession,
+    } : undefined)
     recordRunStart(runStartedAtRef.current, cardId, Date.now())
     const continuedLocalRecoveryStats = continueLocalRecoveryStatsRun(
       localRecoveryStatsRef.current.get(cardId),
@@ -9306,7 +9382,7 @@ function App() {
         prompt: resumeRequest.prompt,
         attachments: resumeRequest.attachments,
         archiveRecall,
-        archiveRecallCardId: card.repeatLoopBatch?.historyKey,
+        ...getRepeatLoopRequestContext(card, appStateRef.current.settings.repeatLoopEnabled),
       })
 
       if (response.streamId !== streamId) {
@@ -9611,26 +9687,22 @@ function App() {
     }
 
     const language = appStateRef.current.settings.language
-    // 无损分叉只补本轮输入；明确丢档才用卡片重放。原地续传不重新提交旧输入。
-    const recoveryInput = forkedSessionId
+    // A native checkpoint already owns its history. Only a genuine seeded recovery
+    // needs the same transfer payload as the first send (cross-provider-context-transfer).
+    const replay = !forkedSessionId && shouldClearSessionId && !freshSessionRecoveryTurn
+      ? missingSessionReplay ?? resolveChatRequestPayloadForCard({
+          card,
+          resumeSessionId: undefined,
+          language,
+          prompt: language === 'en' ? 'Please continue.' : '请继续。',
+          attachments: [],
+        })
+      : undefined
+    const recovery = forkedSessionId
       ? checkpointTurn
-      : shouldClearSessionId
-        ? missingSessionReplay ?? freshSessionRecoveryTurn ?? {
-            prompt: buildSeededChatPromptForCard({
-              card,
-              resumeSessionId: undefined,
-              language,
-              prompt: language === 'en' ? 'Please continue.' : '请继续。',
-              attachments: [],
-            }),
-            attachments: collectSeededChatAttachments({
-              messages: card.messages,
-              attachments: [],
-              provider: card.provider,
-              status: card.status,
-            }),
-          }
-        : null
+      : shouldClearSessionId ? replay ?? freshSessionRecoveryTurn : null
+    const recoveryPrompt = recovery?.prompt ?? ''
+    const recoveryAttachments = recovery?.attachments ?? []
     const archiveRecall = forkedSessionId
       ? undefined
       : buildArchiveRecallSnapshot({
@@ -9669,6 +9741,15 @@ function App() {
     }
     const checkpointProviderSessions = { ...card.providerSessions }
     delete checkpointProviderSessions[card.provider]
+    // 2026-12-18：分叉续传不重报已知线程号，导致新读数落在旧号上、圆环消失。
+    // 不能等 onSession，也不能每次从历史重置，否则原地续传会丢掉本轮未结算的读数。
+    const targetSessionId = forkedSessionId ?? (shouldClearSessionId ? undefined : resumableSessionId)
+    if (targetSessionId) {
+      bindContextUsageSession(cardId, targetSessionId, card.sessionId, () =>
+        readPersistedContextUsage(card.messages, card.provider, targetSessionId))
+    } else {
+      seedContextUsage(cardId, undefined)
+    }
     const startAction: IdeAction = {
       type: 'updateCard',
       columnId,
@@ -9725,12 +9806,13 @@ function App() {
         crossProviderSkillReuseEnabled:
           appStateRef.current.settings.crossProviderSkillReuseEnabled,
         streamId,
-        sessionId: forkedSessionId ?? (shouldClearSessionId ? undefined : resumableSessionId),
+        sessionId: targetSessionId,
         cardId,
-        prompt: recoveryInput?.prompt ?? '',
-        attachments: recoveryInput?.attachments ?? [],
+        prompt: recoveryPrompt,
+        attachments: recoveryAttachments,
+        modelTransfer: replay?.modelTransfer,
         archiveRecall,
-        archiveRecallCardId: card.repeatLoopBatch?.historyKey,
+        ...getRepeatLoopRequestContext(card, appStateRef.current.settings.repeatLoopEnabled),
         sendSource: 'stream-recovery',
         // Native-checkpoint recovery keeps the full conversation; a one-shot process is
         // only needed by the explicit fresh-session path. Normal turns remain pooled.
@@ -9831,13 +9913,14 @@ function App() {
   recoverLiveStreamRef.current = recoverLiveStream
 
   const manuallyRecoverStream = useCallback(
-    async (columnId: string, cardId: string, scheduledPromptId?: string) => {
+    (columnId: string, cardId: string, scheduledPromptId?: string) => runManualRecoveryOnce(manualRecoveryStarts.current, cardId, async () => {
       const liveCard = getColumn(columnId)?.cards[cardId]
       if (!liveCard) {
         return false
       }
       // 手动续传与兜底定时器是同一动作，撤掉待触发的那次；失败次数保留，这次再失败继续往上退避。
       cancelFallbackRetry(cardId)
+      streamRecoveryRetrySchedulerRef.current.cancel(cardId)
       if (liveCard.provider === 'codex') freshRecoveryAttemptRef.current.delete(cardId)
 
       if (!streamRecoveryTurnRef.current.has(cardId)) {
@@ -9864,6 +9947,7 @@ function App() {
         stoppedRunReasonRef.current.set(liveCard.streamId, 'manual')
         await stopChat(liveCard.streamId, 'manual-recover').catch(() => undefined)
         stoppedRunReasonRef.current.delete(liveCard.streamId)
+        if (getColumn(columnId)?.cards[cardId]?.streamId !== liveCard.streamId) return false
       }
 
       const settledLocalRecoveryStats = settleLocalRecoveryStatsRun(
@@ -9934,7 +10018,7 @@ function App() {
       return recoverLiveStreamRef.current?.(columnId, cardId, {
         preferNativeCheckpoint: true,
       }) ?? false
-    },
+    }),
     [
       applyAction,
       cancelFallbackRetry,
@@ -9979,6 +10063,12 @@ function App() {
     }
     if (!closing.length) return
 
+    // Ctrl+W 不触发失焦。看板在 closeTabs 里交还给工作区，卸载回调再提交时卡已经不在。
+    for (const id of closing) {
+      if (column.cards[id]?.model === AUTOMATIONBOARD_TOOL_MODEL) {
+        window.dispatchEvent(new Event(collectCardDraftEvent(id)))
+      }
+    }
     discardRuntimeQueues(closing)
     const stopping = closing.map(id => closeStream(id, true))
     const tabs = closing.map(tabId => {
@@ -10027,7 +10117,7 @@ function App() {
       const card = storedCard && liveDraft !== undefined ? { ...storedCard, draft: liveDraft } : storedCard
       const decision = resolveConfidentClose({
         enabled: state.settings.confidentCloseEnabled,
-        finalText: card ? getLatestAssistantTurnText(card.messages) : '',
+        finalText: card ? getLatestAssistantReply(card.messages) : '',
         card,
         queuedSendCount: queuedSendRequestsRef.current.get(cardId)?.length ?? 0,
         awaitedByOtherCards: state.columns.some((entry) =>
@@ -10248,6 +10338,7 @@ function App() {
     await runWorkspaceClose({
       cardIds: getOrderedColumnCards(column).map((card) => card.id),
       flushCardBuffers: (cardId) => {
+        window.dispatchEvent(new Event(collectCardDraftEvent(cardId)))
         flushBufferedAssistantDeltaForCard(cardId)
         flushBufferedActivitiesForCard(cardId)
       },
@@ -10446,6 +10537,54 @@ function App() {
     recentCrashRecovery,
   ])
 
+  const loadHistoryForNewCard = useCallback(
+    (entryId: string, cardId: string, hit?: SessionHistoryHit) => resolveSessionHistoryEntryForRestore({
+      entryId,
+      hit,
+      state: appStateRef.current,
+      loadEntry: async request => {
+        // 刚关闭的长会话在内存中只有尾部；先确保完整正文可供新卡移交。
+        const current = appStateRef.current
+        if (current.sessionHistory.some(e => e.id === entryId && e.compactedFromCardId) &&
+            !await persistImmediately(current)) throw new Error('History not saved')
+        return loadSessionHistoryEntry({ ...request, restoreCardId: cardId })
+      },
+    }),
+    [persistImmediately],
+  )
+
+  const handleContinueLoopRun = async (columnId: string, card: ChatCard, run: number) => {
+    const column = getColumn(columnId)
+    const batch = card.repeatLoopBatch
+    const result = getRepeatLoopResult(batch, run)
+    if (!column || !batch || !result?.messageId) return false
+    const branchCardId = createId()
+    const entry = result.archiveEntryId ? await loadHistoryForNewCard(result.archiveEntryId, branchCardId) : undefined
+    if (entry && !isSameWorkspacePath(column.workspacePath, entry.workspacePath)) return false
+    const prefix = !entry && isMessageWindowTrimmed(card)
+      ? (await loadCompactedCardHistory({ cardId: batch.historyKey })).snapshot?.messages : undefined
+    const source = resolveRepeatLoopForkSource(card, run, entry, prefix)
+    const answer = source?.messages.at(-1)
+    if (!source || !answer) return false
+    const forkedSessionId = source.sessionId && answer.role === 'assistant' && result.reply
+      ? await forkProviderSession({
+          provider: source.provider,
+          workspacePath: column.workspacePath,
+          sessionId: source.sessionId,
+          forkPoint: { content: answer.content, createdAt: answer.createdAt, afterAssistant: true },
+        }).catch(() => null)
+      : null
+    const target = getColumn(columnId)
+    if (!target || !isSameWorkspacePath(target.workspacePath, column.workspacePath)) return false
+    const next = applyAction({
+      type: 'forkRepeatLoopRun', columnId, cardId: card.id, branchCardId, run, source,
+      forkedSessionId: forkedSessionId ?? undefined,
+    })
+    if (!next.columns.find(c => c.id === columnId)?.cards[branchCardId]) return false
+    persistAfterAction('forkRepeatLoopRun', next)
+    return true
+  }
+
   const handleRestoreSession = useCallback(
     async (columnId: string, entryId: string, hit?: SessionHistoryHit, archived = false) => {
       let stage: 'load' | 'save' | 'cleanup' = 'load'
@@ -10456,18 +10595,7 @@ function App() {
         const paneId = resolveColumnPaneTarget(columnId) ?? getFirstPane(column.layout).id
         const cardId = createId()
         const restoringArchive = archived || entryId.startsWith('idle-')
-        const entry = await resolveSessionHistoryEntryForRestore({
-          entryId,
-          hit,
-          state: appStateRef.current,
-          loadEntry: async request => {
-            // 刚关闭的长会话在内存中只有尾部；先确保完整正文可供新卡移交。
-            const current = appStateRef.current
-            if (current.sessionHistory.some(e => e.id === entryId && e.compactedFromCardId) &&
-                !await persistImmediately(current)) throw new Error('History not saved')
-            return loadSessionHistoryEntry({ ...request, restoreCardId: cardId })
-          },
-        })
+        const entry = await loadHistoryForNewCard(entryId, cardId, hit)
         // Loading a deep archive is async. Don't consume it if its project closed or changed meanwhile.
         const target = getColumn(columnId)
         if (!target || !isSameWorkspacePath(target.workspacePath, entry.workspacePath) ||
@@ -10511,7 +10639,7 @@ function App() {
         return false
       }
     },
-    [applyActions, getColumn, persistImmediately, persistAfterActions, resolveColumnPaneTarget],
+    [applyActions, getColumn, loadHistoryForNewCard, persistImmediately, persistAfterActions, resolveColumnPaneTarget],
   )
 
   const restoreConfidentClosedSession = (notice: {
@@ -10566,7 +10694,7 @@ function App() {
   )
 
   const handleDismissInterruptedSessions = useCallback(() => {
-    if (!interruptedSessionRecovery) {
+    if (!interruptedSessionRecovery || interruptedSessionResumeFlightRef.current) {
       return
     }
 
@@ -10604,7 +10732,7 @@ function App() {
   ])
 
   const handleResumeInterruptedSessions = useCallback(async () => {
-    if (!interruptedSessionRecovery) {
+    if (!interruptedSessionRecovery || !claimSingleFlight(interruptedSessionResumeFlightRef)) {
       return
     }
 
@@ -10647,6 +10775,7 @@ function App() {
       )
     } finally {
       setInterruptedSessionActionPending(false)
+      interruptedSessionResumeFlightRef.current = false
     }
   }, [
     appState.settings.language,
@@ -14983,6 +15112,7 @@ function App() {
             onCancelWakeTimerBatch={(cardId) => cancelWakeTimerBatch(column.id, cardId)}
             onWakeTimerBatchNow={(cardId) => sendWakeTimerBatchNow(column.id, cardId)}
             onManualRecoverStream={(cardId) => manuallyRecoverStream(column.id, cardId)}
+            onContinueLoopRun={(card, run) => handleContinueLoopRun(column.id, card, run)}
             onForkConversation={(cardId, messageId) => {
               void (async () => {
                 // Lossless path: copy the provider's native session file

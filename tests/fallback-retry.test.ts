@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import test from 'node:test'
 
 import type { ChatMessage } from '../shared/schema'
@@ -23,6 +24,25 @@ const msg = (role: ChatMessage['role'], content: string, meta?: Record<string, s
   ...(meta ? { meta } : {}),
 })
 const duration = () => msg('system', '', { kind: 'run-duration', durationMs: '1000' })
+
+test('streamed error deduplication stays responsive on padding and incomplete request ids', () => {
+  const child = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', `
+    import { isDuplicateTrailingErrorMessage as duplicate } from './src/fallback-retry.ts'
+    const msg = content => ({ id: 'm', content, role: 'system', createdAt: '' })
+    const start = performance.now()
+    for (const noise of [' '.repeat(80000), '(request id:'.repeat(15000)]) {
+      const original = 'Error: ' + noise + 'detail'
+      if (!duplicate([msg(original)], msg('(REQUEST ID: 1)' + original)))
+        throw new Error('a complete id should not affect the comparison')
+      if (!duplicate([msg(original)], msg(original)) || duplicate([msg('Error:')], msg(original)))
+        throw new Error('unterminated ids or real text were lost')
+    }
+    console.log(performance.now() - start)
+  `], { encoding: 'utf8', timeout: 8_000, windowsHide: true })
+  assert.ifError(child.error)
+  assert.equal(child.status, 0, child.stderr)
+  assert.ok(Number(child.stdout) < 500, 'error handling stalled for ' + child.stdout.trim() + ' ms')
+})
 
 test('fallback retry starts at 5 minutes, grows by 5 per failed retry, caps at 30', () => {
   assert.deepEqual(

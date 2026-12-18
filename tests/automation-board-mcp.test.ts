@@ -1099,6 +1099,11 @@ test('buildWorkspacesSessionsText groups by workspace, lists empty workspaces an
   assert.match(text, /D:\\Git\\other/, 'the workspace path must be shown')
   assert.match(text, /col-1[^\n]*your workspace/i, 'the caller\'s own workspace must be marked')
   assert.match(text, /col-3/, 'an empty workspace must still be listed')
+  assert.match(
+    text,
+    /col-3[\s\S]*?This workspace has no automation board card/,
+    'an empty workspace must still report whether it has a board card',
+  )
   assert.match(text, /silent for 42 minutes/)
   assert.doesNotMatch(text, /self-card/, 'the caller itself must stay out of the listing')
   // 自己的列排在最前面，模型先看自己家。
@@ -1118,6 +1123,18 @@ test('callWorkspaceAdminTool lists sessions across every workspace and marks the
   assert.match(text, /other/)
   assert.match(text, /your workspace/i)
   assert.doesNotMatch(text, /self-card/)
+})
+
+test('callWorkspaceAdminTool reads a session transcript in another workspace', async () => {
+  const harness = createToolHarness({
+    mirrors: [buildMirror(), buildOtherMirror()],
+    entries: [{ id: 'm-far', role: 'assistant', content: '远处工作区的进度', createdAt: lastActivityAt }],
+  })
+
+  const read = await callWorkspaceAdminTool('read_session', { cardId: 'far-running' }, harness.context)
+  assert.equal(read.isError, false)
+  assert.match(read.content[0]?.text ?? '', /远处工作区的进度/)
+  assert.deepEqual(harness.sessionRequests, [{ cardId: 'far-running', limit: 20 }])
 })
 
 test('callWorkspaceAdminTool routes writes to the workspace that owns the target card', async () => {

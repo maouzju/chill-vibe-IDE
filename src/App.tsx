@@ -396,6 +396,7 @@ import {
   armWakeTimerBatch,
   buildWakeTimerTopologySignature,
   resolveSupervisorWakeTargets,
+  selectWakeTimerCandidateCards,
   rearmWakeTimerBatchForPatch,
   buildCanceledWakeTimerDraft,
   buildWakeTimerBatchEndPatch,
@@ -4266,11 +4267,17 @@ function App() {
     const state = appStateRef.current
     const column = state.columns.find((entry) => entry.id === columnId)
     const card = column?.cards[cardId]
+    const targetCardIds = patch.wakeTimerTargetCardIds ?? card?.wakeTimerTargetCardIds
     const rearm = column && card
       ? rearmWakeTimerBatchForPatch({
           patch,
           card,
-          cards: Object.values(column.cards).map((entry) => ({
+          // 显式名单可跨工作区点名：候选卡必须来自全部工作区列（见 selectWakeTimerCandidateCards）。
+          cards: selectWakeTimerCandidateCards({
+            columns: state.columns,
+            columnId,
+            targetCardIds,
+          }).map((entry) => ({
             id: entry.id,
             status: entry.status,
             isAgent: !MODEL_PICKER_HIDDEN_TOOL_MODELS.has(entry.model),
@@ -4380,7 +4387,12 @@ function App() {
         durationMinutes: card.wakeTimerDurationMinutes ?? 30,
         targetCardIds: card.wakeTimerTargetCardIds,
         nowMs: Date.now(),
-        cards: Object.values(column.cards).map((entry) => ({
+        // 显式名单可跨工作区点名：候选卡必须来自全部工作区列（见 selectWakeTimerCandidateCards）。
+        cards: selectWakeTimerCandidateCards({
+          columns: state.columns,
+          columnId,
+          targetCardIds: card.wakeTimerTargetCardIds,
+        }).map((entry) => ({
           id: entry.id,
           status: entry.status,
           isAgent: !MODEL_PICKER_HIDDEN_TOOL_MODELS.has(entry.model),

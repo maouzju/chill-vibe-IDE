@@ -16,6 +16,7 @@ import {
   mergeWakeTimerRequests,
   removeCompletedWakeTimerTarget,
   resolveSupervisorWakeTargets,
+  selectWakeTimerCandidateCards,
   shouldArmWakeTimerForDeferSend,
   shouldReleaseCompletedWakeTimerTarget,
   shouldQueueWakeTimerSend,
@@ -415,6 +416,28 @@ describe('指定会话名单（wakeTimerTargetCardIds）', () => {
       wakeTimerTargetCardIds: ['peer-idle', 'peer-running'],
     })
     assert.deepEqual(card.wakeTimerTargetCardIds, ['peer-idle', 'peer-running'])
+  })
+
+  it('显式名单的候选卡来自全部工作区，其它条件仍只看自己那一列', () => {
+    const columns: { id: string; cards: Record<string, { id: string }> }[] = [
+      { id: 'col-1', cards: { owner: { id: 'owner' }, peer: { id: 'peer' } } },
+      { id: 'col-2', cards: { far: { id: 'far' } } },
+    ]
+
+    assert.deepEqual(
+      selectWakeTimerCandidateCards({ columns, columnId: 'col-1', targetCardIds: ['far'] })
+        .map((card) => card.id)
+        .sort(),
+      ['far', 'owner', 'peer'],
+    )
+    assert.deepEqual(
+      selectWakeTimerCandidateCards({ columns, columnId: 'col-1' }).map((card) => card.id).sort(),
+      ['owner', 'peer'],
+    )
+    assert.deepEqual(
+      selectWakeTimerCandidateCards({ columns, columnId: 'ghost' }),
+      [],
+    )
   })
 
   it('名单 arm 出显式等待：不按忙闲过滤、剔除自己/工具卡/不存在的卡，并带兜底上限', () => {

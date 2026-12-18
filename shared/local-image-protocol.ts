@@ -11,18 +11,20 @@ const windowsDrivePathPattern = /^[a-z]:[\\/]/i
 const sandboxSchemePattern = /^sandbox:/i
 const slashPrefixedWindowsDrivePathPattern = /^\/[a-z]:[\\/]/i
 
-export const isSandboxImageUrl = (value: string | null | undefined) =>
-  sandboxSchemePattern.test(value?.trim() ?? '')
-
 const normalizeSandboxImageSrc = (value: string) => {
   const stripped = value.trim().replace(sandboxSchemePattern, '')
-  let decoded = stripped
-  try {
-    decoded = decodeURIComponent(stripped)
-  } catch {
-    decoded = stripped
+  const normalized = slashPrefixedWindowsDrivePathPattern.test(stripped) ? stripped.slice(1) : stripped
+  if (windowsDrivePathPattern.test(normalized)) {
+    // 常规路径保持编码态：主进程 resolveLocalImageRequestTarget 会解一次，
+    // 这里再解会把文件名里字面的 %20 解错（双重解码）。
+    return normalized
   }
-  return slashPrefixedWindowsDrivePathPattern.test(decoded) ? decoded.slice(1) : decoded
+  try {
+    const decoded = decodeURIComponent(normalized)
+    return slashPrefixedWindowsDrivePathPattern.test(decoded) ? decoded.slice(1) : decoded
+  } catch {
+    return normalized
+  }
 }
 
 const imageFileExtensionPattern = /\.(png|jpe?g|gif|webp|svg|bmp|ico|avif)$/i

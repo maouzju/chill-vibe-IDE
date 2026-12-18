@@ -375,3 +375,162 @@ test('Electron runtime registers a supervisor wait and wakes it when the target 
     await app.close()
   }
 })
+
+/**
+ * 跨工作区点名等待的真实运行时证明。
+ *
+ * 症状（要防的）：`set_session_wake_timer` 的 `cardIds` 可以点名另一列的会话，
+ *   MCP 侧也按全工作区校验通过了；但渲染端重新 arm 时只拿目标卡所在列的卡做
+ *   候选，另一列的点名解析不到 → pending 变成空名单 → 卡一空闲就提前唤醒。
+ * 被否决：只测 `armWakeTimerBatch` 纯函数 —— 它本来就吃全量快照，证明不了
+ *   `App.tsx` 执行器真的把全部工作区的卡传进来了。
+ */
+const createCrossWorkspaceWakeStateDir = async () => {
+  const workspacePath = await mkdtemp(path.join(tmpdir(), 'chill-vibe-cross-wake-ws-'))
+  const dataDir = await mkdtemp(path.join(tmpdir(), 'chill-vibe-cross-wake-state-'))
+  tempRoots.push(workspacePath, dataDir)
+
+  const state = createDefaultState(workspacePath, 'zh-CN')
+  state.settings.language = 'zh-CN'
+  state.settings.theme = 'light'
+
+  const baseCard = Object.values(state.columns[0]!.cards)[0]!
+  const baseColumn = state.columns[0]!
+  state.columns = [
+    {
+      ...baseColumn,
+      id: 'col-1',
+      title: 'Near',
+      provider: 'codex',
+      workspacePath,
+      model: 'gpt-5.5',
+      width: 900,
+      layout: createPane(['admin-1', 'worker-1'], 'admin-1', 'pane-near'),
+      cards: {
+        'admin-1': {
+          ...baseCard,
+          id: 'admin-1',
+          title: '监工',
+          provider: 'codex',
+          model: 'gpt-5.5',
+          draft: '',
+          messages: [],
+          status: 'idle',
+          adminAccess: true,
+        },
+        'worker-1': {
+          ...baseCard,
+          id: 'worker-1',
+          title: '近处干活的',
+          provider: 'codex',
+          model: 'gpt-5.5',
+          draft: '',
+          messages: [],
+          status: 'idle',
+        },
+      },
+    },
+    {
+      ...baseColumn,
+      id: 'col-2',
+      title: 'Far',
+      provider: 'codex',
+      workspacePath,
+      model: 'gpt-5.5',
+      width: 900,
+      layout: createPane(['far-running'], 'far-running', 'pane-far'),
+      cards: {
+        'far-running': {
+          ...baseCard,
+          id: 'far-running',
+          title: '远处干活的',
+          provider: 'codex',
+          model: 'gpt-5.5',
+          draft: '',
+          messages: [],
+          status: 'idle',
+          wakeTimerActive: true,
+          // 未到期的 duration 批次在启动时不会被立刻释放，留给下面的命令重新 arm。
+          wakeTimerMode: 'duration',
+          wakeTimerDurationMinutes: 30,
+          wakeTimerArmedAt: new Date().toISOString(),
+          wakeTimerWakeAt: new Date(Date.now() + 30 * 60_000).toISOString(),
+          wakeTimerQueuedSends: [{ id: 'q-1', prompt: '等 worker-1 完成后继续', attachments: [] }],
+        },
+      },
+    },
+  ]
+  state.updatedAt = new Date().toISOString()
+
+  await mkdir(dataDir, { recursive: true })
+  await writeFile(path.join(dataDir, 'state.json'), `${JSON.stringify(state, null, 2)}\n`, 'utf8')
+
+  return { dataDir, workspacePath }
+}
+
+test('Electron runtime keeps a cross-workspace wake timer target list', async () => {
+  await ensureElectronRuntimeBuild()
+
+  const { dataDir, workspacePath } = await createCrossWorkspaceWakeStateDir()
+
+  const app = await electron.launch({
+    args: ['.'],
+    cwd: process.cwd(),
+    env: createHeadlessElectronRuntimeEnv({
+      VITE_DEV_SERVER_URL: getElectronTestRendererUrl(),
+      CHILL_VIBE_DISABLE_SINGLE_INSTANCE_LOCK: '1',
+      CHILL_VIBE_ALLOW_SHARED_DATA_DIR: '1',
+      CHILL_VIBE_DATA_DIR: dataDir,
+      CHILL_VIBE_RUNTIME_PROFILE_ROOT: path.join(dataDir, 'runtime-profile'),
+      CHILL_VIBE_DEFAULT_WORKSPACE: workspacePath,
+    }),
+  })
+
+  try {
+    const page = await app.firstWindow()
+    await page.waitForSelector('.pane-tab-panel.is-active .composer textarea', { timeout: 30000 })
+
+    await page.evaluate(() => {
+      window.dispatchEvent(
+        new CustomEvent('chill-vibe:workspace-admin-command', {
+          detail: {
+            type: 'admin-set-session-wake-timer',
+            columnId: 'col-2',
+            cardId: 'far-running',
+            mode: 'workspace-agents',
+            durationMinutes: 20,
+            targetCardIds: ['worker-1'],
+          },
+        }),
+      )
+    })
+
+    const deadline = Date.now() + 20000
+    let snapshot: AppState | null = null
+    for (;;) {
+      const current = await readPersistedState(dataDir)
+      const far = current.columns.find((column) => column.id === 'col-2')?.cards['far-running']
+      if ((far?.wakeTimerPendingTargetIds ?? []).includes('worker-1')) {
+        snapshot = current
+        break
+      }
+      if (Date.now() > deadline) {
+        assert.fail(
+          `cross-workspace wake target never persisted: ${JSON.stringify({
+            pending: far?.wakeTimerPendingTargetIds,
+            explicit: far?.wakeTimerExplicitTargets,
+            targets: far?.wakeTimerTargetCardIds,
+            mode: far?.wakeTimerMode,
+          })}`,
+        )
+      }
+      await new Promise((resolve) => setTimeout(resolve, 500))
+    }
+
+    const far = snapshot.columns.find((column) => column.id === 'col-2')!.cards['far-running']!
+    assert.deepEqual(far.wakeTimerPendingTargetIds, ['worker-1'])
+    assert.equal(far.wakeTimerExplicitTargets, true)
+  } finally {
+    await app.close()
+  }
+})

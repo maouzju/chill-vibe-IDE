@@ -245,6 +245,27 @@ export type WakeTimerArmResult =
 const hasWakeTimerTargetList = (targetCardIds: readonly string[] | undefined): targetCardIds is readonly string[] =>
   Array.isArray(targetCardIds) && targetCardIds.length > 0
 
+/**
+ * 显式名单（`wakeTimerTargetCardIds`）可以跨工作区点名：候选卡快照必须来自全部
+ * 工作区列，否则另一列的 cardId 解析不到，pending 变成空名单 → 卡一空闲就提前唤醒。
+ * 其它条件（workspace-agents / left-tab）仍只看调用者自己那一列。
+ */
+export const selectWakeTimerCandidateCards = <T>({
+  columns,
+  columnId,
+  targetCardIds,
+}: {
+  columns: readonly { id: string; cards: Record<string, T> }[]
+  columnId: string
+  targetCardIds?: readonly string[]
+}): T[] => {
+  if (hasWakeTimerTargetList(targetCardIds)) {
+    return columns.flatMap((column) => Object.values(column.cards))
+  }
+  const column = columns.find((entry) => entry.id === columnId)
+  return column ? Object.values(column.cards) : []
+}
+
 export const armWakeTimerBatch = ({
   mode,
   ownerCardId,

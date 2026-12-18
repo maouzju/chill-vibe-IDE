@@ -324,7 +324,7 @@ export const buildWorkspaceAdminMcpToolDefinitions = (modelCatalog) => {
           model: {
             type: 'string',
             description:
-              `Model id for the new session. Omit it to inherit this workspace column's model. Pick per task from the models available here (lighter models for lighter tasks) — ${describeModelCatalog(modelCatalog)}. Giving only model lets the app infer the provider.`,
+              `Model id for the new session. Omit it to inherit the target workspace column's model. Pick per task from the models available here (lighter models for lighter tasks) — ${describeModelCatalog(modelCatalog)}. Giving only model lets the app infer the provider.`,
           },
         },
       },
@@ -448,6 +448,8 @@ export const buildWorkspacesSessionsText = (mirrors, nowMs, selfCardId, ownColum
       `=== Workspace ${columnId}${title ? ` "${title}"` : ''}${workspace ? ` (${workspace})` : ''}${isOwn(mirror) ? ' — your workspace' : ''} ===`,
     )
     if (sessions.length === 0) {
+      // 空工作区也要报告看板卡有无：create_session 落到看板项还是普通 tab 靠它判断（AC1）。
+      lines.push(...buildWorkspaceSummaryLines(mirror, sessions).map((line) => `   ${line}`))
       lines.push('   No other sessions in this workspace right now.')
       continue
     }
@@ -887,18 +889,32 @@ const deliveredText = (action, command, selfArchive = false) => {
 }
 
 // 按 cardId 在全部工作区镜像里找它所属的 columnId。找不到返回 ''。
+// 同一张卡在两个镜像里短暂同时出现（跨列拖动时逐列发布）时取 generatedAt 更新的那份，
+// 避免落到旧的列上让渲染端静默 no-op。
 const findSessionColumnId = (mirrors, cardId) => {
   const target = normalizeText(cardId)
   if (!target) {
     return ''
   }
+  let bestColumnId = ''
+  let bestTime = Number.NEGATIVE_INFINITY
   for (const mirror of mirrors) {
     const sessions = Array.isArray(mirror?.sessions) ? mirror.sessions : []
-    if (sessions.some((session) => normalizeText(session?.cardId) === target)) {
-      return normalizeText(mirror?.columnId)
+    if (!sessions.some((session) => normalizeText(session?.cardId) === target)) {
+      continue
+    }
+    const columnId = normalizeText(mirror?.columnId)
+    if (!columnId) {
+      continue
+    }
+    const parsed = Date.parse(mirror?.generatedAt ?? '')
+    const time = Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY
+    if (!bestColumnId || time >= bestTime) {
+      bestColumnId = columnId
+      bestTime = time
     }
   }
-  return ''
+  return bestColumnId
 }
 
 const describeWorkspaceOption = (mirror) => {

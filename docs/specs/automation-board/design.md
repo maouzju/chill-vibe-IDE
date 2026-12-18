@@ -672,8 +672,12 @@ export type WorkspaceSessionMirrorItem = {
 避免监工把自己列出来又给自己发消息。
 
 镜像签名 `getWorkspaceSessionMirrorSignature` 仍然刻意**排除**单条消息正文增长
-（pitfall 258），只覆盖 cardId / lane / status / backgroundWorkPending / messageCount /
-lastActivityAt。推送节流仍是 2000ms。
+（pitfall 258），只覆盖 columnId / title / cardId / lane / status / backgroundWorkPending /
+messageCount / lastActivityAt。推送节流仍是 2000ms。
+
+> 2026-12-18 起超管作用域扩到**所有工作区列**（空工作区也发布镜像、新增 `title`、桥接 `GET /workspaces`、
+> 写命令按 cardId 反查所属列、`create_session` 可选 `columnId`）。本节剩余描述是最初单列版本的历史口径，
+> 现行规格见 `docs/specs/workspace-admin-all-workspaces/`。
 
 ### 工具集（v2 命名）
 

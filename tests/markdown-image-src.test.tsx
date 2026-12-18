@@ -4,7 +4,7 @@ import * as React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
 import { resolveLocalImageRequestTarget } from '../electron/local-image-protocol.ts'
-import { getLocalImageProtocolUrl, localImageProtocolScheme } from '../shared/local-image-protocol.ts'
+import { getLocalImageProtocolUrl, localImageProtocolScheme, resolveMarkdownImageSrc } from '../shared/local-image-protocol.ts'
 import { renderMarkdown } from '../src/components/chat-card-rendering.tsx'
 
 ;(globalThis as typeof globalThis & { React: typeof React }).React = React
@@ -84,17 +84,42 @@ test('renderMarkdown rewrites a Claude sandbox: image URL to the local image pro
   assert.equal(new URL(src).searchParams.get('src'), 'D:/Git/example-wiki/shots/daily-all.jpg')
 })
 
-test('renderMarkdown decodes a percent-encoded Claude sandbox: image URL', () => {
+test('renderMarkdown routes a percent-encoded Claude sandbox: image URL without double-decoding', () => {
   const html = renderMarkdownHtml('![图](sandbox:/D:/Git/example-wiki/my%20proj/shots/a%20b.png)')
   const src = extractImgSrc(html)
 
   assert.ok(src, `expected an <img> in: ${html}`)
-  assert.equal(new URL(src).searchParams.get('src'), 'D:/Git/example-wiki/my proj/shots/a b.png')
+  assert.ok(src.startsWith(`${localImageScheme}://`), `expected local image protocol src, got: ${src}`)
+  // 渲染端不解码，编码态交给主进程解一次。
+  assert.equal(new URL(src).searchParams.get('src'), 'D:/Git/example-wiki/my%20proj/shots/a%20b.png')
+  assert.equal(
+    resolveLocalImageRequestTarget(src),
+    'D:\\Git\\example-wiki\\my proj\\shots\\a b.png',
+  )
+})
+
+test('renderMarkdown routes sandbox: paths without a leading slash or with a lowercase drive', () => {
+  for (const [url, expected] of [
+    ['sandbox:D:/Git/example-wiki/shots/daily-all.jpg', 'D:\\Git\\example-wiki\\shots\\daily-all.jpg'],
+    ['sandbox:/d:/Git/example-wiki/shots/daily-all.jpg', 'd:\\Git\\example-wiki\\shots\\daily-all.jpg'],
+  ] as const) {
+    const html = renderMarkdownHtml(`![对照](${url})`)
+    const src = extractImgSrc(html)
+    assert.ok(src, `expected an <img> in: ${html}`)
+    assert.ok(src.startsWith(`${localImageScheme}://`), `expected local image protocol src, got: ${src}`)
+    assert.equal(resolveLocalImageRequestTarget(src), expected)
+  }
 })
 
 test('resolveLocalImageRequestTarget resolves a sandbox: path that reached the protocol', () => {
-  const requestUrl = getLocalImageProtocolUrl('D:/Git/example-wiki/shots/daily-all.jpg')
-  assert.equal(resolveLocalImageRequestTarget(requestUrl), 'D:\\Git\\example-wiki\\shots\\daily-all.jpg')
+  const resolved = resolveMarkdownImageSrc('sandbox:/D:/Git/example-wiki/shots/daily-all.jpg')
+  assert.ok(resolved)
+  assert.equal(resolveLocalImageRequestTarget(resolved), 'D:\\Git\\example-wiki\\shots\\daily-all.jpg')
+})
+
+test('renderMarkdown keeps sandbox: links out of the anchor href', () => {
+  const html = renderMarkdownHtml('[文件](sandbox:/D:/Git/example-wiki/shots/daily-all.jpg)')
+  assert.doesNotMatch(html, /href="sandbox:/i)
 })
 
 test('renderMarkdown keeps http(s), data and attachment image sources untouched', () => {

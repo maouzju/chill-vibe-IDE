@@ -63,15 +63,16 @@
 | `src/components/automation-board-mirror.ts` | 镜像带 `title`、始终返回；签名纳入 `title` |
 | `server/automation-board-session.ts` | `readWorkspaceSessionMirrors()`，接进桥接 |
 | `server/automation-board-bridge.ts` | `GET /workspaces` 路由 + deps |
-| `server/automation-board-mcp.js` | 全工作区 list/read 校验、目标列解析、`create_session.columnId`、工具描述 |
+| `server/automation-board-mcp.js` | 全工作区 list 校验、目标列解析、`create_session.columnId`、工具描述 |
 | `server/automation-board-mcp.d.ts` | context 加 `fetchWorkspaces`、工具定义 |
 | `server/automation-board-runtime.ts` | 中英文系统提示改「所有工作区」口径 |
-| `src/App.tsx` | `admin-await-sessions` 显式名单跨列解析；镜像发布去 null 分支 |
+| `src/App.tsx` | `admin-await-sessions` 显式名单跨列解析；镜像发布去 null 分支；显式唤醒名单的候选卡来自全部工作区 |
+| `src/components/wake-timer.ts` | `selectWakeTimerCandidateCards`（显式名单跨列取卡） |
 | `tests/automation-board-mcp.test.ts` | 跨工作区工具/桥接/真子进程用例 |
 | `tests/automation-board-mirror.test.ts` | `title` 与空列镜像 |
 
 ## 验证策略
 
 - Tier 1，`red → green`：先加测试跑出精确失败，再改生产代码。
-- 真子进程端到端用例覆盖 `create_session(columnId)` / 跨工作区 `send_session_message` 的命令形状过一次共享 zod schema。
-- 渲染端执行器由 `pnpm test:quality` 类型检查 + 现有 Electron 运行时用例兜底。
+- 真子进程端到端用例覆盖跨工作区 `send_session_message` 的命令形状过一次共享 zod schema；`create_session(columnId)` 与 `read_session` 跨列由工具层用例覆盖。
+- 渲染端执行器由 `pnpm test:quality` 类型检查 + Electron 运行时用例兜底（含跨工作区显式唤醒名单落盘）。

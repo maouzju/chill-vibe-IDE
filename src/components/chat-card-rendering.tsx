@@ -1139,12 +1139,14 @@ export const handleMessageLinkClick = async (
 // string, which turns local-path / data / app-protocol images into broken
 // icons. Keep the values our own components know how to handle, and fall back
 // to the default sanitizer for everything else (javascript: etc. stays dead).
-const messageMarkdownUrlTransform = (value: string) => {
+const messageMarkdownUrlTransform = (value: string, key?: string) => {
   const trimmed = value.trim()
 
   if (
     isLocalMessageLinkHref(trimmed)
-    || /^(file:|data:image\/|sandbox:|chill-vibe-[a-z-]+:)/i.test(trimmed)
+    || /^(file:|data:image\/|chill-vibe-[a-z-]+:)/i.test(trimmed)
+    // sandbox: 只给图片用：链接点击会被主进程的协议白名单拒绝，不如按默认规则清空。
+    || (key === 'src' && /^sandbox:/i.test(trimmed))
   ) {
     return value
   }

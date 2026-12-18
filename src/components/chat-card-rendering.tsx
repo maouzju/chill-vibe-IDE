@@ -1144,7 +1144,7 @@ const messageMarkdownUrlTransform = (value: string) => {
 
   if (
     isLocalMessageLinkHref(trimmed)
-    || /^(file:|data:image\/|chill-vibe-[a-z-]+:)/i.test(trimmed)
+    || /^(file:|data:image\/|sandbox:|chill-vibe-[a-z-]+:)/i.test(trimmed)
   ) {
     return value
   }

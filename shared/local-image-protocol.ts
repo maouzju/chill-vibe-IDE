@@ -5,6 +5,25 @@ export const localImageProtocolScheme = 'chill-vibe-local-image'
 const explicitSchemePattern = /^[a-z][a-z\d+.-]*:/i
 const fileUrlPattern = /^file:\/\//i
 const windowsDrivePathPattern = /^[a-z]:[\\/]/i
+// Claude Code 的模型贴本地图时写 `sandbox:/D:/.../shot.png`（2026-12-19 实证），
+// 前端把它当未知 scheme 原样放行、又被 react-markdown 的 urlTransform 清空，
+// 图整张消失。剥掉前缀按本地路径走特权协议；只认带盘符的路径，不猜别的。
+const sandboxSchemePattern = /^sandbox:/i
+const slashPrefixedWindowsDrivePathPattern = /^\/[a-z]:[\\/]/i
+
+export const isSandboxImageUrl = (value: string | null | undefined) =>
+  sandboxSchemePattern.test(value?.trim() ?? '')
+
+const normalizeSandboxImageSrc = (value: string) => {
+  const stripped = value.trim().replace(sandboxSchemePattern, '')
+  let decoded = stripped
+  try {
+    decoded = decodeURIComponent(stripped)
+  } catch {
+    decoded = stripped
+  }
+  return slashPrefixedWindowsDrivePathPattern.test(decoded) ? decoded.slice(1) : decoded
+}
 
 const imageFileExtensionPattern = /\.(png|jpe?g|gif|webp|svg|bmp|ico|avif)$/i
 
@@ -67,6 +86,13 @@ export const resolveMarkdownImageSrc = (
     || value.toLowerCase().startsWith(`${attachmentProtocolScheme}:`)
   ) {
     return value
+  }
+
+  if (sandboxSchemePattern.test(value)) {
+    const normalized = normalizeSandboxImageSrc(value)
+    return windowsDrivePathPattern.test(normalized)
+      ? getLocalImageProtocolUrl(normalized, workspacePath, snapshotKey)
+      : value
   }
 
   if (fileUrlPattern.test(value) || windowsDrivePathPattern.test(value)) {

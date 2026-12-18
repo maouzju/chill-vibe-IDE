@@ -75,6 +75,28 @@ test('renderMarkdown rewrites a file:// image URL to the local image protocol', 
   assert.equal(new URL(src).searchParams.get('src'), 'file:///D:/proj/shot.png')
 })
 
+test('renderMarkdown rewrites a Claude sandbox: image URL to the local image protocol', () => {
+  const html = renderMarkdownHtml('![对照](sandbox:/D:/Git/example-wiki/shots/daily-all.jpg)')
+  const src = extractImgSrc(html)
+
+  assert.ok(src, `expected an <img> in: ${html}`)
+  assert.ok(src.startsWith(`${localImageScheme}://`), `expected local image protocol src, got: ${src}`)
+  assert.equal(new URL(src).searchParams.get('src'), 'D:/Git/example-wiki/shots/daily-all.jpg')
+})
+
+test('renderMarkdown decodes a percent-encoded Claude sandbox: image URL', () => {
+  const html = renderMarkdownHtml('![图](sandbox:/D:/Git/example-wiki/my%20proj/shots/a%20b.png)')
+  const src = extractImgSrc(html)
+
+  assert.ok(src, `expected an <img> in: ${html}`)
+  assert.equal(new URL(src).searchParams.get('src'), 'D:/Git/example-wiki/my proj/shots/a b.png')
+})
+
+test('resolveLocalImageRequestTarget resolves a sandbox: path that reached the protocol', () => {
+  const requestUrl = getLocalImageProtocolUrl('D:/Git/example-wiki/shots/daily-all.jpg')
+  assert.equal(resolveLocalImageRequestTarget(requestUrl), 'D:\\Git\\example-wiki\\shots\\daily-all.jpg')
+})
+
 test('renderMarkdown keeps http(s), data and attachment image sources untouched', () => {
   for (const passthrough of [
     'https://example.com/a.png',

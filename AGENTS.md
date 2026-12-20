@@ -211,6 +211,8 @@ This section governs agents working on **this Chill Vibe IDE repository**. It is
 
 ## Known Pitfalls
 
+- **2026-12-20：Codex 0.177.3 历史续聊锁定旧 provider**。IDE 临时线路撤掉后，给 `thread/resume` 指定新 `modelProvider` 仍会被拒。只对明确缺失的 IDE 临时线路使用原生 `thread/fork`，不能把它当空记录。见 `stream-recovery-feedback` 与 `scripts/probe-codex-stale-resume.mts`。
+
 - 模拟桌面流时，mock 的请求记录或状态包含新 streamId 不代表页面已订阅。没有重放缓冲的夹具须等 `hasDesktopStreamSubscription` 再发终态；见 `tests/stream-recovery-runtime.spec.ts`。
 
 - **2026-12-18：Codex 续传的两个边界**。已知线程不一定再报 session，切原生分叉时要先把用量绑定到目标号，不能等通知。stop 的回执不代表写锁已经释放：只在同号 thread/resume 明确拒绝时短暂等候，不能重发 turn/start。见 `stream-recovery-feedback`、`context-usage-auto-compact`。

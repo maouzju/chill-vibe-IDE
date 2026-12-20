@@ -2025,7 +2025,7 @@ const captureProviderRecoveryFailure = async (request: ChatRequest) =>
 
 const captureProviderLogs = async (
   request: ChatRequest,
-  observer: Partial<Pick<Parameters<typeof launchProviderRun>[1], 'onStats' | 'onDelta' | 'onError'>> = {},
+  observer: Partial<Pick<Parameters<typeof launchProviderRun>[1], 'onStats' | 'onDelta' | 'onError' | 'onSession'>> = {},
 ) =>
   new Promise<
     Array<
@@ -2291,6 +2291,10 @@ const buildFakeCodexEmptyRolloutResumeScript = (
     '      return',
     '    }',
     `    reply({ id: request.id, error: { message: ${JSON.stringify(resumeError)} } })`,
+    '    return',
+    '  }',
+    "  if (request.method === 'thread/fork' && request.id) {",
+    "    reply({ id: request.id, result: { thread: { id: 'thread-fork' } } })",
     '    return',
     '  }',
     "  if (request.method === 'thread/start' && request.id) {",
@@ -6377,6 +6381,39 @@ test('codex returns the failed resume to the card before minting an empty replac
     assert.ok(!methods.includes('thread/start') && !methods.includes('turn/start'))
   } finally {
     await rm(capturePath, { force: true })
+  }
+})
+
+test('codex forks only a missing IDE routing provider and sends the pending prompt once', async () => {
+  for (const provider of ['chill_vibe_switch', 'chill_vibe_switch_backup', 'external']) {
+    const capturePath = path.join(os.tmpdir(), `cv-route-${crypto.randomUUID()}.jsonl`)
+    const detail = `This chat uses model provider “${provider}”, which is no longer configured. Restore this provider’s configuration to continue.`
+    const sessions: string[] = []
+    try {
+      const events = await withFakeProviderCommand(
+        'codex', buildFakeCodexEmptyRolloutResumeScript(capturePath, detail),
+        workspacePath => captureProviderLogs(createRequest({
+          workspacePath, sessionId: 'original', cardId: 'history', prompt: 'keep this turn',
+        }), { onSession: id => { sessions.push(id) } }),
+      )
+      const frames = (await readFile(capturePath, 'utf8')).trim().split(/\r?\n/).map(line => JSON.parse(line))
+        .filter(f => /^(thread|turn)\//.test(f.method))
+      if (provider !== 'chill_vibe_switch') {
+        assert.deepEqual(events, [{ kind: 'error', message: detail }])
+        assert.deepEqual(frames.map(f => f.method), ['thread/resume'])
+        assert.deepEqual(sessions, [])
+        continue
+      }
+      assert.deepEqual(events, [{ kind: 'done' }])
+      assert.deepEqual(sessions, ['thread-fork'])
+      assert.deepEqual(frames.map(f => f.method), ['thread/resume', 'thread/fork', 'turn/start'])
+      assert.deepEqual(frames[1].params, frames[0].params)
+      assert.equal(frames[1].params.threadId, 'original')
+      assert.equal(frames[2].params.threadId, 'thread-fork')
+      assert.equal(frames[2].params.input[0].text, 'keep this turn')
+    } finally {
+      await rm(capturePath, { force: true })
+    }
   }
 })
 

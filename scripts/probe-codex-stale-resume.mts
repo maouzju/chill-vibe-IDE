@@ -16,10 +16,12 @@ const root = await mkdtemp(path.join(tmpdir(), 'cv-codex-replay-'))
 const data = path.join(root, 'data')
 const home = path.join(root, '.codex')
 const bodies: string[] = []
+const routes: string[] = []
 const endpoint = createServer(async (req, res) => {
   if (!req.url?.endsWith('/responses')) return res.writeHead(404).end()
   let raw = ''
   for await (const chunk of req) raw += chunk
+  routes.push(req.url)
   bodies.push(raw)
   res.writeHead(200, { 'content-type': 'text/event-stream' })
   const event = (type: string, fields: object) =>
@@ -69,7 +71,7 @@ try {
   const day = path.join(home, 'sessions', ...now.toISOString().slice(0, 10).split('-'))
   await mkdir(day, { recursive: true })
   await writeFile(path.join(home, 'config.toml'), [
-    'model_provider="probe"', '[model_providers.probe]', 'name="probe"',
+    'model_provider="chill_vibe_switch"', '[model_providers.chill_vibe_switch]', 'name="probe"',
     'base_url="' + url + '"', 'wire_api="responses"', 'requires_openai_auth=false',
   ].join('\n'))
   const stamp = now.toISOString().slice(0, 19).replaceAll(':', '-')
@@ -101,6 +103,21 @@ try {
   assert.equal(bodies.length, 2)
   assert.ok(bodies[1].includes('回环验证原任务') && bodies[1].includes('Please continue.'))
   console.log('OK: one seeded turn with image, then native resume after process restart')
+  // The temporary routing provider used by the saved thread is no longer installed.
+  await writeFile(path.join(home, 'config.toml'), [
+    'model_provider="current"', '[model_providers.current]', 'name="current"',
+    'base_url="' + url + '/current"', 'wire_api="responses"', 'requires_openai_auth=false',
+  ].join('\n'))
+  const migrated = await run(fresh.id)
+  assert.ok(migrated.id && migrated.id !== fresh.id && !migrated.error, JSON.stringify(migrated))
+  assert.equal(bodies.length, 3)
+  assert.ok(['回环验证原任务', 'input_image', 'fixture complete', 'Please continue.'].every(text => bodies[2].includes(text)))
+  const next = await run(migrated.id, 'after migration')
+  assert.ok(!next.error && (!next.id || next.id === migrated.id), JSON.stringify(next))
+  assert.equal(bodies.length, 4)
+  assert.deepEqual(routes, ['/v1/responses', '/v1/responses', '/v1/current/responses', '/v1/current/responses'])
+  assert.ok(bodies[3].includes('after migration') && bodies[3].includes('回环验证原任务'))
+  console.log('OK: missing provider fork preserves history and resumes on the next turn')
 } finally {
   endpoint.close()
   endpoint.closeAllConnections()

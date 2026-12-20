@@ -3247,13 +3247,22 @@ const launchCodexAppServerRun = async (
       return await sendRequest('thread/start', buildCodexThreadStartParams(currentRequest, currentRequest.workspacePath))
     }
 
+    const params = buildCodexThreadResumeParams(currentRequest, currentRequest.workspacePath, currentRequest.sessionId)
     try {
-      return await sendRequest(
-        'thread/resume',
-        buildCodexThreadResumeParams(currentRequest, currentRequest.workspacePath, currentRequest.sessionId),
-      )
+      return await sendRequest('thread/resume', params)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
+      // 2026-12-20 实测 Codex 0.177.3：关闭临时路由后旧会话不能续聊，resume 也禁止改 provider。
+      // 仅 IDE 自己的临时线路缺失时按当前配置原生分叉，保留图文；不替用户迁移其他线路。
+      const missingProvider = /This chat uses model provider [“"'`]([\w-]+)[”"'`], which is no longer configured/.exec(message)?.[1]
+      if (missingProvider === codexSwitchProviderName) {
+        if (finished || child.killed || codexInterruptRequested) return null
+        const fork = await sendRequest('thread/fork', params)
+        const thread = isRecord(fork) && readRecord(fork, 'thread')
+        const id = thread && readString(thread, 'id')
+        if (!id || id === params.threadId) throw error
+        return fork
+      }
       if (!isCodexStaleResumedSession(message)) {
         throw error
       }

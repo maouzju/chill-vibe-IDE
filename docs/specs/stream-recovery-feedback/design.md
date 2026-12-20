@@ -220,3 +220,7 @@ Add/extend a `tests/theme-check.spec.ts` snapshot for `StreamingIndicator` with 
 
 服务端与渲染端共享传输错误判据，连续网关断流不进入原生分叉。单卡手动重连先撤销尚未执行的自动恢复，并在异步停止后核对流归属。启动恢复跳过已接手的卡片。
 只有 thread/resume 明确表示同一线程仍被占用时，才在同一个 app-server 内有限退避，等候覆盖旧进程中断宽限；这时尚未发送 turn/start。不能把写锁占用当成断流，否则空继续可能替换原始追问。持续冲突保留会话供手动处理。
+
+### Codex 历史会话的临时线路失效（2026-12-20）
+
+从历史打开或原卡继续时仍先按原号恢复。只有 Codex 在 `thread/resume` 明确拒绝已不存在的 IDE 临时线路 `chill_vibe_switch` 时，才用相同工作目录、模型、权限和指令调用 `thread/fork`，沿用当前路由。验证新号后沿正常 session 事件绑定卡片，再发送本轮一次。旧记录不改写，下一轮按新号恢复。不是丢档，不截断重放；其他自定义线路缺失不自动迁移。真机回环：`scripts/probe-codex-stale-resume.mts`。

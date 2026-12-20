@@ -164,3 +164,10 @@ Verification record (2026-10-16): `pnpm test` passed 3245 tests with 2 skipped; 
 - [x] 单卡双击从 2 次停止变为 1 次。隔离 Codex 0.177.3 回环，两个进程争用同一线程重现 active writer；旧写者 2.6 秒后退出，3.13 秒收到新答复，原追问仅请求一次。协议夹具另验主动取消和持续占用。
 - [x] 连续两次 EOF / 502 从误分叉改为原线程续传；无会话、配置、鉴权与无效模型反例不新增快速重试。
 - [x] 验证恢复后的终态：模拟桥延迟 900ms 返回请求回执时，原用例在订阅前丢掉 done，改为等待真实订阅后再发，延迟与普通回执都通过。未调整生产计时器。
+
+## 2026-12-20 v0.22.38：Codex IDE 临时线路失效（`61572b5`）
+
+- [x] 真实 Codex CLI 0.177.3，隔离配置、本地模拟 Responses（不是线上模型或打包桌面）：`node --import tsx scripts/probe-codex-stale-resume.mts` 通过。撤掉 `chill_vibe_switch` 后，原生分叉换到当前线路，分叉后的请求仍含原任务、图片和先前回复；下一轮沿新号继续，探针核对了每轮请求数和线路。空或缺失记录的对照没有发出模型请求。
+- [x] 定向 Node 协议夹具 `codex forks only a missing IDE routing provider and sends the pending prompt once` 通过：精确匹配时按 `thread/resume` → `thread/fork` → `turn/start`，只绑定一次新号、只提交一次本轮输入；`chill_vibe_switch_backup` 和 `external` 只尝试原号 resume，不分叉、不换号。
+- [x] 定向协议夹具验证：手动压缩只向已确认的新线程发送压缩指令，不发送聊天；分叉失败时忽略提前到达的新号通知，等待分叉时主动打断保留旧号，两条失败路径均不提交聊天回合。
+- 压缩专项证据来自协议夹具，未做额外实机压缩回环；本版本全量门禁另存发布证据。

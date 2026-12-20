@@ -263,6 +263,48 @@ test('native screenshots have a real archive reference on non-Codex targets, eve
   assert.ok(!prepared.prompt.includes(data))
 })
 const providers = Object.keys(models) as (keyof typeof models)[]
+test('a native Codex fork copies only transfer history and leaves the source thread recallable', async () => {
+  const oldThread = crypto.randomUUID()
+  const newThread = crypto.randomUUID()
+  const request = { ...requestFor([goal]), cardId: 'fork-source' }
+  const overflow = command('fork-overflow', 'TRANSFER-ONLY')
+  const initial = await createArchiveRecallRuntimeOverrides(request, [overflow])
+  assert.ok(initial?.bindTransfer)
+  assert.equal(initial.bindForkTransfer, undefined)
+  await initial.bindTransfer(oldThread)
+  await initial.cleanup()
+
+  const resumed = { ...request, sessionId: oldThread, modelTransfer: undefined }
+  const cardArchive = { hiddenReason: 'compact' as const, hiddenMessageCount: 1, messages: [goal] }
+  const cardOnly = await createArchiveRecallRuntimeOverrides({
+    ...resumed, sessionId: crypto.randomUUID(), archiveRecall: cardArchive,
+  })
+  assert.ok(cardOnly)
+  assert.equal(cardOnly.bindForkTransfer, undefined)
+  await cardOnly.cleanup()
+
+  const fork = await createArchiveRecallRuntimeOverrides({ ...resumed, archiveRecall: cardArchive })
+  assert.ok(fork?.bindForkTransfer, 'a resumed Codex transfer must be bindable after a successful native fork')
+  assert.deepEqual(
+    JSON.parse(await readFile(fork.contextFilePath, 'utf8')).messages.map((m: ChatMessage) => m.id),
+    [overflow.id, goal.id],
+  )
+  const nextRequest = { ...resumed, cardId: 'fork-next-turn', sessionId: newThread }
+  assert.equal(await createArchiveRecallRuntimeOverrides(nextRequest), null)
+  await fork.bindForkTransfer(newThread)
+  await fork.cleanup()
+
+  for (const sessionId of [oldThread, newThread]) {
+    const recall = await createArchiveRecallRuntimeOverrides({ ...nextRequest, sessionId })
+    assert.ok(recall, sessionId)
+    const snapshot = JSON.parse(await readFile(recall.contextFilePath, 'utf8'))
+    assert.deepEqual(snapshot.messages.map((m: ChatMessage) => m.id), [overflow.id])
+    const found = await callArchiveRecallTool('search_compacted_history', { query: 'TRANSFER-ONLY' }, snapshot)
+    assert.ok(found.content.some(part => part.type === 'text' && part.text.includes('itemId: fork-overflow')))
+    await recall.cleanup()
+  }
+})
+
 test('isolated USERPROFILE must not hide source tool results; explicit CLI homes remain authoritative',async () => {
   for (const source of ['gemini','codex'] as const) {
     const sid = crypto.randomUUID()
@@ -395,6 +437,7 @@ for (const source of providers) for (const target of providers) {
     const resumed = {...req,modelTransfer:undefined,sessionId:thread}
     const next = await createArchiveRecallRuntimeOverrides(resumed,[goal])
     assert.ok(next)
+    if (target !== 'codex') assert.equal(next.bindForkTransfer, undefined)
     assert.deepEqual(JSON.parse(await readFile(next.contextFilePath,'utf8')).messages.map((m:ChatMessage)=>m.id),[tool.id,goal.id])
     await next.bindTransfer?.(thread)
     await next.cleanup()

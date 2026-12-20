@@ -25,6 +25,7 @@ export type ArchiveRecallRuntimeOverrides = {
   claudeMcpConfig: WorkspaceAdminClaudeMcpConfig
   cleanup: () => Promise<void>
   bindTransfer?: (threadId: string) => Promise<void>
+  bindForkTransfer?: (threadId: string) => Promise<void>
 }
 
 const formatTomlString = (value: string) => `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
@@ -83,9 +84,10 @@ export const createArchiveRecallRuntimeOverrides = async (
     return null
   }
 
-  const bindTransfer = overflow.length && transferred
+  const writeTransfer = transferred
     ? (threadId: string) => atomicWriteHistoryFile(transferDir, transferKey(threadId), transferred.messages)
     : undefined
+  const bindTransfer = overflow.length ? writeTransfer : undefined
   if (request.sessionId) await bindTransfer?.(request.sessionId)
   // Claude keeps the MCP process alive after the turn. Reuse its per-session path on
   // resume; never point a later turn at a deleted temporary file or another tab.
@@ -121,6 +123,9 @@ export const createArchiveRecallRuntimeOverrides = async (
     runtimeArgs,
     contextFilePath,
     bindTransfer: request.sessionId ? undefined : bindTransfer,
+    // A native fork doesn't inherit IDE transfer files. Copy only the transfer archive
+    // after the new ID is validated, leaving the old thread and card archive untouched.
+    bindForkTransfer: isCodex && previous ? writeTransfer : undefined,
     claudeMcpConfig: { mcpServers: {
       [archiveRecallMcpServerName]: { command: process.execPath, args: [getArchiveRecallMcpScriptPath()], env: envEntries },
     } },

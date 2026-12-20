@@ -2297,6 +2297,11 @@ const buildFakeCodexEmptyRolloutResumeScript = (
     "    reply({ id: request.id, result: { thread: { id: 'thread-fork' } } })",
     '    return',
     '  }',
+    "  if (request.method === 'thread/compact/start' && request.id) {",
+    '    reply({ id: request.id, result: {} })',
+    "    reply({ method: 'item/completed', params: { item: { id: 'compact-item', type: 'contextCompaction' } } })",
+    '    return',
+    '  }',
     "  if (request.method === 'thread/start' && request.id) {",
     "    reply({ id: request.id, result: { thread: { id: 'thread-fresh', status: { type: 'active' } } } })",
     '    return',
@@ -6417,6 +6422,51 @@ test('codex forks only a missing IDE routing provider and sends the pending prom
   }
 })
 
+test('codex keeps the original thread bound if a fork announces a thread but fails', async () => {
+  const capturePath = path.join(os.tmpdir(), `cv-route-failed-${crypto.randomUUID()}.jsonl`)
+  const detail = 'This chat uses model provider “chill_vibe_switch”, which is no longer configured.'
+  const script = buildFakeCodexEmptyRolloutResumeScript(capturePath, detail).replace(
+    "reply({ id: request.id, result: { thread: { id: 'thread-fork' } } })",
+    "reply({ method: 'thread/started', params: { thread: { id: 'thread-fork' } } }); reply({ id: request.id, error: { message: 'fork failed' } })",
+  )
+  const sessions: string[] = []
+  try {
+    const events = await withFakeProviderCommand(
+      'codex', script,
+      workspacePath => captureProviderLogs(createRequest({
+        workspacePath, sessionId: 'original', prompt: 'keep this turn',
+      }), { onSession: id => { sessions.push(id) } }),
+    )
+    assert.deepEqual(events, [{ kind: 'error', message: 'fork failed' }])
+    assert.deepEqual(sessions, [])
+    assert.doesNotMatch(await readFile(capturePath, 'utf8'), /turn\/start/)
+  } finally {
+    await rm(capturePath, { force: true })
+  }
+})
+
+test('codex compacts only the validated routing fork and does not send a prompt', async () => {
+  const capturePath = path.join(os.tmpdir(), `cv-route-compact-${crypto.randomUUID()}.jsonl`)
+  const detail = 'This chat uses model provider “chill_vibe_switch”, which is no longer configured.'
+  const sessions: string[] = []
+  try {
+    const events = await withFakeProviderCommand(
+      'codex', buildFakeCodexEmptyRolloutResumeScript(capturePath, detail),
+      workspacePath => captureProviderLogs(createRequest({
+        workspacePath, sessionId: 'original', prompt: '/compact',
+      }), { onSession: id => { sessions.push(id) } }),
+    )
+    const frames = (await readFile(capturePath, 'utf8')).trim().split(/\r?\n/).map(line => JSON.parse(line))
+      .filter(f => /^(thread|turn)\//.test(f.method))
+    assert.deepEqual(events, [{ kind: 'done' }])
+    assert.deepEqual(sessions, ['thread-fork'])
+    assert.deepEqual(frames.map(f => f.method), ['thread/resume', 'thread/fork', 'thread/compact/start'])
+    assert.equal(frames[2].params.threadId, 'thread-fork')
+  } finally {
+    await rm(capturePath, { force: true })
+  }
+})
+
 test('codex waits for an active writer on resume before submitting the original prompt exactly once', async () => {
   const capturePath = path.join(os.tmpdir(), `cv-writer-${crypto.randomUUID()}.jsonl`)
   try {
@@ -6448,6 +6498,38 @@ test('a persistent active writer never starts a replacement thread or submits th
     const frames = await readFile(capturePath, 'utf8')
     assert.ok((frames.match(/thread\/resume/g)?.length ?? 0) > 1)
     assert.doesNotMatch(frames, /thread\/start|turn\/start/)
+  } finally {
+    await rm(capturePath, { force: true })
+  }
+})
+
+test('stopping while waiting for a routing fork preserves the saved thread and sends nothing', async () => {
+  const capturePath = path.join(os.tmpdir(), `cv-fork-stop-${crypto.randomUUID()}.jsonl`)
+  const script = buildFakeCodexEmptyRolloutResumeScript(
+    capturePath, 'This chat uses model provider “chill_vibe_switch”, which is no longer configured.',
+  ).replace("reply({ id: request.id, result: { thread: { id: 'thread-fork' } } })", 'void request')
+  try {
+    await withFakeProviderCommand('codex', script, async workspacePath => {
+      const sessions: string[] = []
+      const child = await launchProviderRun(createRequest({ workspacePath, sessionId: 'existing' }), {
+        onSession(id) { sessions.push(id) }, onDelta() {}, onLog() {}, onAssistantMessage() {}, onActivity() {},
+        onDone() {}, onError() {},
+      })
+      assert.ok(child)
+      try {
+        const start = Date.now()
+        while (!/thread\/fork/.test(await readFile(capturePath, 'utf8').catch(() => ''))) {
+          assert.ok(Date.now() - start < 10_000)
+          await new Promise(resolve => setTimeout(resolve, 20))
+        }
+        assert.equal(tryInterruptProviderTurn(child), true)
+        await new Promise<void>(resolve => child.once('close', () => resolve()))
+        assert.deepEqual(sessions, [])
+        assert.doesNotMatch(await readFile(capturePath, 'utf8'), /thread\/start|turn\/start/)
+      } finally {
+        if (!child.killed) child.kill()
+      }
+    })
   } finally {
     await rm(capturePath, { force: true })
   }

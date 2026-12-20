@@ -1414,6 +1414,7 @@ export type InterruptibleChild = ChildProcess & {
 // finishWithDone 释放进程；这两个兜底只在 app-server 不回应时把它硬杀掉，避免僵尸进程。
 const codexTurnInterruptAckTimeoutMs = 5_000
 const codexTurnInterruptSettleTimeoutMs = 8_000
+const codexRoutingForkTimeoutMs = 30_000
 
 // 停止一个 turn 时的路径选择：能软中断就软中断，否则如实返回 false 让调用方硬 kill。
 // 抽成纯函数是为了让"绝不静默失败"这条约束可被单测钉住——软中断一旦悄悄吞掉
@@ -3089,12 +3090,13 @@ const launchCodexAppServerRun = async (
     }
   }
   let waitingForWriter = false
+  let establishingRoutingFork = false
   ;(child as InterruptibleChild).interruptTurn = () => {
     if (finished || !emittedSessionId) {
       return false
     }
     // 尚未提交 turn/start，取消等待不会留下半个回合，不得按硬杀清掉原会话。
-    if (waitingForWriter) {
+    if (waitingForWriter || establishingRoutingFork) {
       finishWithDone()
       return true
     }
@@ -3257,7 +3259,8 @@ const launchCodexAppServerRun = async (
       const missingProvider = /This chat uses model provider [“"'`]([\w-]+)[”"'`], which is no longer configured/.exec(message)?.[1]
       if (missingProvider === codexSwitchProviderName) {
         if (finished || child.killed || codexInterruptRequested) return null
-        const fork = await sendRequest('thread/fork', params)
+        establishingRoutingFork = true
+        const fork = await sendRequest('thread/fork', params, codexRoutingForkTimeoutMs)
         const thread = isRecord(fork) && readRecord(fork, 'thread')
         const id = thread && readString(thread, 'id')
         if (!id || id === params.threadId) throw error
@@ -3296,6 +3299,7 @@ const launchCodexAppServerRun = async (
       try {
         return await startThreadOnce()
       } catch (error) {
+        if (establishingRoutingFork) throw error
         const message = error instanceof Error ? error.message : String(error)
         // 2026-12-18：手动停止后 23ms 就可能收到同线程续传，旧 writer 尚未退出。
         // 只重试明确未取得写权的 resume；重发整个回合可能把原追问变成空「继续」。
@@ -3501,7 +3505,9 @@ const launchCodexAppServerRun = async (
         const thread = readRecord(params, 'thread')
         const sessionId = thread ? readString(thread, 'id') : undefined
         const parentThreadId = thread ? readString(thread, 'parentThreadId') : undefined
-        if (parentThreadId) {
+        // 2026-12-20 协议夹具：先收到新号通知、后收到分叉失败会绑错卡。
+        // 临时线路恢复只接纳通过校验的 RPC 回包，失败或取消仍可用旧号重试。
+        if (parentThreadId || establishingRoutingFork) {
           return
         }
         if (sessionId && sessionId !== emittedSessionId) {
@@ -3740,11 +3746,14 @@ const launchCodexAppServerRun = async (
         throw new Error('Codex app-server did not return a thread id.')
       }
 
-      await archiveRecall?.bindTransfer?.(threadId).catch(() => {
+      const bindArchive = establishingRoutingFork ? archiveRecall?.bindForkTransfer : archiveRecall?.bindTransfer
+      await bindArchive?.(threadId).catch(() => {
         sink.onLog(language === 'en'
           ? 'Transferred history is available for this turn only. Saving its archive failed.'
           : '交接记录未能保存，超出窗口的原文仅本轮可查。')
       })
+      if (finished || child.killed || codexInterruptRequested) return
+      establishingRoutingFork = false
 
       if (threadId !== emittedSessionId) {
         emittedSessionId = threadId

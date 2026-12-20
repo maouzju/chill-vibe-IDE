@@ -33,9 +33,20 @@ with the same on-disk format the CLI itself writes.
 - `codex exec resume <id>` locates the rollout by scanning the sessions tree for the id in the
   filename.
 
-**Fork:** keep the original filename timestamp segment, swap the trailing uuid for the new one
-(`rollout-<ts>-<newId>.jsonl`, written into today's `YYYY/MM/DD` dir to keep scan freshness),
-rewrite `session_meta.payload.id`, truncate strictly before the cut line.
+The Codex fork keeps the source directory and filename timestamp, then swaps the trailing uuid
+for the new one (`rollout-<ts>-<newId>.jsonl`). It rewrites every retained `session_meta.payload.id`
+and any existing `session_meta.payload.session_id` to the same fresh id, then truncates strictly
+before the cut line. Leave the optional alias absent
+for legacy records. Do not replace ids inside conversation text, tool arguments, or tool outputs.
+Validate all retained metadata identities before saving. A rejected identity produces a diagnostic
+and the existing best-effort fallback without modifying the source. Use exclusive file creation
+for the new Codex rollout so an existing session can never be overwritten by a filename collision.
+
+Codex CLI 0.177.3 emits both fields. Updating only `id` leaves the fork internally inconsistent
+and can reject its next turn with HTTP 400. Ordinary conversation forks, completed-loop forks,
+and recovery checkpoints all reuse this planner, so the fix belongs here. Updating each caller
+separately or replacing ids throughout the complete transcript would respectively leave another
+entry point exposed or alter historical conversation/tool content.
 
 ## Fork-point mapping (R6)
 
@@ -90,8 +101,9 @@ retains the existing seeded-transcript fallback.
 
 ## Failure containment
 
-- Fork file surgery is synchronous-read/atomic-write (`writeFile` to final name; ids are fresh
-  UUIDs so no collision).
+- The planner validates Codex metadata before `writeFile` creates the new file with `flag: 'wx'`.
+  Existing source and destination files remain unchanged if identity checks or exclusive creation
+  fail. IO errors retain the existing null-result fallback and include a backend diagnostic.
 - If the forked session later fails to resume (corrupt tail, CLI mismatch), the existing
   stale-session fallbacks already recover into a fresh session; the forked card still holds its
   visible messages.

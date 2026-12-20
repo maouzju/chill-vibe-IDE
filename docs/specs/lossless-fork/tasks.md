@@ -25,3 +25,11 @@
 9. [x] `pnpm test:quality` + narrow unit tests green; merged to main; `pnpm electron:build`.
 10. [x] Reuse the native fork for stream-recovery/manual-resume checkpoint rollback, with red-first
     current-turn selection and renderer runtime coverage; keep seeded replay as graceful fallback.
+11. [x] 基于 GitHub `e376fbe`（0.22.38）独立修复 Codex 复制会话的双编号。
+    先在未修改业务代码的基线上复现失败，再仅修正共用复制函数，补充重复元数据、
+    旧格式、正文和工具历史保留、连续复制、校验失败及目标文件碰撞的回归用例。
+    交付源码只允许包含本问题的业务代码、测试和现有规格更新，排除本地模型核对功能。
+    干净基线先出现 8 项失败，修复后 40 项分叉用例全部通过，质量检查通过。
+12. [ ] 运行相关回归和质量检查，重新构建 Windows zip。使用 Codex CLI 0.177.3
+    在隔离数据中验证真实复制续聊、关闭重开、连续复制和旧格式续聊，并核对最终包。
+    按用户要求，不修改本地会话，也不替换正在运行的程序。

@@ -376,6 +376,9 @@ export const planCodexSessionFork = (
   sourceContent: string,
   options: PlanOptions,
 ): string | null => {
+  if (!options.newSessionId.trim()) {
+    return null
+  }
   const lines = splitSourceLines(sourceContent)
   const parsed = lines.map((line) => tryParseJson(line))
 
@@ -407,15 +410,46 @@ export const planCodexSessionFork = (
   }
 
   const keptLines = lines.slice(0, cutIndex).map((line, lineIndex) => {
-    if (lineIndex !== metaIndex) {
+    const meta = parsed[lineIndex]
+    if (!isRecord(meta) || meta.type !== 'session_meta' || !isRecord(meta.payload)) {
       return line
     }
-    const meta = parsed[metaIndex] as Record<string, unknown>
-    const payload = meta.payload as Record<string, unknown>
-    return JSON.stringify({ ...meta, payload: { ...payload, id: options.newSessionId } })
+    const payload: Record<string, unknown> = { ...meta.payload, id: options.newSessionId }
+    // 2026-12-20 复现于 0.177.3 格式，复制后旧 session_id 会使原生续聊报 HTTP 400。
+    // 同步所有保留的元数据别名。正文和工具结果可能引用旧编号，不能全局替换。
+    if (Object.hasOwn(payload, 'session_id')) {
+      payload.session_id = options.newSessionId
+    }
+    return JSON.stringify({ ...meta, payload })
   })
 
-  return `${keptLines.join('\n')}\n`
+  const metadata = parsed.slice(0, cutIndex).filter(
+    (entry) => isRecord(entry) && entry.type === 'session_meta',
+  )
+  if (metadata.some((entry) => isRecord(entry) && isRecord(entry.payload) &&
+    (entry.payload.id === options.newSessionId || entry.payload.session_id === options.newSessionId))) {
+    return null
+  }
+
+  const plan = `${keptLines.join('\n')}\n`
+  assertCodexForkIdentity(plan, options.newSessionId)
+  return plan
+}
+
+const assertCodexForkIdentity = (content: string, sessionId: string) => {
+  let metadataCount = 0
+  for (const line of splitSourceLines(content)) {
+    const entry = tryParseJson(line)
+    if (!isRecord(entry) || entry.type !== 'session_meta') continue
+    metadataCount += 1
+    if (!isRecord(entry.payload) || entry.payload.id !== sessionId ||
+      (Object.hasOwn(entry.payload, 'session_id') && entry.payload.session_id !== sessionId)) {
+      throw new Error('Codex fork metadata IDs conflict. No session copy was saved. The source session is unchanged.')
+    }
+  }
+  if (metadataCount === 0) {
+    throw new Error('Codex fork metadata is missing. No session copy was saved. The source session is unchanged.')
+  }
 }
 
 const extractGeminiMessageText = (content: unknown): string => {
@@ -806,9 +840,10 @@ export const forkProviderSession = async (
     if (forkedName === path.basename(sourcePath)) {
       return null
     }
-    await fs.promises.writeFile(path.join(path.dirname(sourcePath), forkedName), plan, 'utf8')
+    await fs.promises.writeFile(path.join(path.dirname(sourcePath), forkedName), plan, { encoding: 'utf8', flag: 'wx' })
     return newSessionId
-  } catch {
+  } catch (error) {
+    console.warn(`[session-fork] ${options.provider} native copy failed. The source session is unchanged.`, error)
     return null
   }
 }

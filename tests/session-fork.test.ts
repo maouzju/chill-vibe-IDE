@@ -392,6 +392,76 @@ describe('inclusive assistant boundary for completed loop runs', () => {
 })
 
 describe('planCodexSessionFork', () => {
+  it('rewrites both modern metadata IDs while preserving every retained history line', () => {
+    const metadata = JSON.parse(codexMetaLine)
+    metadata.payload.session_id = srcCodexId
+    metadata.payload.source = 'vscode'
+    const toolLines = [
+      JSON.stringify({ type: 'response_item', payload: {
+        type: 'function_call', name: 'exec_command', call_id: 'call-original',
+        arguments: JSON.stringify({ cmd: `echo ${srcCodexId}` }),
+      } }),
+      JSON.stringify({ type: 'response_item', payload: {
+        type: 'function_call_output', call_id: 'call-original', output: srcCodexId,
+      } }),
+    ]
+    const originalLines = buildCodexFixture().trimEnd().split('\n')
+    originalLines[0] = JSON.stringify(metadata)
+    originalLines.splice(3, 0, ...toolLines)
+    const source = originalLines.join('\n') + '\n'
+    const plan = planCodexSessionFork(source, {
+      newSessionId: newCodexId,
+      forkPoint: { content: '问题二', createdAtMs: Date.parse('2026-07-01T10:05:00.000Z') },
+    })
+
+    assert.ok(plan)
+    const copiedLines = plan.trimEnd().split('\n')
+    assert.deepEqual(JSON.parse(copiedLines[0]!), {
+      ...metadata, payload: { ...metadata.payload, id: newCodexId, session_id: newCodexId },
+    })
+    assert.deepEqual(copiedLines.slice(1), originalLines.slice(1, 6))
+    assert.equal(originalLines.join('\n') + '\n', source)
+  })
+
+  it('keeps legacy metadata without adding a session_id field', () => {
+    const plan = planCodexSessionFork(buildCodexFixture(), {
+      newSessionId: newCodexId,
+      forkPoint: { content: '问题二' },
+    })
+    assert.ok(plan)
+    const metadata = JSON.parse(plan.split('\n')[0]!)
+    assert.equal(metadata.payload.id, newCodexId)
+    assert.equal(Object.hasOwn(metadata.payload, 'session_id'), false)
+  })
+
+  it('normalizes every retained metadata record, including already inconsistent aliases', () => {
+    const lines = buildCodexFixture().trimEnd().split('\n')
+    const modern = JSON.parse(codexMetaLine)
+    modern.payload.session_id = 'older-parent-session'
+    lines[0] = JSON.stringify(modern)
+    lines.splice(3, 0, JSON.stringify({ ...modern, timestamp: '2026-07-01T10:00:29.000Z' }))
+    const plan = planCodexSessionFork(lines.join('\n') + '\n', {
+      newSessionId: newCodexId,
+      forkPoint: { content: '回答一', afterAssistant: true },
+    })
+    assert.ok(plan)
+    const metadata = plan.trimEnd().split('\n').map(line => JSON.parse(line))
+      .filter(entry => entry.type === 'session_meta')
+    assert.equal(metadata.length, 2)
+    for (const entry of metadata) {
+      assert.equal(entry.payload.id, newCodexId)
+      assert.equal(entry.payload.session_id, newCodexId)
+    }
+  })
+
+  for (const newSessionId of ['', '   ', srcCodexId]) {
+    it(`refuses an empty or reused fork identity ${JSON.stringify(newSessionId)}`, () => {
+      assert.equal(planCodexSessionFork(buildCodexFixture(), {
+        newSessionId, forkPoint: { content: '问题二' },
+      }), null)
+    })
+  }
+
   it('rewrites the session_meta id and truncates before the fork point', () => {
     const plan = planCodexSessionFork(buildCodexFixture(), {
       newSessionId: newCodexId,
@@ -710,6 +780,85 @@ describe('planCodexSessionFork', () => {
 })
 
 describe('forkProviderSession', () => {
+  it('reports an identity-validation failure before writing and preserves the source', async (context) => {
+    const folder = fs.mkdtempSync(path.join(tmpDir, 'codex-invalid-identity-'))
+    const sourcePath = path.join(folder, `rollout-test-${srcCodexId}.jsonl`)
+    const source = buildCodexFixture().replace(
+      codexMetaLine + '\n', codexMetaLine + '\n' + JSON.stringify({ type: 'session_meta', payload: null }) + '\n',
+    )
+    fs.writeFileSync(sourcePath, source)
+    const warnings = context.mock.method(console, 'warn', () => {})
+    const id = await forkProviderSession({
+      provider: 'codex', workspacePath: folder, sessionId: srcCodexId,
+      forkPoint: { content: '问题二' },
+    }, { findCodexRolloutFile: () => sourcePath })
+    assert.equal(id, null)
+    assert.deepEqual(fs.readdirSync(folder), [path.basename(sourcePath)])
+    assert.equal(fs.readFileSync(sourcePath, 'utf8'), source)
+    assert.equal(warnings.mock.callCount(), 1)
+    assert.match(String(warnings.mock.calls[0]?.arguments[1]), /metadata IDs conflict/)
+  })
+
+  it('never overwrites an existing Codex rollout if a generated filename collides', async (context) => {
+    const folder = fs.mkdtempSync(path.join(tmpDir, 'codex-collision-'))
+    const sourcePath = path.join(folder, `rollout-test-${srcCodexId}.jsonl`)
+    const destination = path.join(folder, `rollout-test-${newCodexId}.jsonl`)
+    const source = buildCodexFixture()
+    fs.writeFileSync(sourcePath, source)
+    fs.writeFileSync(destination, 'existing conversation')
+    context.mock.method(crypto, 'randomUUID', () => newCodexId)
+    const warnings = context.mock.method(console, 'warn', () => {})
+    const id = await forkProviderSession({
+      provider: 'codex', workspacePath: folder, sessionId: srcCodexId,
+      forkPoint: { content: '问题二' },
+    }, { findCodexRolloutFile: () => sourcePath })
+    assert.equal(id, null)
+    assert.equal(fs.readFileSync(sourcePath, 'utf8'), source)
+    assert.equal(fs.readFileSync(destination, 'utf8'), 'existing conversation')
+    assert.equal(warnings.mock.callCount(), 1)
+  })
+
+  for (const modern of [false, true]) {
+    it(`safely forks ${modern ? 'modern' : 'legacy'} Codex files repeatedly at both boundaries`, async () => {
+      const folder = fs.mkdtempSync(path.join(tmpDir, 'codex-identities-'))
+      const sourcePath = path.join(folder, `rollout-2026-07-01T10-00-00-${srcCodexId}.jsonl`)
+      const lines = buildCodexFixture().trimEnd().split('\n')
+      const meta = JSON.parse(lines[0]!)
+      if (modern) meta.payload.session_id = srcCodexId
+      lines[0] = JSON.stringify(meta)
+      const source = lines.join('\n') + '\n'
+      fs.writeFileSync(sourcePath, source, 'utf8')
+      const snapshots = new Map([[sourcePath, source]])
+      const ids = new Set([srcCodexId])
+      const copy = async (parentPath: string, parentId: string, afterAssistant: boolean) => {
+        const id = await forkProviderSession({
+          provider: 'codex', workspacePath: folder, sessionId: parentId,
+          forkPoint: afterAssistant
+            ? { content: '回答一', afterAssistant: true }
+            : { content: '问题二' },
+        }, { findCodexRolloutFile: () => parentPath })
+        assert.ok(id)
+        assert.equal(ids.has(id), false)
+        ids.add(id)
+        const file = path.join(folder, `rollout-2026-07-01T10-00-00-${id}.jsonl`)
+        const content = fs.readFileSync(file, 'utf8')
+        const payload = JSON.parse(content.split('\n')[0]!).payload
+        assert.equal(payload.id, id)
+        assert.equal(payload.session_id, modern ? id : undefined)
+        assert.deepEqual(content.trimEnd().split('\n').slice(1), lines.slice(1, 4))
+        for (const [oldPath, oldContent] of snapshots) {
+          assert.equal(fs.readFileSync(oldPath, 'utf8'), oldContent)
+        }
+        snapshots.set(file, content)
+        return { id, file }
+      }
+      const first = await copy(sourcePath, srcCodexId, false)
+      await copy(sourcePath, srcCodexId, true)
+      await copy(first.file, first.id, true)
+      assert.equal(fs.readdirSync(folder).length, 4)
+    })
+  }
+
   it('forks a Claude session file next to the source without touching it', async () => {
     const projectDir = path.join(tmpDir, 'claude-project')
     fs.mkdirSync(projectDir, { recursive: true })

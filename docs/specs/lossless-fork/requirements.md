@@ -36,6 +36,13 @@ Tool outputs, thinking, and long history are lost. The user requirement is expli
    native fork mechanism before falling back to seeded transcript replay. The fork is cut before
    the current unfinished user turn, then that turn alone is replayed into the new native session.
    Failure/ambiguity still degrades safely to the existing seeded path.
+9. **R9 — Consistent Codex identity.** Every retained `session_meta.payload.id` must equal the
+   fresh fork id. When `session_id` exists, it must equal that same id. Legacy metadata without
+   `session_id` must remain compatible. Conversation text and tool records must retain their
+   original bytes, including any historical references to an older session id.
+10. **R10 — Validate before saving.** Validate the fork's metadata identity before writing its new
+    file. A failed validation must report a diagnostic and leave the source session unchanged.
+    A filename collision must preserve the existing file.
 
 ## Non-goals
 

@@ -17,7 +17,7 @@ const createState = () =>
       brainstormCardEnabled: true,
       requestModels: {
         codex: 'gpt-5.5',
-        claude: 'claude-opus-5-5',
+        claude: 'claude-opus-5-6',
       },
       modelReasoningEfforts: {
         codex: {},
@@ -239,7 +239,7 @@ test('brainstorm card lets users choose the request model per card', async ({ pa
 
   await expect(modelSelect).toBeVisible()
   await modelSelect.click()
-  await page.getByRole('option', { name: 'Opus 5.5' }).click()
+  await page.getByRole('option', { name: 'Opus 5.6' }).click()
 
   await page.locator('.brainstorm-textarea').fill('Pitch three directions for a calmer empty state.')
   await page.locator('.brainstorm-count-input').fill('1')
@@ -248,7 +248,7 @@ test('brainstorm card lets users choose the request model per card', async ({ pa
   await expect.poll(() => readBrainstormRequests(page)).toEqual([
     {
       provider: 'claude',
-      model: 'claude-opus-5-5',
+      model: 'claude-opus-5-6',
       prompt: 'Pitch three directions for a calmer empty state.',
     },
   ])

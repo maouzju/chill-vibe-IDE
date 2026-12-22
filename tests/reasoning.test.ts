@@ -93,6 +93,23 @@ describe('reasoning helpers', () => {
     assert.equal(isClaudeAlwaysThinkingModel(undefined), false)
   })
 
+  it('Sonnet 5.6 supports automatic effort without allowing thinking to be disabled', () => {
+    for (const id of ['sonnet','sonnet-5.6','claude-sonnet-5-6','claude-sonnet-5-6[1m]']) {
+      assert.equal(isClaudeAlwaysThinkingModel(id), true)
+      assert.equal(toClaudeEffortFlagValue(id,'auto',false), null)
+      assert.equal(toClaudeEffortFlagValue(id,'high',true), 'high')
+    }
+    assert.equal(isClaudeAlwaysThinkingModel('claude-sonnet-5-5'), false)
+  })
+
+  it('Opus 5.6 always thinks but still supports automatic effort and the Opus default', () => {
+    assert.equal(isClaudeAlwaysThinkingModel('claude-opus-5-6'), true)
+    assert.equal(getDefaultReasoningEffortForModel('claude','claude-opus-5-6'), 'max')
+    assert.equal(toClaudeEffortFlagValue('claude-opus-5-6','auto',false), null)
+    assert.equal(toClaudeEffortFlagValue('claude-opus-5-6','xhigh',true), 'xhigh')
+    assert.equal(normalizeReasoningEffortForModel('claude','claude-opus-5-6','auto'), 'auto')
+  })
+
   it('defaults Fable to high while other models keep their provider default', () => {
     // Fable's official default is high; max is prone to overthinking there.
     assert.equal(getDefaultReasoningEffortForModel('claude', 'claude-fable-5-1'), 'high')

@@ -17,14 +17,14 @@ test('a default model beaten by a built-in successor triggers one suggestion per
     suggestions.map(({ provider, from, to }) => ({ provider, from, to })),
     [
       { provider: 'codex', from: 'gpt-6-sol', to: 'gpt-6.2-sol' },
-      { provider: 'claude', from: 'claude-sonnet-5', to: 'claude-sonnet-5-5' },
+      { provider: 'claude', from: 'claude-sonnet-5', to: 'claude-sonnet-5-6' },
     ],
   )
 })
 
 test('no suggestion when the default is already the newest of its tier or a custom name', () => {
   assert.deepEqual(
-    findModelUpgradeSuggestions({ codex: 'gpt-6.2-sol', claude: 'claude-sonnet-5-5' }, []),
+    findModelUpgradeSuggestions({ codex: 'gpt-6.2-sol', claude: 'claude-sonnet-5-6' }, []),
     [],
   )
   assert.deepEqual(
@@ -44,11 +44,20 @@ test('Astra upgrade suggestions point both legacy Astra ids to GPT-6.3 Astra', (
   )
 })
 
+test('both legacy Opus defaults go straight to 5.6 without rewriting saved choices', () => {
+  for (const from of ['claude-opus-5', 'claude-opus-5-5']) {
+    const key = 'claude:' + from + '>claude-opus-5-6'
+    assert.deepEqual(findModelUpgradeSuggestions({claude:from}, []),
+      [{provider:'claude', from, to:'claude-opus-5-6', key}])
+    assert.deepEqual(findModelUpgradeSuggestions({claude:from}, [key]), [])
+  }
+})
+
 test('an acknowledged suggestion is never shown again', () => {
-  const [first] = findModelUpgradeSuggestions({ codex: 'gpt-6-sol', claude: 'claude-opus-5-5' }, [])
+  const [first] = findModelUpgradeSuggestions({ codex: 'gpt-6-sol', claude: 'claude-opus-5-6' }, [])
   assert.ok(first)
   assert.deepEqual(
-    findModelUpgradeSuggestions({ codex: 'gpt-6-sol', claude: 'claude-opus-5-5' }, [first.key]),
+    findModelUpgradeSuggestions({ codex: 'gpt-6-sol', claude: 'claude-opus-5-6' }, [first.key]),
     [],
   )
 })
@@ -91,7 +100,7 @@ test('a fresh install is not nagged, but a saved state from before this feature 
   assert.deepEqual(legacy.acknowledgedModelUpgrades, [])
   assert.equal(
     findModelUpgradeSuggestions(legacy.requestModels, legacy.acknowledgedModelUpgrades).length,
-    1,
+    2,
   )
 })
 

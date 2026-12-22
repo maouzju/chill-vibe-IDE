@@ -17,7 +17,7 @@ type StreamContextUsageEvent = { used?: number; size?: number; reset?: true }
 | --- | --- |
 | `stream_event` / `message_start` | `event.message.usage`，请求一发出就有输入侧 |
 | `stream_event` / `message_delta` | `event.usage`（不是 `delta.usage`），补上最终输出 |
-| `result` | `modelUsage[*].contextWindow` → `size` |
+| `result` | `modelUsage[*].contextWindow` → `size`；先匹配主模型，再匹配 CLI 的 [1m] 变体。启动前推断见 [Claude 窗口](../claude-window-inference/design.md)。 |
 | `system` / `compact_boundary` | `reset`；`trigger !== 'manual'` 时另发 `compaction` 活动 |
 
 只认 `parent_tool_use_id` 为空的事件（主线程），缺省、`null` 和空白字符串按同一口径处理。`message_delta` 没带输入侧字段时不报，避免占用骤降成只有输出。
@@ -32,6 +32,8 @@ type StreamContextUsageEvent = { used?: number; size?: number; reset?: true }
 `thread/tokenUsage/updated`：`used = tokenUsage.last.totalTokens`，`size = tokenUsage.modelContextWindow`。
 只认根线程（`threadId === emittedSessionId`）。手动压缩请求期间不上报用量，压缩活动完成时发 `reset`。
 未实测真实线上载荷（本机中转站 401），按「乱序也安全」写。
+
+2026-12-21：Codex 0.177.3 把自动淘汰旧音频也报为 contextCompaction，协议没有原因。去重后只核对根回合自动事件：限时异步读 thread.path 的末尾，匹配线程、回合、完成项及相邻的原生记录。仅当无压缩响应且保留原历史序列和音频工具结果时静默，不能凭占比、频率或文件名推断。缺证据沿用原处理。核对期间保持后续通知顺序；不传输、打印或持久化媒体内容。
 
 ## 渲染端
 

@@ -60,6 +60,21 @@ test('a new Codex transfer keeps long tool evidence across the real request sche
   assert.equal(requestFor(messages, {resumeSessionId:'already-started'}).modelTransfer, undefined)
 })
 
+test('Claude transfer uses inferred or configured windows without assuming every model is 200k', async () => {
+  const req = requestFor([goal, message('large','assistant','x'.repeat(240000)+'TAIL')])
+  const sent = async (model: string, config = {}) =>
+    (await prepareModelTransfer({...req, provider:'claude',model}, {...env,...config}))?.prompt.includes('TAIL')
+  for (const model of ['claude-opus-5-6','claude-sonnet-5-6','claude-opus-6','custom[1m]', 'custom-512k']) {
+    assert.equal(await sent(model),true,model)
+  }
+  assert.equal(await sent('opaque',{CLAUDE_CODE_MAX_CONTEXT_TOKENS:'400000'}),true)
+  assert.equal(await sent('claude-opus-6',{CLAUDE_CODE_DISABLE_1M_CONTEXT:'1'}),false)
+  assert.equal(await sent('tiny-64k'),false)
+  assert.equal(await sent('opaque'),false)
+  assert.equal(await sent('gpt-125m'),false)
+  assert.equal(await sent('claude-opus-6',{CLAUDE_CODE_MAX_CONTEXT_TOKENS:'64000'}),false)
+})
+
 test('archive reads can reach the middle and end of an oversized result without CLI truncation', async () => {
   const snapshot = {hiddenReason:'compact',hiddenMessageCount:1,messages:[command('file', 'A'.repeat(16_000) + 'MID-POINT' + 'B'.repeat(35_000) + 'LAST-BYTE')]}
   let content = ''
@@ -220,6 +235,11 @@ test('catch-up trusts the renderer suffix even for equal timestamps, and budgets
   assert.ok(!prepared.prompt.includes('START-ONLY') && !prepared.prompt.includes('OPENING-GOAL'))
   assert.ok(prepared.overflow.some(m=>m.content.includes('BIG-LOG')))
   assert.ok(prepared.prompt.includes('DECIDED-TO-KEEP') || prepared.overflow.some(m=>m.content.includes('DECIDED-TO-KEEP')))
+  const resumed = {...req, model:'claude-opus-6', modelTransfer:{
+    ...req.modelTransfer!, priorUsage:{size:1000000,used:190000},
+  }}
+  assert.ok((await prepareModelTransfer(resumed,env))?.prompt.includes('BIG-LOG'))
+  assert.ok(!(await prepareModelTransfer(resumed,{...env,CLAUDE_CODE_DISABLE_1M_CONTEXT:'1'}))?.prompt.includes('BIG-LOG'))
 })
 
 test('a trimmed user upload stays readable when its caption still fits', async () => {

@@ -3,7 +3,8 @@ import { after, describe, it } from 'node:test'
 import fs from 'fs'
 import path from 'path'
 import os from 'os'
-import { forkSessionRequestSchema } from '../shared/schema.ts'
+import { chatRequestSchema, forkSessionRequestSchema } from '../shared/schema.ts'
+import * as forks from '../server/session-fork.ts'
 
 import {
   forkProviderSession,
@@ -71,6 +72,53 @@ const queueLine = JSON.stringify({
 })
 
 const unparseableLine = 'this is not json {'
+
+it('failed Claude continuations fork at the actual tool progress, never at the earlier user prompt', async () => {
+  const source = path.join(tmpDir, srcClaudeId + '.jsonl')
+  const request = chatRequestSchema.parse({
+    provider: 'claude', sessionId: srcClaudeId, workspacePath: tmpDir, prompt: '',
+    model: 'claude-opus-5-6', recoverClaudeFailedTip: true,
+  })
+  assert.equal(request.recoverClaudeFailedTip, true)
+  const entry = (row: object) => JSON.stringify({ sessionId: srcClaudeId, ...row })
+  const failure = (id: string, parentUuid: string, status = 400) => entry({
+    type: 'assistant', uuid: id, parentUuid, isApiErrorMessage: true, apiErrorStatus: status,
+    message: { role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text: 'API Error: ' + status }] },
+  })
+  const nudge = (uuid: string, parentUuid: string, text = 'Please continue.') => entry({
+    type: 'user', promptSource: 'sdk', uuid, parentUuid, message: { role: 'user', content: [{ type: 'text', text }] },
+  })
+  const progress = [
+    entry({ type: 'system', subtype: 'compact_boundary', uuid: 'c' }),
+    entry({ type: 'user', uuid: 'summary', isCompactSummary: true, message: { role: 'user', content: 'summary' } }),
+    entry({ type: 'assistant', uuid: 'work', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'tool-1' }] } }),
+    claudeToolResultEntry({ uuid: 'progress', text: 'completed edit', timestamp: '2026-12-22T05:06:00.000Z' }),
+  ]
+  const tail = [nudge('u1', 'progress'), failure('e1', 'u1'), queueLine, nudge('u2', 'e1'),
+    entry({ type: 'attachment', attachment: { type: 'environment' }, parentUuid: 'u2', uuid: 'env' }),
+    entry({ type: 'attachment', attachment: { type: 'mcp_instructions_delta' }, parentUuid: 'env', uuid: 'm' }),
+    entry({ type: 'attachment', attachment: { type: 'instructions' }, parentUuid: 'm', uuid: 'rules' }),
+    entry({ type: 'attachment', attachment: { type: 'todo_reminder' }, parentUuid: 'rules', uuid: 'r' }),
+    entry({ type: 'api-request' }), entry({ type: 'mode', mode: 'normal' }), failure('e2', 'r')]
+  const attempt = async (lines: string[]) => {
+    const original = lines.join('\n') + '\n'
+    fs.writeFileSync(source, original)
+    const target = await forks.forkClaudeFailedContinuation(srcClaudeId, () => source)
+    assert.equal(fs.readFileSync(source, 'utf8'), original)
+    return target
+  }
+  const copied = await attempt([...progress, ...tail])
+  assert.ok(copied && copied !== srcClaudeId)
+  assert.deepEqual(fs.readFileSync(path.join(tmpDir, copied + '.jsonl'), 'utf8').trim().split('\n').map(s => JSON.parse(s)),
+    progress.map(s => ({ ...JSON.parse(s), sessionId: copied })))
+  for (const invalid of [
+    tail.slice(0, 2), [...tail.slice(0, -1), failure('e2', 'r', 503)],
+    [...tail, nudge('new', 'e2', 'new request')], [...tail, unparseableLine],
+    [...tail.slice(0, -1), failure('e2', 'different-branch')],
+    tail.map(s => s.replace('todo_reminder', 'task_notification')),
+    [...tail.slice(0, 3), nudge('u2', 'e1', 'new instructions'), ...tail.slice(4)],
+  ]) assert.equal(await attempt([...progress, ...invalid]), null)
+})
 
 const buildClaudeFixture = () =>
   [

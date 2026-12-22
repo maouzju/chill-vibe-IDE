@@ -211,6 +211,10 @@ This section governs agents working on **this Chill Vibe IDE repository**. It is
 
 ## Known Pitfalls
 
+- **Claude 新模型显示 200K 不一定是实际限制。** 2.1.322 对未知 claude-* 可能忽略 MAX_CONTEXT_TOKENS。先用同一个模型比对 CLI 启动参数、实际上游 ID 和 result.modelUsage；1M 提示只在 CLI 边界加，别改存档或仅抬高前端分母。见 claude-window-inference。
+
+- **2026-12-21：Codex 的 contextCompaction 也可能只是淘汰旧音频。** 0.177.3 实测未触及 token 阈值仍反复上报，误建隐藏 /compact 会折叠聊天。按同一完成项的原生记录核对，不能按占比或间隔吞掉真实压缩。见 context-usage-auto-compact。
+
 - **2026-12-20：Codex 0.177.3 历史续聊锁定旧 provider**。IDE 临时线路撤掉后，给 `thread/resume` 指定新 `modelProvider` 仍会被拒。只对明确缺失的 IDE 临时线路使用原生 `thread/fork`，不能把它当空记录。见 `stream-recovery-feedback` 与 `scripts/probe-codex-stale-resume.mts`。
 
 - 模拟桌面流时，mock 的请求记录或状态包含新 streamId 不代表页面已订阅。没有重放缓冲的夹具须等 `hasDesktopStreamSubscription` 再发终态；见 `tests/stream-recovery-runtime.spec.ts`。
@@ -966,3 +970,4 @@ A living list of traps that have wasted time before. **When you hit a new pitfal
 | 571 | 用实际归档验证 Gemini → Codex 时，工具 ID 全部对得上却 0/86 条长结果被补回。 | 隔离进程的 os.homedir() 可能是临时 USERPROFILE；交接读取复用原生会话探测的候选家目录后 86/86。显式 GEMINI_CLI_HOME、CODEX_HOME 或 CLAUDE_CONFIG_DIR 不得跨目录兜底。守卫 model-transfer 的 isolated USERPROFILE。 |
 | 572 | Codex CLI 0.179.0 可连续 19 秒不转发工具参数增量，旧 90 秒首字时限也会截断首输出等了 302 秒才成功的请求。 | 按线程与回合关联代理活动，逐片续静默时钟，合并显示计数且不重置重试预算。应用管理的 CLI 和代理传输时限多留一分钟，见 `docs/specs/codex-silence`。 |
 | 573 | Windows 临时目录有时返回 8.3 短路径，`where.exe` 返回长路径，导致测试误选已安装的真实 CLI。 | 把测试 shim 目录用 `realpath` 展开后放进 PATH，启动前核对命令实际落在该目录。 |
+| 574 | Claude 2.1.322 的 API 错误既发合成 assistant 又发 result，重复续传还会把每次「继续」拼入下次请求。普通回滚可能丢掉压缩后的工具进度。 | 以协议标志分流报错；只在原生父链证实连续拒绝时裁剪副本。重启 CLI 会重发环境和 MCP 提示；用真实 CLI 加本地模拟端点验证常驻与重新启动两条路径，见 stream-recovery-feedback。 |

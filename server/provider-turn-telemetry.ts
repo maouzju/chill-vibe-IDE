@@ -70,25 +70,27 @@ export const isClaudeNoOpTaskNotificationResult = (event: Record<string, unknown
   event.num_turns === 0 &&
   readRecord(event.origin)?.kind === 'task-notification'
 
-// 上下文窗口来自 CLI 自报的 modelUsage[*].contextWindow。一个回合可能横跨多个
-// 模型（子 agent 常用更便宜的档），此时取最大窗口：used 是各模型 token 之和，
-// 配最大窗口会**低估**占用率。这个方向是刻意的——宁可少报警，也不要在多模型
-// 回合里虚报"上下文快满了"把用户吓去做无谓的压缩。
-const readContextWindow = (event: Record<string, unknown>): number | undefined => {
+// 占用只统计主线程；子代理可能有更大的窗口。仅在旧事件无法归属时保留最大值兜底。
+export const readClaudeContextWindow = (event: Record<string, unknown>, model?: string): number | undefined => {
   const modelUsage = readRecord(event.modelUsage)
   if (!modelUsage) {
     return undefined
   }
 
   let largest: number | undefined
-  for (const entry of Object.values(modelUsage)) {
+  const normalized = (id: string) => id.trim().toLowerCase().replace(/\[1m\]$/, '')
+  let equivalent: number | undefined
+  for (const [id, entry] of Object.entries(modelUsage)) {
     const window = readFiniteNumber(readRecord(entry)?.contextWindow)
-    if (window !== undefined && (largest === undefined || window > largest)) {
+    if (window === undefined || !Number.isSafeInteger(window) || window <= 0) continue
+    if (model && id.toLowerCase() === model.trim().toLowerCase()) return window
+    if (model && normalized(id) === normalized(model)) equivalent = window
+    if (largest === undefined || window > largest) {
       largest = window
     }
   }
 
-  return largest
+  return equivalent ?? largest
 }
 
 /**
@@ -100,6 +102,7 @@ const readContextWindow = (event: Record<string, unknown>): number | undefined =
  */
 export const readClaudeTurnUsage = (
   event: Record<string, unknown>,
+  model?: string,
 ): ProviderTurnUsage | undefined => {
   const usage = readRecord(event.usage)
   if (!usage) {
@@ -128,7 +131,7 @@ export const readClaudeTurnUsage = (
 
   return {
     used,
-    size: readContextWindow(event),
+    size: readClaudeContextWindow(event, model),
     inputTokens,
     outputTokens,
     cacheReadTokens,
@@ -144,10 +147,6 @@ export const readClaudeTurnUsage = (
 // （pitfall #322），带工具调用的回合会远超窗口大小，不能当「现在占了多少」。
 // 占用要看最近一次主线程请求：它的输入侧就是此刻整段上下文。
 // ---------------------------------------------------------------------------
-
-/** Claude `result` 事件里 CLI 自报的上下文窗口（多模型时取最大）。 */
-export const readClaudeContextWindow = (event: Record<string, unknown>): number | undefined =>
-  readContextWindow(event)
 
 /**
  * 读出一次 Claude **主线程**请求的上下文占用（输入侧含两类缓存 + 输出）。

@@ -228,6 +228,12 @@ export class ClaudeSessionPool {
     return this.entries.get(key)?.state === 'turn-active'
   }
 
+  canReplaceFailedSession(key: string, sessionId: string) {
+    const entry = this.entries.get(key)
+    return !entry || (entry.sessionId === sessionId && entry.state === 'idle' &&
+      !entry.pendingUnsolicited && entry.meta.backgroundWorkPending !== true && !entry.observer?.hasLiveAgents?.())
+  }
+
   observeProcess(key: string, child: ClaudeSessionPoolChild, observer: NonNullable<PoolEntry['observer']>) {
     const entry = this.entries.get(key)
     if (!entry || entry.child !== child || entry.observer) return false

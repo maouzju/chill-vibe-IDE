@@ -37,8 +37,8 @@ describe('model helpers', () => {
     assert.equal(DEFAULT_GIT_AGENT_MODEL, 'gpt-6-luna medium')
   })
 
-  it('uses Opus 5.5 as the Claude default', () => {
-    assert.equal(DEFAULT_CLAUDE_MODEL, 'claude-opus-5-5')
+  it('uses Opus 5.6 as the Claude default', () => {
+    assert.equal(DEFAULT_CLAUDE_MODEL, 'claude-opus-5-6')
   })
 
   it('resolves configured defaults and preserves stored default selections', () => {
@@ -99,7 +99,9 @@ describe('model helpers', () => {
         'claude-fable-5-1',
         'claude-fable-5',
         DEFAULT_CLAUDE_MODEL,
+        'claude-opus-5-5',
         'claude-opus-5',
+        'claude-sonnet-5-6',
         'claude-sonnet-5-5',
         'claude-sonnet-5',
         'claude-sonnet-4-6',
@@ -121,7 +123,7 @@ describe('model helpers', () => {
     assert.equal(normalizeModel('claude', 'claude-haiku-4-5-20251001'), 'claude-haiku-4-5-20251001')
   })
 
-  it('resolves Fable 5.2 and Sonnet 5.5 aliases while keeping stored legacy ids usable', () => {
+  it('resolves Fable 5.2 and Sonnet 5.6 aliases while keeping stored legacy ids usable', () => {
     // 裸别名跟随最新一代（与官方 `sonnet` 别名语义一致）。
     assert.equal(resolveSlashModel('claude', 'fable'), 'claude-fable-5-2')
     assert.equal(resolveSlashModel('claude', 'fable-5.2'), 'claude-fable-5-2')
@@ -133,8 +135,10 @@ describe('model helpers', () => {
     assert.equal(resolveSlashModel('claude', 'fable-5'), 'claude-fable-5')
     assert.equal(resolveSlashModel('claude', 'claude-fable-5'), 'claude-fable-5')
     assert.equal(normalizeModel('claude', 'claude-fable-5'), 'claude-fable-5')
-    // Bare "sonnet" follows the newest Sonnet tier (Sonnet 5.5, 2026-09-28).
-    assert.equal(resolveSlashModel('claude', 'sonnet'), 'claude-sonnet-5-5')
+    for (const alias of ['sonnet','sonnet-5.6','sonnet-5-6','Sonnet 5.6','claude-sonnet-5-6']) {
+      assert.equal(resolveSlashModel('claude', alias), 'claude-sonnet-5-6')
+    }
+    assert.equal(normalizeModel('claude', 'claude-sonnet-5-5'), 'claude-sonnet-5-5')
     assert.equal(resolveSlashModel('claude', 'sonnet-5.5'), 'claude-sonnet-5-5')
     assert.equal(resolveSlashModel('claude', 'claude-sonnet-5-5'), 'claude-sonnet-5-5')
     // Sonnet 5 leaves the picker but exact legacy ids stay usable (Pitfall #119).
@@ -235,7 +239,7 @@ describe('model helpers', () => {
       getModelOptions('claude')
         .filter(isModelPickerOptionVisible)
         .map((option) => option.model),
-      ['', 'claude-fable-5-2', DEFAULT_CLAUDE_MODEL, 'claude-sonnet-5-5', 'claude-haiku-5-5'],
+      ['', 'claude-fable-5-2', DEFAULT_CLAUDE_MODEL, 'claude-sonnet-5-6', 'claude-haiku-5-5'],
     )
   })
 
@@ -245,7 +249,7 @@ describe('model helpers', () => {
   it('pins every Claude Agent-tool alias to the newest visible catalog model', () => {
     assert.deepEqual(buildClaudeAgentAliasModelEnv(), {
       ANTHROPIC_DEFAULT_HAIKU_MODEL: 'claude-haiku-5-5',
-      ANTHROPIC_DEFAULT_SONNET_MODEL: 'claude-sonnet-5-5',
+      ANTHROPIC_DEFAULT_SONNET_MODEL: 'claude-sonnet-5-6',
       ANTHROPIC_DEFAULT_OPUS_MODEL: DEFAULT_CLAUDE_MODEL,
       ANTHROPIC_DEFAULT_FABLE_MODEL: 'claude-fable-5-2',
     })
@@ -305,7 +309,9 @@ describe('model helpers', () => {
     assert.equal(resolveSlashModel('claude', 'opus'), DEFAULT_CLAUDE_MODEL)
     assert.equal(resolveSlashModel('claude', 'opus 5'), 'claude-opus-5')
     assert.equal(resolveSlashModel('claude', 'claude-opus-5'), 'claude-opus-5')
-    assert.equal(resolveSlashModel('claude', 'opus 5.5'), DEFAULT_CLAUDE_MODEL)
+    assert.equal(resolveSlashModel('claude', 'opus 5.6'), DEFAULT_CLAUDE_MODEL)
+    assert.equal(resolveSlashModel('claude', 'opus 5.5'), 'claude-opus-5-5')
+    assert.equal(normalizeModel('claude', 'claude-opus-5-5'), 'claude-opus-5-5')
     assert.equal(resolveSlashModel('claude', 'opus 4.8'), null)
     assert.equal(resolveSlashModel('claude', 'claude-opus-4-8'), null)
     assert.equal(resolveSlashModel('claude', 'unknown-model'), null)
@@ -392,6 +398,9 @@ describe('model helpers', () => {
 })
 
 it('子代理徽章：别名/真实 id 显示具体型号，未知串原样', () => {
+  assert.equal(resolveModelDisplayLabel('claude-opus-5-6[1m]'), 'Opus 5.6')
+  assert.equal(resolveModelDisplayLabel('claude-opus-5-5[1m]'), 'Opus 5.5')
+  assert.equal(resolveModelDisplayLabel('my-custom[1m]'), 'my-custom[1m]')
   assert.equal(resolveModelDisplayLabel('fable'), 'Fable 5.2')
   assert.equal(resolveModelDisplayLabel('claude-fable-5-2'), 'Fable 5.2')
   assert.equal(resolveModelDisplayLabel('haiku'), 'Haiku 5.5')

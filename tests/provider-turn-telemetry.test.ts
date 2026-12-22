@@ -387,13 +387,14 @@ const realCompactResult = {
   },
 } satisfies Record<string, unknown>
 
-const runClaudeLines = (events: Record<string, unknown>[], origin?: ChatRequest['origin']) => {
+const runClaudeLines = (events: Record<string, unknown>[], origin?: ChatRequest['origin'], launchWindow?: number) => {
   const timeline: string[] = []
   const contextUsage: StreamContextUsageEvent[] = []
   const activities: StreamActivity[] = []
   const errors: string[] = []
   const parser = createClaudeTurnParser({
     request: { ...request, origin },
+    launchWindow,
     language: 'zh-CN',
     killChild: () => {},
     sink: {
@@ -468,7 +469,22 @@ test('a message_delta without input-side tokens is not reported as occupancy', (
   )
 })
 
+test('Claude result selects the launched window variant after the first usage update', () => {
+  const result = { ...realSuccessResult, modelUsage: {
+    [request.model!]: { contextWindow: 200000 },
+    [request.model + '[1m]']: { contextWindow: 1000000 },
+  } }
+  const { contextUsage } = runClaudeLines([realMessageStart, result], undefined, 1000000)
+  assert.equal(contextUsage.at(-1)?.size, 1000000)
+})
+
 test('the Claude context window comes from what the CLI itself reports', () => {
+  assert.equal(readClaudeContextWindow({modelUsage:{
+    'small': {contextWindow: 64000}, 'agent[1m]': {contextWindow: 1000000},
+  }}, 'small'), 64000)
+  const variants = { modelUsage: { 'opaque[1m]': {contextWindow:1000000}, opaque: {contextWindow:32000} } }
+  assert.equal(readClaudeContextWindow(variants, 'opaque'), 32000)
+  assert.equal(readClaudeContextWindow(variants, 'opaque[1m]'), 1000000)
   assert.equal(readClaudeContextWindow(realSuccessResult), 200000)
   assert.equal(readClaudeContextWindow(realCompactResult), 200000)
   assert.equal(readClaudeContextWindow({ type: 'result' }), undefined)
@@ -493,6 +509,15 @@ test('a Claude compact boundary is recognised with its trigger', () => {
   )
   assert.equal(readClaudeCompactBoundary({ type: 'system', subtype: 'init' }), undefined)
   assert.equal(readClaudeCompactBoundary(realSuccessResult), undefined)
+})
+
+test('Claude replaces the old window with the launch window before result, then trusts the final report', () => {
+  const { contextUsage } = runClaudeLines([
+    {...realMessageStart, parent_tool_use_id:'sub'}, realMessageStart, realMessageDelta, realSuccessResult,
+  ], undefined, 1_000_000)
+  assert.deepEqual(contextUsage, [
+    {used:44289, size:1_000_000}, {used:44377}, {used:44377, size:200000},
+  ])
 })
 
 test('a Claude turn streams occupancy during the turn and the window before done', () => {

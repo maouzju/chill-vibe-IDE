@@ -39,6 +39,53 @@ const runResultLine = (event: Record<string, unknown>, language: 'zh-CN' | 'en' 
   return { errors, logs }
 }
 
+test('a synthetic API failure still reaches the error channel if Claude exits before result', () => {
+  const errors: string[] = []
+  const parser = createClaudeTurnParser({
+    request: { ...request, sessionId: 'old' }, language: 'en', killChild: () => {},
+    sink: {
+      onSession: () => {}, onActivity: () => {}, onLog: () => {}, onAssistantMessage: () => {},
+      onDone: () => {}, onDelta: () => {}, onError: text => errors.push(text),
+    },
+  })
+  parser.handleLine(JSON.stringify({
+    type: 'assistant', is_api_error_message: true,
+    message: { model: '<synthetic>', content: [{ type: 'text', text: 'API Error: 400 diagnostic' }] },
+  }))
+  parser.handleProcessClosed(1)
+  assert.deepEqual(errors, ['API Error: 400 diagnostic'])
+})
+
+for (const hasDetail of [false, true]) {
+test(`synthetic API failure is not answer text; report once with result detail=${hasDetail}`, () => {
+  const message = 'API Error: 400 No accounts are currently available.'
+  const deltas: string[] = []
+  const failures: string[] = []
+  const parser = createClaudeTurnParser({
+    request: { ...request, sessionId: 'old' }, language: 'en', killChild: () => {},
+    sink: {
+      onSession: () => {}, onActivity: () => {}, onLog: () => {}, onAssistantMessage: () => {},
+      onDone: () => assert.fail('API failure cannot complete a turn'),
+      onDelta: text => deltas.push(text),
+      onError: (text, _hint, recovery) => {
+        assert.equal(recovery?.recoveryMode, 'resume-session')
+        failures.push(text)
+      },
+    },
+  })
+  for (const synthetic of [false, true]) {
+    parser.handleLine(JSON.stringify({
+      type: 'assistant', is_api_error_message: synthetic,
+      message: { model: synthetic ? '<synthetic>' : 'claude-opus-5-6', content: [{ type: 'text', text: message }] },
+    }))
+  }
+  const result = hasDetail ? message + ' (terminal)' : undefined
+  parser.handleLine(JSON.stringify({ type: 'result', is_error: true, api_error_status: 400, errors: [], result }))
+  assert.deepEqual(deltas, [message], 'only an actual model quoting the diagnostic is visible')
+  assert.deepEqual(failures, [result ?? message])
+})
+}
+
 // 2026-08-14 现场：五个会话在四分钟内接连红出「Claude 运行失败。」，日志与转录里
 // 查不到任何原因。根因是 claude 2.1.206 的 result 事件分两套字段——只有
 // subtype==='success' 时错误文本在 `result`，error_during_execution /

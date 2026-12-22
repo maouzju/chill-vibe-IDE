@@ -34,7 +34,7 @@ const createState = (theme: ThemeName, cardOverrides: Record<string, unknown> = 
       resilientProxyEnabled: true,
       requestModels: {
         codex: 'gpt-6-luna',
-        claude: 'claude-opus-5-5',
+        claude: 'claude-opus-5-6',
       },
       modelReasoningEfforts: {
         codex: {},
@@ -129,7 +129,7 @@ const installMockApis = async (
 }
 
 const routes = [
-  {provider:'claude',model:'claude-sonnet-5-5',label:'Sonnet 5.5'},
+  {provider:'claude',model:'claude-sonnet-5-6',label:'Sonnet 5.6'},
   {provider:'codex',model:'gpt-6.3-astra',label:'GPT-6.3 Astra'},
   {provider:'gemini',model:'gemini-3.8-flash',label:'Gemini 3.8 Flash'},
 ]
@@ -230,7 +230,7 @@ for (const theme of ['dark', 'light'] as const) {
 
     await page.waitForTimeout(550)
 
-    await selectModel(page, modelSelect, 'Opus 5.5')
+    await selectModel(page, modelSelect, 'Opus 5.6')
     await settingsTrigger.click()
     await expect(reasoningSelect).toHaveValue('max')
 
@@ -243,13 +243,13 @@ for (const theme of ['dark', 'light'] as const) {
     await settingsTrigger.click()
     await expect(reasoningSelect).toHaveValue('high')
 
-    await selectModel(page, modelSelect, 'Opus 5.5')
+    await selectModel(page, modelSelect, 'Opus 5.6')
     await settingsTrigger.click()
     await expect(reasoningSelect).toHaveValue('low')
 
     await page.reload()
 
-    await expect(modelSelect).toHaveText('Opus 5.5')
+    await expect(modelSelect).toHaveText('Opus 5.6')
     await settingsTrigger.click()
     await expect(reasoningSelect).toHaveValue('low')
 
@@ -299,7 +299,7 @@ for (const theme of ['dark', 'light'] as const) {
 
   test(`reasoning knob keeps auto off the dial in ${theme} theme`, async ({ page }) => {
     await installMockApis(page, theme, {
-      cardOverrides: { provider: 'claude', model: 'claude-opus-5-5', reasoningEffort: 'auto' },
+      cardOverrides: { provider: 'claude', model: 'claude-opus-5-6', reasoningEffort: 'auto' },
     })
     await page.goto(appUrl)
 

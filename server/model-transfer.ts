@@ -8,6 +8,7 @@ import { buildSeededPromptBody } from '../shared/chat-request-seeding-copy.js'
 import { getChatMessageAttachments } from '../shared/chat-attachments.js'
 import type { ChatMessage, ChatRequest } from '../shared/schema.js'
 import { getAppDataDir } from './app-paths.js'
+import { inferClaudeWindow } from './claude-context-window.js'
 import { parseClaudeToolResults, type ClaudeToolResult } from './claude-tool-result.js'
 import { loadCompactedCardHistorySnapshot, mergeArchiveRecallSnapshots } from './compacted-card-history.js'
 import { locateClaudeSession, resolveNativeSessionHomes } from './native-session-exists.js'
@@ -233,7 +234,10 @@ const readBudget = async (request: ChatRequest, env: NodeJS.ProcessEnv) => {
   const prior = request.sessionId ? request.modelTransfer?.priorUsage : undefined
   const remaining = (size: number) => Math.floor(Math.min(prior?.size ?? size, size) * 0.8) - reserve - (prior?.used ?? 0)
   if (request.provider === 'gemini') return remaining(GEMINI_CLI_TOKEN_LIMIT)
-  if (request.provider === 'claude') return remaining(200_000)
+  if (request.provider === 'claude') {
+    // 200k 只作为完全未知时的保守发送预算，不能封顶已知的大窗口或写回占用读数。
+    return remaining(inferClaudeWindow(request.model ?? '', env) ?? prior?.size ?? 200_000)
+  }
   const home = codexHome(env)
   const [cache, config] = await Promise.all(['models_cache.json', 'config.toml'].map(name =>
     readFile(path.join(home, name), 'utf8').catch(() => '')))

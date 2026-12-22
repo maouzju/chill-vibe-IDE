@@ -878,6 +878,7 @@ type StreamRecoveryTurnSnapshot = {
 }
 
 type RecoverLiveStreamOptions = {
+  recoverClaudeFailedTip?: true
   clearSessionId?: boolean
   preferNativeCheckpoint?: boolean
   freshSessionOnly?: boolean
@@ -7347,7 +7348,12 @@ function App() {
                   )
 
                   if (nextRecoveryMode === 'resume-session') {
-                    void recoverLiveStreamRef.current?.(columnId, card.id)
+                    // 同一轮先原地续一次。仅第二次观察原生失败尾巴，不重放用户任务，
+                    // 也不为无限次重试反复复制会话。是否真有两次连续 400 由 CLI 转录确认。
+                    const checkTip = card.provider === 'claude' && retryCount === 1 &&
+                      shouldCountAgainstBudget && /^API Error:\s*400\b/i.test(message.trim())
+                    void recoverLiveStreamRef.current?.(columnId, card.id,
+                      checkTip ? { recoverClaudeFailedTip: true } : undefined)
                     return
                   }
 
@@ -9943,6 +9949,7 @@ function App() {
         archiveRecall,
         ...getRepeatLoopRequestContext(card, appStateRef.current.settings.repeatLoopEnabled),
         sendSource: 'stream-recovery',
+        ...(options?.recoverClaudeFailedTip && { recoverClaudeFailedTip: true as const }),
         // Native-checkpoint recovery keeps the full conversation; a one-shot process is
         // only needed by the explicit fresh-session path. Normal turns remain pooled.
         forceClaudeSingleShot:

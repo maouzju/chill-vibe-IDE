@@ -25,6 +25,22 @@ import { ClaudeSessionPool } from '../server/claude-session-pool.ts'
 import { ChatManager, type StreamEnvelope } from '../server/chat-manager.ts'
 import { prependPathEntry, writeNodeEntrypointShim } from './test-shell-helpers.ts'
 
+test('Claude CLI gets the inferred window even before the catalog knows a user model', () => {
+  const cliModel = (model: string, env: NodeJS.ProcessEnv = {}) => {
+    const args = buildClaudeArgs(createRequest({provider:'claude', model}), [], {env})
+    return args[args.indexOf('--model') + 1]
+  }
+  for (const model of ['claude-opus-5-6', 'claude-opus-6', 'claude-sonnet-5-7', 'gateway-1m']) {
+    assert.equal(cliModel(model), model + '[1m]')
+    assert.equal(cliModel(model, {CLAUDE_CODE_DISABLE_1M_CONTEXT:'1'}), model)
+    assert.equal(cliModel(model + '[1m]', { CLAUDE_CODE_DISABLE_1M_CONTEXT: '1' }), model)
+    assert.equal(cliModel(model + '[1M]', { CLAUDE_CODE_MAX_CONTEXT_TOKENS: '64000' }), model)
+  }
+  for (const model of ['my-opus-6-lite', 'claude-opus-4-1', 'unknown', 'custom[1m]', 'tiny-128k']) {
+    assert.equal(cliModel(model), model)
+  }
+})
+
 const createRequest = (overrides: Partial<ChatRequest> = {}): ChatRequest => ({
   provider: overrides.provider ?? 'codex',
   workspacePath: overrides.workspacePath ?? 'D:/Git/chill-vibe',
@@ -4109,6 +4125,21 @@ test('claude automatically retries without --effort for older CLIs and logs the 
   }
 })
 
+test('a stale Claude recovery with only a continuation must never start an empty session', async () => {
+  const capture = path.join(os.tmpdir(), 'cv-empty-resume-' + crypto.randomUUID() + '.jsonl')
+  try {
+    const events = await withFakeProviderCommand('claude', buildFakeClaudeStaleSessionScript(capture),
+      async workspacePath => captureProviderLogs({
+        ...createRequest({ provider: 'claude', workspacePath, sessionId: 'stale-session-id', prompt: '' }),
+        recoverClaudeFailedTip: true,
+      }))
+    assert.equal(events.at(-1)?.kind, 'error')
+    assert.equal((await readFile(capture, 'utf8')).trim().split('\n').length, 1)
+  } finally {
+    await rm(capture, { force: true })
+  }
+})
+
 test('claude automatically retries without -r when the resumed session is stale and logs the recovery hint', async () => {
   const capturePath = path.join(
     os.tmpdir(),
@@ -4950,6 +4981,51 @@ test('codex app-server stays compatible when an older CLI rejects the --listen f
   } finally {
     await rm(capturePath, { force: true }).catch(() => {})
   }
+})
+
+test('codex audio eviction is silent, without swallowing a later real compaction or reordering usage', async () => {
+  const script = `
+    const fs = require('node:fs')
+    const file = require('node:path').resolve('rollout-test-thread-1.jsonl')
+    const reply = message => process.stdout.write(JSON.stringify(message) + '\\n')
+    const ids = { threadId: 'thread-1', turnId: 'turn-1' }
+    const compact = (id, response) => {
+      const rows = [
+        {type:'compacted',payload:{message:'',replacement_history:[
+          {type:'custom_tool_call_output',output:[{type:'input_audio',audio_url:'data:audio/mpeg;base64,YQ=='}],
+            internal_chat_message_metadata_passthrough:{turn_id:ids.turnId}}
+        ],replacement_history_metadata:[{history_sequence:1,sampled_through_sequence:27}],compaction_response_id:response,
+          latest_token_usage_record:{thread_id:ids.threadId,turn_id:ids.turnId,session_id:ids.threadId}}},
+        {type:'event_msg',payload:{type:'item_completed',thread_id:ids.threadId,turn_id:ids.turnId,
+          item:{type:'ContextCompaction',id}}}
+      ]
+      reply({method:'item/completed',params:{...ids,item:{type:'contextCompaction',id}}})
+      reply({method:'thread/compacted',params:ids})
+      setTimeout(() => fs.appendFileSync(file,rows.map(r => JSON.stringify(r)+'\\n').join('')),25)
+    }
+    require('node:readline').createInterface({input:process.stdin}).on('line', line => {
+      const {method,id} = JSON.parse(line)
+      if (!id) return
+      reply({id,result:method === 'thread/start' ? {thread:{id:ids.threadId,path:file}} : {}})
+      if (method !== 'turn/start') return
+      compact('audio-1',null)
+      reply({method:'thread/tokenUsage/updated',params:{...ids,tokenUsage:{last:{totalTokens:286117},modelContextWindow:828400}}})
+      compact('audio-2',null)
+      compact('summary','resp_real')
+      reply({method:'turn/completed',params:ids})
+    })
+  `
+  const events = await withFakeProviderCommand('codex', script, workspacePath => new Promise<unknown[]>((resolve, reject) => {
+    const seen: unknown[] = []
+    void launchProviderRun(createRequest({workspacePath}), {
+      onSession() {}, onLog() {}, onDelta() {}, onAssistantMessage() {},
+      onContextUsage: usage => seen.push(usage),
+      onActivity: activity => seen.push(activity.itemId),
+      onDone: () => resolve(seen),
+      onError: message => reject(new Error(message)),
+    }).catch(reject)
+  }))
+  assert.deepEqual(events, [{used:286117,size:828400}, 'summary', {reset:true,compaction:'cli-auto'}])
 })
 
 test('codex app-server collapses duplicate compaction notifications into one activity', async () => {
@@ -6487,6 +6563,40 @@ test('codex waits for an active writer on resume before submitting the original 
   }
 })
 
+test('restart continuation outlasts the interrupt grace without duplicating the turn', async () => {
+  const capturePath = path.join(os.tmpdir(), `cv-restart-${crypto.randomUUID()}.jsonl`)
+  try {
+    const events = await withFakeProviderCommand(
+      'codex', buildFakeCodexEmptyRolloutResumeScript(capturePath, 'thread existing already has an active writer', 12),
+      workspacePath => captureProviderLogs(createRequest({ workspacePath, cardId: 'restored', sessionId: 'existing', prompt: '' })),
+    )
+    assert.equal(events.at(-1)?.kind, 'done')
+    const frames = (await readFile(capturePath, 'utf8')).trim().split(/\r?\n/).map(line => JSON.parse(line))
+    assert.deepEqual(frames.filter(f => f.method === 'turn/start').map(f => f.params.input[0].text), ['Please continue.'])
+    assert.ok(!frames.some(f => f.method === 'thread/start' || f.method === 'thread/fork'))
+    assert.ok(frames.filter(f => f.method === 'thread/resume').every(f => f.params.threadId === 'existing'))
+  } finally {
+    await rm(capturePath, { force: true })
+  }
+})
+
+test('restart continuation does not wait for an active writer on a different thread', async () => {
+  const capturePath = path.join(os.tmpdir(), `cv-other-writer-${crypto.randomUUID()}.jsonl`)
+  const detail = 'thread other already has an active writer'
+  try {
+    const events = await withFakeProviderCommand(
+      'codex', buildFakeCodexEmptyRolloutResumeScript(capturePath, detail, 1),
+      workspacePath => captureProviderLogs(createRequest({ workspacePath, sessionId: 'existing', prompt: '' })),
+    )
+    assert.deepEqual(events.at(-1), { kind: 'error', message: detail })
+    const frames = await readFile(capturePath, 'utf8')
+    assert.equal(frames.match(/thread\/resume/g)?.length, 1)
+    assert.doesNotMatch(frames, /thread\/start|thread\/fork|turn\/start/)
+  } finally {
+    await rm(capturePath, { force: true })
+  }
+})
+
 test('a persistent active writer never starts a replacement thread or submits the turn', { timeout: 30_000 }, async () => {
   const capturePath = path.join(os.tmpdir(), `cv-locked-${crypto.randomUUID()}.jsonl`)
   const detail = 'thread existing already has an active writer'
@@ -7075,7 +7185,7 @@ test('claude append prompt maps the Agent tool aliases onto this environment and
     for (const alias of ['haiku', 'sonnet', 'opus', 'fable']) {
       assert.match(prompt, new RegExp('(^|[^a-z])' + alias + '([^a-z]|$)'), `${language} must list alias ${alias}`)
     }
-    for (const label of ['Haiku 5.5', 'Sonnet 5.5', 'Opus 5.5', 'Fable 5.2']) {
+    for (const label of ['Haiku 5.5', 'Sonnet 5.6', 'Opus 5.6', 'Fable 5.2']) {
       assert.match(prompt, new RegExp(label.replace(/\./g, '[.]')), `${language} must map to ${label}`)
     }
     assert.doesNotMatch(prompt, /Haiku 4[.]5/, `${language} must not advertise the retired Haiku 4.5`)

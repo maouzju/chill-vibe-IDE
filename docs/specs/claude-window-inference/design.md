@@ -1,0 +1,9 @@
+# 窗口来源
+
+主请求的第一次真实用量携带本次 CLI 启动指定的窗口，result 读数最终校准。未指定窗口不猜测，单次启动和常驻进程使用相同来源，后台续跑只传窗口数值，不保存环境变量。Sonnet 与 Opus 5.6 均保留自动档且不能关闭自适应思考。参考 https://platform.claude.com/docs/en/models/sonnet-5-6/overview 。
+
+2026-12-22 实测 Claude Code 2.1.322：claude-opus-5-6 的 low/max 都成功，但未识别时返回 200000，单设 MAX_CONTEXT_TOKENS 仍报 200000；传 [1m] 后返回 1000000，canonicalModel 仍是原 ID。依据 https://code.claude.com/docs/en/model-config 和 https://platform.claude.com/docs/en/models/opus-5-6/overview 。
+
+只在启动 CLI 时编码窗口，存档、计价与路由保留原名。优先尊重用户限制、显式窗口和同端点模型发现元数据，其次识别标准长窗口系列的新版本。其他容量用 CLI 环境变量。无信号时不扩大未知模型的交接预算。上下文圈和压缩仍用 CLI 真实读数，优先主模型而非跨模型最大值。交接扣除已用量和预留，不把发送预算冒充占用。
+
+手填的 [1m] 也服从禁用或小窗口配置。启动参数与终态用量按同一规则选择型号，避免同名不同窗口的子代理覆盖主线程。

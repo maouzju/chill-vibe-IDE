@@ -95,7 +95,7 @@ describe('model picker customization (SPEC model-picker-customization)', () => {
     const keys = keysOf(options)
     assert.equal(keys[0], `codex:${buildLocalModelToken('qwen')}`)
     assert.equal(keys.indexOf('codex:gpt-5.4') > keys.indexOf('codex:gpt-6-astra'), true)
-    assert.equal(keys.indexOf('codex:gpt-5.4') < keys.indexOf('claude:claude-opus-5-5'), true)
+    assert.equal(keys.indexOf('codex:gpt-5.4') < keys.indexOf('claude:claude-opus-5-6'), true)
     assert.equal(options.find((entry) => entry.model === 'gpt-5.4')?.label, 'GPT 5.4')
     assert.equal(options.find((entry) => entry.model === visibleBuiltIn.model)?.label, 'Custom Sol')
     assert.equal(new Set(keys).size, keys.length)
@@ -135,8 +135,8 @@ describe('model picker customization (SPEC model-picker-customization)', () => {
         'GPT-6.2 Sol',
         'GPT-6.3 Astra',
         'claude-fable-5-2',
-        'Opus 5.5',
-        'Sonnet 5.5',
+        'Opus 5.6',
+        'Sonnet 5.6',
         'Haiku 5.5',
         'gemini-4-carbon',
         'gemini-4-hydrogen',
@@ -173,9 +173,9 @@ describe('model picker customization (SPEC model-picker-customization)', () => {
         'deepseek-v4',
         'claude-fable-5-2',
         'claude-opus-6',
-        'claude-opus-5-5',
+        'claude-opus-5-6',
         'claude-opus-4-8',
-        'claude-sonnet-5-5',
+        'claude-sonnet-5-6',
         'claude-haiku-5-5',
         'gemini-4-carbon',
         'gemini-4-hydrogen',
@@ -234,7 +234,7 @@ describe('model picker customization (SPEC model-picker-customization)', () => {
         { id: 'qwen', label: 'Qwen', harness: 'codex', baseUrl: '', apiKey: '', model: 'qwen3' },
       ],
       customization: { customModels: [{ id: 'c1', provider: 'claude', model: 'claude-x-1', label: '' }] },
-      current: { provider: 'claude', model: 'claude-opus-5-5' },
+      current: { provider: 'claude', model: 'claude-opus-5-6' },
     })
     assert.ok(options.every((option) => !option.usesConfiguredDefault))
     assert.ok(options.every((option) => !option.model.startsWith('__local__:')))

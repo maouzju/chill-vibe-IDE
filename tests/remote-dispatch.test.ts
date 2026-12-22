@@ -987,27 +987,27 @@ test('add-tab carries the remote side last-used model and effort; invalid picks 
       type: 'add-tab',
       columnId: 'col-a',
       provider: 'claude',
-      model: 'claude-sonnet-5-5',
+      model: 'claude-sonnet-5-6',
       reasoningEffort: 'high',
     })
     assert.equal(ok.status, 202)
     const created = harness.dispatchedCommands.at(-1)
     assert.ok(created && created.type === 'add-tab')
     assert.equal(created.type === 'add-tab' && created.provider, 'claude')
-    assert.equal(created.type === 'add-tab' && created.model, 'claude-sonnet-5-5')
+    assert.equal(created.type === 'add-tab' && created.model, 'claude-sonnet-5-6')
     assert.equal(created.type === 'add-tab' && created.reasoningEffort, 'high')
 
     const badEffort = await postAction(link.url, {
       type: 'add-tab',
       columnId: 'col-a',
       provider: 'claude',
-      model: 'claude-sonnet-5-5',
+      model: 'claude-sonnet-5-6',
       reasoningEffort: 'ultra-mega',
     })
     assert.equal(badEffort.status, 202)
     const second = harness.dispatchedCommands.at(-1)
     assert.ok(second && second.type === 'add-tab')
-    assert.equal(second.type === 'add-tab' && second.model, 'claude-sonnet-5-5')
+    assert.equal(second.type === 'add-tab' && second.model, 'claude-sonnet-5-6')
     assert.equal(second.type === 'add-tab' && second.reasoningEffort, undefined, '不认识的档位不能转发')
 
     const badModel = await postAction(link.url, {

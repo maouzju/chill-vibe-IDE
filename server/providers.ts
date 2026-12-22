@@ -104,6 +104,7 @@ import {
   getClaudeSupportedFlags,
 } from './claude-capabilities.js'
 import { createCodexCompactionActivityDeduper } from './codex-compaction-dedupe.js'
+import { isCodexAudioEviction } from './codex-audio-eviction.js'
 import { createCodexAgentStatusTracker } from './codex-agent-status.js'
 import { createClaudeAgentStatusTracker, syntheticClaudeAgentId } from './claude-agent-status.js'
 import { stripClaudeProtocolTail } from '../shared/claude-protocol-markers.js'
@@ -130,6 +131,7 @@ import {
 } from './provider-stream-recovery.js'
 import { readStringPreserveWhitespace } from './provider-stream-text.js'
 import { getCodexNativeTurnCompletion } from './native-turn-completion.js'
+import { forkClaudeFailedContinuation } from './session-fork.js'
 import { createCodexSilenceTimer, isCodexGenerationProgress, observeCodexTurn } from './codex-silence.js'
 import {
   countSensitiveWordsInClaudeSession,
@@ -179,6 +181,7 @@ import {
   type ArchiveRecallRuntimeOverrides,
 } from './archive-recall.js'
 import { prepareModelTransfer } from './model-transfer.js'
+import { applyClaudeWindowEnv, claudeCliModel, claudeLaunchModel, inferClaudeWindow } from './claude-context-window.js'
 import { createWorkspaceAdminRuntime } from './automation-board-session.js'
 import { createComputerUseRuntime } from './computer-use-runtime.js'
 import { createDesktopControlRuntime } from './desktop-control-runtime.js'
@@ -940,6 +943,7 @@ const resolveProviderRuntimeCore = async (
         : undefined
 
     if (!localEntry && !boundProfile && !isCliRoutingEnabledFor(settings, provider)) {
+      if (provider === 'claude' && options.model) await applyClaudeWindowEnv(baseEnv, options.model)
       return {
         ...timing,
         args: [],
@@ -964,6 +968,8 @@ const resolveProviderRuntimeCore = async (
           ),
         }
       : (boundProfile ?? getActiveProviderProfile(settings, provider))
+
+    if (provider === 'claude' && options.model) await applyClaudeWindowEnv(baseEnv, options.model, activeProfile)
 
     if (!localEntry && isCliLoginProfile(boundProfile ?? getActiveProviderProfile(settings, provider))) {
       return { ...timing, ...resolveCliLoginRuntime(provider, baseEnv) }
@@ -1057,7 +1063,7 @@ const resolveProviderRuntimeCore = async (
               'ANTHROPIC_DEFAULT_OPUS_MODEL',
               'ANTHROPIC_DEFAULT_FABLE_MODEL',
               'ANTHROPIC_SMALL_FAST_MODEL',
-            ].map((key) => [key, entryModel]),
+            ].map((key) => [key, claudeCliModel(entryModel, baseEnv)]),
           )
         : {}
       const claudeSettingsEnv = {
@@ -1307,7 +1313,9 @@ const isClaudeEffortUnsupported = (message: string) => {
   )
 }
 
-const isClaudeStaleResumedSession = (message: string) => {
+const canReplayStaleClaudeRequest = (request: ChatRequest, message: string) => {
+  // 空续传唯一的任务说明在原会话里。去掉 -r 再试会把空白新会话误报成已恢复。
+  if (!request.prompt.trim() && !request.attachments.length) return false
   const normalized = message.toLowerCase()
   return normalized.includes('no deferred tool marker found in the resumed session')
 }
@@ -1414,6 +1422,7 @@ export type InterruptibleChild = ChildProcess & {
 // finishWithDone 释放进程；这两个兜底只在 app-server 不回应时把它硬杀掉，避免僵尸进程。
 const codexTurnInterruptAckTimeoutMs = 5_000
 const codexTurnInterruptSettleTimeoutMs = 8_000
+const codexContinueWriterTimeoutMs = 90_000
 const codexRoutingForkTimeoutMs = 30_000
 
 // 停止一个 turn 时的路径选择：能软中断就软中断，否则如实返回 false 让调用方硬 kill。
@@ -1576,6 +1585,7 @@ const formatClaudeTurnAborted = (language: AppLanguage, terminalReason: string) 
 export const describeClaudeResultFailure = (
   event: Record<string, unknown>,
   language: AppLanguage,
+  pendingApiError?: string,
 ): { message: string; terminalReason: string | null; benignAbort: boolean } => {
   const subtype = typeof event.subtype === 'string' ? event.subtype : null
   const terminalReason = typeof event.terminal_reason === 'string' ? event.terminal_reason : null
@@ -1597,6 +1607,9 @@ export const describeClaudeResultFailure = (
   const resultText = typeof event.result === 'string' ? event.result.trim() : ''
   if (resultText) {
     return { message: resultText, terminalReason, benignAbort }
+  }
+  if (pendingApiError?.trim()) {
+    return { message: pendingApiError.trim(), terminalReason, benignAbort }
   }
 
   // 连 CLI 都没给出原因时，至少把 subtype/terminal_reason 带上，别再退回一句无信息量的话。
@@ -2697,6 +2710,7 @@ const launchCodexAppServerRun = async (
   const nextRequestId = createCodexJsonRpcIdFactory()
   const manualCompactRequest = isManualCodexCompactRequest(request)
   const compactionActivityDeduper = createCodexCompactionActivityDeduper()
+  let rolloutPath: string | undefined
   const askUserActivityDeduper = createCodexAskUserActivityDeduper()
   const bufferedStructuredAgentMessageDeltas = new Map<string, string>()
   const transientPlaceholderCandidateContentByItemId = new Map<string, string>()
@@ -3294,7 +3308,11 @@ const launchCodexAppServerRun = async (
 
   const startThread = async () => {
     let writerDelayMs = 100
-    let writerWaitMs = 0
+    // 2026-12-22：退出保存超时后，重启空继续仍撞上旧写者，约一分钟后同号可用。
+    // 只延长空继续的取锁窗口，不延长停止宽限，也不重发 turn/start。
+    const writerBudgetMs = !currentRequest.prompt.trim() && !attachmentPaths.length && !manualCompactRequest
+      ? codexContinueWriterTimeoutMs : codexTurnInterruptSettleTimeoutMs
+    let writerDeadline: number | undefined
     while (true) {
       try {
         return await startThreadOnce()
@@ -3303,13 +3321,16 @@ const launchCodexAppServerRun = async (
         const message = error instanceof Error ? error.message : String(error)
         // 2026-12-18：手动停止后 23ms 就可能收到同线程续传，旧 writer 尚未退出。
         // 只重试明确未取得写权的 resume；重发整个回合可能把原追问变成空「继续」。
-        if (currentRequest.sessionId && activeWriterThread(message) === currentRequest.sessionId &&
-          writerWaitMs < codexTurnInterruptSettleTimeoutMs) {
+        if (currentRequest.sessionId && activeWriterThread(message) === currentRequest.sessionId) {
+          const now = performance.now()
+          writerDeadline ??= now + writerBudgetMs
+          const remaining = writerDeadline - now
+          if (remaining <= 0) throw error
           waitingForWriter = true
-          await new Promise(resolve => setTimeout(resolve, writerDelayMs))
+          const extended = writerBudgetMs - remaining >= codexTurnInterruptSettleTimeoutMs
+          await new Promise(resolve => setTimeout(resolve, Math.min(remaining, writerDelayMs)))
           if (finished || child.killed || codexInterruptRequested) return null
-          writerWaitMs += writerDelayMs
-          writerDelayMs = Math.min(1000, writerDelayMs * 2)
+          writerDelayMs = Math.min(extended ? 4000 : 1000, writerDelayMs * 2)
           continue
         }
         if (await narrowCodexSandboxForRequirementsConflict(message)) {
@@ -3320,7 +3341,7 @@ const launchCodexAppServerRun = async (
     }
   }
 
-  const handleCodexEvent = (event: unknown) => {
+  const handleCodexEvent = (event: Record<string, unknown>) => {
     for (const parsed of parseCodexResponseEvent(event)) {
       bufferedStructuredAgentMessageDeltas.delete(parsed.itemId)
       transientPlaceholderCandidateContentByItemId.delete(parsed.itemId)
@@ -3364,18 +3385,28 @@ const launchCodexAppServerRun = async (
 
       if (activity.kind === 'compaction') {
         if (compactionActivityDeduper.shouldEmit(event, activity)) {
-          markDurableProviderProgress()
-          sink.onActivity({
-            ...activity,
-            trigger: manualCompactRequest ? 'manual' : activity.trigger,
-          })
-          // 压缩完的占用是未知：清掉旧值，等下一次请求报真值（docs/specs/context-usage-auto-compact）。
-          sink.onContextUsage?.({
-            reset: true,
-            compaction: manualCompactRequest
-              ? currentRequest.origin === 'auto-compact' ? 'before-send' : 'manual'
-              : 'cli-auto',
-          })
+          const emitCompaction = () => {
+            markDurableProviderProgress()
+            sink.onActivity({
+              ...activity,
+              trigger: manualCompactRequest ? 'manual' : activity.trigger,
+            })
+            sink.onContextUsage?.({
+              reset: true,
+              compaction: manualCompactRequest
+                ? currentRequest.origin === 'auto-compact' ? 'before-send' : 'manual'
+                : 'cli-auto',
+            })
+          }
+          // 先去重再核对，否则配对的 thread/compacted 会重新插入隐藏 /compact。
+          const params = readRecord(event, 'params')
+          const turnId = params && readString(params, 'turnId')
+          if (!manualCompactRequest && event.method === 'item/completed' && rolloutPath && emittedSessionId &&
+              params && params.threadId === emittedSessionId && turnId) {
+            return isCodexAudioEviction(rolloutPath, { threadId: emittedSessionId, turnId, itemId: activity.itemId })
+              .then(eviction => { if (!eviction && !finished) emitCompaction() })
+          }
+          emitCompaction()
         }
 
         if (manualCompactRequest && activity.status === 'completed') {
@@ -3391,7 +3422,7 @@ const launchCodexAppServerRun = async (
     }
   }
 
-  const stdoutLines = readLines(child.stdout, (line) => {
+  const handleLine = (line: string) => {
     if (!line.trim()) {
       return
     }
@@ -3594,10 +3625,28 @@ const launchCodexAppServerRun = async (
         return
       }
 
-      handleCodexEvent(message)
+      return handleCodexEvent(message)
     } catch {
       // Ignore malformed stdout noise unless the run eventually fails.
     }
+  }
+
+  // Only a pending rollout check is asynchronous. A later usage, delta or terminal
+  // notification must not overtake its boundary, even within one stdout chunk.
+  let pendingLine: Promise<void> | undefined
+  const stdoutLines = readLines(child.stdout, (line) => {
+    const next = pendingLine ? pendingLine.then(() => handleLine(line)) : handleLine(line)
+    if (!next) return
+    if (!pendingLine) stdoutLines.pause()
+    const settled = next.catch(() => {
+      // Same malformed-notification isolation as the synchronous handleLine path.
+    })
+    pendingLine = settled
+    void settled.then(() => {
+      if (pendingLine !== settled) return
+      pendingLine = undefined
+      if (!finished) stdoutLines.resume()
+    })
   })
 
   const stderrLines = readLines(child.stderr, (line) => {
@@ -3612,9 +3661,10 @@ const launchCodexAppServerRun = async (
     stderr += `${line}\n`
   })
 
-  child.on('close', (code) => {
+  child.on('close', async (code) => {
     stdoutLines.close()
     stderrLines.close()
+    if (pendingLine) await pendingLine
     void cleanupArchiveRecall()
 
     if (finished) {
@@ -3740,6 +3790,7 @@ const launchCodexAppServerRun = async (
       if (finished || child.killed || codexInterruptRequested) return
 
       const threadRecord = isRecord(threadResponse) ? readRecord(threadResponse, 'thread') : null
+      rolloutPath = threadRecord ? readString(threadRecord, 'path') : undefined
       const threadId = (threadRecord ? readString(threadRecord, 'id') : undefined) ?? currentRequest.sessionId
 
       if (!threadId) {
@@ -4095,6 +4146,7 @@ const isClaudeInvalidResponseRetryNudge = (content: unknown): boolean => {
 }
 
 export const createClaudeTurnParser = (hooks: {
+  launchWindow?: number
   externalAgentTracking?: boolean
   request: ChatRequest
   sink: StreamSink
@@ -4118,6 +4170,7 @@ export const createClaudeTurnParser = (hooks: {
   // 只抑制同编号落盘回声；老 CLI 没有编号时，用当前消息的增量记录。
   const streamedMessageIds = new Set<string>()
   let currentMessageHasDelta = false
+  let pendingApiError: string | undefined
   let sawClaudeStreamOutput = false
   // 本回合模型是否真的开过口（顶层 message_start）；用来区分「回合收尾」和 CLI 的空收尾 result。
   let sawClaudeTopLevelMessageStart = false
@@ -4146,6 +4199,8 @@ export const createClaudeTurnParser = (hooks: {
   // 最近一次主线程请求的上下文占用（docs/specs/context-usage-auto-compact）。result 才报窗口大小，
   // 那时要把它和最近的占用一起带出去；压缩边界之后清成未知。
   let latestClaudeContextUsed: number | undefined
+  let launchWindow = hooks.launchWindow
+  const launchModel = claudeLaunchModel(request.model ?? '', launchWindow)
   let claudeCompactionCount = 0
   // 额外消耗（docs/specs/token-waste-indicator）：这条流到目前为止的累计值，随 context_usage 发出。
   // 不带会话号的请求一定起新进程、不带 --resume（keepalive 池只在会话号相同时复用进程），
@@ -4354,7 +4409,10 @@ export const createClaudeTurnParser = (hooks: {
       const requestContextUsed = readClaudeRequestContextUsage(event)
       if (requestContextUsed !== undefined) {
         latestClaudeContextUsed = requestContextUsed
-        sink.onContextUsage?.({ used: requestContextUsed })
+        // 旧会话可能还留着上次 CLI 的 200K。长任务等 result 才纠正会让整轮百分比失真。
+        // 只随首条主请求读数发送本次启动指定的窗口；result 仍以 CLI 实报为准。
+        sink.onContextUsage?.({ used: requestContextUsed, ...(launchWindow ? { size: launchWindow } : {}) })
+        launchWindow = undefined
       }
 
       // 额外消耗（docs/specs/token-waste-indicator）：同样只读不改，放在提前 return 的分支之前。
@@ -4429,6 +4487,19 @@ export const createClaudeTurnParser = (hooks: {
         finishClaudeText(true)
         consumedTypedTool = false
         return
+      }
+
+      // CLI 2.1.322 先将同一 API 错误伪装成助手消息，再给 result。
+      // 只让终态上报失败；按协议标记拦截，不能吞掉模型引用的诊断原文。
+      if (event.type === 'assistant' && event.is_api_error_message === true) {
+        if (!event.parent_tool_use_id && Array.isArray(event.message?.content)) {
+          pendingApiError = event.message.content
+            .map((block: unknown) => isRecord(block) && readString(block, 'text')).filter(Boolean).join('\n')
+        }
+        return
+      }
+      if (!event.parent_tool_use_id && (event.type === 'assistant' || event.event?.type === 'message_start')) {
+        pendingApiError = undefined
       }
 
       const claudeStructuredEvents = parseClaudeStructuredOutput(event)
@@ -4598,7 +4669,7 @@ export const createClaudeTurnParser = (hooks: {
 
         // 窗口大小只有 result 才报。必须赶在 done / error 之前发出：终态之后 chat-manager
         // 不再放行任何事件。压缩回合的 result 用量全 0，此时只带窗口、不带占用。
-        const contextWindow = readClaudeContextWindow(event)
+        const contextWindow = readClaudeContextWindow(event, launchModel)
         if (contextWindow !== undefined) {
           sink.onContextUsage?.({
             ...(latestClaudeContextUsed !== undefined ? { used: latestClaudeContextUsed } : {}),
@@ -4630,7 +4701,7 @@ export const createClaudeTurnParser = (hooks: {
         markFinished()
 
         if (event.is_error) {
-          const failure = describeClaudeResultFailure(event, language)
+          const failure = describeClaudeResultFailure(event, language, pendingApiError)
           const { message } = failure
           // 事后归因全靠这一行：转录里只留一句渲染文案，日志此前对 result 失败完全沉默
           // （2026-08-14 五连挂，main.log 里一个字都没有）。
@@ -4713,7 +4784,7 @@ export const createClaudeTurnParser = (hooks: {
         //   tests/claude-completion-boundary 当场变红）。可选字段只是类型上可省，
         //   运行时得真的不存在才算纯增量。
         const turnStopReason = mapClaudeTurnStopReason(event)
-        const turnUsage = readClaudeTurnUsage(event)
+        const turnUsage = readClaudeTurnUsage(event, launchModel)
         sink.onDone({
           completion: completionBoundary === 'background-pending'
             ? 'background-pending'
@@ -4755,7 +4826,7 @@ export const createClaudeTurnParser = (hooks: {
     }
 
     markFinished()
-    const diagnostics = summarizeProviderDiagnostics(stderr)
+    const diagnostics = pendingApiError || summarizeProviderDiagnostics(stderr)
     const message =
       code === 0
         ? diagnostics || formatProviderUnexpectedCompletion(language, request.provider)
@@ -4836,6 +4907,19 @@ const launchClaudeRun = async (
   const preparedRuntime = {
     ...runtime,
     env: safetyRuntime.env,
+  }
+
+  if (request.recoverClaudeFailedTip && request.sessionId && !request.prompt.trim() &&
+      !attachmentPaths.length && !request.attachments.length && !request.origin) {
+    const source = request.sessionId
+    const canReplace = () => !pool || !cardId || pool.canReplaceFailedSession(cardId, source)
+    const copy = canReplace() ? await forkClaudeFailedContinuation(source) : null
+    if (copy && canReplace()) {
+      request = { ...request, sessionId: copy }
+      void writeServerLog('INFO', '[claude-recovery] copied native progress before failed continuations', {
+        source, sessionId: copy,
+      })
+    }
   }
 
   if (shouldUseClaudeKeepalive({
@@ -5135,6 +5219,7 @@ const launchClaudeSingleShotRun = async (
     const args = [
       ...runtime.args,
       ...buildClaudeArgs(currentRequest, attachmentPaths, {
+        env: runtime.env,
         includeEffort,
         safetyHookCommand,
         workspaceAdminMcpConfig,
@@ -5186,6 +5271,7 @@ const launchClaudeSingleShotRun = async (
 
     const parser = createClaudeTurnParser({
       request: currentRequest,
+      launchWindow: inferClaudeWindow(currentRequest.model ?? '', runtime.env),
       sink,
       language,
       killChild: () => {
@@ -5242,7 +5328,7 @@ const launchClaudeSingleShotRun = async (
         code !== 0 &&
         !parser.sawStreamOutput() &&
         currentRequest.sessionId?.trim() &&
-        isClaudeStaleResumedSession(detail)
+        canReplayStaleClaudeRequest(currentRequest, detail)
       ) {
         staleSessionFallbackAttempted = true
         parser.cancel()
@@ -5454,6 +5540,7 @@ const launchClaudeKeepaliveRun = async (
         const args = [
           ...runtime.args,
           ...buildClaudeArgs(currentRequest, attachmentPaths, {
+            env: runtime.env,
             includeEffort,
             streamingInput: true,
             safetyHookCommand,
@@ -5493,6 +5580,7 @@ const launchClaudeKeepaliveRun = async (
         language,
         workspacePath: currentRequest.workspacePath,
         model: currentRequest.model ?? '',
+        launchWindow: inferClaudeWindow(currentRequest.model ?? '', runtime.env),
         completionBoundaryPath,
       },
     })
@@ -5538,6 +5626,7 @@ const launchClaudeKeepaliveRun = async (
     let turnCompletionBoundary: ClaudeCompletionBoundary | undefined
     const parser = createClaudeTurnParser({
       externalAgentTracking: pool.hasProcessObserver(cardId, child),
+      launchWindow: inferClaudeWindow(currentRequest.model ?? '', runtime.env),
       request: currentRequest,
       sink,
       language,
@@ -5608,7 +5697,7 @@ const launchClaudeKeepaliveRun = async (
           code !== 0 &&
           !parser.sawStreamOutput() &&
           currentRequest.sessionId?.trim() &&
-          isClaudeStaleResumedSession(detail)
+          canReplayStaleClaudeRequest(currentRequest, detail)
         ) {
           staleSessionFallbackAttempted = true
           parser.cancel()
@@ -5697,6 +5786,7 @@ export const createClaudeUnsolicitedTurnAttachment = (options: {
 
   const parser = createClaudeTurnParser({
     request: pseudoRequest,
+    launchWindow: typeof options.entry.meta.launchWindow === 'number' ? options.entry.meta.launchWindow : undefined,
     externalAgentTracking: options.entry.meta.externalAgentTracking === true,
     sink: options.sink,
     language,
@@ -6284,7 +6374,7 @@ export const buildClaudeArgs = (
   }
 
   if (request.model) {
-    args.push('--model', request.model)
+    args.push('--model', claudeCliModel(request.model, options?.env ?? process.env))
   }
 
   // effortFlagValue === null 是「自动」档：省略 flag 让 CLI 用自己的默认，

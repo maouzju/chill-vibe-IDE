@@ -6,13 +6,13 @@ import {
   findDiscoveredNewModels,
   parseModelListIds,
 } from '../shared/model-discovery.ts'
-import { resolveModelDiscoveryEndpoint } from '../server/model-discovery.ts'
+import { discoverProviderModels, resolveModelDiscoveryEndpoint, discoveredClaudeWindow } from '../server/model-discovery.ts'
 
 // 2026-10-22 真实中转站（relay-a）返回的列表：全是目录里已有、更旧或非对话的变体，必须一条都不提示。
 const relayClaudeIds = [
   'claude-fable-5', 'claude-fable-5-1', 'claude-fable-5-2', 'claude-haiku-4-5-20251001', 'claude-haiku-5-5', 'claude-opus-4-6',
-  'claude-opus-4-7', 'claude-opus-4-8', 'claude-opus-5', 'claude-opus-5-5', 'claude-sonnet-4-6',
-  'claude-sonnet-5', 'claude-sonnet-5-5',
+  'claude-opus-4-7', 'claude-opus-4-8', 'claude-opus-5', 'claude-opus-5-5', 'claude-opus-5-6', 'claude-sonnet-4-6',
+  'claude-sonnet-5', 'claude-sonnet-5-5', 'claude-sonnet-5-6',
 ]
 const relayCodexIds = [
   'codex-auto-review', 'gpt-5.6-luna', 'gpt-5.6-luna-openai-compact', 'gpt-5.6-sol', 'gpt-5.6-sol-openai-compact',
@@ -96,6 +96,21 @@ const makeIo = (files: Record<string, string>, env: Record<string, string> = {})
     if (normalized in files) return files[normalized]!
     throw new Error('ENOENT')
   },
+})
+
+test('opaque Claude model windows from discovery stay scoped to the same endpoint and account', async t => {
+  const settings = createDefaultSettings()
+  const io = makeIo({}, {ANTHROPIC_AUTH_TOKEN:'key', ANTHROPIC_BASE_URL:'https://test.example'})
+  t.mock.method(globalThis, 'fetch', async () => Response.json({data:[
+    {id:'opaque', max_input_tokens:512000}, {id:'tiny',context_length:32000}, {id:'bad',context_window:-2},
+  ]}))
+  await discoverProviderModels(settings, io)
+  const url = 'https://test.example/'
+  assert.equal(discoveredClaudeWindow(url,'key','opaque'),512000)
+  assert.equal(discoveredClaudeWindow(url,'key','tiny'),32000)
+  assert.equal(discoveredClaudeWindow(url,'key','bad'),undefined)
+  assert.equal(discoveredClaudeWindow(url,'other','opaque'),undefined)
+  assert.equal(discoveredClaudeWindow('https://else.example','key','opaque'),undefined)
 })
 
 test('discovery uses the in-app profile when routing is on', async () => {

@@ -9,6 +9,11 @@ import { mergeImportedProviderProfiles } from '../shared/provider-profile-import
 import type { AppSettings } from '../shared/schema.ts'
 
 type RestorableEnvVar =
+  | 'CLAUDE_CONFIG_DIR'
+  | 'CLAUDE_CODE_MAX_CONTEXT_TOKENS'
+  | 'CLAUDE_CODE_DISABLE_1M_CONTEXT'
+  | 'ANTHROPIC_DEFAULT_OPUS_MODEL'
+  | 'ANTHROPIC_DEFAULT_SONNET_MODEL'
   | 'OPENAI_API_KEY'
   | 'OPENAI_BASE_URL'
   | 'ANTHROPIC_API_KEY'
@@ -1109,27 +1114,46 @@ describe('cc-switch provider profile import merge', () => {
     }
   })
 
+  it('applies the inferred context on Claude runs without leaking it into the next model', async t => {
+    const { resolveProviderRuntime, setProviderRuntimeSettingsOverride } = await import('../server/providers.ts')
+    for (const key of ['CLAUDE_CONFIG_DIR','CLAUDE_CODE_MAX_CONTEXT_TOKENS','CLAUDE_CODE_DISABLE_1M_CONTEXT','ANTHROPIC_DEFAULT_OPUS_MODEL','ANTHROPIC_DEFAULT_SONNET_MODEL'] as const) {
+      const old = process.env[key]
+      t.after(() => restoreEnvVar(key, old))
+      delete process.env[key]
+    }
+    process.env.CLAUDE_CONFIG_DIR = path.join(os.tmpdir(), crypto.randomUUID())
+    setProviderRuntimeSettingsOverride(createDefaultState('').settings)
+    t.after(() => setProviderRuntimeSettingsOverride(null))
+    const first = await resolveProviderRuntime('claude', { model: 'custom-512k' })
+    assert.equal(first.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS, '512000')
+    assert.equal(first.env.ANTHROPIC_DEFAULT_OPUS_MODEL, 'claude-opus-5-6[1m]')
+    assert.equal(first.env.ANTHROPIC_DEFAULT_SONNET_MODEL, 'claude-sonnet-5-6[1m]')
+    const second = await resolveProviderRuntime('claude', { model: 'opaque' })
+    assert.equal(second.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS, undefined)
+  })
+
   // 子 agent 只能填别名；CLI 2.1.280 的 `sonnet` 仍指向 claude-sonnet-5（2026-09-29 实测），
   // 不钉住的话提示词宣称的 sonnet = Sonnet 5.5 就是假话。用户自己在环境里配了就不覆盖。
   it('pins Claude Agent-tool aliases to the catalog without overriding the user', async () => {
-    const { resolveProviderRuntime } = await import('../server/providers.ts')
+    const { resolveProviderRuntime, setProviderRuntimeSettingsOverride } = await import('../server/providers.ts')
+    // 单独跑这一例也不能加载开发者的真实路由、拉起常驻代理。
+    setProviderRuntimeSettingsOverride(createDefaultState('').settings)
     const original = process.env.ANTHROPIC_DEFAULT_OPUS_MODEL
+    const sonnet = process.env.ANTHROPIC_DEFAULT_SONNET_MODEL
     delete process.env.ANTHROPIC_DEFAULT_SONNET_MODEL
     process.env.ANTHROPIC_DEFAULT_OPUS_MODEL = 'user-pinned-opus'
 
     try {
       const runtime = await resolveProviderRuntime('claude')
-      assert.equal(runtime.env.ANTHROPIC_DEFAULT_SONNET_MODEL, 'claude-sonnet-5-5')
+      assert.equal(runtime.env.ANTHROPIC_DEFAULT_SONNET_MODEL, 'claude-sonnet-5-6')
       assert.equal(runtime.env.ANTHROPIC_DEFAULT_OPUS_MODEL, 'user-pinned-opus')
 
       const codexRuntime = await resolveProviderRuntime('codex')
       assert.equal(codexRuntime.env.ANTHROPIC_DEFAULT_SONNET_MODEL, undefined)
     } finally {
-      if (typeof original === 'string') {
-        process.env.ANTHROPIC_DEFAULT_OPUS_MODEL = original
-      } else {
-        delete process.env.ANTHROPIC_DEFAULT_OPUS_MODEL
-      }
+      setProviderRuntimeSettingsOverride(null)
+      restoreEnvVar('ANTHROPIC_DEFAULT_OPUS_MODEL', original)
+      restoreEnvVar('ANTHROPIC_DEFAULT_SONNET_MODEL', sonnet)
     }
   })
 })

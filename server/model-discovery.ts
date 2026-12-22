@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -103,6 +104,16 @@ const buildEndpoint = (provider: Provider, baseUrl: string, apiKey: string): Mod
   return { url: `${base}/models`, headers: { authorization: `Bearer ${apiKey}` } }
 }
 
+export const readClaudeUserEnv = async (io: ModelDiscoveryIo = defaultIo) => {
+  const dir = io.env.CLAUDE_CONFIG_DIR?.trim() || path.join(io.homedir, '.claude')
+  const fileEnv = parseJsonObject(await readOptional(io, path.join(dir, 'settings.json'))).env
+  const env = (fileEnv && typeof fileEnv === 'object' ? fileEnv : {}) as Record<string, unknown>
+  return (key: string) => {
+    const fromFile = env[key]
+    return (typeof fromFile === 'string' && fromFile.trim()) || io.env[key]?.trim() || ''
+  }
+}
+
 export const resolveModelDiscoveryEndpoint = async (
   provider: Provider,
   settings: AppSettings,
@@ -117,12 +128,7 @@ export const resolveModelDiscoveryEndpoint = async (
   }
 
   if (provider === 'claude') {
-    const fileEnv = parseJsonObject(await readOptional(io, path.join(io.homedir, '.claude', 'settings.json'))).env
-    const env = (fileEnv && typeof fileEnv === 'object' ? fileEnv : {}) as Record<string, unknown>
-    const pick = (key: string) => {
-      const fromFile = env[key]
-      return (typeof fromFile === 'string' && fromFile.trim()) || io.env[key]?.trim() || ''
-    }
+    const pick = await readClaudeUserEnv(io)
     const apiKey = pick('ANTHROPIC_AUTH_TOKEN') || pick('ANTHROPIC_API_KEY')
     return apiKey ? buildEndpoint('claude', pick('ANTHROPIC_BASE_URL'), apiKey) : null
   }
@@ -140,13 +146,37 @@ export const resolveModelDiscoveryEndpoint = async (
   return null
 }
 
+// Reuse the discovery response, never probe on the chat path. Keep only the latest
+// endpoint's capabilities, not the API key or an unscoped map of provider aliases.
+let windows: { scope: string; sizes: Map<string, number> } | undefined
+const scopeOf = (url: string, key: string) => createHash('sha256').update(url + '\0' + key).digest('hex')
+export const discoveredClaudeWindow = (base: string, key: string, model: string) =>
+  windows?.scope === scopeOf(buildEndpoint('claude', base, key).url, key) ? windows.sizes.get(model) : undefined
+
+const rememberClaudeWindows = (endpoint: ModelDiscoveryEndpoint, body: unknown) => {
+  const key = endpoint.headers['x-api-key']
+  if (!key || !body || typeof body !== 'object') return
+  const sizes = new Map<string, number>()
+  const { data, models } = body as { data?: unknown; models?: unknown }
+  for (const row of Array.isArray(data) ? data : Array.isArray(models) ? models : []) {
+    const id = row?.id ?? row?.name
+    const size = row?.max_input_tokens ?? row?.context_window ?? row?.context_length ?? row?.contextWindow
+    if (typeof id === 'string' && Number.isSafeInteger(size) && size > 0 && size <= 10_000_000) {
+      sizes.set(id.trim().replace(/^models\//, ''), size)
+    }
+  }
+  windows = { scope: scopeOf(endpoint.url, key), sizes }
+}
+
 const fetchModelIds = async (endpoint: ModelDiscoveryEndpoint) => {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), discoveryTimeoutMs)
   try {
     const response = await fetch(endpoint.url, { headers: endpoint.headers, signal: controller.signal })
     if (!response.ok) throw new Error(`HTTP ${response.status}`)
-    return parseModelListIds(await response.json())
+    const body: unknown = await response.json()
+    rememberClaudeWindows(endpoint, body)
+    return parseModelListIds(body)
   } finally {
     clearTimeout(timer)
   }

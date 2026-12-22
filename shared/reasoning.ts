@@ -98,14 +98,9 @@ const defaultReasoningEffortByProvider: Record<Provider, ReasoningEffort> = {
 export const getDefaultReasoningEffort = (provider: Provider) =>
   defaultReasoningEffortByProvider[provider]
 
-// Fable cannot turn thinking off: the session toggle has no effect there, and
-// the model decides per step how much to think based on the effort level.
-// (Nothing turns thinking off on any model — the CLI has no such switch at all;
-// see pitfall #289. Fable is special only in that it also ignores the lowest
-// tier as a stand-in.) The Fable-family test itself lives in shared/models.ts so
-// every "is this Fable" caller changes together across generations.
+// Opus / Sonnet 5.6 也强制自适应思考，但「必须显式传 effort、默认 high」只是 Fable 的规则。
 export const isClaudeAlwaysThinkingModel = (model?: string | null): boolean =>
-  isFableModel(model)
+  isFableModel(model) || /^(?:opus|sonnet|(?:claude-)?(?:opus|sonnet)-5[.-]6(?:-\d{8})?)(?:\[1m\])?$/i.test(model?.trim() ?? '')
 
 /**
  * 用户在思考关闭的状态下选了一个思考深度 —— 该不该顺手把思考打开？
@@ -134,7 +129,7 @@ export const getDefaultReasoningEffortForModel = (
 ): ReasoningEffort =>
   provider === 'codex' && isCodexNoneEffortUnsupportedModel(model)
     ? 'low'
-    : provider === 'claude' && isClaudeAlwaysThinkingModel(model) ? 'high' : getDefaultReasoningEffort(provider)
+    : provider === 'claude' && isFableModel(model) ? 'high' : getDefaultReasoningEffort(provider)
 
 export const getReasoningOptions = (provider: Provider, language: AppLanguage = 'en') =>
   reasoningOptionsByProvider[provider].map((option) => ({
@@ -183,7 +178,7 @@ export const getReasoningOptionsForModel = (
     )
   }
 
-  return isClaudeAlwaysThinkingModel(model)
+  return isFableModel(model)
     ? getReasoningOptions(provider, language).filter((option) => option.value !== 'auto')
     : getReasoningOptions(provider, language)
 }
@@ -278,7 +273,7 @@ export const normalizeReasoningEffortForModel = (
     return supportedValues.includes('max') ? 'max' : 'xhigh'
   }
 
-  if (!isClaudeAlwaysThinkingModel(model)) {
+  if (!isFableModel(model)) {
     return normalizeReasoningEffort(provider, effort)
   }
 
@@ -327,7 +322,7 @@ export const toClaudeEffortFlagValue = (
 ): string | null => {
   const normalized = normalizeReasoningEffort('claude', effort)
 
-  if (isClaudeAlwaysThinkingModel(model)) {
+  if (isFableModel(model)) {
     return thinkingDisabled || normalized === 'auto'
       ? getDefaultReasoningEffortForModel('claude', model)
       : normalized === 'ultracode'
@@ -335,7 +330,7 @@ export const toClaudeEffortFlagValue = (
         : normalized
   }
 
-  if (thinkingDisabled) {
+  if (thinkingDisabled && !isClaudeAlwaysThinkingModel(model)) {
     return 'low'
   }
 

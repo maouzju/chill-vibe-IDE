@@ -1686,6 +1686,8 @@ export const chatRequestSchema = z.object({
   // Recovery can explicitly use a fresh one-shot CLI process without changing
   // the normal per-card keepalive behavior.
   forceClaudeSingleShot: z.boolean().optional(),
+  // 只请求检查原生失败尾巴；不能单靠这个标志换号、回滚或清空会话。
+  recoverClaudeFailedTip: z.literal(true).optional(),
   language: appLanguageSchema.default('zh-CN'),
   systemPrompt: z.string().default(defaultSystemPrompt),
   modelPromptRules: z.array(modelPromptRuleSchema).default([]),

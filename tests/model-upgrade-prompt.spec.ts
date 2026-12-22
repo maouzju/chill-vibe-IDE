@@ -14,7 +14,7 @@ const mockApis = async (page: Page, theme: 'dark' | 'light') => {
     settings: {
       ...base.settings,
       theme,
-      requestModels: { codex: 'gpt-6-sol', claude: 'claude-sonnet-5' },
+      requestModels: { codex: 'gpt-6-sol', claude: 'claude-sonnet-5-5' },
       acknowledgedModelUpgrades: [],
     },
   }
@@ -60,16 +60,17 @@ for (const theme of ['dark', 'light'] as const) {
     await expect(dialog).toContainText('GPT-6 Sol')
     await expect(dialog).toContainText('GPT-6.2 Sol')
     await expect(dialog).toContainText('Sonnet 5.5')
-    await expect(dialog).toHaveScreenshot(`model-upgrade-${theme}.png`, { maxDiffPixelRatio: 0.01 })
+    await expect(dialog).toContainText('Sonnet 5.6')
+    await expect(dialog).toHaveScreenshot(`model-upgrade-${theme}.png`)
 
     await dialog.getByRole('button', { name: /设为新模型|Switch to new model/ }).click()
     await expect(dialog).toBeHidden()
 
     await expect
       .poll(() => getState().settings.requestModels)
-      .toEqual({ codex: 'gpt-6.2-sol', claude: 'claude-sonnet-5-5', gemini: DEFAULT_GEMINI_MODEL })
+      .toEqual({ codex: 'gpt-6.2-sol', claude: 'claude-sonnet-5-6', gemini: DEFAULT_GEMINI_MODEL })
     expect(getState().settings.acknowledgedModelUpgrades).toEqual(
-      expect.arrayContaining(['codex:gpt-6-sol>gpt-6.2-sol', 'claude:claude-sonnet-5>claude-sonnet-5-5']),
+      expect.arrayContaining(['codex:gpt-6-sol>gpt-6.2-sol', 'claude:claude-sonnet-5-5>claude-sonnet-5-6']),
     )
 
     await page.reload()
@@ -90,7 +91,7 @@ test('keeping the current model dismisses the prompt for good without touching t
     .poll(() => getState().settings.acknowledgedModelUpgrades.length)
     .toBeGreaterThanOrEqual(2)
   // Gemini 由默认值补上且已是最新，弹窗两条路径都不该碰它。
-  expect(getState().settings.requestModels).toEqual({ codex: 'gpt-6-sol', claude: 'claude-sonnet-5', gemini: DEFAULT_GEMINI_MODEL })
+  expect(getState().settings.requestModels).toEqual({ codex: 'gpt-6-sol', claude: 'claude-sonnet-5-5', gemini: DEFAULT_GEMINI_MODEL })
 
   await page.reload()
   await expect(page.getByRole('dialog', { name: /有更强的新模型|A stronger model is available/ })).toHaveCount(0)

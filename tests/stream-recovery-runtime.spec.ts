@@ -206,7 +206,7 @@ const installMockDesktopBridge = async (
   })
 
   const now = new Date().toISOString()
-  const requests: Array<{ prompt: string; sessionId?: string; streamId: string }> = []
+  const requests: Array<{ prompt: string; sessionId?: string; streamId: string; recoverClaudeFailedTip?: boolean }> = []
   const attachmentIds: string[][] = []
   const forkRequests: Array<{
     provider: string
@@ -338,6 +338,7 @@ const installMockDesktopBridge = async (
     requests.push({
       prompt: body.prompt,
       sessionId: body.sessionId,
+      ...(body.recoverClaudeFailedTip && { recoverClaudeFailedTip: true }),
       streamId,
     })
     await route.fulfill({
@@ -594,6 +595,24 @@ test('ordinary stalled resume loops roll back to a native checkpoint after reaso
 
   await emitDesktopStreamEvent(page, 'stream-3', 'done', {})
   await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.status).toBe('idle')
+})
+
+test('Claude repeated recoverable 400 checks the native tip once without replaying the task or resetting the budget', async ({ page }) => {
+  const mock = await installMockDesktopBridge(page, { claude: true, maxRetries: 3 })
+  await page.goto(appUrl)
+  for (let i = 1; i <= 4; i++) {
+    await expect.poll(() => hasDesktopStreamSubscription(page, 'stream-' + i)).toBe(true)
+    if (i === 3) await emitDesktopStreamEvent(page, 'stream-3', 'session', { sessionId: 'native-copy' })
+    await emitDesktopStreamEvent(page, 'stream-' + i, 'error', {
+      message: 'API Error: 400 No accounts are currently available. (request id: ' + i + ')',
+      recoverable: true, recoveryMode: 'resume-session',
+    })
+  }
+  await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.status).toBe('error')
+  expect(mock.readRequests().map(r => [r.sessionId, r.prompt, Boolean(r.recoverClaudeFailedTip)])).toEqual([
+    ['session-1', '', false], ['session-1', '', true], ['native-copy', '', false],
+  ])
+  expect(mock.readForkRequests()).toHaveLength(0)
 })
 
 test('upstream hiccups separated by real tool progress keep resuming the same session instead of rolling back the turn', async ({ page }) => {

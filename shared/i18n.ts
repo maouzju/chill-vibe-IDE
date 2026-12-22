@@ -1029,7 +1029,7 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
       '默认对方只看得到他自己开的会话。注意：对方开的会话是在你的电脑上、以你的身份运行的，能执行命令和读写文件，只把链接给信得过的人。作废后链接立刻失效；不作废就一直有效，重启 Chill Vibe 也不影响。',
     gitAgentModel: 'Git 卡片 AI 模型',
     gitAgentModelNote:
-      '格式：模型名称 推理强度（如 gpt-6-luna medium、claude-sonnet-5-5 high）。按模型名自动选择 Codex / Claude / Gemini CLI，认不出的自定义名走 Codex；只写 claude 或 gemini 则用该 CLI 的默认模型。',
+      '格式：模型名称 推理强度（如 gpt-6-luna medium、claude-sonnet-5-6 high）。按模型名自动选择 Codex / Claude / Gemini CLI，认不出的自定义名走 Codex；只写 claude 或 gemini 则用该 CLI 的默认模型。',
     gitAgentModelProviderHint: '按模型名自动识别的 CLI',
     systemPromptLabel: '系统提示词',
     systemPromptNote: '每次 AI 运行前都会附加这条系统提示词。恢复默认可回到内置提示词。',
@@ -1830,7 +1830,7 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
       'By default they only see the sessions they opened. Note: those sessions run on your computer as you, and can run commands and read or write files, so only share the link with people you trust. Revoking takes effect immediately; until then the link keeps working, even after Chill Vibe restarts.',
     gitAgentModel: 'Git card AI model',
     gitAgentModelNote:
-      'Format: model-name reasoning-effort (e.g. gpt-6-luna medium, claude-sonnet-5-5 high). The Codex / Claude / Gemini CLI is picked from the model name; unrecognized custom names run on Codex, and a bare claude or gemini uses that CLI’s default model.',
+      'Format: model-name reasoning-effort (e.g. gpt-6-luna medium, claude-sonnet-5-6 high). The Codex / Claude / Gemini CLI is picked from the model name; unrecognized custom names run on Codex, and a bare claude or gemini uses that CLI’s default model.',
     gitAgentModelProviderHint: 'CLI detected from the model name',
     systemPromptLabel: 'System prompt',
     systemPromptNote:

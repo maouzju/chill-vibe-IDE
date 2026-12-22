@@ -1,7 +1,7 @@
 import type { LocalModelEntry, ModelPickerCustomModel, Provider, ProviderProfiles } from './schema.js'
 
 export const DEFAULT_CODEX_MODEL = 'gpt-6-sol'
-export const DEFAULT_CLAUDE_MODEL = 'claude-opus-5-5'
+export const DEFAULT_CLAUDE_MODEL = 'claude-opus-5-6'
 // 2026-11-14：默认仍保持 Gemini 3.8 Flash；更新的 Gemini 4 型号进入可选列表。
 export const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash'
 export const DEFAULT_GIT_AGENT_MODEL = 'gpt-6-luna medium'
@@ -241,10 +241,17 @@ export const MODEL_OPTIONS: ModelOption[] = [
   },
   {
     // Bare "opus" follows the newest Opus tier, like bare "sonnet" does.
-    label: 'Opus 5.5',
+    label: 'Opus 5.6',
     provider: 'claude',
     model: DEFAULT_CLAUDE_MODEL,
-    aliases: ['opus', 'opus-5.5', 'claude-opus-5-5'],
+    aliases: ['opus', 'opus-5.6', 'opus-5-6', DEFAULT_CLAUDE_MODEL],
+  },
+  {
+    label: 'Opus 5.5',
+    provider: 'claude',
+    model: 'claude-opus-5-5',
+    aliases: ['opus-5.5', 'claude-opus-5-5'],
+    hiddenFromPicker: true,
   },
   {
     // Retired from the picker, but kept for exact legacy commands and saved cards.
@@ -256,10 +263,17 @@ export const MODEL_OPTIONS: ModelOption[] = [
   },
   {
     // Bare "sonnet" follows the newest Sonnet tier, like bare "opus" does.
+    label: 'Sonnet 5.6',
+    provider: 'claude',
+    model: 'claude-sonnet-5-6',
+    aliases: ['sonnet', 'sonnet-5.6', 'sonnet-5-6', 'claude-sonnet-5-6'],
+  },
+  {
     label: 'Sonnet 5.5',
     provider: 'claude',
     model: 'claude-sonnet-5-5',
-    aliases: ['sonnet', 'sonnet-5.5', 'claude-sonnet-5-5'],
+    aliases: ['sonnet-5.5', 'claude-sonnet-5-5'],
+    hiddenFromPicker: true,
   },
   {
     // Retired from the picker, but kept for exact legacy commands and saved cards.
@@ -474,9 +488,11 @@ export const MODEL_SUCCESSORS: Record<Provider, Record<string, string>> = {
     'gpt-5.6-luna': 'gpt-6-luna',
   },
   claude: {
-    'claude-opus-5': 'claude-opus-5-5',
-    'claude-sonnet-5': 'claude-sonnet-5-5',
-    'claude-sonnet-4-6': 'claude-sonnet-5-5',
+    'claude-opus-5': DEFAULT_CLAUDE_MODEL,
+    'claude-opus-5-5': DEFAULT_CLAUDE_MODEL,
+    'claude-sonnet-5-5': 'claude-sonnet-5-6',
+    'claude-sonnet-5': 'claude-sonnet-5-6',
+    'claude-sonnet-4-6': 'claude-sonnet-5-6',
     'claude-fable-5': 'claude-fable-5-2',
     'claude-fable-5-1': 'claude-fable-5-2',
     'claude-haiku-4-5-20251001': 'claude-haiku-5-5',
@@ -525,7 +541,7 @@ export const getModelLabel = (provider: Provider, model: string) =>
 // 根因：派发入参 input.model 只是别名，原样展示；别名表其实就在 MODEL_OPTIONS.aliases。
 // 边界：只认别名/真实 id 精确匹配，认不出的（自定义、workflow 的「a×2 / b」聚合串）原样返回。
 export const resolveModelDisplayLabel = (model: string) => {
-  const key = model.trim().toLowerCase()
+  const key = model.trim().toLowerCase().replace(/^(claude-[\w.-]+)\[1m\]$/, '$1')
   const hit = MODEL_OPTIONS.find(
     (option) =>
       option.model.toLowerCase() === key ||

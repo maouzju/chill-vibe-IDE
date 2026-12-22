@@ -15,6 +15,8 @@ describe('claude pricing', () => {
     assert.equal(CLAUDE_PRICING_COPIED_ON, '2026-10-28')
     // 照抄 prices.json：五档 [输入, 输出, 缓存写 5 分钟, 缓存写 1 小时, 缓存读]
     assert.deepEqual(claudePriceTable['claude-opus-5-5'], [4, 20, 5, 8, 0.2])
+    assert.deepEqual(resolveClaudePriceRow('claude-opus-5-6[1m]'), [4, 20, 5, 8, 0.2])
+    assert.deepEqual(resolveClaudePriceRow('claude-sonnet-5-6[1m]'), [2, 10, 2.5, 4, 0.1])
     assert.deepEqual(claudePriceTable['claude-fable-5-2'], [8, 40, 10, 16, 0.2])
     assert.deepEqual(claudePriceTable['claude-haiku-5-5@long'], [0.5, 2.5, 0.625, 1, 0.05])
   })

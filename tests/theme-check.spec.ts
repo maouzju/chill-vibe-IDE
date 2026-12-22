@@ -10634,10 +10634,10 @@ for (const theme of ['dark', 'light'] as const) {
       await modelSelect.click()
       const menu = page.locator('.model-dropdown-menu').first()
       await expect(menu).toBeVisible()
-      for (const label of ['GPT-6 Sol', 'GPT-5.6 Sol', 'GPT-5.6 Terra', 'GPT-5.6 Luna', 'GPT-5.5', 'GPT-6.2 Astra']) {
+      for (const label of ['GPT-6 Sol', 'GPT-5.6 Sol', 'GPT-5.6 Terra', 'GPT-5.6 Luna', 'GPT-5.5', 'GPT-6.2 Astra', 'Opus 5.5', 'Sonnet 5.5']) {
         await expect(menu.getByRole('option', { name: label, exact: true })).toHaveCount(0)
       }
-      for (const label of ['GPT-6.2 Sol', 'GPT-6.3 Astra', 'GPT-6 Luna', 'Fable 5.2', 'Opus 5.5', 'Sonnet 5.5', 'Haiku 5.5', 'Gemini 4 Carbon', 'Gemini 4 Hydrogen', 'Gemini 4 Argon', 'Gemini 3 Flash', 'Gemini 3.8 Flash', 'Gemini 3.1 Flash Lite']) {
+      for (const label of ['GPT-6.2 Sol', 'GPT-6.3 Astra', 'GPT-6 Luna', 'Fable 5.2', 'Opus 5.6', 'Sonnet 5.6', 'Haiku 5.5', 'Gemini 4 Carbon', 'Gemini 4 Hydrogen', 'Gemini 4 Argon', 'Gemini 3 Flash', 'Gemini 3.8 Flash', 'Gemini 3.1 Flash Lite']) {
         await expect(menu.getByRole('option', { name: label, exact: true })).toHaveCount(1)
       }
       await expect(menu.getByRole('option', { name: 'Haiku 4.5', exact: true })).toHaveCount(0)
@@ -11069,7 +11069,7 @@ for (const theme of ['dark', 'light'] as const) {
     await expect(panel.getByText('保存任务')).toBeDisabled()
     await panel.locator('textarea').fill('检查昨天的提交，列出可能影响发布的问题。')
     await panel.getByText('工作日').click()
-    await panel.getByLabel('执行模型').selectOption('claude:claude-opus-5-5')
+    await panel.getByLabel('执行模型').selectOption('claude:claude-opus-5-6')
     await panel.getByLabel('推理强度').selectOption('high')
     await panel.getByLabel('计划模式').check()
     await panel.getByLabel('持续天数').fill('7')
@@ -11083,7 +11083,7 @@ for (const theme of ['dark', 'light'] as const) {
     await open.click()
     await panel.getByText('恢复').click()
     await panel.getByText('编辑').click()
-    await expect(panel.getByLabel('执行模型')).toHaveValue('claude:claude-opus-5-5')
+    await expect(panel.getByLabel('执行模型')).toHaveValue('claude:claude-opus-5-6')
     await expect(panel.getByLabel('推理强度')).toHaveValue('high')
     await expect(panel.getByLabel('计划模式')).toBeChecked()
     await expect(panel.getByLabel('持续天数')).toHaveValue('7')

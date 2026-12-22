@@ -252,7 +252,8 @@ test('agent analysis runs on the CLI that owns the configured Git model', async 
 test('Git agent model resolves aliases, picker labels and stray effort tokens', () => {
   const cases = [
     { input: 'luna', provider: 'codex', model: 'gpt-6-luna', effort: 'medium' },
-    { input: 'sonnet high', provider: 'claude', model: 'claude-sonnet-5-5', effort: 'high' },
+    { input: 'sonnet high', provider: 'claude', model: 'claude-sonnet-5-6', effort: 'high' },
+    { input: 'Sonnet 5.6 high', provider: 'claude', model: 'claude-sonnet-5-6', effort: 'high' },
     { input: 'flash', provider: 'gemini', model: 'gemini-3.8-flash', effort: 'auto' },
     { input: 'Sonnet 5.5 high', provider: 'claude', model: 'claude-sonnet-5-5', effort: 'high' },
     { input: 'GPT-6 Luna', provider: 'codex', model: 'gpt-6-luna', effort: 'medium' },

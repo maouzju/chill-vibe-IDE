@@ -6,7 +6,7 @@ import { appUrl } from './playwright-app-url.ts'
 
 // 端点返回：两条真·新型号 + 今天中转站上的旧型号/压缩变体（不该出现在弹窗里）。
 const discovered = [
-  { provider: 'claude', ids: ['claude-opus-5-5', 'claude-opus-6', 'claude-opus-4-8'] },
+  { provider: 'claude', ids: ['claude-opus-5-5', 'claude-opus-5-6', 'claude-opus-6', 'claude-opus-4-8'] },
   { provider: 'codex', ids: ['gpt-6.2-sol', 'gpt-6.3-sol', 'gpt-6.3-sol-openai-compact', 'codex-auto-review'] },
 ]
 

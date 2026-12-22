@@ -997,7 +997,13 @@ test('acquireForTurn keeps the old process on signature change while background 
   pool.beginTurn('card-1', attachment)
   pool.updateSessionId('card-1', 'session-1')
   pool.endTurn('card-1')
+  assert.equal(pool.canReplaceFailedSession('card-1', 'session-1'), true)
+  assert.equal(pool.canReplaceFailedSession('card-1', 'other'), false)
+  pool.updateMeta('card-1', { backgroundWorkPending: true })
+  assert.equal(pool.canReplaceFailedSession('card-1', 'session-1'), false)
+  pool.updateMeta('card-1', { backgroundWorkPending: false })
   pool.observeProcess('card-1', first, { onLine: () => {}, dispose: () => {}, hasLiveAgents: () => true })
+  assert.equal(pool.canReplaceFailedSession('card-1', 'session-1'), false)
 
   let spawnedAgain = false
   const second = await pool.acquireForTurn({

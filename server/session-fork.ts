@@ -3,6 +3,7 @@ import os from 'os'
 import path from 'path'
 
 import { providerSupportsLosslessSessionFork } from '../shared/provider-session-fork.js'
+import { CLAUDE_EMPTY_CONTINUE_PROMPT } from '../shared/claude-prompt-markers.js'
 
 // Lossless conversation fork: copy the provider's own native session file,
 // cut before a user prompt or through a completed loop answer, under a fresh session id.
@@ -361,15 +362,84 @@ export const planClaudeSessionFork = (
     return null
   }
 
+  return copyClaudePrefix(lines, parsed, cutIndex, options.newSessionId)
+}
+
+const copyClaudePrefix = (lines: string[], parsed: unknown[], cutIndex: number, sessionId: string) => {
   const keptLines = lines.slice(0, cutIndex).map((line, lineIndex) => {
     const entry = parsed[lineIndex]
     if (!isRecord(entry) || typeof entry.sessionId !== 'string') {
       return line
     }
-    return JSON.stringify({ ...entry, sessionId: options.newSessionId })
+    return JSON.stringify({ ...entry, sessionId })
   })
 
   return `${keptLines.join('\n')}\n`
+}
+
+const claudeRetryBookkeeping = new Set([
+  'mode', 'api-request', 'api-request-blob', 'api-request-shape', 'queue-operation',
+  'last-prompt', 'atis-latch', 'tools-used',
+])
+// 新进程会重新生成这些提示；任务通知、插话和未知附件不能当提示丢掉。
+const claudeRetryHints = new Set(['todo_reminder', 'model', 'environment', 'mcp_instructions_delta', 'instructions'])
+
+// 2026-12-22：CLI 重连把 19 次「继续」全部拼进下一次请求。
+// 不能按上条可见提问回滚：压缩后的工具结果可能是本轮唯一的进度凭据。
+// 逆向验证失败和 SDK 续传交替的父链，遇到其他输入立即止步，只在新副本裁剪。
+const failedContinuationCut = (entries: unknown[], sessionId: string) => {
+  let failures = 0
+  let cut = entries.length
+  let expectFailure = true
+  let parent: unknown
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i]
+    if (!isRecord(entry) || entry.sessionId !== sessionId || entry.isSidechain) return null
+    if (!entry.uuid && typeof entry.type === 'string' && claudeRetryBookkeeping.has(entry.type)) continue
+    if (parent !== undefined && entry.uuid !== parent) return null
+    if (!expectFailure && entry.type === 'attachment' && isRecord(entry.attachment) &&
+        typeof entry.attachment.type === 'string' && claudeRetryHints.has(entry.attachment.type)) {
+      if (typeof entry.parentUuid !== 'string') return null
+      parent = entry.parentUuid
+      continue
+    }
+    const message = entry.message
+    const matches = expectFailure
+      ? entry.type === 'assistant' && entry.isApiErrorMessage === true &&
+        entry.apiErrorStatus === 400 && isRecord(message) && message.model === '<synthetic>'
+      : entry.type === 'user' && entry.promptSource === 'sdk' && !entry.isMeta &&
+        !entry.isCompactSummary && !entry.attachment && isRecord(message) &&
+        Array.isArray(message.content) && message.content.length === 1 &&
+        message.content[0]?.type === 'text' && message.content[0].text === CLAUDE_EMPTY_CONTINUE_PROMPT
+    if (!matches) return failures >= 2 ? cut : null
+    if (expectFailure) failures++
+    if (typeof entry.parentUuid !== 'string') return null
+    parent = entry.parentUuid
+    cut = i
+    expectFailure = !expectFailure
+  }
+  return null
+}
+
+export const forkClaudeFailedContinuation = async (sessionId: string, find = findClaudeSessionFile) => {
+  if (!/^[0-9a-f-]{36}$/i.test(sessionId)) return null
+  try {
+    const source = find(sessionId)
+    if (!source) return null
+    const before = await fs.promises.stat(source)
+    const lines = splitSourceLines(await fs.promises.readFile(source, 'utf8'))
+    const entries = lines.map(tryParseJson)
+    const cut = failedContinuationCut(entries, sessionId)
+    if (cut === null || !entries.slice(0, cut).some(entry => getClaudeUserTurn(entry))) return null
+    const id = crypto.randomUUID()
+    const content = copyClaudePrefix(lines, entries, cut, id)
+    const after = await fs.promises.stat(source)
+    if (before.size !== after.size || before.mtimeMs !== after.mtimeMs) return null
+    await fs.promises.writeFile(path.join(path.dirname(source), id + '.jsonl'), content, { flag: 'wx' })
+    return id
+  } catch {
+    return null
+  }
 }
 
 export const planCodexSessionFork = (

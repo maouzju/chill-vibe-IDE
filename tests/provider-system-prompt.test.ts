@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
@@ -2448,6 +2448,59 @@ const buildFakeCodexNoRolloutFoundResumeScript = (capturePath: string) =>
     '})',
   ].join('\n')
 
+const buildFakeCodexImageItemsScript = () =>
+  [
+    "const readline = require('node:readline')",
+    "const reply = (message) => process.stdout.write(`${JSON.stringify(message)}\\n`)",
+    "const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })",
+    "rl.on('line', (line) => {",
+    '  if (!line.trim()) {',
+    '    return',
+    '  }',
+    '  const request = JSON.parse(line)',
+    "  if (request.method === 'initialize' && request.id) {",
+    '    reply({ id: request.id, result: {} })',
+    '    return',
+    '  }',
+    "  if (request.method === 'thread/start' && request.id) {",
+    "    reply({ id: request.id, result: { thread: { id: 'thread-1', status: { type: 'active' } } } })",
+    '    return',
+    '  }',
+    "  if (request.method === 'turn/start' && request.id) {",
+    '    reply({ id: request.id, result: {} })',
+    "    reply({ method: 'item/completed', params: { item: { id: 'exec-gen-1', type: 'imageGeneration', status: 'completed', result: 'iVBORw0KGgo=', savedPath: 'C:/Users/demo/.codex/generated_images/s/exec-gen-1.png' } } })",
+    "    reply({ method: 'item/completed', params: { item: { id: 'exec-view-1', type: 'imageView', path: 'C:/Users/demo/.codex/generated_images/s/exec-gen-1.png' } } })",
+    "    reply({ method: 'turn/completed', params: {} })",
+    '  }',
+    '})',
+  ].join('\n')
+
+const buildFakeCodexInlineImageScript = () =>
+  [
+    "const readline = require('node:readline')",
+    "const reply = (message) => process.stdout.write(`${JSON.stringify(message)}\\n`)",
+    "const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })",
+    "rl.on('line', (line) => {",
+    '  if (!line.trim()) {',
+    '    return',
+    '  }',
+    '  const request = JSON.parse(line)',
+    "  if (request.method === 'initialize' && request.id) {",
+    '    reply({ id: request.id, result: {} })',
+    '    return',
+    '  }',
+    "  if (request.method === 'thread/start' && request.id) {",
+    "    reply({ id: request.id, result: { thread: { id: 'thread-1', status: { type: 'active' } } } })",
+    '    return',
+    '  }',
+    "  if (request.method === 'turn/start' && request.id) {",
+    '    reply({ id: request.id, result: {} })',
+    "    reply({ method: 'item/completed', params: { item: { id: 'exec-inline-1', type: 'imageGeneration', status: 'completed', result: 'iVBORw0KGgo=' } } })",
+    "    reply({ method: 'turn/completed', params: {} })",
+    '  }',
+    '})',
+  ].join('\n')
+
 const buildFakeCodexDeltaThenAssistantMessageScript = () =>
   [
     "const readline = require('node:readline')",
@@ -4862,6 +4915,62 @@ test('codex app-server retries turn/start without effort when an older CLI rejec
   } finally {
     await rm(capturePath, { force: true }).catch(() => {})
   }
+})
+
+test('codex app-server surfaces imageGeneration and imageView items as inline markdown images', async () => {
+  const events = await withFakeProviderCommand(
+    'codex',
+    buildFakeCodexImageItemsScript(),
+    async (workspacePath) =>
+      captureProviderEvents(
+        createRequest({
+          provider: 'codex',
+          language: 'zh-CN',
+          workspacePath,
+        }),
+      ),
+  )
+
+  assert.deepEqual(events, [
+    {
+      kind: 'assistant_message',
+      itemId: 'exec-gen-1',
+      content: '![图片](C:/Users/demo/.codex/generated_images/s/exec-gen-1.png)',
+    },
+    {
+      kind: 'assistant_message',
+      itemId: 'exec-view-1',
+      content: '![图片](C:/Users/demo/.codex/generated_images/s/exec-gen-1.png)',
+    },
+    { kind: 'done' },
+  ])
+})
+
+test('codex app-server persists inline imageGeneration base64 into the attachments directory', async () => {
+  const events = await withFakeProviderCommand(
+    'codex',
+    buildFakeCodexInlineImageScript(),
+    async (workspacePath) => {
+      const captured = await captureProviderEvents(
+        createRequest({
+          provider: 'codex',
+          language: 'zh-CN',
+          workspacePath,
+        }),
+      )
+      const message = captured.find((event) => event.kind === 'assistant_message')
+      const content = message?.kind === 'assistant_message' ? message.content : ''
+      const match = content.match(/^!\[图片\]\((.+)\)$/)
+      assert.ok(match?.[1], `expected a markdown image, got: ${content}`)
+      const dataDir = process.env.CHILL_VIBE_DATA_DIR ?? ''
+      const written = await readdir(path.join(dataDir, 'attachments'))
+      assert.ok(written.some((name) => name.startsWith('codex-image-') && name.endsWith('.png')), `expected an image attachment, got: ${written.join(', ')}`)
+      assert.ok(match[1]!.replace(/\\/g, '/').endsWith(written.find((name) => name.startsWith('codex-image-'))!))
+      return captured
+    },
+  )
+
+  assert.equal(events.at(-1)?.kind, 'done')
 })
 
 test('codex app-server forwards the final assistant message even after delta streaming', async () => {

@@ -1,6 +1,8 @@
 import type { ChildProcess } from 'node:child_process'
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import os from 'node:os'
 import {
@@ -15,6 +17,7 @@ import {
 import readline from 'node:readline'
 import type { Readable } from 'node:stream'
 import { monitorAgentCpu } from './agent-runtime-cpu.js'
+import { getAttachmentsDir } from './app-paths.js'
 
 import {
   defaultAppLanguage,
@@ -2608,6 +2611,60 @@ const writeCodexJsonRpcMessage = (
     })
   })
 
+// 症状（2026-12-23）：Codex 用 imagegen 生成图、或用 view_image 重新贴图后，
+// 聊天里只有一句「图贴出来了」而没有图。根因是 app-server 发来的 imageGeneration /
+// imageView item 被 parseCodexResponseEvent 丢弃。路径型直接引用原文件；只有内联
+// base64 时落到附件目录，再按普通 Markdown 图片消息交给渲染链。
+const codexImageExtension = (buffer: Buffer) => {
+  if (buffer.length >= 4 && buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47) {
+    return 'png'
+  }
+  if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return 'jpg'
+  }
+  if (buffer.length >= 4 && buffer.subarray(0, 4).toString('latin1') === 'GIF8') {
+    return 'gif'
+  }
+  if (
+    buffer.length >= 12
+    && buffer.subarray(0, 4).toString('latin1') === 'RIFF'
+    && buffer.subarray(8, 12).toString('latin1') === 'WEBP'
+  ) {
+    return 'webp'
+  }
+  return 'png'
+}
+
+const saveCodexInlineImage = (itemId: string, dataBase64: string): string | null => {
+  try {
+    const buffer = Buffer.from(dataBase64, 'base64')
+    if (buffer.length === 0) {
+      return null
+    }
+    const dir = getAttachmentsDir()
+    mkdirSync(dir, { recursive: true })
+    const digest = createHash('sha256')
+      .update(itemId)
+      .update('\0')
+      .update(buffer)
+      .digest('hex')
+      .slice(0, 24)
+    const filePath = resolvePath(dir, `codex-image-${digest}.${codexImageExtension(buffer)}`)
+    if (!existsSync(filePath)) {
+      writeFileSync(filePath, buffer)
+    }
+    return filePath
+  } catch {
+    return null
+  }
+}
+
+const formatCodexImageMarkdown = (src: string) => {
+  const normalized = src.trim().replace(/\\/g, '/')
+  const destination = /[\s()<>]/.test(normalized) ? `<${normalized.replace(/>/g, '%3E')}>` : normalized
+  return `![图片](${destination})`
+}
+
 const buildCodexThreadStartParams = (request: ChatRequest, workspacePath: string) => ({
   model: request.model || undefined,
   cwd: workspacePath,
@@ -3362,6 +3419,27 @@ const launchCodexAppServerRun = async (
     for (const parsed of parseCodexResponseEvent(event)) {
       bufferedStructuredAgentMessageDeltas.delete(parsed.itemId)
       transientPlaceholderCandidateContentByItemId.delete(parsed.itemId)
+
+      // Codex 的 imagegen / view_image 不会写进 assistant 正文：模型在 exec 里调
+      // generatedImage()/image() 后只回一句「图贴出来了」。旧解析器丢掉
+      // imageGeneration / imageView item，聊天里就只剩一句空话。这里把图片落成
+      // 一条带 Markdown 图片的助手消息，渲染链（本地图片协议/灯箱/快照）原样复用。
+      if (parsed.type === 'image') {
+        compactionActivityDeduper.reset()
+        askUserActivityDeduper.reset()
+        const src = parsed.src ?? (parsed.dataBase64 ? saveCodexInlineImage(parsed.itemId, parsed.dataBase64) : null)
+        if (!src) {
+          continue
+        }
+        const content = formatCodexImageMarkdown(src)
+        recordAssistantContentProgress(content, parsed.itemId)
+        markVisibleStreamProgress()
+        sink.onAssistantMessage({
+          itemId: parsed.itemId,
+          content,
+        })
+        continue
+      }
 
       if (parsed.type === 'assistant_message') {
         compactionActivityDeduper.reset()

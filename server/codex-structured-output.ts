@@ -1,9 +1,19 @@
 import type { StreamActivity, StreamAssistantMessage } from '../shared/schema.js'
 import { finalizeStructuredEditedFile } from './structured-edits.js'
 
+type CodexImageStreamEvent = {
+  type: 'image'
+  itemId: string
+  /** Absolute path or file URL of an image that already exists on disk. */
+  src?: string
+  /** Raw base64 (or data URL) when the CLI did not save the image to a file. */
+  dataBase64?: string
+}
+
 type CodexStructuredStreamEvent =
   | ({ type: 'activity' } & StreamActivity)
   | ({ type: 'assistant_message' } & StreamAssistantMessage)
+  | CodexImageStreamEvent
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null
@@ -69,6 +79,10 @@ const normalizeCodexItemType = (value: string) => {
       return 'context_compaction'
     case 'collabAgentToolCall':
       return 'collab_agent_tool_call'
+    case 'imageGeneration':
+      return 'image_generation'
+    case 'imageView':
+      return 'image_view'
     default:
       return value
   }
@@ -816,6 +830,30 @@ export const parseCodexResponseEvent = (event: unknown): CodexStructuredStreamEv
         ...activity,
       },
     ]
+  }
+
+  if (eventType === 'item.completed' && normalizedItemType === 'image_generation') {
+    if (readString(item, 'status') === 'failed') {
+      return []
+    }
+
+    const savedPath = readString(item, 'savedPath')?.trim()
+    if (savedPath) {
+      return [{ type: 'image', itemId, src: savedPath }]
+    }
+
+    const result = readString(item, 'result')?.trim()
+    if (!result) {
+      return []
+    }
+
+    const dataBase64 = result.replace(/^data:image\/[a-z0-9.+-]+;base64,/i, '').trim()
+    return dataBase64 ? [{ type: 'image', itemId, dataBase64 }] : []
+  }
+
+  if (eventType === 'item.completed' && normalizedItemType === 'image_view') {
+    const path = readString(item, 'path')?.trim()
+    return path ? [{ type: 'image', itemId, src: path }] : []
   }
 
   if (eventType === 'item.completed' && normalizedItemType === 'agent_message') {

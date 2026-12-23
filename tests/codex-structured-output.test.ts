@@ -714,3 +714,76 @@ test('Codex v2 preserves distinct collaboration events in both wire formats', ()
     }
   }
 })
+
+// 症状（2026-12-23）：Codex 用 imagegen 生成图、或用 view_image 重新贴图时，
+// 模型在 exec 里调 generatedImage()/image() 认为已经贴给用户了；app-server 实际发来的是
+// imageGeneration / imageView item，旧解析器只认 command/reasoning/agentMessage，
+// 这两种 item 被静默丢弃，聊天里只剩一句「图贴出来了」而没有图。
+test('parses Codex imageGeneration and imageView items into image events', () => {
+  assert.deepEqual(
+    parseCodexResponseEvent({
+      method: 'item/completed',
+      params: {
+        item: {
+          id: 'exec-49bd80de',
+          type: 'imageGeneration',
+          status: 'completed',
+          revisedPrompt: 'a zebra',
+          result: 'iVBORw0KGgo=',
+          savedPath: 'C:/Users/demo/.codex/generated_images/s/exec-49bd80de.png',
+        },
+      },
+    }),
+    [{
+      type: 'image',
+      itemId: 'exec-49bd80de',
+      src: 'C:/Users/demo/.codex/generated_images/s/exec-49bd80de.png',
+    }],
+  )
+
+  assert.deepEqual(
+    parseCodexResponseEvent({
+      method: 'item/completed',
+      params: {
+        item: {
+          id: 'exec-fae1aa9e',
+          type: 'imageView',
+          path: 'C:/Users/demo/.codex/generated_images/s/exec-49bd80de.png',
+        },
+      },
+    }),
+    [{
+      type: 'image',
+      itemId: 'exec-fae1aa9e',
+      src: 'C:/Users/demo/.codex/generated_images/s/exec-49bd80de.png',
+    }],
+  )
+})
+
+test('imageGeneration falls back to inline base64 when the CLI did not save a file', () => {
+  assert.deepEqual(
+    parseCodexResponseEvent({
+      method: 'item/completed',
+      params: {
+        item: {
+          id: 'exec-inline',
+          type: 'imageGeneration',
+          status: 'completed',
+          result: 'data:image/png;base64,iVBORw0KGgo=',
+        },
+      },
+    }),
+    [{ type: 'image', itemId: 'exec-inline', dataBase64: 'iVBORw0KGgo=' }],
+  )
+})
+
+test('imageGeneration and imageView ignore in-progress and failed items', () => {
+  for (const event of [
+    { type: 'item/started', params: { item: { id: 'a', type: 'imageGeneration', status: 'inProgress' } } },
+    { type: 'item/completed', params: { item: { id: 'b', type: 'imageGeneration', status: 'failed', result: 'AAAA' } } },
+    { type: 'item/started', params: { item: { id: 'c', type: 'imageView', path: 'C:/a.png' } } },
+    { type: 'item/completed', params: { item: { id: 'd', type: 'imageView', path: '' } } },
+  ]) {
+    assert.deepEqual(parseCodexResponseEvent(event), [], JSON.stringify(event))
+  }
+})

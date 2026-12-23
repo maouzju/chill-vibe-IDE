@@ -4462,6 +4462,24 @@ button.idle-archive-row:focus-visible {
   padding: 0.5rem 0.9rem;
 }
 
+.message-reflection-notice {
+  width: fit-content;
+  margin-inline: auto;
+  padding: 0.12rem 0.5rem;
+  border-radius: 999px;
+  background: var(--structured-chip-bg);
+  color: var(--ink-2);
+  font-size: 0.7rem;
+  line-height: 1.3;
+}
+
+.message-sticky-overlay > .message-reflection-notice {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: var(--message-list-pad-right);
+  background: color-mix(in srgb, var(--panel-strong) 90%, var(--accent));
+}
+
 .message-entry-run-duration {
   align-self: stretch;
 }

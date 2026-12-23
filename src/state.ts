@@ -553,6 +553,8 @@ export type IdeAction =
           | 'seenDiscoveredModels'
           | 'systemPrompt'
           | 'modelPromptRules'
+          | 'reflectionRules'
+          | 'reflectionEnabled'
           | 'codexPersonality'
           | 'codexFastMode'
           | 'agentOutsideWorkspaceWriteEnabled'
@@ -804,6 +806,7 @@ export type IdeAction =
           | 'codexFastMode'
           | 'ultracode'
           | 'autoUrgeActive'
+          | 'reflectionModel'
           | 'autoUrgeProfileId'
           | 'repeatLoopActive'
           | 'repeatLoopRemaining'
@@ -2017,8 +2020,9 @@ const selectCardModel = (
   return updatedState
 }
 
-const buildRestoredCard = (state: AppState, entry: SessionHistoryEntry): ChatCard => ({
-  id: createId(),
+const buildRestoredCard = (state: AppState, entry: SessionHistoryEntry, id: string = createId()): ChatCard => ({
+  id,
+  ...(entry.spawnedByAgent ? { spawnedByAgent: true } : {}),
   title: entry.title,
   sessionId: entry.sessionId,
   sessionModel: entry.sessionModel,
@@ -3710,51 +3714,10 @@ const ideReducerCore = (state: AppState, action: IdeAction): AppState => {
       })
     }
     case 'importExternalSession': {
-      const importedCard: ChatCard = {
-        id: action.cardId ?? createId(),
-        ...(action.cardId && (action.entry.messageCount ?? 0) > action.entry.messages.length
-          ? { messageCount: action.entry.messageCount, messageWindowTrimmed: true } : {}),
-        title: action.entry.title,
-        sessionId: action.entry.sessionId,
-        sessionModel: action.entry.sessionModel,
-        contextTransfer: action.entry.contextTransfer,
-        providerSessions: { ...action.entry.providerSessions },
-        streamId: undefined,
-        status: 'idle',
-        provider: action.entry.provider,
-        model: action.entry.model,
-        ...(action.entry.profileId ? { profileId: action.entry.profileId } : {}),
-        reasoningEffort: getPreferredReasoningEffort(
-          state.settings,
-          action.entry.provider,
-          action.entry.model,
-        ),
-        thinkingEnabled: true,
-        planMode: false,
-        autoUrgeActive: false,
-        autoUrgeProfileId: defaultAutoUrgeProfileId,
-        repeatLoopActive: false,
-        repeatLoopRemaining: undefined,
-        repeatLoopBatch: action.entry.repeatLoopBatch ? { ...action.entry.repeatLoopBatch, finished: true } : undefined,
-        collapsed: false,
-        unread: false,
-        ...restoredHistoryDraft(action.entry),
-        queuedSends: [],
-        wakeTimerActive: false,
-        wakeTimerAutoActivated: false,
-        wakeTimerMode: 'workspace-agents',
-        wakeTimerDurationMinutes: 30,
-        wakeTimerQueuedSends: [],
-        wakeTimerPendingTargetIds: [],
-        stickyNote: '',
-        brainstorm: createDefaultBrainstormState(),
-        pm: createDefaultPmState(),
-        pmTaskCardId: '',
-        pmOwnerCardId: '',
-        // 症状（2026-10-17）：历史侧栏重开会话后，子代理面板冻结在「运行中 2分33秒」。
-        // 根因：UI 重开与崩溃恢复都走这里而非 restoreSession；旧进程按旧卡 id 推送，新卡永远收不到终态。
-        // 不能只靠启动时收尾：不重启应用就一直挂着。
-        messages: retireUntrackedClaudeAgents(action.entry.messages),
+      const importedCard = buildRestoredCard(state, action.entry, action.cardId)
+      if (action.cardId && (action.entry.messageCount ?? 0) > action.entry.messages.length) {
+        importedCard.messageCount = action.entry.messageCount
+        importedCard.messageWindowTrimmed = true
       }
 
       const next = rebindScheduledRun(

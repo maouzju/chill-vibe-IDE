@@ -11,6 +11,7 @@ import {
   getRestoredStickyUserAnchor,
   getRenderableEntryStructureKey,
   getStickyRenderableUserMessageId,
+  getStickyPrompt,
   getLastRenderableUserMessageId,
   getTopVisibleRenderableEntryId,
   parseStructuredAskUserMessage,
@@ -241,6 +242,27 @@ test('buildRenderableMessages keeps the tool card that follows an agents status 
     entry.type === 'tool-group' ? entry.items.map((item) => (item.kind === 'tool' ? item.data.toolName : item.kind)) : [],
   )
   assert.deepEqual(toolNames, ['Task', 'Read'])
+})
+
+test('delegation receipt survives settlement without keeping the card busy or resurfacing next turn', () => {
+  const m = makeAgentsStatusMessage([{ threadId: 'delegate:a' }, { threadId: 'delegate:b' }])
+  const data = JSON.parse(m.meta!.structuredData!)
+  data.agents[0].status = 'completed'
+  data.agents[1].status = 'interrupted'
+  m.meta!.structuredData = JSON.stringify(data)
+  const options = { showDelegationReceipt: true }
+  assert.equal(selectDockedAgentStatus([m]), null)
+  assert.deepEqual(selectDockedAgentStatus([m], options)?.agents.map(a => a.status), ['completed', 'interrupted'])
+  assert.equal(selectDockedAgentStatus([m, makeMessage({ role: 'user', content: 'next' })], options), null)
+  data.agents[1].startedAt = Date.parse('2026-12-23T11:00:00Z')
+  const reused = { ...m, meta: { ...m.meta, structuredData: JSON.stringify(data) } }
+  const next = makeMessage({ role: 'user', content: 'next', createdAt: '2026-12-23T10:00:00Z' })
+  // 同一轮中途插话，再补派第二路，必须能对照两路结果。
+  assert.equal(selectDockedAgentStatus([reused, next], options)?.agents.length, 2)
+  data.agents[1].startedAt = Date.parse(next.createdAt) - 5000
+  data.agents[1].usage = { durationMs: 6000 }
+  const interrupted = { ...m, meta: { ...m.meta, structuredData: JSON.stringify(data) } }
+  assert.equal(selectDockedAgentStatus([interrupted, next], options)?.agents.length, 2)
 })
 
 test('selectDockedAgentStatus returns null when the latest snapshot has no running agents', () => {
@@ -994,6 +1016,32 @@ test('getLastRenderableUserMessageId returns null when no user message is visibl
   ])
 
   assert.equal(getLastRenderableUserMessageId(result), null)
+})
+
+test('automatic reflection keeps the real question pinned, including on restore', () => {
+  const result = buildRenderableMessages([
+    makeMessage({ id: 'q', role: 'user', content: 'Same prompt' }),
+    makeMessage({ id: 'a', role: 'assistant', content: 'Reply' }),
+    makeMessage({ id: 'r', role: 'user', content: 'Same prompt', meta: { sendOrigin: 'reflection' } }),
+    makeMessage({ id: 'b', role: 'assistant', content: 'Review' }),
+  ])
+  assert.equal(getStickyRenderableUserMessageId(result, 'b'), 'q')
+  assert.equal(getLastRenderableUserMessageId(result), 'q')
+  assert.equal(getRestoredStickyUserAnchor(result)?.stickyMessageId, 'q')
+})
+
+test('sticky reflection belongs only to the question that triggered it, even for identical prompts', () => {
+  const entries = buildRenderableMessages([
+    makeMessage({ id: 'first', role: 'user', content: 'Same' }),
+    makeMessage({ id: 'second', role: 'user', content: 'Same' }),
+    makeMessage({ id: 'r', role: 'user', content: 'Same', meta: { sendOrigin: 'reflection' } }),
+    makeMessage({ id: 'last', role: 'user', content: 'Same' }),
+  ])
+  assert.equal(getStickyPrompt(entries, 'first')?.reflectionId, undefined)
+  assert.equal(getStickyPrompt(entries, 'second')?.reflectionId, 'r')
+  assert.equal(getStickyPrompt(entries, 'last')?.reflectionId, undefined)
+  assert.equal(getStickyPrompt(entries, 'r'), null)
+  assert.equal(getStickyPrompt(entries, 'removed'), null)
 })
 
 test('getStickyRenderableUserMessageId waits until a reply takes over before pinning that user prompt', () => {

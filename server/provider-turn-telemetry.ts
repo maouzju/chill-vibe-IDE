@@ -14,7 +14,7 @@ const readFiniteNumber = (value: unknown): number | undefined =>
   typeof value === 'number' && Number.isFinite(value) ? value : undefined
 
 // 与 Claude 流分发保持一致，空白字符串不算父工具 ID。异常的非字符串值仍不采信。
-const isClaudeSidechainEvent = (event: Record<string, unknown>) =>
+export const isClaudeSidechainEvent = (event: Record<string, unknown>) =>
   typeof event.parent_tool_use_id === 'string'
     ? event.parent_tool_use_id.trim().length > 0
     : event.parent_tool_use_id !== null && event.parent_tool_use_id !== undefined

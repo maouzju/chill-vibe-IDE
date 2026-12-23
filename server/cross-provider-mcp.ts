@@ -1,8 +1,9 @@
 import { randomBytes } from 'node:crypto'
+import { bindDelegationStop } from './claude-batch-hold.js'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { ChatRequest } from '../shared/schema.js'
 import {
-  canDelegate, createAgentPanel, createDelegations, delegationInstruction, type AgentPanel, type ChildLauncher,
+  canDelegate, createAgentPanel, createDelegations, delegationInstruction, type AgentPanel, type ChildLauncher, type DelegationOptions,
 } from './cross-provider-subagents.js'
 import type { StreamSink } from './providers.js'
 import { createProjectArchiveTools } from './project-archive-recall.js'
@@ -79,7 +80,7 @@ const listen = () => listening ??= new Promise<string>((resolve, reject) => {
 })
 
 export const createCrossProviderRuntime = async (
-  request: ChatRequest, sink: StreamSink, launch: ChildLauncher, options?: { waitMs?: number; concurrency?: number },
+  request: ChatRequest, sink: StreamSink, launch: ChildLauncher, options?: DelegationOptions,
 ) => {
   if (!canDelegate(request)) return null
   const url = await listen()
@@ -87,15 +88,23 @@ export const createCrossProviderRuntime = async (
   let token = launchToken
   let session = request.sessionId
   let panel = createAgentPanel(sink.onActivity)
+  let publishDelegated = panel.beginTurn()
   const agents = createDelegations(request, launch, entries => {
     const key = request.provider === 'codex' ? session ?? 'pending' : request.provider
-    panel.delegated(entries, 'agent-status:' + key)
+    publishDelegated(entries, 'agent-status:' + key)
   }, options)
   const archive = createProjectArchiveTools(request.workspacePath)
+  let notifyStop: ReturnType<typeof bindDelegationStop> | undefined
   const turn = {
     tools: [...agents.tools, ...archive.tools],
     async call(name: string, args: unknown) {
-      if (!archive.tools.some(tool => tool.name === name)) return agents.call(name, args)
+      if (!archive.tools.some(tool => tool.name === name)) {
+        const reply = await agents.call(name, args)
+        if (notifyStop && !Array.isArray(reply) && active.get(token) === turn) {
+          notifyStop(agents.uncollected)
+        }
+        return reply
+      }
       try {
         return await archive.call(name, args)
       } catch {
@@ -106,6 +115,8 @@ export const createCrossProviderRuntime = async (
   }
   active.set(token, turn)
   const dispose = () => {
+    notifyStop?.()
+    notifyStop = undefined
     if (active.get(token) === turn) active.delete(token)
     agents.dispose()
   }
@@ -117,7 +128,9 @@ export const createCrossProviderRuntime = async (
     geminiConfig: { mcpServers: { [serverName]: { httpUrl: url, headers } } },
     // A pooled CLI reads its env once. Only rebind the capability of the actual
     // acquired child, not a card ID that a replaced process could still know.
-    bindClaudeProcess(child: object) {
+    bindClaudeProcess(child: object, holdPath?: string) {
+      if (active.get(token) !== turn) return
+      if (holdPath) notifyStop = bindDelegationStop(holdPath)
       const processToken = pooledTokens.get(child) ?? launchToken
       if (processToken !== token) {
         if (active.get(token) !== turn) return
@@ -127,6 +140,7 @@ export const createCrossProviderRuntime = async (
       }
       pooledTokens.set(child, token)
       panel = pooledPanels.get(child) ?? panel
+      publishDelegated = panel.beginTurn()
     },
     sink: {
       ...sink,
@@ -135,7 +149,19 @@ export const createCrossProviderRuntime = async (
         else sink.onActivity(a)
       },
       onSession(id) { session = id; sink.onSession(id) },
-      onDone(...args) { dispose(); sink.onDone(...args) },
+      onDone(...args) {
+        // Stop 提醒可能被忽略，甚至首次 delegate 还没返回就收尾。不能发 done，
+        // 否则渲染端会按最后一句 pending 声明，给已被回收的任务再排一次自查。
+        const missing = agents.uncollected.size > 0
+        dispose()
+        if (missing) {
+          sink.onError(request.language === 'en'
+            ? 'The parent ended before collecting all delegated results. Unfinished tasks were stopped.'
+            : '主会话提前结束，没能取回全部子任务结果。未完成的子任务已停止。', undefined, { recoverable: false }, args[1])
+          return
+        }
+        sink.onDone(...args)
+      },
       onError(...args) { dispose(); sink.onError(...args) },
     } satisfies StreamSink,
     dispose,

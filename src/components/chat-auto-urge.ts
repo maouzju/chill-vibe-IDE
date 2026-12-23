@@ -1,4 +1,7 @@
+import { getMatchingModelPromptRules } from '../../shared/system-prompt'
+import type { AppSettings, ChatCard } from '../../shared/schema'
 import { isToolCardModel } from '../../shared/models'
+import { beforeReflection, isAgentSession } from '../../shared/reflection'
 import { canInterpretAssistantMarkers } from '../../shared/assistant-control-markers'
 import type {
   AutoUrgeJudgeMode,
@@ -124,7 +127,18 @@ export const getLatestAssistantReply = (messages: ChatMessage[]) => {
 }
 
 export const getLatestAssistantTurnText = (messages: ChatMessage[]) =>
-  getLatestAssistantMessage(messages)?.content.trim().slice(-judgeTextTailLimit) ?? ''
+  getLatestAssistantMessage(beforeReflection(messages))?.content.trim().slice(-judgeTextTailLimit) ?? ''
+
+// 资格跟随请求而非提示词文本；即使提示完全相同，下一次手动提问也应重新反思。
+export const planReflection = (card: ChatCard | undefined, settings: AppSettings, isSessionTab: boolean) => {
+  if (!settings.reflectionEnabled || !isSessionTab || !card?.reflectionModel ||
+      isAgentSession(card) || card.reflectionModel !== card.model ||
+      isToolCardModel(card.model) || card.queuedSends.length || card.wakeTimerQueuedSends?.length ||
+      latestTurnHasPendingAskUser(card.messages) || latestTurnEndedByManualStop(card.messages) ||
+      !getLatestAssistantTurnText(card.messages)) return ''
+  return getMatchingModelPromptRules(card.model, settings.reflectionRules)
+    .map(rule => rule.prompt).join('\n\n')
+}
 
 export type EffectiveAutoUrgeSource = 'card' | 'global' | 'none'
 
@@ -319,7 +333,7 @@ export const evaluateAutoUrge = (
     const trimmedSuccessKeyword = state.successKeyword.trim()
     const successFound =
       trimmedSuccessKeyword.length > 0 &&
-      latestAssistantTurnContainsSuccessKeyword(state.messages, trimmedSuccessKeyword)
+      latestAssistantTurnContainsSuccessKeyword(beforeReflection(state.messages), trimmedSuccessKeyword)
 
     if (successFound) {
       return { kind: 'disable' }

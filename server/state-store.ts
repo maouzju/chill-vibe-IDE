@@ -106,6 +106,7 @@ import {
 } from '../shared/schema.js'
 import { getAppDataDir, getDefaultWorkspacePath } from './app-paths.js'
 import { resolveSessionHistoryHit } from '../shared/session-history-hit.js'
+import { isReflectionPrompt } from '../shared/reflection.js'
 import { getPromptVaultOffer, recordPromptVault } from './prompt-vault.js'
 import {
   compactPersistedMessages,
@@ -201,6 +202,7 @@ const toRendererSessionHistoryMessage = (
   role: message.role,
   content: message.content,
   createdAt: message.createdAt,
+  ...(isReflectionPrompt(message) ? { meta: { sendOrigin: 'reflection' } } : {}),
 })
 
 const createRendererSessionHistoryMessages = (
@@ -1055,6 +1057,7 @@ const normalizePersistedCard = (
     providerSessions,
     contextTransfer,
     streamId,
+    reflectionModel: streamId && card.reflectionModel === normalizedModel ? normalizedModel : undefined,
     status,
     size: normalizeCardSize(
       typeof card.size === 'number' ? card.size : fallback.size,
@@ -1151,6 +1154,7 @@ const normalizePersistedCard = (
     // agent 派发的会话标记：tab 图标据此显示机器人而不是 provider 图标。这个
     // return 是手抄白名单，漏掉它重启后就分不清哪些 tab 是 agent 替用户开的。
     spawnedByAgent: card.spawnedByAgent === true ? true : undefined,
+    parentCardId: normalizeOptionalString(card.parentCardId) || undefined,
     // 派发链接开的会话标记：同样是手抄白名单，漏掉它重启后主机又分不清哪些 tab 是对方开的。
     remoteDispatched: card.remoteDispatched === true ? true : undefined,
     // tab 固定标记：手抄白名单，漏掉即重启取消固定。三态：undefined 走默认
@@ -1251,6 +1255,7 @@ const normalizePersistedSessionHistoryEntry = (
     provider,
     model: typeof entry.model === 'string' ? normalizeStoredModel(provider, entry.model) : getDefaultModel(provider),
     profileId: normalizeOptionalString(entry.profileId),
+    spawnedByAgent: entry.spawnedByAgent === true ? true : undefined,
     workspacePath,
     messages,
     messageCount,

@@ -92,6 +92,7 @@ import {
   isClaudeNoOpTaskNotificationResult,
   mapClaudeTurnStopReason,
   readClaudeCompactBoundary,
+  isClaudeSidechainEvent,
   readClaudeContextWindow,
   readClaudeMainThreadRequestStartUsage,
   readClaudeRequestContextUsage,
@@ -124,6 +125,7 @@ import {
 } from './codex-structured-output.js'
 import {
   classifyProviderStreamErrorRecovery,
+  isClaudeEmptyThinkingRejection,
   isClaudePoisonedHistoryError,
   resolveLocalStreamStallTimeoutMs,
   shouldRecoverEmptyToolCallTurn,
@@ -135,6 +137,7 @@ import { forkClaudeFailedContinuation } from './session-fork.js'
 import { createCodexSilenceTimer, isCodexGenerationProgress, observeCodexTurn } from './codex-silence.js'
 import {
   countSensitiveWordsInClaudeSession,
+  registerRejectedThinkingRepair,
   registerSensitiveWordScrub,
   repairClaudeSessionForResume,
 } from './claude-session-repair.js'
@@ -187,7 +190,7 @@ import { createComputerUseRuntime } from './computer-use-runtime.js'
 import { createDesktopControlRuntime } from './desktop-control-runtime.js'
 import { createJevRuntime, mergeClaudeMcpConfigs } from './jev-runtime.js'
 import { createCrossProviderRuntime, type CrossProviderRuntime } from './cross-provider-mcp.js'
-import { canDelegate } from './cross-provider-subagents.js'
+import { canDelegate, getDelegationProfile } from './cross-provider-subagents.js'
 import type { WorkspaceAdminClaudeMcpConfig } from './automation-board-runtime.js'
 import {
   ensureCodexSafetyHookTrusted,
@@ -852,9 +855,11 @@ const resolveSiblingProviderEnv = async (
   return env
 }
 
+type RuntimeRoute = { localModelId?: string; model?: string; profileId?: string; requireProfile?: boolean }
+
 export const resolveProviderRuntime = async (
   provider: Provider,
-  options: { localModelId?: string; model?: string; profileId?: string } = {},
+  options: RuntimeRoute = {},
 ): Promise<ProviderRuntime> => {
   const runtime = await resolveProviderRuntimeCore(provider, options)
   const siblingEnv = await resolveSiblingProviderEnv(provider).catch(() => ({}) as NodeJS.ProcessEnv)
@@ -874,7 +879,7 @@ const loadClaudeSubagentCap = async () => {
 
 const resolveProviderRuntimeCore = async (
   provider: Provider,
-  options: { localModelId?: string; model?: string; profileId?: string } = {},
+  options: RuntimeRoute = {},
 ): Promise<ProviderRuntime> => {
   // 别名落点从模型目录钉给 CLI（见 shared/models.ts 的 CLAUDE_AGENT_MODEL_ALIASES）；
   // 用户自己在环境里配过的别名优先，不覆盖。
@@ -911,6 +916,7 @@ const resolveProviderRuntimeCore = async (
       ? settings.localModelEntries.find((entry) => entry.id === options.localModelId)
       : undefined
 
+    if (options.requireProfile && options.localModelId) throw new Error('Incompatible profile')
     if (options.localModelId && !localEntry) {
       return {
         ...timing,
@@ -931,9 +937,11 @@ const resolveProviderRuntimeCore = async (
     // 绑定的配置没填密钥就当没绑定：否则下面 !apiKey 早退会让请求悄悄落到用户 ~/.claude、~/.codex 自带的端点。
     // 卡片单独钉住的接口（docs/specs/per-card-provider-profile）比模型绑定更具体，排在它前面；
     // 钉住的可以是官方会员登录，所以这里不要求密钥，下面按 cli-login 分流。
+    const resolvePinned = options.requireProfile ? getDelegationProfile : getCardPinnedProviderProfile
     const cardPinnedProfile = localEntry
       ? undefined
-      : getCardPinnedProviderProfile(settings, provider, options.profileId)
+      : resolvePinned(settings, provider, options.profileId)
+    if (options.requireProfile && !cardPinnedProfile) throw new Error('Unavailable profile')
     const candidateBoundProfile = localEntry
       ? undefined
       : cardPinnedProfile ?? getModelBoundProviderProfile(settings, provider, options.model)
@@ -1038,7 +1046,9 @@ const resolveProviderRuntimeCore = async (
       return {
         args: [],
         env: {
-          ...baseEnv,
+          // A direct profile omits the URL. Inheriting a host relay here would
+          // send the selected account's key to the wrong endpoint.
+          ...(cardPinnedProfile ? withoutProviderCredentials(provider, baseEnv) : baseEnv),
           GEMINI_API_KEY: apiKey,
           GEMINI_CLI_AUTH_OVERRIDE: 'gemini-api-key',
           GEMINI_CLI_TRUST_WORKSPACE: 'true',
@@ -1105,6 +1115,9 @@ const resolveProviderRuntimeCore = async (
       },
     }
   } catch {
+    // A profile may disappear between batch validation and CLI startup. Ordinary
+    // cards can follow the default; an explicitly routed job must not bill it.
+    if (options.requireProfile) throw new Error('Cannot start with the requested ' + provider + ' profile')
     return {
       args: [],
       env: baseEnv,
@@ -1126,12 +1139,16 @@ const cliLoginStrippedEnvKeys: Record<Provider, readonly string[]> = {
   gemini: ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_GEMINI_BASE_URL', 'GEMINI_CLI_AUTH_OVERRIDE'],
 }
 
-export const resolveCliLoginRuntime = (provider: Provider, baseEnv: NodeJS.ProcessEnv): ProviderRuntime => {
+const withoutProviderCredentials = (provider: Provider, baseEnv: NodeJS.ProcessEnv) => {
   const env = { ...baseEnv }
   for (const key of cliLoginStrippedEnvKeys[provider]) {
     delete env[key]
   }
+  return env
+}
 
+export const resolveCliLoginRuntime = (provider: Provider, baseEnv: NodeJS.ProcessEnv): ProviderRuntime => {
+  const env = withoutProviderCredentials(provider, baseEnv)
   if (provider === 'claude') {
     return {
       args: [],
@@ -1601,7 +1618,7 @@ export const describeClaudeResultFailure = (
         .filter((entry) => entry.length > 0)
     : []
   if (nativeErrors.length > 0) {
-    return { message: nativeErrors.join('; '), terminalReason, benignAbort }
+    return { message: [...new Set(nativeErrors)].join('; '), terminalReason, benignAbort }
   }
 
   const resultText = typeof event.result === 'string' ? event.result.trim() : ''
@@ -3845,18 +3862,19 @@ export const launchProviderRun = async (
       const composed = buildSystemPromptForModel(settings.systemPrompt, request.model, request.modelPromptRules)
       cross = await createCrossProviderRuntime(
         composed === request.systemPrompt ? { ...request, systemPrompt: settings.systemPrompt } : request,
-        sink, launchProviderRun, { concurrency: settings.claudeMaxConcurrentSubagents },
+        sink, (child, output) => launchProviderCore(child, output, { requireProfile: Boolean(child.profileId) }),
+        { concurrency: settings.claudeMaxConcurrentSubagents, getSettings: () => providerRuntimeSettingsOverride ?? settings },
       )
     } catch (error) {
       console.warn('[cross-provider-agents] unavailable:', error)
     }
   }
-  if (!cross) return launchProviderCore(request, sink, options?.claudeSessionPool)
+  if (!cross) return launchProviderCore(request, sink, { pool: options?.claudeSessionPool })
 
   try {
     const child: InterruptibleChild | null = await launchProviderCore(
       { ...request, systemPrompt: [request.systemPrompt, cross.instruction].filter(Boolean).join('\n\n') },
-      cross.sink, options?.claudeSessionPool, cross,
+      cross.sink, { pool: options?.claudeSessionPool, cross },
     )
     if (!child) {
       cross.dispose()
@@ -3874,7 +3892,8 @@ export const launchProviderRun = async (
 }
 
 const launchProviderCore = async (
-  request: ChatRequest, sink: StreamSink, pool?: ClaudeSessionPool | null, cross?: CrossProviderRuntime,
+  request: ChatRequest, sink: StreamSink,
+  { pool, cross, requireProfile }: { pool?: ClaudeSessionPool | null; cross?: CrossProviderRuntime; requireProfile?: boolean },
 ) => {
   const language = normalizeLanguage(request.language)
   let currentRequest = request
@@ -3952,6 +3971,7 @@ const launchProviderCore = async (
     localModelId: requestedLocalModelId ?? undefined,
     model: currentRequest.model,
     profileId: currentRequest.profileId,
+    requireProfile,
   })
   if (cross && currentRequest.provider !== 'claude') {
     runtime.env = { ...runtime.env, ...cross.env }
@@ -4722,6 +4742,14 @@ export const createClaudeTurnParser = (hooks: {
           }
           console.warn(`[claude-result] turn failed. ${JSON.stringify(diagnostics)}`)
           void writeServerLog('ERROR', '[claude-result] turn failed.', diagnostics)
+          if (
+            diagnostics.sessionId && !isClaudeSidechainEvent(event) &&
+            (!event.session_id || event.session_id === diagnostics.sessionId) &&
+            (event.api_error_status === 400 || (event.api_error_status == null && /^(?:API Error:\s*)?400\b/i.test(message))) &&
+            isClaudeEmptyThinkingRejection(message)
+          ) {
+            registerRejectedThinkingRepair(diagnostics.sessionId)
+          }
           const hint = classifyLaunchErrorHint(message)
           // 中转站敏感词拦截：存档里还找得到被点名的词就登记打码、丢进程续传一次（spawn 前落盘）；
           // 找不到（词在系统提示词/规则里，或已打过码）就停在终态，不能再刷同一请求。
@@ -5510,7 +5538,8 @@ const launchClaudeKeepaliveRun = async (
   const completionBoundaryPath = getClaudeCompletionBoundaryPath(cardId)
   const completionBoundaryHook = buildClaudeCompletionBoundaryHookCommand(completionBoundaryPath)
   // 路径与会话池条目上的 ClaudeBatchHold 同算法（按 cardId），池子落文件、钩子读文件。
-  const batchHoldHook = buildClaudeBatchHoldHookCommand(getClaudeBatchHoldPath(cardId))
+  const holdPath = getClaudeBatchHoldPath(cardId)
+  const batchHoldHook = buildClaudeBatchHoldHookCommand(holdPath)
 
   const startAttempt = async (includeEffort: boolean): Promise<boolean> => {
     // 自动重试的空窗里被停止过就不再 acquire / 写入消息（见 createManagedChildHandle 的 stopped）。
@@ -5595,7 +5624,7 @@ const launchClaudeKeepaliveRun = async (
     }
 
     const child = acquired.child as ChildProcess
-    cross?.bindClaudeProcess(child)
+    cross?.bindClaudeProcess(child, holdPath)
     managedChild.setActiveChild(child)
     if (acquired.keptForLiveAgents) {
       // 句式以「设置这次没生效」开头：用户此刻真正在意的是设置为什么没跟上，

@@ -10,6 +10,7 @@ export type SendMessageMode = 'auto' | 'defer' | 'interrupt'
 export type SendMessageOrigin =
   | 'user'
   | 'auto-urge'
+  | 'reflection'
   | 'wake-timer-release'
   | 'workflow-failure-wake'
   | 'auto-compact'

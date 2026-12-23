@@ -300,6 +300,7 @@ export const chatCardSchema = z.object({
   reasoningEffort: z.string().default('max'),
   thinkingEnabled: z.boolean().default(true),
   planMode: z.boolean().default(false),
+  reflectionModel: z.string().optional(),
   autoUrgeActive: z.boolean().default(false),
   autoUrgeProfileId: z.string().default('auto-urge-default'),
   repeatLoopBatch: repeatLoopBatchSchema.optional(),
@@ -645,6 +646,7 @@ export const sessionHistoryPendingWakeSchema = z.object({
 })
 
 export const sessionHistoryEntrySchema = z.object({
+  spawnedByAgent: z.boolean().optional(),
   compactedFromCardId: z.string().min(1).optional(),
   archiveKind: z.enum(['manual', 'idle']).optional(),
   id: z.string().min(1),
@@ -1090,6 +1092,8 @@ export const appSettingsSchema = z.object({
   seenDiscoveredModels: z.array(z.string()).default([]),
   systemPrompt: z.string().default(defaultSystemPrompt),
   modelPromptRules: z.array(modelPromptRuleSchema).default([]),
+  reflectionEnabled: z.boolean().default(false),
+  reflectionRules: z.array(modelPromptRuleSchema).optional(),
   codexPersonality: codexPersonalitySettingSchema.default('default'),
   codexFastMode: z.boolean().default(false),
   agentOutsideWorkspaceWriteEnabled: z.boolean().default(true),
@@ -1425,6 +1429,7 @@ export const appStateSchema = z.object({
     seenDiscoveredModels: [],
     systemPrompt: defaultSystemPrompt,
     modelPromptRules: [],
+    reflectionEnabled: false,
     codexPersonality: 'default',
     codexFastMode: false,
     agentOutsideWorkspaceWriteEnabled: true,

@@ -1,4 +1,4 @@
-import type { AppLanguage, StreamAgentEntry } from '../../shared/schema'
+import { isLiveStreamAgentStatus, type AppLanguage, type StreamAgentEntry } from '../../shared/schema'
 import { resolveReportedModelLabel } from '../../shared/models'
 
 export type SubagentDetailRow = { label: string; value: string }
@@ -37,7 +37,8 @@ export const buildSubagentDetailRows = (
   if (usage?.toolUses !== undefined) {
     rows.push({ label: en ? 'Tool calls' : '工具调用', value: times(usage.toolUses) })
   }
-  const elapsedMs = agent.startedAt !== undefined ? nowMs - agent.startedAt : usage?.durationMs
+  const elapsedMs = agent.startedAt !== undefined && isLiveStreamAgentStatus(agent.status)
+    ? nowMs - agent.startedAt : usage?.durationMs
   if (elapsedMs !== undefined && elapsedMs >= 0) {
     rows.push({ label: en ? 'Elapsed' : '耗时', value: formatElapsed(language, elapsedMs) })
   }

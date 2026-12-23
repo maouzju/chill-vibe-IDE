@@ -15,6 +15,23 @@ import { isSensitiveWordRejection } from '../shared/sensitive-word-rejection.js'
 export const structuredActivityCountsAsTurnOutput = (kind: StreamActivity['kind']): boolean =>
   kind !== 'reasoning'
 
+// 2026-12-23 真 CLI：400 invalid metadata 后会原样带出被引用的历史 400。
+// 此判断还授权下次恢复改档，不能把任意位置的旧错误、JSON 旁注当作当前拒绝。
+export const isClaudeEmptyThinkingRejection = (message: string) => {
+  let reason = message.trim().replace(/^(?:API Error:\s*)?400\b[\s:-]*/i, '')
+  if (reason.startsWith('{')) {
+    try {
+      const body = JSON.parse(reason)
+      reason = body.error?.message ?? body.message
+      if (typeof reason !== 'string') return false
+    } catch {
+      return false
+    }
+  }
+  const detail = reason.replace(/^(?:messages(?:\.\d+|\[\d+\])\.content(?:\.\d+|\[\d+\])\.|[.*]*)thinking:\s*/i, '')
+  return /^each thinking block must contain thinking(?:[.\s]|$)/i.test(detail)
+}
+
 const recoverableErrorPatterns = [
   'ended without emitting a terminal completion event',
   'closed before completion',
@@ -128,10 +145,6 @@ const recoverableErrorPatterns = [
   //   同一个内存里带坏历史的进程上。配合 providers.ts 丢进程，续传会新起进程先修存档。
   // 被否决：不放行其它 400——那些多是请求本身非法，续传只会刷满 retry budget。
   'system content must contain at least one block',
-  // 症状：中转站剥空 thinking 后 `400 ... each thinking block must contain thinking` 一条拖 4 个
-  //   request id，停在终态、之后每轮必挂（2026-10-02 另一台电脑仍复现）。
-  // 根因：空块已在常驻进程内存里；与上一条同理，需丢进程、续传时 spawn 前摘块修存档。
-  'each thinking block must contain thinking',
   // 症状：中转站返回 previously rejected by the upstream provider 后，常驻 Claude 进程
   // 会继续携带同一条被拒上下文，后续每轮都立即 400。丢进程并续传，让新进程
   // 重新读取已修复的存档；不要扩大到其它 400，避免非法请求无限重试。
@@ -150,7 +163,7 @@ export const isClaudePoisonedHistoryError = (message: string) => {
   const normalizedMessage = message.toLowerCase()
   return (
     normalizedMessage.includes('system content must contain at least one block') ||
-    normalizedMessage.includes('each thinking block must contain thinking') ||
+    isClaudeEmptyThinkingRejection(message) ||
     isPreviouslyRejectedUpstreamMessage(message) ||
     // 常驻进程还握着被屏蔽的那段对话，留着它下一条消息照样 403。
     isRelaySessionBlockedMessage(message) ||
@@ -236,6 +249,7 @@ export const classifyProviderStreamErrorRecovery = (
 
   if (
     switchConfigRecoverable ||
+    isClaudeEmptyThinkingRejection(message) ||
     isRetryableStreamDisconnect(normalizedMessage) ||
     isPreviouslyRejectedUpstreamMessage(message) ||
     recoverableErrorPatterns.some((pattern) => normalizedMessage.includes(pattern)) ||

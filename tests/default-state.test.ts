@@ -546,6 +546,12 @@ describe('default-state helpers', () => {
   })
 
   it('keeps model prompt rules empty by default and trims valid saved rules', () => {
+    assert.equal(normalizeAppSettings({}).reflectionEnabled, false)
+    assert.equal(createDefaultSettings().reflectionRules?.[0]?.modelMatch, 'gpt')
+    assert.deepEqual(normalizeAppSettings({ reflectionRules: [
+      { id: 'a', modelMatch: ' GPT ', prompt: ' review ' },
+      { id: 'b', modelMatch: '', prompt: 'ignore' },
+    ] }).reflectionRules, [{ id: 'a', modelMatch: 'GPT', prompt: 'review' }])
     assert.deepEqual(createDefaultSettings().modelPromptRules, [])
     assert.deepEqual(normalizeAppSettings({}).modelPromptRules, [])
     assert.deepEqual(

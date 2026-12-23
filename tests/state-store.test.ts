@@ -953,6 +953,7 @@ describe('state-store persistence', () => {
 
     firstCard.status = 'streaming'
     firstCard.streamId = 'stream-image-session'
+    firstCard.reflectionModel = firstCard.model
     firstCard.sessionId = 'resume-image-session'
     firstCard.messages = [
       {
@@ -983,6 +984,7 @@ describe('state-store persistence', () => {
       'recoverable in-flight streams should keep their session id for interrupted-session recovery',
     )
     assert.equal(loadedFirstCard?.streamId, 'stream-image-session')
+    assert.equal(loadedFirstCard?.reflectionModel, firstCard.model)
     assert.equal(loadedFirstCard?.status, 'streaming')
   })
 
@@ -2412,6 +2414,40 @@ describe('state-store persistence', () => {
     const devLoaded = await loadStateForRenderer()
     assert.equal(devLoaded.recovery.recentCrash?.runtimeKind, 'dev')
     assert.equal(devLoaded.recovery.recentCrash?.sessionHistoryEntryIds.length, 1)
+  })
+
+  it('preserves a live child with only parent linkage across restart for reflection eligibility', async () => {
+    const { saveState, loadStateForRenderer } = await import('../server/state-store.ts')
+    const state = createDefaultState('D:/reflection')
+    const card = createCard()
+    card.parentCardId = 'parent'
+    card.messages = [{ id: 'q', role: 'user', content: 'Child task', createdAt: new Date().toISOString() }]
+    const column = state.columns[0]!
+    column.cards = { [card.id]: card }
+    column.layout = createPane([card.id], card.id)
+    await saveState(state)
+    const restored = (await loadStateForRenderer()).state.columns[0]!.cards[card.id]
+    assert.equal(restored?.parentCardId, 'parent')
+  })
+
+  it('preserves child identity and reflection markers through disk and lightweight previews', async () => {
+    const { saveState, loadStateForRenderer, loadSessionHistoryEntry } = await import('../server/state-store.ts')
+    const state = createDefaultState('D:/reflection')
+    const createdAt = new Date().toISOString()
+    state.sessionHistory = [{
+      id: 'child', title: 'Task', provider: 'codex', model: 'gpt-5.5',
+      workspacePath: 'D:/reflection', archivedAt: createdAt, spawnedByAgent: true,
+      messages: [{ id: 'r', role: 'user', createdAt, content: 'Check again',
+        meta: { sendOrigin: 'reflection', extra: 'not for preview' } }],
+    }]
+    await saveState(state)
+    const preview = (await loadStateForRenderer()).state.sessionHistory[0]!
+    const { entry } = await loadSessionHistoryEntry({ entryId: 'child' })
+    assert.equal(entry.spawnedByAgent, true)
+    assert.equal(preview.spawnedByAgent, true)
+    assert.deepEqual(preview.messages[0]?.meta, { sendOrigin: 'reflection' })
+    assert.equal(entry.messages[0]?.meta?.sendOrigin, 'reflection')
+    assert.equal(entry.messages[0]?.content, 'Check again')
   })
 
   it('loadStateForRenderer keeps only a lightweight archived-session payload while full restore data stays available on demand', async () => {

@@ -58,3 +58,11 @@
 - [x] 红测：`tests/claude-unsolicited-real-wake.test.ts` 两条新用例（等待超时 / 判据为 false）。
 - [x] 修复：`isClaudeTurnStartLine` 认顶层 `result(is_error)`。
 - [x] 绿测：`node --import tsx --test tests/claude-unsolicited-real-wake.test.ts tests/claude-session-pool.test.ts tests/claude-keepalive-run.test.ts`：35/35 通过。
+
+### 换档恢复丢失签名思考
+
+- [x] Claude 2.1.322 + 本地模拟上游：`node --import tsx scripts/probe-claude-signed-resume.mts <claude.exe>`。High → XHigh 续聊，原回复均保留，修复前签名丢失、修复后签名原样回传。该探针不测上游计费和缓存策略。
+- [x] 普通恢复保留签名；明确拒绝仅修同一会话一次，验证请求副本不变。反例发现子代理错误和 CRLF 边界问题，已加守卫。9 个相关测试文件 185 项通过，真实记录只读回放覆盖混合行、损坏行及重复恢复；另验证授权过期不再改档。
+- [x] 二次复核：模拟上游 400 在元数据错误里引用旧报错，真实 CLI 修复前误删 2 条，修复后不删；同一探针继续返回真实空思考拒绝，验证修复后可续聊。混合记录只先修无签名空块，首次查档失败也消费授权。188 项通过；另测并发读失败、记录换序和错误旁注。验证范围是请求内容和存档保护，不推断用量差额。
+
+- [x] 发布复核：重复的同一 JSON 拒绝先去重，避免拼接使错误失去结构；混入其他错误时不从后文提取授权。定向复现先红后绿。

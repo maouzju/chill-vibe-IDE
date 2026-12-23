@@ -1,8 +1,9 @@
+import { delegationCopy } from '../../shared/i18n'
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 
-import type { AppLanguage, StreamEditedFile } from '../../shared/schema'
+import { isLiveStreamAgentStatus, type AppLanguage, type StreamEditedFile } from '../../shared/schema'
 import type {
   StructuredAskUserMessage,
   StructuredAgentsMessage,
@@ -452,8 +453,12 @@ export const StructuredToolCard = ({
   onOpenFile?: (relativePath: string, options?: { line?: number }) => void
 }) => {
   const details = buildToolDetails(language, data.toolName, data.toolInput, workspacePath)
-  const summary = buildToolSummary(language, data.toolName, data.summary, data.toolInput)
-  const visibleToolName = getVisibleToolName(language, data.toolName)
+  const action = /^mcp_{1,2}chill_vibe_agents_{1,2}(delegate|wait)$/.exec(data.toolName)?.[1]
+  const generic = action && [data.toolName, '使用工具: ' + data.toolName, 'Use tool: ' + data.toolName].includes(data.summary)
+  const summary = generic
+    ? delegationCopy[language][action === 'wait' ? 'wait' : 'delegate']
+    : buildToolSummary(language, data.toolName, data.summary, data.toolInput)
+  const visibleToolName = action ? delegationCopy[language].title : getVisibleToolName(language, data.toolName)
   const [collapsed, setCollapsed] = useState(true)
   const hasDetails = details.length > 0
 
@@ -518,6 +523,11 @@ export const StructuredAgentsCard = ({
   const [collapsed, setCollapsed] = useState(false)
   if (data.view === 'status') {
     const firstAgent = data.agents[0] ?? null
+    const delegated = data.agents.some(a => a.threadId.startsWith('delegate:'))
+    const running = data.agents.filter(a => isLiveStreamAgentStatus(a.status)).length
+    const title = delegated ? delegationCopy[language].title : labels.subAgentsRunning
+    const summary = delegated ? [...new Set(data.agents.map(a => a.status))].map(status =>
+      `${labels.agentStatus[status]} ${data.agents.filter(a => a.status === status).length}`).join(' · ') : ''
     const collapsedSummary = firstAgent ? (firstAgent.path || formatAgentName(firstAgent)) : ''
     const toggleLabel = collapsed ? labels.expandSubAgents : labels.collapseSubAgents
     const childLaunchers = onOpenChildTab && childTabs.length > 0 ? (
@@ -532,7 +542,7 @@ export const StructuredAgentsCard = ({
     return (
       <section
         className={`structured-agents-card is-status${collapsed ? ' is-collapsed' : ''}`}
-        aria-label={labels.subAgentsRunning}
+        aria-label={title}
       >
         <button
           type="button"
@@ -543,13 +553,13 @@ export const StructuredAgentsCard = ({
           onClick={() => setCollapsed((value) => !value)}
         >
           <span className="structured-agents-icon" aria-hidden="true">•</span>
-          <span className="structured-agents-title">{labels.subAgentsRunning}</span>
+          <span className="structured-agents-title">{title}</span>
           {data.batch ? (
             <span className="structured-agents-batch">{labels.subAgentsBatchReturned(data.batch.returned, data.batch.total)}</span>
           ) : null}
-          <span className="structured-agents-summary">{collapsed ? collapsedSummary : ''}</span>
-          {data.agents.length > 0 ? (
-            <span className="structured-agents-count">{data.agents.length}</span>
+          <span className="structured-agents-summary">{summary || (collapsed ? collapsedSummary : '')}</span>
+          {data.agents.length > 0 && (!delegated || running > 0) ? (
+            <span className="structured-agents-count">{running || data.agents.length}</span>
           ) : null}
           <ChevronDownIcon className="structured-agents-chevron" aria-hidden="true" />
         </button>
@@ -587,7 +597,7 @@ export const StructuredAgentsCard = ({
                             </div>
                           ))}
                         </div>
-                      ) : (
+                      ) : agent.threadId.startsWith('delegate:') ? null : (
                         <div className="structured-agent-no-activity">{labels.noRecentAgentActivity}</div>
                       )}
                     </SubagentDetailAnchor>

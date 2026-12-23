@@ -695,6 +695,19 @@ test('renders tool card without toolInput (backward compatible)', () => {
   assert.doesNotMatch(markup, /structured-tool-details/)
 })
 
+test('delegation tools show a readable action instead of repeating the MCP name', () => {
+  for (const action of ['delegate', 'wait']) {
+    const card = createClaudeToolCard()
+    const name = 'mcp__chill_vibe_agents__' + action
+    card.messages[0]!.meta!.structuredData = JSON.stringify({
+      itemId: action, status: 'completed', toolName: name, summary: '使用工具: ' + name,
+    })
+    const markup = renderCard(card)
+    assert.doesNotMatch(markup, /mcp__chill_vibe_agents__/)
+    assert.match(markup, /Sub-agents/)
+  }
+})
+
 test('hides generic Claude tool-call labels like call from the visible chat card', () => {
   const card = createClaudeToolCard()
   card.messages[0] = {
@@ -1335,6 +1348,13 @@ test('status panel shows batch return progress and the detached note, and keeps 
   const en = renderToStaticMarkup(<StructuredAgentsCard language="en" data={{ ...data, batch: { total: 5, returned: 3 } }} />)
   assert.match(en, /3\/5 back/)
   assert.doesNotMatch(en, /structured-agents-batch-note/)
+})
+
+test('settled sub-agent elapsed time freezes and old snapshots do not invent a duration', () => {
+  const agent = { status: 'interrupted' as const, threadId: 'delegate:old', startedAt: 1000 }
+  assert.deepEqual(buildSubagentDetailRows('en', agent, 500000), [])
+  assert.deepEqual(buildSubagentDetailRows('en', { ...agent, usage: { durationMs: 4200 } }, 500000),
+    [{ label: 'Elapsed', value: '4s' }])
 })
 
 test('sub-agent hover details list only the values that exist', () => {

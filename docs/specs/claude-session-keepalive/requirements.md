@@ -38,3 +38,4 @@ Chill Vibe 当前为 Claude 卡片的**每一轮对话**启动一个一次性 CL
 9. A pooled process must not be reused across different provider runtime environments or attachment authorization directories.
 10. Delayed events from a replaced child must not mutate the current entry for the same card.
 11. When two acquisitions race for the same card, only the newest acquisition may own the pool entry; any late older child must be terminated.
+12. 换档、重启等正常恢复必须保留有签名但未显示正文的思考块。仅同一会话明确报空思考错误后才允许针对性修复，不修改请求快照。

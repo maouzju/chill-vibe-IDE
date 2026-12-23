@@ -28,6 +28,14 @@ import { ideReducer, type IdeAction } from '../src/state.ts'
 
 const timestamp = '2026-08-06T00:00:00.000Z'
 
+it('a reflection cannot replace a loop result or cross a manual follow-up', () => {
+  const answer = { id: 'a', role: 'assistant' as const, content: 'deliverable', createdAt: timestamp }
+  const prompt = { ...answer, id: 'u', role: 'user' as const, content: 'review' }
+  const review = { ...answer, id: 'b', content: 'no changes' }
+  assert.equal(getRepeatLoopReply([prompt, answer, { ...prompt, meta: { sendOrigin: 'reflection' } }, review]).messageId, 'a')
+  assert.equal(getRepeatLoopReply([prompt, answer, prompt, review]).messageId, 'b')
+})
+
 it('a loop keeps possible code samples after a replay gap, but strips confirmed instructions', () => {
   const content = 'result\n<chill-vibe-confident-close>sample</chill-vibe-confident-close>'
   const message = { id: 'a', role: 'assistant' as const, content, createdAt: timestamp }

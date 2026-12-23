@@ -160,19 +160,25 @@ export const stripTurnEffortsWhenTailDangles = (content: string) => {
   return stripped === 0 ? { content, stripped: 0 } : { content: output.join('\n'), stripped }
 }
 
-// 症状：会话中途起每一轮都 `400 ... thinking: each thinking block must contain thinking`，
-//   一条报错拖 4 个 request id，重试/续传永远一样（另一台电脑 2026-10-02 仍在复现）。
-// 2026-10-10：占位若是英文句子，模型会在后续每步回复开头照抄成可见文字，故用单个省略号。
-// 根因（2026-07/08 实证）：中转站把 thinking 正文剥成空串只留 signature，CLI 原样写进存档，
-//   此后每轮回传必 400。签名对应原文、正文已丢无法补回，只能摘块；摘光的消息补非空占位，
-//   不能补空串、也不能删整行（会断 parentUuid 链）。只能在 spawn 前调用。
+// 2026-12-23：CLI 2.1.322 换档时会回传空正文的签名块，预先摘除会改写正常历史。
+// 旧上游可能明确拒收这种块（400）；仅授权同会话紧接着的一次恢复，不按 CLI 版本猜。
+// 摘光后保留非空占位以免断 parentUuid 链，不能用会被模型照抄的英文句子。
+const pendingThinkingRepairs = new Map<string, NodeJS.Timeout>()
+export const registerRejectedThinkingRepair = (sessionId: string) => {
+  clearTimeout(pendingThinkingRepairs.get(sessionId))
+  const expiry = setTimeout(() => pendingThinkingRepairs.delete(sessionId), 60_000)
+  pendingThinkingRepairs.set(sessionId, expiry.unref())
+}
+
 const EMPTY_THINKING_PLACEHOLDER = '…'
 // 2026-10-10 之前的修复把占位写成了英文句子，已经落盘的存档里仍带着它，模型会照抄成可见文字。
 const LEGACY_THINKING_PLACEHOLDER = '(thinking content unavailable)'
 
-const isEmptyThinkingBlock = (block: unknown) => {
+const isEmptyThinkingBlock = (block: unknown, rejected: boolean) => {
   const record = block as Record<string, unknown> | null
-  return !!record && record.type === 'thinking' && typeof record.thinking === 'string' && record.thinking.trim() === ''
+  return !!record && record.type === 'thinking' && typeof record.thinking === 'string' &&
+    record.thinking.trim() === '' &&
+    (rejected || typeof record.signature !== 'string' || !record.signature.trim())
 }
 
 const isLegacyPlaceholderBlock = (block: unknown) => {
@@ -180,41 +186,43 @@ const isLegacyPlaceholderBlock = (block: unknown) => {
   return !!record && record.type === 'text' && record.text === LEGACY_THINKING_PLACEHOLDER
 }
 
-export const stripEmptyThinkingBlocks = (content: string) => {
+const stripThinkingPass = (content: string, rejected: boolean) => {
   if (!content.includes('"thinking"') && !content.includes(LEGACY_THINKING_PLACEHOLDER)) {
     return { content, removed: 0 }
   }
   let removed = 0
   const output = content.split('\n').map((raw) => {
-    if (!raw.includes('"type":"thinking"') && !raw.includes(LEGACY_THINKING_PLACEHOLDER)) {
+    if (!raw.includes('"thinking"') && !raw.includes(LEGACY_THINKING_PLACEHOLDER)) {
       return raw
     }
     const entry = parseEntry(raw)
     const message = entry?.message as Record<string, unknown> | undefined
     const blocks = message?.content
-    if (!entry || !message || !Array.isArray(blocks)) {
+    if (entry?.type !== 'assistant' || entry.isSidechain === true || !message || !Array.isArray(blocks)) {
       return raw
     }
-    const isAssistant = entry.type === 'assistant'
-    const isDirty = (block: unknown) =>
-      isEmptyThinkingBlock(block) || (isAssistant && isLegacyPlaceholderBlock(block))
-    if (!blocks.some(isDirty)) {
-      return raw
-    }
-    const kept = blocks.map((block) => {
-      if (isAssistant && isLegacyPlaceholderBlock(block)) {
+    const previousRemoved = removed
+    const kept = blocks.flatMap((block) => {
+      if (isLegacyPlaceholderBlock(block)) {
         removed += 1
-        return { type: 'text', text: EMPTY_THINKING_PLACEHOLDER }
+        return [{ type: 'text', text: EMPTY_THINKING_PLACEHOLDER }]
       }
-      return isEmptyThinkingBlock(block) ? null : block
-    }).filter((block) => block !== null)
+      return isEmptyThinkingBlock(block, rejected) ? [] : [block]
+    })
     removed += blocks.length - kept.length
+    if (removed === previousRemoved) return raw
     if (kept.length === 0) {
       kept.push({ type: 'text', text: EMPTY_THINKING_PLACEHOLDER })
     }
-    return JSON.stringify({ ...entry, message: { ...message, content: kept } })
+    return JSON.stringify({ ...entry, message: { ...message, content: kept } }) + (raw.endsWith('\r') ? '\r' : '')
   })
   return removed === 0 ? { content, removed: 0 } : { content: output.join('\n'), removed }
+}
+
+export const stripEmptyThinkingBlocks = (content: string, rejected = false) => {
+  // 400 不一定点名具体块。先排除整份存档里的无签名坏块，不能因后面一条坏记录抹掉前面所有签名。
+  const safe = stripThinkingPass(content, false)
+  return rejected && safe.removed === 0 ? stripThinkingPass(content, true) : safe
 }
 
 // 中转站敏感词拦截（见 shared/sensitive-word-rejection.ts）：报错点名的词在存档里逐字打码。
@@ -319,6 +327,10 @@ export const repairClaudeSessionForResume = async (
   sessionId: string,
   findSessionFile: (sessionId: string) => string | null = findClaudeSessionFile,
 ): Promise<number> => {
+  // 先消费再查找：文件暂缺、读失败或并发启动都不能把本次授权留给下一轮。
+  const rejection = pendingThinkingRepairs.get(sessionId)
+  pendingThinkingRepairs.delete(sessionId)
+  clearTimeout(rejection)
   try {
     const filePath = findSessionFile(sessionId)
     if (!filePath) {
@@ -329,7 +341,7 @@ export const repairClaudeSessionForResume = async (
       ? stripSyntheticNoResponseEntries(original)
       : { content: original, removed: 0 }
     const efforts = stripTurnEffortsWhenTailDangles(synthetic.content)
-    const thinking = stripEmptyThinkingBlocks(efforts.content)
+    const thinking = stripEmptyThinkingBlocks(efforts.content, Boolean(rejection))
     const scrubWords = pendingSensitiveWordScrubs.get(sessionId)
     pendingSensitiveWordScrubs.delete(sessionId)
     const sensitive = scrubWords

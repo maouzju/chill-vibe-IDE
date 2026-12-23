@@ -2825,6 +2825,42 @@ export function getAccountText(language: AppLanguage, label: string, name: strin
 }
 
 type ArchiveReport = { keptOpen: number; docks: number; closed: number; skipped: number; failed: boolean }
+export const delegationCopy = {
+  'zh-CN': { title: '子智能体', wait: '等待结果', delegate: '派发任务' },
+  en: { title: 'Sub-agents', wait: 'Wait for results', delegate: 'Delegate tasks' },
+} as const
+
+export const reflectionCopy = {
+  'zh-CN': {
+    label: '自动反思',
+    hint: '仅普通会话答完后自动反思一次，结束后再通知你。看板任务和 Agent 派发的子会话不反思。无需开启鞭策。',
+    frequency: '每次回答后反思一次 · ',
+    edit: '编辑反思规则',
+    title: '自动反思规则',
+    description: '模型名包含关键字就会匹配，不区分大小写。多条规则命中时，按顺序合成一条消息，只反思一次。',
+    prompt: '反思提示词',
+    placeholder: '回答结束后发给模型的消息',
+    defaultPrompt: '请换个角度重新看刚才的成果。即使满足了字面要求，用户实际用起来最可能不满意哪里？有没有更简单、效果明显更好的做法？在原任务和授权范围内，值得改的地方直接改好并验证。没有值得改的地方就简短说明，不要为了反思而改动。',
+    notice: '已发送反思消息',
+    sectionHint: '按模型在回答后反思一次，或持续催办直到任务完成。',
+    section: '自动鞭策与反思',
+  },
+  en: {
+    label: 'Auto reflection',
+    hint: 'Matching chat tabs reflect once before notifying you. Board tasks and agent-created sessions are excluded. Auto Urge is not required.',
+    frequency: 'Once per answer · ',
+    edit: 'Edit reflection rules',
+    title: 'Reflection rules',
+    description: 'Keywords match any part of a model name, ignoring case. Matching prompts are sent together in one follow-up.',
+    prompt: 'Reflection prompt',
+    placeholder: 'Message to send after a reply',
+    defaultPrompt: 'Review your last result from the user?s perspective. Even if it meets the stated requirements, what might disappoint them in practice? Is there a simpler, materially better approach? Make and verify worthwhile improvements within the original scope and permissions. Otherwise briefly say why no change is needed.',
+    notice: 'Reflection prompt sent',
+    sectionHint: 'Reflect once after each answer or keep nudging until the task is done.',
+    section: 'Auto urge & reflection',
+  },
+} as const
+
 export const archiveCopy = {
   'zh-CN': {
     enable: '自动归档闲置会话',

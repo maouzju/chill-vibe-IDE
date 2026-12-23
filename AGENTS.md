@@ -211,6 +211,16 @@ This section governs agents working on **this Chill Vibe IDE repository**. It is
 
 ## Known Pitfalls
 
+- **2026-12-23：跨类型 wait 不是后台任务。** Claude 发 pending 标记后正常结束也会撤销批号并中断子进程。用 `scripts/probe-cross-provider-subagents.mjs --early-stop` 验证收尾前取回，另跑 `--ignore-stop` 确认忽略提醒也不假报成功。常驻面板按轮绑定，旧轮取消不得覆盖新轮；插话前后的两路可能在同一张快照里，终态回执不要参与运行判定。
+
+- **2026-12-23：会话重开和原卡重启是两条路径。** 仅在聊天卡 schema 记录来源不够。验证活动卡读盘、历史侧栏导入和普通历史恢复；轻量预览会剥离消息元数据，判定自动消息不能靠匹配正文。见 auto-reflection。
+
+- **2026-12-23：子任务指定接口不能沿用卡片的静默回退。** 派发和启动都要拒绝失效或重复的配置 ID。Gemini 官方地址留空时，还要清除继承的 GOOGLE_GEMINI_BASE_URL 和 GOOGLE_API_KEY，否则可能串到宿主线路。见 cross-provider-subagents 和 provider-routing-runtime 测试。
+
+- **Claude 签名思考（2026-12-23）**：空正文不代表损坏。正常恢复保留签名；只认同会话主回合的当前拒绝，不认回显的旧错误。先修无签名空块，不改请求副本；一次性授权须在异步查档前消费。守卫：`tests/claude-empty-system-400-self-heal.test.ts`、`scripts/probe-claude-signed-resume.mts`。
+
+- **2026-12-23：Claude 停止后占用回落，不等于停止触发压缩或缓存过期。** 先按卡片、会话和时间对齐 server.log 的 `chat-stop`、`claude-pool`（看 `changed`）、`claude-session-repair`，再比原生请求和用量。换档可换进程但不换会话；`emptyThinkingRemoved` 可能同时计入对话和请求副本，不能直接换算成丢失的消息或 token。缓存命中要核对是否同一轮。见 context-usage-auto-compact。
+
 - **Claude 新模型显示 200K 不一定是实际限制。** 2.1.322 对未知 claude-* 可能忽略 MAX_CONTEXT_TOKENS。先用同一个模型比对 CLI 启动参数、实际上游 ID 和 result.modelUsage；1M 提示只在 CLI 边界加，别改存档或仅抬高前端分母。见 claude-window-inference。
 
 - **2026-12-21：Codex 的 contextCompaction 也可能只是淘汰旧音频。** 0.177.3 实测未触及 token 阈值仍反复上报，误建隐藏 /compact 会折叠聊天。按同一完成项的原生记录核对，不能按占比或间隔吞掉真实压缩。见 context-usage-auto-compact。
@@ -971,3 +981,5 @@ A living list of traps that have wasted time before. **When you hit a new pitfal
 | 572 | Codex CLI 0.179.0 可连续 19 秒不转发工具参数增量，旧 90 秒首字时限也会截断首输出等了 302 秒才成功的请求。 | 按线程与回合关联代理活动，逐片续静默时钟，合并显示计数且不重置重试预算。应用管理的 CLI 和代理传输时限多留一分钟，见 `docs/specs/codex-silence`。 |
 | 573 | Windows 临时目录有时返回 8.3 短路径，`where.exe` 返回长路径，导致测试误选已安装的真实 CLI。 | 把测试 shim 目录用 `realpath` 展开后放进 PATH，启动前核对命令实际落在该目录。 |
 | 574 | Claude 2.1.322 的 API 错误既发合成 assistant 又发 result，重复续传还会把每次「继续」拼入下次请求。普通回滚可能丢掉压缩后的工具进度。 | 以协议标志分流报错；只在原生父链证实连续拒绝时裁剪副本。重启 CLI 会重发环境和 MCP 提示；用真实 CLI 加本地模拟端点验证常驻与重新启动两条路径，见 stream-recovery-feedback。 |
+
+- 2026-12-23：自动反思是用户回合的附加检查。鞭策和循环取原回答、控制指令取最新回复；重启时检查可恢复流的字段白名单。见 auto-reflection。

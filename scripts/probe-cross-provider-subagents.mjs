@@ -18,6 +18,7 @@ for (const key of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'OPENAI_API_KEY'
   'GEMINI_CLI_SYSTEM_SETTINGS_PATH', 'GEMINI_CLI_SYSTEM_DEFAULTS_PATH', 'CLAUDECODE']) delete process.env[key]
 await Promise.all([workspacePath, process.env.CLAUDE_CONFIG_DIR, process.env.CODEX_HOME].map(p => mkdir(p)))
 const { createDefaultSettings } = await import('../shared/default-state.ts')
+const { resolveClaudeAgentAliasModels } = await import('../shared/models.ts')
 const { chatRequestSchema } = await import('../shared/schema.ts')
 const { launchProviderRun, setProviderRuntimeSettingsOverride } = await import('../server/providers.ts')
 const { ClaudeSessionPool } = await import('../server/claude-session-pool.ts')
@@ -25,6 +26,9 @@ const { geminiSseProxyPool } = await import('../server/gemini-sse-proxy.ts')
 let spawns = 0
 const pool = new ClaudeSessionPool({ onProcessAcquired: () => spawns++, onUnsolicited() {} })
 const name = 'mcp__chill_vibe_agents__delegate'
+const ignoreStop = process.argv.includes('--ignore-stop')
+const earlyStop = ignoreStop || process.argv.includes('--early-stop')
+const waitName = 'mcp__chill_vibe_agents__wait'
 const geminiName = 'mcp_chill_vibe_agents_delegate'
 let turn
 const sse = (res, type, data) => res.write('event: ' + type + '\ndata: ' + JSON.stringify({ type, ...data }) + '\n\n')
@@ -52,7 +56,12 @@ const server = createServer(async (req, res) => {
     if (!turn.received) console.log('Tool output:', JSON.stringify((body.input ?? body.messages ?? body.contents).at(-1)).slice(-550))
   }
   if (task) {
+    if (earlyStop) await new Promise(resolve => setTimeout(resolve, 43000))
     turn.models.push(model)
+    if (task.profileId) {
+      turn.routes.set(task.profileId, req.url === '/' + task.profileId + '/v1/responses'
+        && req.headers.authorization === 'Bearer mock-' + task.profileId)
+    }
     if (raw.includes('chill_vibe_agents')) turn.recursive = true
   }
   const text = task ? turn.answers.get(task.prompt) : 'ok'
@@ -76,9 +85,12 @@ const server = createServer(async (req, res) => {
     return res.end()
   }
   const search = dispatch && !turn.searched && !turn.listed && body.tools?.some(t => t.name === 'ToolSearch')
-  const useTool = dispatch && (turn.listed || search || turn.searched)
-  const content = useTool ? { type: 'tool_use', id: 'toolu_' + randomUUID(), name: search ? 'ToolSearch' : name, input: {} } : { type: 'text', text: '' }
-  const toolArgs = search ? { query: 'select:' + name } : args
+  const reminder = earlyStop && parent && !turn.received && raw.match(/Do not resubmit or defer: ([a-f0-9-]{36})/)?.[1]
+  const batchId = !ignoreStop && reminder
+  const useTool = batchId || (dispatch && (turn.listed || search || turn.searched))
+  const content = useTool ? { type: 'tool_use', id: 'toolu_' + randomUUID(), name: search ? 'ToolSearch' : batchId ? waitName : name, input: {} } : { type: 'text', text: '' }
+  const toolArgs = search ? { query: 'select:' + name + (earlyStop ? ',' + waitName : '') } : batchId ? { batchId } : args
+  if (reminder) turn.blocked = true
   if (search) turn.searched = true
   else if (dispatch) turn.sent = true
   const delta = useTool ? { type: 'input_json_delta', partial_json: JSON.stringify(toolArgs) } : { type: 'text_delta', text }
@@ -97,10 +109,14 @@ const settings = createDefaultSettings()
 for (const provider of ['claude', 'codex', 'gemini']) settings.providerProfiles[provider] = {
   activeProfileId: provider, profiles: [{ id: provider, name: provider, apiKey: 'mock', baseUrl: provider === 'codex' ? url + '/v1' : url }],
 }
+const profiles = ['route-a', 'route-b']
+for (const id of profiles) settings.providerProfiles.codex.profiles.push({
+  id, name: id, apiKey: 'mock-' + id, baseUrl: url + '/' + id + '/v1',
+})
 setProviderRuntimeSettingsOverride(settings)
 const run = async (provider, model, targets, options = {}) => {
-  const tasks = targets.map(model => ({ model, prompt: '仅回复探针结果 ' + randomUUID() }))
-  turn = { tasks, marker: randomUUID(), models: [], answers: new Map(tasks.map(t => [t.prompt, randomUUID()])) }
+  const tasks = targets.map((model, i) => ({ model, profileId: options.profiles?.[i], prompt: '仅回复探针结果 ' + randomUUID() }))
+  turn = { tasks, marker: randomUUID(), models: [], routes: new Map(), answers: new Map(tasks.map(t => [t.prompt, randomUUID()])) }
   const request = chatRequestSchema.parse({ provider, model, workspacePath, cardId: 'test-parent',
     sessionId: options.sessionId, prompt: '跨模型派发 ' + turn.marker, systemPrompt: 'Probe.', crossProviderSkillReuseEnabled: false })
   let child, sessionId
@@ -117,8 +133,10 @@ const run = async (provider, model, targets, options = {}) => {
     })
     console.log(provider, '→', turn.models, 'answers returned:', turn.received)
     assert.deepEqual(turn.models.sort(), [...targets].sort())
+    for (const id of options.profiles ?? []) assert.equal(turn.routes.get(id), true, id + ' endpoint and credential')
     assert.ok(!turn.recursive)
     assert.ok(turn.received)
+    if (earlyStop) assert.ok(turn.blocked)
     assert.ok(updates.some(a => a.agents.filter(x => x.status === 'running').length === targets.length))
     assert.deepEqual(updates.at(-1).agents.filter(x => x.status === 'completed').map(x => x.model), targets)
     return sessionId
@@ -129,14 +147,23 @@ const run = async (provider, model, targets, options = {}) => {
 try {
   const astra = 'gpt-6.3-astra'
   const flash = 'gemini-3.8-flash'
-  const sonnet = 'claude-sonnet-5-5'
-  await run('claude', sonnet, [astra])
-  const sessionId = await run('claude', sonnet, [astra, astra], { pool })
-  assert.ok(sessionId)
-  assert.equal(await run('claude', sonnet, [flash], { sessionId, pool }), sessionId)
-  assert.equal(spawns, 1, 'pooled Claude CLI should be reused')
-  await run('codex', astra, [sonnet, flash])
-  await run('gemini', flash, [astra, sonnet])
+  const sonnet = resolveClaudeAgentAliasModels().find(entry => entry.alias === 'sonnet').option.model
+  if (ignoreStop) {
+    await assert.rejects(run('claude', sonnet, [astra], { pool }), /before collecting|没能取回全部子任务结果/)
+    assert.ok(turn.blocked && !turn.received)
+    console.log('Ignored Stop: reported missing results instead of success')
+  } else if (earlyStop) {
+    await run('claude', sonnet, [astra], { pool })
+  } else {
+    await run('claude', sonnet, [astra])
+    const sessionId = await run('claude', sonnet, [astra, astra], { pool, profiles })
+    assert.ok(sessionId)
+    assert.equal(await run('claude', sonnet, [flash], { sessionId, pool }), sessionId)
+    assert.equal(spawns, 1, 'pooled Claude CLI should be reused')
+    await run('codex', astra, [astra, astra], { profiles })
+    await run('codex', astra, [sonnet, flash])
+    await run('gemini', flash, [astra, sonnet])
+  }
 } finally {
   pool.dispose()
   server.close()

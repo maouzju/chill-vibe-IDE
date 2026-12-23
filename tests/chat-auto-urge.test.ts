@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 
+import { createCard, createDefaultSettings } from '../shared/default-state.ts'
 import type { ChatMessage } from '../shared/schema.ts'
 import { GIT_TOOL_MODEL } from '../shared/models.ts'
 import {
@@ -9,6 +10,7 @@ import {
   getLatestAssistantTurnText,
   getNextAutoUrgeToggleState,
   planAutoUrgeForCompletedCard,
+  planReflection,
   resolveEffectiveAutoUrge,
 } from '../src/components/chat-auto-urge.ts'
 
@@ -37,6 +39,21 @@ const createAskUserMessage = (content: string): ChatMessage => ({
       options: [{ label: '继续', description: '继续验证。' }],
     }),
   },
+})
+
+test('reflection does not hide the original success keyword from auto urge', () => {
+  const messages: ChatMessage[] = [
+    createUserMessage('work'), createAssistantMessage('YES'),
+    { ...createUserMessage('review'), meta: { sendOrigin: 'reflection' } },
+    createAssistantMessage('No changes'),
+  ]
+  const check = () => evaluateAutoUrge(
+    { type: 'stream-finished', previousStatus: 'streaming', status: 'idle' },
+    { active: true, enabled: true, message: 'continue', successKeyword: 'YES', messages },
+  )
+  assert.equal(check().kind, 'disable')
+  messages.push(createUserMessage('review'), createAssistantMessage('working'))
+  assert.notEqual(check().kind, 'disable')
 })
 
 test('manual activation sends the selected urge immediately when the chat is idle', () => {
@@ -714,4 +731,21 @@ test('stream-not-found graceful completion still enters the stable auto-urge bro
     appSource.slice(branchStart, branchEnd),
     /scheduleStableWakeTimerCompletion\(card\.id\)/,
   )
+})
+
+test('reflection uses the actual model, never a prompt keyword or the previous turn', () => {
+  const settings = { ...createDefaultSettings(), reflectionEnabled: true }
+  const messages = [createUserMessage('GPT'), createAssistantMessage('YES')]
+  const card = { ...createCard(), model: 'GPT-6.3-astra', reflectionModel: 'GPT-6.3-astra', messages }
+  assert.ok(planReflection(card, settings, true))
+  assert.equal(planReflection({ ...card, spawnedByAgent: true }, settings, true), '')
+  assert.equal(planReflection({ ...card, parentCardId: 'parent' }, settings, true), '')
+  assert.equal(planReflection(card, settings, false), '')
+  assert.equal(planReflection(card, createDefaultSettings(), true), '')
+  assert.equal(planReflection({ ...card, model: 'claude', reflectionModel: 'claude' }, settings, true), '')
+  assert.equal(planReflection({ ...card, model: 'gpt-6-luna' }, settings, true), '')
+  assert.equal(planReflection({ ...card, reflectionModel: undefined }, settings, true), '')
+  assert.equal(planReflection({ ...card, messages: [...messages, createAskUserMessage('Choose')] }, settings, true), '')
+  assert.equal(planReflection({ ...card, messages: [...messages, createUserMessage('Next')] }, settings, true), '')
+  assert.equal(planReflection({ ...card, queuedSends: [{ id: 'q', prompt: 'next', attachments: [] }] }, settings, true), '')
 })

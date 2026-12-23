@@ -1,3 +1,5 @@
+import { isReflectionPrompt } from '../shared/reflection.js'
+
 // 只保存字符组合的哈希位，不存会话原文。中文常用两字词，英文和代码也可以搜任意子串。
 // 筛选允许少量误中，候选仍需原文核验；缺失旧索引时由目录维护分批补建。
 const mix = (a: number, b: number, c: number) => {
@@ -15,7 +17,7 @@ export const buildContentIndex = (messages: readonly { content?: unknown }[]) =>
     bits[i] = bits[i]! | (1 << (hash & 7))
   }
   for (const message of messages) {
-    if (typeof message?.content !== 'string') continue
+    if (typeof message?.content !== 'string' || isReflectionPrompt(message)) continue
     const text = message.content.toLocaleLowerCase()
     let prev = -1
     let older = -1

@@ -69,6 +69,25 @@ describe('internal session history catalog search', () => {
     await rm(dataDir, { recursive: true, force: true })
   })
 
+  it('skips automatic reflection in both history searches without hiding an identical manual question', async () => {
+    const createdAt = '2026-12-23T02:00:00.000Z'
+    const content = 'unique-reflection-phrase'
+    const manual = { id: 'manual', role: 'user' as const, content, createdAt }
+    const auto = { ...manual, id: 'auto', meta: { sendOrigin: 'reflection' } }
+    const entries = [
+      createHistoryEntry({ id: 'hidden', archivedAt: createdAt, messages: [auto] }),
+      createHistoryEntry({ id: 'shown', archivedAt: createdAt, messages: [auto, manual] }),
+    ]
+    await Promise.all(entries.map(writeSidecar))
+    await runSessionHistoryCatalogMaintenanceSlice()
+    const disk = internalSessionHistoryListResponseSchema.parse(
+      await listInternalSessionHistory({ dataDir, workspacePath: currentWorkspace, query: content }),
+    )
+    for (const results of [filterSessionHistoryEntries(entries, content), disk.entries]) {
+      assert.deepEqual(results.map(e => e.hit?.messageId), ['manual'])
+    }
+  })
+
   it('finds middle-message text in an old sidecar outside the recent state index and only returns the current workspace', async () => {
     const recentIndexedEntry = createHistoryEntry({
       id: 'recent-indexed-entry',

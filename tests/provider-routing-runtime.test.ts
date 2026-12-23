@@ -30,6 +30,48 @@ const restoreEnvVar = (name: RestorableEnvVar, value: string | undefined) => {
 }
 
 describe('provider runtime routing', () => {
+  it('strict Gemini default endpoint cannot inherit a host relay or its Google key', async () => {
+    const { resolveProviderRuntime, setProviderRuntimeSettingsOverride } = await import('../server/providers.ts')
+    const settings = createDefaultState('').settings
+    settings.providerProfiles.gemini.profiles = [{ id: 'direct', apiKey: 'direct-key', baseUrl: '', name: 'direct' }]
+    const host = { GOOGLE_GEMINI_BASE_URL: 'https://host.invalid', GOOGLE_API_KEY: 'host-key' }
+    const saved = Object.keys(host).map(key => [key, process.env[key]] as const)
+    Object.assign(process.env, host)
+    setProviderRuntimeSettingsOverride(settings)
+    try {
+      const { env } = await resolveProviderRuntime('gemini', { profileId: 'direct', requireProfile: true })
+      assert.equal(env.GOOGLE_GEMINI_BASE_URL, undefined)
+      assert.equal(env.GOOGLE_API_KEY, undefined)
+      assert.equal(env.GEMINI_API_KEY, 'direct-key')
+      assert.equal(process.env.GOOGLE_API_KEY, 'host-key')
+    } finally {
+      setProviderRuntimeSettingsOverride(null)
+      for (const [key, value] of saved) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
+    }
+  })
+
+  it('strict child profile never falls back to the active account after deletion', async () => {
+    const { resolveProviderRuntime, setProviderRuntimeSettingsOverride } = await import('../server/providers.ts')
+    const settings = createDefaultState('').settings
+    settings.cliRoutingEnabled = true
+    settings.resilientProxyEnabled = false
+    settings.providerProfiles.codex = { activeProfileId: 'global', profiles: [
+      { id: 'global', name: 'Global', apiKey: 'global-key', baseUrl: 'http://localhost:2345/v1' },
+    ] }
+    setProviderRuntimeSettingsOverride(settings)
+    try {
+      const profileId = 'deleted'
+      await assert.rejects(resolveProviderRuntime('codex', { profileId, requireProfile: true }), /profile/i)
+      assert.equal((await resolveProviderRuntime('codex', { profileId })).env.OPENAI_API_KEY, 'global-key')
+      settings.providerProfiles.codex.profiles.push({ id: 'global', name: 'Other', apiKey: 'other-key', baseUrl: '' })
+      await assert.rejects(resolveProviderRuntime('codex', { profileId: 'global', requireProfile: true }), /profile/i)
+    } finally {
+      setProviderRuntimeSettingsOverride(null)
+    }
+  })
   let tmpDir: string
 
   beforeEach(async () => {

@@ -1,4 +1,4 @@
-import { archiveCopy } from '../../../shared/i18n'
+import { archiveCopy, reflectionCopy } from '../../../shared/i18n'
 import { cliCompatNeedsAction, type CliCompatStatus } from '../../../shared/cli-compat'
 import {
   isCliLoginProfile,
@@ -232,12 +232,12 @@ export const settingsItemCatalog: readonly SettingsItemMeta[] = [
     id: 'auto-urge',
     category: 'automation',
     tier: 'basic',
-    label: { 'zh-CN': '自动鞭策', en: 'Auto urge' },
+    label: { 'zh-CN': reflectionCopy['zh-CN'].section, en: reflectionCopy.en.section },
     hint: hint(
-      'Agent 停下来但没干完时自动催它继续，直到看到成功关键字；',
-      'Automatically nudges the agent to keep going until it reports the success keyword.',
+      reflectionCopy['zh-CN'].sectionHint,
+      reflectionCopy.en.sectionHint,
     ),
-    keywords: ['urge', '鞭策', '催', 'continue', 'auto'],
+    keywords: [reflectionCopy['zh-CN'].label, 'reflection', 'gpt', 'urge', '鞭策', '催', 'continue', 'auto'],
   },
   {
     id: 'repeat-loop',

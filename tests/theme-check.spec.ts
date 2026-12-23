@@ -4132,7 +4132,12 @@ for (const theme of ['light', 'dark'] as const) {
         entries: req.idleOnly ? [entry] : [{...entry, id:'closed', title:'Design notes'}],
         total: 1, maintenance: {phase: 'idle', processed: 1, skipped: 0},
       })
-      window.electronAPI!.loadSessionHistoryEntry = async () => ({
+      window.electronAPI!.loadSessionHistoryEntry = async ({ entryId }) => entryId === 'closed' ? ({
+        entry: { ...entry, id: entryId, messagesPreview: false, messages: [
+          { id: 'auto', role: 'user', content: 'Private reflection instructions', meta: { sendOrigin: 'reflection' }, createdAt: entry.archivedAt },
+          { id: 'result', role: 'assistant', content: 'Review complete.', createdAt: entry.archivedAt },
+        ] },
+      }) : ({
         entry: { ...entry, messagesPreview: false, messages: [
           { id: 'question', role: 'user', content: 'What changed?', createdAt: '2026-11-22T10:00:00Z' },
           { id: 'reply', role: 'assistant', content: 'Updated project settings.', createdAt: '2026-11-22T10:01:00Z' },
@@ -4146,6 +4151,12 @@ for (const theme of ['light', 'dark'] as const) {
     await history.getByRole('button', { name: /Review project/ }).click()
     await expect(history).toContainText('Updated project settings.')
     await expect(history).toHaveScreenshot(`idle-content-${theme}.png`, { animations: 'disabled' })
+    await history.getByRole('button', { name: theme === 'light' ? '返回列表' : 'Back to list' }).click()
+    await history.getByRole('button', { name: /Design notes/ }).click()
+    await expect(history).toContainText('Review complete.')
+    await expect(history).not.toContainText('Private reflection instructions', { timeout: 1000 })
+    const notice = history.getByText(theme === 'light' ? '已发送反思消息' : 'Reflection prompt sent')
+    await expect(notice).toHaveScreenshot(`archive-reflection-${theme}.png`)
   })
 
   test(`settings control lookup and session focus in ${theme}`, async ({ page }) => {
@@ -6262,6 +6273,119 @@ test('assistant markdown images open the lightbox and arrow keys switch between 
 })
 
 for (const theme of ['dark', 'light'] as const) {
+  test(`compact reflection notice in ${theme} theme`, async ({ page }) => {
+    const state = createMockState()
+    state.settings.language = 'zh-CN'
+    state.settings.theme = theme
+    const createdAt = '2026-12-23T02:00:00.000Z'
+    const content = '再检查一下边界情况。'
+    state.columns[0].cards[0].messages = [
+      { id: 'manual', role: 'user', createdAt, content },
+      { id: 'answer', role: 'assistant', createdAt, content: [
+        '检查范围包括输入校验、网络延迟和请求取消。'.repeat(8),
+        '我分别测了空输入、重复点击和取消提交。',
+        '空输入时，提交按钮保持禁用。',
+        '连续点击两次，只发出一次请求。',
+        '取消后，输入框里的内容还在。',
+      ].join('\n\n') },
+      { id: 'auto', role: 'user', createdAt, content, meta: { sendOrigin: 'reflection' } },
+      { id: 'review', role: 'assistant', createdAt, content: '空输入和重复提交也都测过了。' },
+      { id: 'details', role: 'assistant', createdAt, content: Array.from({ length: 32 }, (_, i) =>
+        `第 ${i + 1} 轮：取消后重新提交，收到一次回复。`).join('\n\n') },
+    ]
+    await mockAppApis(page, { state })
+    await page.goto(appUrl)
+    const list = page.locator('.message-list').first()
+    const notice = list.locator('[data-renderable-id="auto"]')
+    await expect(notice).toHaveText('已发送反思消息')
+    await expect(list.getByText(content, { exact: true })).toHaveCount(1)
+    await expect(list.getByText('空输入和重复提交也都测过了。')).toBeVisible()
+    await page.setViewportSize({ width: 420, height: 740 })
+    const sticky = page.locator('.message-sticky-overlay').first()
+    await notice.evaluate(el => {
+      const panel = el.closest('.message-list')!
+      panel.scrollTop += el.getBoundingClientRect().top - panel.getBoundingClientRect().top - 112
+    })
+    await expect(sticky.locator('[data-sticky-message-id="manual"]')).toBeInViewport()
+    await expect(sticky).toContainText(content)
+    await expect(sticky.locator('[data-renderable-id="auto"]')).toHaveCount(0)
+    await expect(notice).toBeInViewport()
+    const tag = sticky.getByText('已发送反思消息', { exact: true })
+    await expect(tag).toBeVisible()
+    await expect(notice.getByRole('note')).toHaveCount(0)
+    const question = await readRect(sticky.locator('.message-user'))
+    const badge = await readRect(tag)
+    expect(badge.top).toBeGreaterThan(question.bottom)
+    expect(Math.abs(badge.right - question.right)).toBeLessThan(2)
+    expect(badge.height).toBeLessThan(24)
+    await expect(tag).toHaveScreenshot(`reflection-pinned-${theme}.png`)
+    await list.evaluate(el => { el.scrollTop = el.scrollHeight })
+    await expect(notice).not.toBeInViewport()
+    await expect(sticky.locator('[data-sticky-message-id="manual"]')).toBeInViewport()
+    await expect(sticky).toContainText(content)
+    await expect(tag).toBeInViewport()
+    await sticky.getByRole('button').click()
+    await expect(list.locator('[data-renderable-id="manual"]')).toBeInViewport()
+    await expect(sticky).toBeHidden()
+    await expect(notice.getByRole('note')).toBeVisible()
+    await expect(notice).toHaveScreenshot(`reflection-notice-${theme}.png`)
+  })
+
+  test(`sticky reflection follows its own turn in ${theme} theme`, async ({ page }) => {
+    const state = createMockState()
+    state.settings.theme = theme
+    state.settings.language = 'en'
+    const createdAt = new Date().toISOString()
+    const content = 'Check again.'
+    const reply = 'Review complete.\n\n'.repeat(50)
+    state.columns[0].cards[0].messages = [
+      { id: 'one', role: 'user', createdAt, content },
+      { id: 'auto', role: 'user', createdAt, content, meta: { sendOrigin: 'reflection' } },
+      { id: 'a', role: 'assistant', createdAt, content: reply },
+      { id: 'two', role: 'user', createdAt, content },
+      { id: 'b', role: 'assistant', createdAt, content: reply },
+    ]
+    await mockAppApis(page, { state })
+    await page.goto(appUrl)
+    const list = page.locator('.message-list').first()
+    const sticky = page.locator('.message-sticky-overlay').first()
+    for (const [answer, prompt] of [['b', 'two'], ['a', 'one'], ['b', 'two']] as const) {
+      await list.locator(`[data-renderable-id="${answer}"]`).evaluate(el => {
+        const panel = el.closest('.message-list')!
+        panel.scrollTop += el.getBoundingClientRect().top - panel.getBoundingClientRect().top + 80
+      })
+      await expect(sticky.locator(`[data-sticky-message-id="${prompt}"]`)).toBeInViewport()
+      await expect(sticky.getByText('Reflection prompt sent')).toHaveCount(prompt === 'one' ? 1 : 0)
+    }
+  })
+
+  test(`GPT reflection rules in ${theme} theme`, async ({ page }) => {
+    const state = createMockState()
+    state.settings.language = 'zh-CN'
+    state.settings.theme = theme
+    await mockAppApis(page, { state })
+    await page.goto(appUrl)
+    await page.locator('#app-tab-settings').click()
+    const group = await revealSettingsItem(page, 'auto-urge')
+    const toggle = group.locator('#reflection-toggle')
+    await expect(toggle).not.toBeChecked()
+    await toggle.check()
+    await page.mouse.move(0, 0)
+    await expect(group.locator('[data-reflection-settings]')).toHaveScreenshot(`reflection-toggle-${theme}.png`)
+    await group.getByText('编辑反思规则').click()
+    const editor = page.locator('.model-prompt-rules-dialog')
+    await expect(editor.locator('input')).toHaveValue('gpt')
+    await expect(editor).toHaveScreenshot(`reflection-editor-${theme}.png`)
+    await page.setViewportSize({ width: 420, height: 700 })
+    await expect(editor.getByText('保存规则')).toBeInViewport()
+    await editor.locator('textarea').fill(' ')
+    await expect(editor.getByText('保存规则')).toBeDisabled()
+    await editor.locator('textarea').fill('换个角度检查。')
+    await editor.getByText('保存规则').click()
+    await group.getByText('编辑反思规则').click()
+    await expect(editor.locator('textarea')).toHaveValue('换个角度检查。')
+  })
+
   test(`settings panel shows named auto urge profiles in ${theme} theme`, async ({ page }) => {
     const state = createMockState()
     state.settings.language = 'en'
@@ -7195,6 +7319,38 @@ for (const theme of ['dark', 'light'] as const) {
       animations: 'disabled',
       caret: 'hide',
     })
+  })
+
+  test(`delegated agent results remain visible in ${theme} theme`, async ({ page }) => {
+    const state = createCodexSubAgentStatusState(theme)
+    state.settings.language = 'zh-CN'
+    const card = state.columns[0]!.cards[0]!
+    Object.assign(card, {
+      provider: 'claude', model: 'claude-opus-5-6', status: 'idle', backgroundWorkPending: true,
+      agentPendingUntil: new Date(Date.now() + 600000).toISOString(), agentPendingReason: '等待造关',
+    })
+    const message = card.messages[0]!
+    message.meta!.provider = 'claude'
+    const data = JSON.parse(message.meta!.structuredData!)
+    data.itemId = 'agent-status:claude'
+    data.agents = ['completed', 'interrupted'].map((status, i) => ({
+      threadId: 'delegate:' + i, nickname: i ? '独立造关 B' : '独立造关 A', role: 'codex',
+      model: 'gpt-6.3-astra', reasoningEffort: i ? 'high' : 'low', status, usage: { toolUses: i ? 15 : 26 },
+    }))
+    message.meta!.structuredData = JSON.stringify(data)
+    await mockAppApis(page, { state })
+    await page.setViewportSize({ width: 760, height: 720 })
+    await page.goto(appUrl)
+    const panel = page.getByTestId('subagent-dock').first()
+    await expect(page.locator('.composer-agent-pending').first()).toBeVisible()
+    await expect(panel).toContainText('已中断')
+    await expect(panel).toContainText('已完成')
+    await expect(panel).toHaveScreenshot(`delegated-results-${theme}.png`, { animations: 'disabled' })
+    await panel.getByRole('button').first().click()
+    await expect(panel.locator('.structured-agent-status-entry')).toHaveCount(0)
+    await page.setViewportSize({ width: 460, height: 720 })
+    await panel.getByRole('button').first().click()
+    await expect(panel.locator('.structured-agent-status-entry')).toHaveCount(2)
   })
 
   test(`Codex sub-agent empty status stays quiet in ${theme} theme`, async ({ page }) => {

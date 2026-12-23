@@ -1,4 +1,4 @@
-import { archiveCopy } from '../shared/i18n'
+import { archiveCopy, reflectionCopy } from '../shared/i18n'
 import { applyClaudeAgentStatusPush } from '../shared/claude-agent-push'
 import { CLI_MISSING_EVENT, dispatchCliMissing, getCliMissingCopy, shouldPromptCliMissing, type CliMissingEventDetail } from './cli-missing-prompt'
 import {
@@ -267,6 +267,7 @@ import {
   getLatestAssistantReply,
   getLatestAssistantTurnText,
   planAutoUrgeForCompletedCard,
+  planReflection,
 } from './components/chat-auto-urge'
 import { buildWorkflowFailureWakePrompt, detectWorkflowCatastrophicFailure } from './components/workflow-failure-wake'
 import {
@@ -956,7 +957,7 @@ function App() {
   const [codexManagementPolicy, setCodexManagementPolicy] = useState<CodexManagementPolicy | null>(null)
   const [codexManagementPolicyPending, setCodexManagementPolicyPending] = useState(false)
   const [resolvedTheme, setResolvedTheme] = useState(() => getResolvedAppTheme('dark'))
-  const [modelPromptRulesDialogOpen, setModelPromptRulesDialogOpen] = useState(false)
+  const [rulesEditor, setRulesEditor] = useState<'modelPromptRules' | 'reflectionRules' | null>(null)
   const [modelPromptRulesDraft, setModelPromptRulesDraft] = useState<ModelPromptRule[]>([])
   const [setupStatus, setSetupStatus] = useState<SetupStatus | null>(null)
   const [setupStatusPending, setSetupStatusPending] = useState(false)
@@ -2831,6 +2832,39 @@ function App() {
     ],
   )
 
+  const renderReflectionSettings = () => {
+    const { language, reflectionEnabled, reflectionRules = [] } = appState.settings
+    const copy = reflectionCopy[language]
+    return (
+      <div className="settings-hover-detail" data-reflection-settings="">
+        <label className="settings-toggle" htmlFor="reflection-toggle">
+          <span>{copy.label}</span>
+          <input
+            id="reflection-toggle"
+            type="checkbox"
+            aria-describedby="reflection-note"
+            checked={reflectionEnabled}
+            disabled={!reflectionRules.length}
+            onChange={event => applyAction({ type: 'updateSettings', patch: { reflectionEnabled: event.target.checked } })}
+          />
+        </label>
+        <p id="reflection-note" className="settings-note settings-hover-note" role="tooltip">
+          {copy.hint}
+        </p>
+        <div className="settings-actions">
+          <span className="settings-note">
+            {reflectionRules.length
+              ? copy.frequency + reflectionRules.map(rule => rule.modelMatch).join(' / ')
+              : getModelPromptRulesSummary([], language)}
+          </span>
+          <AppButton type="button" onClick={() => openModelPromptRulesDialog('reflectionRules')}>
+            {copy.edit}
+          </AppButton>
+        </div>
+      </div>
+    )
+  }
+
   const renderAutoUrgeSettings = () => (
     <>
       <div className="settings-hover-detail">
@@ -4676,6 +4710,12 @@ function App() {
     [applyAction, persistAfterAction],
   )
 
+  const startReflection = useCallback((columnId: string, cardId: string, prompt: string) => {
+    void sendMessageRef.current?.(columnId, cardId, prompt, [], {
+      origin: 'reflection', skipLocalSlashCommands: true,
+    })
+  }, [])
+
   const startNextRepeatLoopRound = useCallback(async (plan: NonNullable<ReturnType<typeof prepareRepeatLoop>>, onArchiveFinish: () => void) => {
     const { step, action } = plan
     const { columnId, cardId, archiveEntryId, expectedHistoryKey } = action
@@ -5277,15 +5317,15 @@ function App() {
     [getColumn, openTextEditorTab],
   )
 
-  const openModelPromptRulesDialog = useCallback(() => {
+  const openModelPromptRulesDialog = useCallback((key: 'modelPromptRules' | 'reflectionRules') => {
     setModelPromptRulesDraft(
-      (appStateRef.current.settings.modelPromptRules ?? []).map((rule) => ({ ...rule })),
+      (appStateRef.current.settings[key] ?? []).map((rule) => ({ ...rule })),
     )
-    setModelPromptRulesDialogOpen(true)
+    setRulesEditor(key)
   }, [])
 
   const closeModelPromptRulesDialog = useCallback(() => {
-    setModelPromptRulesDialogOpen(false)
+    setRulesEditor(null)
     setModelPromptRulesDraft([])
   }, [])
 
@@ -5293,27 +5333,33 @@ function App() {
     applyAction({
       type: 'updateSettings',
       patch: {
-        modelPromptRules: modelPromptRulesDraft,
+        ...(rulesEditor === 'reflectionRules'
+          ? { reflectionRules: modelPromptRulesDraft, ...(modelPromptRulesDraft.length ? {} : { reflectionEnabled: false }) }
+          : { modelPromptRules: modelPromptRulesDraft }),
       },
     })
     closeModelPromptRulesDialog()
-  }, [applyAction, closeModelPromptRulesDialog, modelPromptRulesDraft])
+  }, [applyAction, closeModelPromptRulesDialog, modelPromptRulesDraft, rulesEditor])
 
   const renderModelPromptRulesDialog = () => {
-    if (!modelPromptRulesDialogOpen) {
+    if (!rulesEditor) {
       return null
     }
 
-    const dialogTitle = appState.settings.language === 'zh-CN' ? '基于模型的提示词' : 'Model prompt rules'
-    const dialogDescription = appState.settings.language === 'zh-CN'
+    const reflection = rulesEditor === 'reflectionRules'
+    const copy = reflectionCopy[appState.settings.language]
+    const dialogTitle = reflection ? copy.title : appState.settings.language === 'zh-CN' ? '基于模型的提示词' : 'Model prompt rules'
+    const dialogDescription = reflection
+      ? copy.description
+      : appState.settings.language === 'zh-CN'
       ? '按模型关键字匹配，例如 claude 会命中 claude-sonnet-4-6。多条命中时会按顺序依次追加。'
       : 'Match by model keyword substring. For example, claude matches claude-sonnet-4-6. When multiple rules match, prompts are appended in order.'
     const keywordLabel = appState.settings.language === 'zh-CN' ? '模型关键字' : 'Model keyword'
     const keywordPlaceholder = appState.settings.language === 'zh-CN'
       ? '例如：claude / sonnet / gpt-5.6'
       : 'For example: claude / sonnet / gpt-5.6'
-    const promptLabel = appState.settings.language === 'zh-CN' ? '追加提示词' : 'Prompt to append'
-    const promptPlaceholder = appState.settings.language === 'zh-CN'
+    const promptLabel = reflection ? copy.prompt : appState.settings.language === 'zh-CN' ? '追加提示词' : 'Prompt to append'
+    const promptPlaceholder = reflection ? copy.placeholder : appState.settings.language === 'zh-CN'
       ? '命中这个模型时追加的系统提示词'
       : 'System prompt text to append when this rule matches'
     const addLabel = appState.settings.language === 'zh-CN' ? '新增规则' : 'Add rule'
@@ -5377,7 +5423,7 @@ function App() {
                       </span>
                       <textarea
                         className="control settings-input settings-textarea"
-                        rows={4}
+                        rows={reflection ? 6 : 4}
                         value={rule.prompt}
                         placeholder={promptPlaceholder}
                         onChange={(event) =>
@@ -5430,7 +5476,8 @@ function App() {
                 <AppButton type="button" onClick={closeModelPromptRulesDialog}>
                   {cancelLabel}
                 </AppButton>
-                <AppButton tone="primary" type="button" onClick={saveModelPromptRulesDialog}>
+                <AppButton tone="primary" type="button" onClick={saveModelPromptRulesDialog}
+                  disabled={reflection && modelPromptRulesDraft.some(rule => !rule.modelMatch.trim() || !rule.prompt.trim())}>
                   {saveLabel}
                 </AppButton>
               </div>
@@ -6871,9 +6918,14 @@ function App() {
             stopped,
             completion: agentPendingMarker ? 'background-pending' : completion,
           })
-          const runSuccessCallbacks = donePlan.runSuccessCallbacks && !isAutoCompactRun
+          const liveColumn = getColumnById(activityFlushedState.columns, columnId)
+          const target = liveColumn?.cards[card.id]
+          const reflection = donePlan.runSuccessCallbacks && !isAutoCompactRun && !interrupted &&
+            target?.streamId === card.streamId && !queuedSendRequestsRef.current.get(card.id)?.length
+            ? planReflection(target, activityFlushedState.settings, Boolean(liveColumn && findPaneForTab(liveColumn.layout, card.id))) : ''
+          const runSuccessCallbacks = donePlan.runSuccessCallbacks && !isAutoCompactRun && !reflection
 
-          const repeatLoopPlan = !isAutoCompactRun
+          const repeatLoopPlan = !isAutoCompactRun && !reflection
             ? prepareRepeatLoop(activityFlushedState, columnId, card.id, donePlan.kind)
             : null
           const continuesLoop = repeatLoopPlan != null && repeatLoopPlan.step.kind !== 'finish'
@@ -6904,7 +6956,6 @@ function App() {
             }
           }
 
-          const liveColumn = getColumnById(activityFlushedState.columns, columnId)
           // 收起的列整棵 layout 都没渲染，活动 tab 上跑完的卡同样没人看见 ——
           // 可见性必须连 docked 一起判，否则顶栏 chip 的蓝点亮不起来（见 isColumnVisibleOnBoard）。
           // 对方派发的会话在「收起对方开的会话」状态下跑完也不亮蓝点：收起就是不想被打扰。
@@ -6994,8 +7045,9 @@ function App() {
                 status: 'idle',
                 streamId: undefined,
                 // 自动压缩回合没有「新结果」可读，也不算跑完：不标未读、不亮完成光。
-                ...(isAutoCompactRun ? {} : { unread }),
-                completionGlow: !isAutoCompactRun,
+                reflectionModel: undefined,
+                ...(isAutoCompactRun || reflection ? {} : { unread }),
+                completionGlow: !isAutoCompactRun && !reflection,
                 backgroundWorkPending: false,
                 // 这一轮没再声明未完成：连续自查到此为止。
                 agentPendingCheckIns: undefined,
@@ -7127,6 +7179,10 @@ function App() {
           cancelFallbackRetry(card.id, { resetCount: true })
           const stripAction: IdeAction = { type: 'stripDuplicateErrorMessages', columnId, cardId: card.id }
           persistAfterAction(stripAction.type, applyAction(stripAction))
+          if (reflection) {
+            startReflection(columnId, card.id, reflection)
+            return
+          }
           if (runSuccessCallbacks && !continuesLoop) {
             scheduleStableWakeTimerCompletion(card.id, repeatLoopPlan?.step.kind === 'finish')
             // 自信关闭：这里只看「有没有资格排队」，真正关不关在稳定窗口过后按当时的卡片状态重判。
@@ -7620,6 +7676,7 @@ function App() {
       })
     },
     [
+      startReflection,
       startNextRepeatLoopRound,
       applyAction,
       applyActions,
@@ -8632,6 +8689,8 @@ function App() {
     // 流式期间不探：那正是会话号已认领、文件还没落盘的窗口，扫不到只会误清仍存活的会话号。
     let lostNativeSession = false
     if (
+      // 反思紧接同一会话的成功终态，同步占用卡片，避免探测期间与用户新消息抢发。
+      options.origin !== 'reflection' &&
       shouldProbeNativeSessionExists({
         provider: card.provider,
         resumeSessionId,
@@ -9028,7 +9087,7 @@ function App() {
           columnId,
           cardId,
           messages: [
-            ...(isEmptyContinuation ? [] : [baseUserMessage]),
+            ...(isEmptyContinuation || sendOrigin === 'reflection' ? [] : [baseUserMessage]),
             createMessage('system', cliMissingMessage(card.provider), { errorHint: 'env-setup' }),
           ],
         },
@@ -9058,7 +9117,9 @@ function App() {
       return
     }
 
-    const userMessage = baseUserMessage
+    const userMessage = sendOrigin === 'reflection'
+      ? { ...baseUserMessage, meta: { ...baseUserMessage.meta, sendOrigin } }
+      : baseUserMessage
     let requestPrompt = seededRequestPrompt
     let requestAttachments = seededRequestAttachments
     const autoCompactPercent = isAutoCompactSend ? getContextUsagePercent(usageBeforeSend) : undefined
@@ -9137,6 +9198,9 @@ function App() {
         cardId,
         patch: {
           model: resolvedModel,
+          reflectionModel: sendOrigin === 'user' || sendOrigin === 'wake-timer-release'
+            ? (isManualCodexCompactRequest ? undefined : resolvedModel)
+            : sendOrigin === 'agent-pending-checkin' ? card.reflectionModel : undefined,
           reasoningEffort: resolvedReasoningEffort,
           status: 'streaming',
           streamId,
@@ -9764,8 +9828,12 @@ function App() {
         streamRecoveryTurnRef.current.delete(cardId)
         forceResetRecoveryStatus(cardId)
         const activityFlushedState = flushBufferedActivitiesForCard(cardId)
-        const flushedCard = getColumnById(activityFlushedState.columns, columnId)?.cards[cardId]
-        const repeatLoopPlan = prepareRepeatLoop(activityFlushedState, columnId, cardId, 'terminal')
+        const flushedColumn = getColumnById(activityFlushedState.columns, columnId)
+        const flushedCard = flushedColumn?.cards[cardId]
+        const reflection = !queuedSendRequestsRef.current.get(cardId)?.length &&
+          !parseAgentPendingMarker(getLatestAssistantReply(flushedCard?.messages ?? []))
+          ? planReflection(flushedCard, activityFlushedState.settings, Boolean(flushedColumn && findPaneForTab(flushedColumn.layout, cardId))) : ''
+        const repeatLoopPlan = reflection ? null : prepareRepeatLoop(activityFlushedState, columnId, cardId, 'terminal')
         // 事后才从 CLI 的转录确认「早就跑完了」的回合也是收尾：占用照记。挂着的压缩边界和原来
         // 一样撤掉——「压缩完成」的事件没到过这边，不能当它压成了。
         // App 自己发起的压缩到不了这里：它的续传在 onError 里就被放弃了
@@ -9783,7 +9851,7 @@ function App() {
             type: 'updateCard',
             columnId,
             cardId,
-            patch: { status: 'idle', streamId: undefined, backgroundWorkPending: false },
+            patch: { status: 'idle', streamId: undefined, backgroundWorkPending: false, reflectionModel: undefined },
           },
         ]
         if (runEnd.durationMessage) {
@@ -9802,13 +9870,17 @@ function App() {
             messages: runEnd.updates,
           })
         }
-        if (hasPendingScheduledRun(activityFlushedState, cardId)) {
+        if (!reflection && hasPendingScheduledRun(activityFlushedState, cardId)) {
           finalizeActions.push({ type: 'finishProjectScheduleRun', columnId, cardId })
         }
         if (repeatLoopPlan && repeatLoopPlan.step.kind !== 'archive') {
           finalizeActions.push(repeatLoopPlan.action)
         }
         persistAfterActions(finalizeActions, applyActions(finalizeActions))
+        if (reflection) {
+          startReflection(columnId, cardId, reflection)
+          return true
+        }
         if (!repeatLoopPlan || repeatLoopPlan.step.kind === 'finish') {
           scheduleStableWakeTimerCompletion(cardId, Boolean(repeatLoopPlan))
         }
@@ -10035,6 +10107,7 @@ function App() {
       return false
     }
   }, [
+    startReflection,
     startNextRepeatLoopRound,
     applyAction,
     applyActions,
@@ -13271,7 +13344,7 @@ function App() {
         ) : null}
 
         <div className="settings-actions">
-          <AppButton type="button" onClick={openModelPromptRulesDialog}>
+          <AppButton type="button" onClick={() => openModelPromptRulesDialog('modelPromptRules')}>
             {appState.settings.language === 'zh-CN' ? '编辑规则' : 'Edit rules'}
           </AppButton>
           <AppButton
@@ -14021,7 +14094,7 @@ function App() {
       ),
     },
     { id: 'wake-timer', node: <div className="settings-section">{renderWakeTimerSettings()}</div> },
-    { id: 'auto-urge', node: <div className="settings-section">{renderAutoUrgeSettings()}</div> },
+    { id: 'auto-urge', node: <div className="settings-section">{renderReflectionSettings()}{renderAutoUrgeSettings()}</div> },
     { id: 'repeat-loop', node: <div className="settings-section">{renderRepeatLoopSettings()}</div> },
     { id: 'confident-close', node: <div className="settings-section">{renderConfidentCloseSettings()}</div> },
     { id: 'idle-archive', node: idleArchive.settings },

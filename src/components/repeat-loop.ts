@@ -1,3 +1,4 @@
+import { beforeReflection, isReflectionPrompt } from '../../shared/reflection'
 import { MODEL_PICKER_HIDDEN_TOOL_MODELS } from '../../shared/models'
 import { canInterpretAssistantMarkers } from '../../shared/assistant-control-markers'
 import { stripAgentPendingMarkers } from '../../shared/agent-pending-marker'
@@ -27,7 +28,7 @@ export const getEarliestRepeatLoopPrompt = (
   messages: ChatCard['messages'],
 ): string | null => {
   const firstUserPrompt = messages.find(
-    (message) => message.role === 'user' && message.content.trim().length > 0,
+    (message) => message.role === 'user' && !isReflectionPrompt(message) && message.content.trim().length > 0,
   )
 
   return firstUserPrompt?.content ?? null
@@ -103,7 +104,8 @@ export const planRepeatLoopRound = (input: RepeatLoopCompletionInput, archive?: 
   return card.repeatLoopBatch && !card.repeatLoopBatch.finished ? { kind: 'finish' as const } : null
 }
 
-export const getRepeatLoopReply = (messages: ChatCard['messages']) => {
+export const getRepeatLoopReply = (history: ChatCard['messages']) => {
+  const messages = beforeReflection(history)
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index]!
     if (message.role === 'user') break

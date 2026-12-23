@@ -6,7 +6,7 @@ import { appUrl } from './playwright-app-url.ts'
 
 const installMockApis = async (
   page: Page,
-  options: { card?: Record<string, unknown>; archivedMessages?: unknown[]; globalUrge?: boolean } = {},
+  options: { card?: Record<string, unknown>; archivedMessages?: unknown[]; globalUrge?: boolean; reflect?: boolean } = {},
 ) => {
   await installMockElectronBridge(page)
 
@@ -16,6 +16,13 @@ const installMockApis = async (
       language: 'en',
       theme: 'dark' as const,
       repeatLoopEnabled: true,
+      agentDoneSoundEnabled: !!options.reflect,
+      reflectionEnabled: !!options.reflect,
+      reflectionRules: [
+        { id: 'one', modelMatch: 'GPT', prompt: 'Reflect now' },
+        { id: 'two', modelMatch: 'gpt-', prompt: 'Improve it' },
+        { id: 'other', modelMatch: 'claude', prompt: 'Wrong model' },
+      ],
       autoUrgeEnabled: !!options.globalUrge,
       autoUrgeGlobalControlEnabled: !!options.globalUrge,
       autoUrgeGlobalActive: !!options.globalUrge,
@@ -179,6 +186,56 @@ const readPrompts = (page: Page) =>
     const win = window as Window & { __repeatLoopPrompts?: string[] }
     return win.__repeatLoopPrompts ?? []
   })
+
+test('GPT reflects exactly once per user turn in the original session without eating drafts', async ({ page }) => {
+  await installMockApis(page, { reflect: true })
+  await page.goto(appUrl)
+  await installMockChatBridge(page)
+  const panel = page.locator('.pane-tab-panel.is-active')
+  const input = panel.locator('.composer textarea')
+  await page.evaluate(() => {
+    HTMLMediaElement.prototype.play = async function () {
+      if (this.src.endsWith('/agent-done.wav')) {
+        document.body.dataset.notifications = String(Number(document.body.dataset.notifications ?? 0) + 1)
+      }
+    }
+  })
+  const notifications = () => page.evaluate(() => Number(document.body.dataset.notifications ?? 0))
+  for (const i of [1, 3]) {
+    await input.fill('Task ' + i)
+    await panel.getByRole('button', { name: 'Send message' }).click()
+    if (i === 3) {
+      await input.fill('Unsent draft')
+      await finishPendingRun(page)
+    }
+    await expect.poll(async () => (await readPrompts(page))[i]).toBe('Reflect now\n\nImprove it')
+    const request = await page.evaluate(index => (window as Window & {
+      __repeatLoopRequests: { sessionId?: string }[]
+    }).__repeatLoopRequests[index], i)
+    const list = panel.locator('.message-list')
+    await expect(list).not.toContainText('Reflect now', { timeout: 1500 })
+    await expect(list.getByText('Reflection prompt sent', { exact: true })).toHaveCount((i + 1) / 2)
+    expect(request.sessionId).toBe('native-' + i)
+    expect(await notifications()).toBe((i - 1) / 2)
+    await finishPendingRun(page)
+    await expect(panel.getByRole('button', { name: 'Send message' })).toBeVisible()
+    if (i === 3) await expect(input).toHaveValue('Unsent draft')
+    expect(await readPrompts(page)).toHaveLength(i + 1)
+    expect(await notifications()).toBe((i + 1) / 2)
+  }
+})
+
+test('an agent-created standalone tab never starts a reflection', async ({ page }) => {
+  await installMockApis(page, { reflect: true, card: { spawnedByAgent: true } })
+  await page.goto(appUrl)
+  await installMockChatBridge(page)
+  await page.locator('.composer textarea').fill('Reflect now')
+  const send = page.getByRole('button', { name: 'Send message' })
+  await send.click()
+  await expect(page.locator('.message-list')).toContainText('Completed repeat iteration 1.')
+  await expect(send).toBeVisible()
+  expect(await readPrompts(page)).toEqual(['Reflect now'])
+})
 
 test('a checked repeat loop uses one tab, reruns the earliest prompt, and stops after unchecking', async ({ page }) => {
   await installMockApis(page)
@@ -448,4 +505,45 @@ test('native completion after losing done advances the same loop exactly once', 
   await expect(page.locator('.pane-tab')).toHaveCount(1)
   expect(probes).toBe(1)
   expect(await readPrompts(page)).toEqual(['Verify after reconnect', 'Verify after reconnect'])
+})
+
+test('recovering a child tab with only parent linkage does not trigger reflection', async ({ page }) => {
+  await installMockApis(page, { reflect: true, card: { parentCardId: 'parent' } })
+  let probes = 0
+  await page.route('**/api/chat/native-turn-completion', route => {
+    probes++
+    return route.fulfill({ json: { completion: 'completed' } })
+  })
+  await page.goto(appUrl)
+  await installMockChatBridge(page, true)
+  const send = page.getByRole('button', { name: 'Send message' })
+  await page.locator('.composer textarea').fill('Child task')
+  await send.click()
+  await expect.poll(() => probes, { timeout: 12000 }).toBe(1)
+  await expect(send).toBeVisible()
+  expect(await readPrompts(page)).toEqual(['Child task'])
+})
+
+test('GPT reflects after confirmed native completion but not after a stopped turn', async ({ page }) => {
+  await installMockApis(page, { reflect: true })
+  let probes = 0
+  await page.route('**/api/chat/native-turn-completion', route => {
+    probes++
+    return route.fulfill({ json: { completion: 'completed' } })
+  })
+  await page.goto(appUrl)
+  await installMockChatBridge(page, true)
+  const send = page.getByRole('button', { name: 'Send message' })
+  const input = page.locator('.composer textarea')
+  await input.fill('Work')
+  await send.click()
+  await expect.poll(() => readPrompts(page), { timeout: 12000 }).toEqual(['Work', 'Reflect now\n\nImprove it'])
+  expect(probes).toBe(1)
+  await finishPendingRun(page)
+  await expect(send).toBeVisible()
+  await input.fill('Stop this')
+  await send.click()
+  await finishPendingRun(page, true)
+  await expect(send).toBeVisible()
+  expect(await readPrompts(page)).toHaveLength(3)
 })

@@ -9,6 +9,8 @@ import type { Provider } from './schema.js'
 // version = 推荐版本（一键下载装它，也是兼容区间上限）；minVersion = 仍保证可用的最老版本。
 // 区间 [minVersion, version] 内的 CLI 一律不提示更新，用户不必跟着每个 IDE 版本升级 CLI。
 // 抬 version 时 minVersion 默认不动；只有当新代码真的依赖了新 CLI 才有的能力（参数/协议/工具）时才抬它。
+// 2026-12-23: probe-claude-signed-resume.mts — Claude 2.1.322 forwards signed, hidden
+// thinking across High → XHigh process replacement. No new CLI capability required.
 // 2026-12-11: Codex 0.177.3 true-CLI model/list exposes gpt-6.3-astra; 0.177.1/0.176.1 do not.
 // 0.177.3 app-server and spawn_agent tool probes passed, so both recommended and minimum versions are 0.177.3.
 // 2026-12-15: probe-cross-provider-subagents.mjs verified HTTP MCP delegation in both directions

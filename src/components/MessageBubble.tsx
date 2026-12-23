@@ -11,6 +11,7 @@ import {
   getMessageLabel,
 } from '../../shared/i18n'
 import type { AppLanguage, ChatMessage, ImageAttachment } from '../../shared/schema'
+import { isReflectionPrompt, reflectionNotice } from '../../shared/reflection'
 import type { CardRecoveryStatus } from '../stream-recovery-feedback'
 import { formatRunDuration, readRunDurationMs } from '../run-duration-summary'
 import { dispatchOpenSettings, resolveSystemErrorActions } from '../onboarding-guidance'
@@ -359,10 +360,20 @@ const MessageBubbleView = ({
   onSelectAskUserOption,
   onOpenFile,
   isStickyToTop = false,
+  reflectionPinned,
   onForkFromHere,
   entryRef,
   isStreamingTail = false,
 }: MessageBubbleProps) => {
+  if (isReflectionPrompt(message)) {
+    return (
+      <div ref={entryRef} className="message-entry message-entry-system" data-renderable-id={message.id}>
+        <div className="message-reflection-notice" role="note" style={reflectionPinned ? { visibility: 'hidden' } : undefined}>
+          {reflectionNotice(language)}
+        </div>
+      </div>
+    )
+  }
   const runDurationMs = readRunDurationMs(message)
   if (runDurationMs !== null) {
     // 这一轮有额外消耗（回合收尾记在同一条消息的 meta 上）就在耗时后面追加一小段，悬停看完整说明；

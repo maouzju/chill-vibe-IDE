@@ -1,4 +1,5 @@
 import type { ChatMessage, SessionHistoryHit } from './schema.js'
+import { isReflectionPrompt } from './reflection.js'
 
 // A lower-case mapping can expand (İ → i + combining dot). Only walk code points in
 // that uncommon case: the offsets for highlighting must still address the original.
@@ -28,7 +29,7 @@ export const findSessionHistoryHit = (
   if (!normalizedQuery) return
   for (const message of messages) {
     const body = message?.content
-    if (typeof body !== 'string') continue
+    if (typeof body !== 'string' || isReflectionPrompt(message)) continue
     const lower = body.toLocaleLowerCase()
     const index = lower.indexOf(normalizedQuery)
     if (index < 0) continue

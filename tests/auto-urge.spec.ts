@@ -151,8 +151,8 @@ const installMockApis = async (
   })
 }
 
-const installMockChatBridge = async (page: Page, options?: { doneDelayMs?: number }) => {
-  await page.evaluate((doneDelayMs) => {
+const installMockChatBridge = async (page: Page, options?: { holdFirst?: boolean }) => {
+  await page.evaluate((holdFirst) => {
     const win = window as Window & {
       electronAPI: NonNullable<typeof window.electronAPI>
       __autoUrgePrompts?: string[]
@@ -183,7 +183,7 @@ const installMockChatBridge = async (page: Page, options?: { doneDelayMs?: numbe
     }
     win.electronAPI.stopChat = async () => undefined
     win.electronAPI.subscribeChatStream = async (streamId, subscriptionId) => {
-      window.setTimeout(() => {
+      const finish = () => {
         if (streamId === 'stream-1') {
           dispatchStreamEvent(subscriptionId, 'delta', {
             content: 'I only have a guess so far, not a verified fix.',
@@ -196,10 +196,16 @@ const installMockChatBridge = async (page: Page, options?: { doneDelayMs?: numbe
           content: 'Still validating. YES',
         })
         dispatchStreamEvent(subscriptionId, 'done', {})
-      }, doneDelayMs)
+      }
+      if (holdFirst && streamId === 'stream-1') {
+        window.addEventListener('test:finish-first-urge', finish, { once: true })
+        document.documentElement.dataset.urgeSubscribed = 'true'
+      } else {
+        window.setTimeout(finish, 30)
+      }
     }
     win.electronAPI.unsubscribeChatStream = async () => undefined
-  }, options?.doneDelayMs ?? 30)
+  }, options?.holdFirst ?? false)
 }
 
 test('composer settings hosts the auto urge toggle for an existing chat', async ({ page }) => {
@@ -333,8 +339,8 @@ test('a chat that finishes while its tab sits in the background is still urged',
     ],
   })
   await page.goto(appUrl)
-  // 流要慢到足够让 tab 先切走，这一轮才真的是"在后台跑完的"。
-  await installMockChatBridge(page, { doneDelayMs: 900 })
+  // 等切走后再结束首轮。固定延时在高负载下可能让两轮都在前台跑完。
+  await installMockChatBridge(page, { holdFirst: true })
 
   const settingsTrigger = page.locator('.composer-settings-trigger').first()
   const settingsMenu = page.locator('.composer-settings-menu').first()
@@ -345,15 +351,15 @@ test('a chat that finishes while its tab sits in the background is still urged',
 
   // 开开关时卡是 idle，先立刻催一次；这一轮的回复不含成功词，所以还该继续催。
   await expectRecordedPromptsToContain(page, [defaultAutoUrgeMessage])
-  const promptsBeforeSwitch = (await readPrompts(page)).length
+  await expect(page.locator('html')).toHaveAttribute('data-urge-subscribed', 'true')
 
   await page.locator('.pane-tab[data-pane-tab-id="card-2"]').click()
   await expect(page.locator('.pane-tab-panel.is-active .composer textarea').first()).toBeVisible()
   await expect(page.locator('.pane-tab-panel.is-active .composer-settings-trigger')).toHaveCount(1)
 
-  await expect
-    .poll(async () => (await readPrompts(page)).length, { timeout: 20_000 })
-    .toBeGreaterThan(promptsBeforeSwitch)
+  expect(await readPrompts(page)).toHaveLength(1)
+  await page.evaluate(() => window.dispatchEvent(new Event('test:finish-first-urge')))
+  await expectRecordedPromptsToContain(page, [defaultAutoUrgeMessage, defaultAutoUrgeMessage])
 })
 
 test('fresh chats stay manual even when auto urge is enabled in settings', async ({ page }) => {

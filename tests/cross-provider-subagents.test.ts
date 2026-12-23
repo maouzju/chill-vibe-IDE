@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { spawnSync } from 'node:child_process'
+import { buildClaudeBatchHoldHookCommand } from '../server/claude-batch-hold.ts'
 import { mkdtemp, readdir, rm, readFile, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -7,6 +9,7 @@ import { createCard, createDefaultState, createSessionHistoryEntry } from '../sh
 import { archiveHistoryEntry, prepareIdleArchive, publishIdleArchives, saveDockArchive, saveState } from '../server/state-store.ts'
 import { hideInternalSessionHistoryEntries } from '../server/session-history-catalog.ts'
 import { chatRequestSchema, type ChatRequest, type StreamAgentsActivity } from '../shared/schema.ts'
+import { toClaudeEffortFlagValue } from '../shared/reasoning.ts'
 import { createCrossProviderRuntime, crossProviderTokenEnv, registerClaudeAgentPanel } from '../server/cross-provider-mcp.ts'
 import type { StreamSink } from '../server/providers.ts'
 
@@ -34,6 +37,204 @@ const call = async (r: Runtime, name: string, args: object, error = false) => {
   return error ? text : JSON.parse(text)
 }
 const astra = { model: '6.3astra', prompt: '检查关卡一', reasoning_effort: 'high' }
+
+test('uncollected batches never become a successful or background-pending turn', async t => {
+  for (const provider of ['claude', 'gemini', 'codex'] as const) {
+    const updates: StreamAgentsActivity[] = []
+    const events: string[] = []
+    let cb!: StreamSink
+    const r = (await createCrossProviderRuntime(parent({ provider, language: 'en' }), {
+      ...sink(updates), onDone: () => events.push('done'),
+      onError: (message, _, recovery) => {
+        assert.equal(recovery?.recoverable, false)
+        events.push(message)
+      },
+    }, async (_, child) => {
+      cb = child
+      return { kill: () => true }
+    }, { waitMs: 5 }))!
+    t.after(r.dispose)
+    const task = provider === 'codex' ? { model: 'haiku', prompt: 'test' } : astra
+    assert.equal((await call(r, 'delegate', { tasks: [task] })).status, 'running')
+    if (provider === 'gemini') { cb.onDelta('done'); cb.onDone() }
+    r.sink.onDone({ completion: 'background-pending' })
+    assert.equal(events.length, 1)
+    assert.match(events[0]!, /before collecting/)
+    assert.equal(updates.at(-1)?.agents[0]?.status, provider === 'gemini' ? 'completed' : 'interrupted')
+  }
+})
+
+test('late cancellation cannot replace the next pooled panel; ending before first reply is not success', async t => {
+  const child = {}
+  const panels: StreamAgentsActivity[] = []
+  registerClaudeAgentPanel(child, a => panels.push(a))
+  const events: string[] = []
+  const start = async (name: string, processRuntime?: Runtime) => {
+    const r = (await createCrossProviderRuntime(parent(), {
+      ...sink(), onDone: () => events.push('done'), onError: () => events.push('error'),
+    }, async () => ({ kill: () => true }), { waitMs: 5 }))!
+    t.after(r.dispose)
+    r.bindClaudeProcess(child)
+    await call(processRuntime ?? r, 'delegate', { tasks: [{ ...astra, name }] })
+    return r
+  }
+  const old = await start('old')
+  const next = await start('new', old)
+  old.dispose()
+  assert.equal(panels.at(-1)?.agents[0]?.nickname, 'new')
+  next.dispose()
+
+  let started!: () => void
+  const gate = new Promise<void>(resolve => { started = resolve })
+  const r = (await createCrossProviderRuntime(parent(), {
+    ...sink(), onDone: () => events.push('done'), onError: () => events.push('error'),
+  }, async () => { started(); return { kill: () => true } }))!
+  t.after(r.dispose)
+  const reply = rpc(r, 'tools/call', { name: 'delegate', arguments: { tasks: [astra] } })
+  await gate
+  r.sink.onDone()
+  assert.equal((await reply).status, 403)
+  assert.deepEqual(events, ['error'])
+})
+
+test('native settlement preserves delegated results until the next pooled turn', async t => {
+  const child = {}
+  const panels: StreamAgentsActivity[] = []
+  const native = registerClaudeAgentPanel(child, a => panels.push(a))
+  const start = async () => {
+    const r = (await createCrossProviderRuntime(parent(), sink(), async (_, cb) => {
+      cb.onDelta('result')
+      cb.onDone()
+      return { kill: () => true }
+    }))!
+    t.after(r.dispose)
+    r.bindClaudeProcess(child)
+    return r
+  }
+  const a = await start()
+  const empty = { kind: 'agents', itemId: 'agent-status:claude', status: 'completed', view: 'status', agents: [] } as const
+  native({ ...empty, agents: [{ threadId: 'native', status: 'running' }] })
+  await call(a, 'delegate', { tasks: [astra] })
+  a.sink.onDone()
+  native({ ...empty, agents: [] })
+  assert.deepEqual(panels.at(-1)?.agents.map(x => x.status), ['completed'])
+  await start()
+  native({ ...empty, agents: [] })
+  assert.deepEqual(panels.at(-1)?.agents, [])
+})
+
+test('Claude Stop returns outstanding batches to the same turn once, even after child completion', async t => {
+  const children: StreamSink[] = []
+  const start = async () => {
+    const r = await createCrossProviderRuntime(parent(), sink(), async (_, cb) => {
+      children.push(cb)
+      return { kill: () => true }
+    }, { waitMs: 5 })
+    assert.ok(r)
+    t.after(r.dispose)
+    return r
+  }
+  const child = {}
+  const a = await start()
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'cv-stop-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const hold = path.join(dir, 'test.hold')
+  a.bindClaudeProcess(child, hold)
+  const hook = buildClaudeBatchHoldHookCommand(hold)
+  const stop = () => spawnSync(hook.command, hook.args, { env: { ...process.env, ...a.env }, encoding: 'utf8', timeout: 5000, windowsHide: true })
+  a.dispose()
+  const b = await start()
+  b.bindClaudeProcess(child, hold)
+  const send = () => call(a, 'delegate', { tasks: [astra] })
+  const x = await send()
+  const y = await send()
+  children[0]!.onDelta('ok')
+  children[0]!.onDone()
+  a.dispose()
+  const blocked = stop()
+  assert.equal(blocked.status, 2, blocked.stderr)
+  assert.ok(blocked.stderr.includes(x.batchId) && blocked.stderr.includes(y.batchId))
+  assert.equal(stop().status, 0)
+  assert.equal((await call(a, 'wait', { batchId: y.batchId })).status, 'running')
+  assert.equal((await call(a, 'wait', { batchId: x.batchId })).status, 'done')
+  const remaining = stop()
+  assert.ok(remaining.stderr.includes(y.batchId) && !remaining.stderr.includes(x.batchId))
+  await send()
+  b.dispose()
+  assert.equal(stop().status, 0)
+})
+
+test('delegated Claude defaults to medium through CLI conversion and preserves explicit tiers', async t => {
+  const updates: StreamAgentsActivity[] = []
+  const flags: Array<string | null> = []
+  const r = (await createCrossProviderRuntime(parent({ provider: 'gemini', model: 'gemini-3.8-flash' }), sink(updates), async (req, child) => {
+    flags.push(toClaudeEffortFlagValue(req.model, req.reasoningEffort, req.thinkingEnabled === false))
+    child.onDelta('ok')
+    child.onDone()
+    return { kill: () => true }
+  }))!
+  t.after(() => r.dispose())
+  await call(r, 'delegate', { tasks: [
+    ...['fable', 'opus', 'sonnet', 'claude-haiku-5-5'].map(model => ({ model, prompt: '检查' })),
+    { model: 'fable', prompt: '检查', reasoning_effort: 'high' },
+    { model: 'opus', prompt: '检查', reasoning_effort: 'max' },
+  ] })
+  const expected = ['medium', 'medium', 'medium', 'medium', 'high', 'max']
+  assert.deepEqual(flags, expected)
+  assert.deepEqual(updates.at(-1)?.agents.map(agent => agent.reasoningEffort), expected)
+})
+
+test('delegated Codex defaults to medium in child requests and activity, respecting explicit effort', async t => {
+  const updates: StreamAgentsActivity[] = []
+  const requests: ChatRequest[] = []
+  const r = (await createCrossProviderRuntime(parent(), sink(updates), async (req, child) => {
+    requests.push(req)
+    child.onDone()
+    return { kill: () => true }
+  }))!
+  t.after(() => r.dispose())
+  await call(r, 'delegate', { tasks: [
+    ...['6.3astra', 'gpt-6.2-sol', 'gpt-6-luna', 'gemini-3.8-flash'].map(model => ({ model, prompt: '检查' })),
+    { ...astra, reasoning_effort: 'low' }, astra,
+  ] })
+  const expected = ['medium', 'medium', 'medium', 'auto', 'low', 'high']
+  assert.deepEqual(requests.map(req => req.reasoningEffort), expected)
+  assert.deepEqual(updates.at(-1)?.agents.map(agent => agent.reasoningEffort), expected)
+})
+
+test('explicit child profiles: scoped discovery, same-provider twins and atomic batch rejection', async t => {
+  const settings = createDefaultState('').settings
+  const profile = { name: '同名', apiKey: 'secret', baseUrl: 'https://private.invalid' }
+  settings.providerProfiles.claude.profiles = [
+    { ...profile, id: 'a' }, { ...profile, id: 'b' }, { ...profile, id: 'empty', apiKey: ' ' },
+  ]
+  settings.providerProfiles.codex.profiles = [{ ...profile, id: 'login', apiKey: '', authMode: 'cli-login' }]
+  const requests: ChatRequest[] = []
+  const r = (await createCrossProviderRuntime(parent(), sink(), async (req, s) => {
+    requests.push(req)
+    s.onDelta('ok')
+    s.onDone()
+    return { kill: () => true }
+  }, { getSettings: () => settings }))!
+  t.after(() => r.dispose())
+  const twins = ['a', 'b'].map(profileId => ({ model: 'opus', prompt: '检查', profileId }))
+  const login = { ...astra, profileId: 'login' }
+  for (const profileId of ['missing', 'empty', 'login', ' ']) {
+    await call(r, 'delegate', { tasks: [login, { ...twins[0], profileId }] }, true)
+  }
+  assert.equal(requests.length, 0)
+  assert.deepEqual(await call(r, 'list_profiles', { provider: 'claude' }),
+    twins.map(({ profileId }) => ({ profileId, name: '同名' })))
+  const results = (await call(r, 'delegate', { tasks: [...twins, login] })).results
+  assert.deepEqual(requests.map(req => req.profileId), ['a', 'b', 'login'])
+  assert.deepEqual(results.map((row: { profileId: string }) => row.profileId), ['a', 'b', 'login'])
+  settings.providerProfiles.claude.profiles.push({ ...profile, id: 'a', name: '另一账户' })
+  assert.deepEqual(await call(r, 'list_profiles', { provider: 'claude' }), [{ profileId: 'b', name: '同名' }])
+  await call(r, 'delegate', { tasks: twins }, true)
+  settings.providerProfiles.claude.profiles = [{ ...profile, id: 'a' }]
+  await call(r, 'delegate', { tasks: twins }, true)
+  assert.equal(requests.length, 3)
+})
 
 test('project archive tools: lazy, scoped, paged, read-only and revoked after a turn', async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'project-archive-'))
@@ -154,7 +355,7 @@ test('Claude → Astra + Gemini: validate the whole batch, isolate child context
   assert.match(r.instruction, /gpt-6\.3-astra/)
   const listing = await (await rpc(r, 'tools/list')).json()
   assert.deepEqual(listing.result.tools.map((x: { name: string }) => x.name),
-    ['delegate', 'wait', 'search_archived_chats', 'read_archived_chat'])
+    ['delegate', 'wait', 'list_profiles', 'search_archived_chats', 'read_archived_chat'])
   for (const invalid of [{ model: 'fake' }, { model: 'opus' }, { model: '__git_tool__' }, { model: 'gpt-6.2-astra' },
     { prompt: '   ' }, { workspacePath: 'D:/' }, { provider: 'claude' }, { reasoning_effort: 'bogus' }]) {
     await call(r, 'delegate', { tasks: [astra, { ...astra, ...invalid }] }, true)
@@ -253,6 +454,7 @@ test('pooled turns keep the native panel, use a fresh task scope and do not forw
   assert.doesNotMatch(JSON.stringify([panels, result]), new RegExp(secret))
   assert.equal(panels.at(-1)?.agents[0].threadId, 'native')
   assert.equal(panels.at(-1)?.agents[1].usage?.toolUses, 1)
+  assert.ok((panels.at(-1)?.agents[1].usage?.durationMs ?? -1) >= 0)
   b.dispose()
   assert.equal((await rpc(a, 'tools/list')).status, 403)
 })

@@ -211,8 +211,33 @@ describe('stripEmptyThinkingBlocks', () => {
     line({ type: 'assistant', uuid: 'a3', parentUuid: 'a2', message: { role: 'assistant', content: [{ type: 'thinking', thinking: 'real', signature: 'sig' }] } }),
   ].join('\n') + '\n'
 
-  it('removes empty thinking blocks, keeps real ones, pads emptied messages', () => {
-    const result = stripEmptyThinkingBlocks(withEmpty)
+  it('normal resume keeps hidden signed thinking and request snapshots byte-for-byte', () => {
+    const snapshot = line({ type: 'api-request-blob', message: { content: [{ type: 'thinking', thinking: '' }] } })
+    const original = withEmpty + snapshot
+    assert.deepEqual(stripEmptyThinkingBlocks(original), { content: original, removed: 0 })
+  })
+
+  it('a generic thinking rejection repairs proven unsigned damage first, even on a later line', () => {
+    const damaged = line({ type: 'assistant', message: { content: [{ type: 'thinking', thinking: '' }] } })
+    const repaired = stripEmptyThinkingBlocks(withEmpty + damaged, true)
+    assert.equal(repaired.removed, 1)
+    assert.ok(repaired.content.startsWith(withEmpty))
+    assert.equal(stripEmptyThinkingBlocks(repaired.content, true).removed, 2)
+  })
+
+  it('isolates unsigned blanks within a mixed Windows transcript and preserves the snapshot boundary', () => {
+    const signed = { type: 'thinking', thinking: '', signature: 'sig' }
+    const visible = [{ type: 'redacted_thinking', data: 'opaque' }, { type: 'tool_use', name: 'test' }]
+    const row = (content: unknown[]) => line({ type: 'assistant', message: { content } })
+    const snapshot = line({ type: 'api-request-blob', message: { content: [signed] } })
+    const mixed = row([signed, { type: 'thinking', thinking: '  ' }, ...visible]) + '\r\n' + snapshot
+    const once = stripEmptyThinkingBlocks(mixed)
+    assert.equal(once.content, row([signed, ...visible]) + '\r\n' + snapshot)
+    assert.equal(stripEmptyThinkingBlocks(once.content).removed, 0)
+  })
+
+  it('removes unsigned empty thinking blocks, keeps real ones, pads emptied messages', () => {
+    const result = stripEmptyThinkingBlocks(withEmpty.replaceAll('"signature":"sig"', '"signature":" "'))
     assert.equal(result.removed, 2)
     const entries = result.content.split('\n').filter(Boolean).map((l) => JSON.parse(l))
     assert.deepEqual(entries[1].message.content, [{ type: 'text', text: 'ok' }])
@@ -226,9 +251,9 @@ describe('stripEmptyThinkingBlocks', () => {
     assert.deepEqual(stripEmptyThinkingBlocks(clean), { content: clean, removed: 0 })
   })
 
-  it('repairClaudeSessionForResume fixes it on disk', async () => {
+  it('repairClaudeSessionForResume fixes unsigned empties on disk', async () => {
     const file = path.join(tmpDir, 'empty-thinking.jsonl')
-    fs.writeFileSync(file, withEmpty)
+    fs.writeFileSync(file, withEmpty.replaceAll(',"signature":"sig"', ''))
     const n = await repairClaudeSessionForResume('x', () => file)
     assert.equal(n, 2)
     assert.ok(!fs.readFileSync(file, 'utf8').includes('"thinking":""'))

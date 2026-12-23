@@ -25,6 +25,24 @@ export const getClaudeBatchHoldPath = (cardId: string) => {
 
 export const getClaudeBatchHoldReleasePath = (holdPath: string) => `${holdPath}.release`
 
+// 2026-12-23：Claude 声明后台等待后 result 回收了仍在执行的两路 Astra。
+// Stop 只拦一次，交回原批号让模型取结果；不把 CLI 留在已结束的回合之外。
+const delegationOwners = new Map<string, object>()
+export const bindDelegationStop = (holdPath: string) => {
+  const file = holdPath + '.delegates'
+  const owner = {}
+  delegationOwners.set(file, owner)
+  removeQuietly(file)
+  return (ids?: ReadonlySet<string>) => {
+    if (delegationOwners.get(file) !== owner) return
+    if (!ids) delegationOwners.delete(file)
+    if (!ids?.size) return removeQuietly(file)
+    try {
+      writeFileSync(file, 'Call chill_vibe_agents.wait for each batchId until done before finishing. Do not resubmit or defer: ' + [...ids].join(', '))
+    } catch { /* A hook failure must not lose the MCP result. */ }
+  }
+}
+
 // 拖住最多一天：钩子超时 CLI 会直接收尾，只是退化成逐个通知，不会卡死。
 export const CLAUDE_BATCH_HOLD_HOOK_TIMEOUT_SECONDS = 24 * 60 * 60
 
@@ -39,7 +57,9 @@ export const buildClaudeBatchHoldHookCommand = (
   if (platform === 'win32') {
     const h = quotePowerShellLiteral(holdPath)
     const r = quotePowerShellLiteral(releasePath)
+    const d = quotePowerShellLiteral(holdPath + '.delegates')
     const script = [
+      `if (Test-Path -LiteralPath ${d}) { $note = Get-Content -LiteralPath ${d} -Raw; Remove-Item -LiteralPath ${d} -Force -ErrorAction SilentlyContinue; if ($note) { [Console]::Error.WriteLine($note); exit 2 } }`,
       `if (Test-Path -LiteralPath ${r}) { Remove-Item -LiteralPath ${r} -Force -ErrorAction SilentlyContinue; exit 0 }`,
       `while ((Test-Path -LiteralPath ${h}) -and -not (Test-Path -LiteralPath ${r})) { Start-Sleep -Milliseconds 300 }`,
       `Remove-Item -LiteralPath ${r} -Force -ErrorAction SilentlyContinue`,
@@ -52,11 +72,12 @@ export const buildClaudeBatchHoldHookCommand = (
   }
   const h = quotePosixLiteral(holdPath)
   const r = quotePosixLiteral(releasePath)
+  const d = quotePosixLiteral(holdPath + '.delegates')
   return {
     command: '/bin/sh',
     args: [
       '-c',
-      `if [ -e ${r} ]; then rm -f ${r}; exit 0; fi; while [ -e ${h} ] && [ ! -e ${r} ]; do sleep 0.3; done; rm -f ${r}; exit 0`,
+      `if [ -s ${d} ]; then cat ${d} >&2; rm -f ${d}; exit 2; fi; if [ -e ${r} ]; then rm -f ${r}; exit 0; fi; while [ -e ${h} ] && [ ! -e ${r} ]; do sleep 0.3; done; rm -f ${r}; exit 0`,
     ],
   }
 }

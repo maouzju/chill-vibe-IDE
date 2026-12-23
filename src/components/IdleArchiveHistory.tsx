@@ -1,4 +1,5 @@
 import { archiveCopy } from '../../shared/i18n'
+import { isReflectionPrompt, reflectionNotice } from '../../shared/reflection'
 import { useEffect, useRef, useState } from 'react'
 import type { BoardColumn, DockArchive, SessionHistoryEntry } from '../../shared/schema'
 import { listInternalSessionHistory, loadCompactedCardHistory, loadSessionHistoryEntry } from '../api'
@@ -124,7 +125,7 @@ export const IdleArchiveHistory = ({ zh, recent, docks, dockCount, organize, res
   }
   const transcript = selected?.messages.filter(m => m.content.trim()) ?? []
   const dockRows: SessionHistoryEntry[] = dock ? Object.values(dock.column.cards).map(card => ({
-    id: card.id, title: card.title || card.messages.find(m => m.role === 'user')?.content.slice(0,80) ||
+    id: card.id, title: card.title || card.messages.find(m => m.role === 'user' && !isReflectionPrompt(m))?.content.slice(0,80) ||
       (archiveText.untitledCard),
     workspacePath: dock.column.workspacePath, model: card.model, provider: card.provider,
     archivedAt: dock.entry.archivedAt, messages: card.messages, messageCount: card.messageCount,
@@ -167,7 +168,11 @@ export const IdleArchiveHistory = ({ zh, recent, docks, dockCount, organize, res
                 {archiveText.earlier}
               </AppButton>}
               {!transcript.length && <p>{archiveText.noText}</p>}
-              {transcript.slice(-messages).map(m => <div key={m.id} className="idle-archive-row">
+              {transcript.slice(-messages).map(m => isReflectionPrompt(m) ? (
+                <div key={m.id} className="message-reflection-notice" role="note">
+                  {reflectionNotice(zh ? 'zh-CN' : 'en')}
+                </div>
+              ) : <div key={m.id} className="idle-archive-row">
                 <span className="idle-archive-meta">{m.role === 'user' ? (archiveText.you) : m.role === 'assistant' ? 'AI' : (archiveText.system)} · {archiveTime(m.createdAt, zh)}</span>
                 <div style={{ whiteSpace: 'pre-wrap' }}>{m.content}</div>
               </div>)}

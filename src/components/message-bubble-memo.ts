@@ -8,6 +8,7 @@ export type MessageBubbleProps = {
   onSelectAskUserOption: (answerKey: string, label: string) => void
   onOpenFile?: (relativePath: string) => void
   isStickyToTop?: boolean
+  reflectionPinned?: boolean
   onForkFromHere?: () => void
   entryRef?: (node: HTMLDivElement | null) => void
   isStreamingTail?: boolean
@@ -33,6 +34,7 @@ export const areMessageBubblePropsEqual = (
   previous.workspacePath === next.workspacePath &&
   previous.answeredOption === next.answeredOption &&
   previous.isStickyToTop === next.isStickyToTop &&
+  previous.reflectionPinned === next.reflectionPinned &&
   previous.isStreamingTail === next.isStreamingTail &&
   Boolean(previous.onOpenFile) === Boolean(next.onOpenFile) &&
   Boolean(previous.onForkFromHere) === Boolean(next.onForkFromHere)

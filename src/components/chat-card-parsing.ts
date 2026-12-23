@@ -1,3 +1,4 @@
+import { isReflectionPrompt } from '../../shared/reflection'
 import {
   streamAgentStatusSchema,
   type ChatMessage,
@@ -709,14 +710,27 @@ const isRunningAgentEntry = (agent: StructuredAgentEntry) =>
 // 被否决：聚合所有历史快照的运行中条目——旧包遗留的 workflow: 幻影会永久复活；最新快照即真相。
 export const selectDockedAgentStatus = (
   messages: ChatMessage[],
-  options: { includeSettled?: boolean } = {},
+  options: { includeSettled?: boolean; showDelegationReceipt?: boolean } = {},
 ): StructuredAgentsMessage | null => {
+  let nextUser: ChatMessage | undefined
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]!
+    if (message.role === 'user') nextUser ??= message
     if (message.meta?.kind !== 'agents') continue
     const parsed = parseStructuredAgentsMessage(message)
     if (!parsed || parsed.view !== 'status') continue
     const running = parsed.agents.filter(isRunningAgentEntry)
+    // 常驻进程会原位覆盖上轮快照。仅界面保留本轮回执，不能让发送/唤醒把终态当活任务。
+    if (options.showDelegationReceipt && !options.includeSettled) {
+      const since = nextUser ? Date.parse(nextUser.createdAt) : null
+      const delegated = parsed.agents.filter(a => a.threadId.startsWith('delegate:'))
+      // 同一张派发快照只含一个父回合；插话后补派，不应把先派的那一路裁掉。
+      if (delegated.length && (since === null || delegated.some(a => isRunningAgentEntry(a)
+        || (a.startedAt !== undefined && a.startedAt + (a.usage?.durationMs ?? 0) >= since)))) {
+        return { ...parsed, batch: running.length ? parsed.batch : undefined,
+          agents: [...running, ...delegated.filter(a => !isRunningAgentEntry(a))] }
+      }
+    }
     if (running.length > 0) return { ...parsed, agents: running }
     // 没有在跑的就没有「已回来 N/M」可言（停止收尾只把条目改成 interrupted，batch 字段还留在快照里）。
     return options.includeSettled ? { ...parsed, batch: undefined } : null
@@ -787,10 +801,27 @@ export const getTopVisibleRenderableEntryId = (
   return null
 }
 
+const isUserPromptEntry = (entry: RenderableMessage | undefined): entry is Extract<RenderableMessage, { type: 'message' }> =>
+  entry?.type === 'message' && entry.message.role === 'user' && !isReflectionPrompt(entry.message)
+
+export const getStickyPrompt = (entries: RenderableMessage[], id: string) => {
+  let message: ChatMessage | undefined
+  for (const entry of entries) {
+    if (entry.type !== 'message' || entry.message.role !== 'user') continue
+    if (isReflectionPrompt(entry.message)) {
+      if (message) return { message, reflectionId: entry.message.id }
+      continue
+    }
+    if (message) break
+    if (entry.message.id === id) message = entry.message
+  }
+  return message ? { message, reflectionId: undefined } : null
+}
+
 export const getLastRenderableUserMessageId = (messages: RenderableMessage[]) => {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const entry = messages[index]
-    if (entry?.type === 'message' && entry.message.role === 'user') {
+    if (isUserPromptEntry(entry)) {
       return entry.message.id
     }
   }
@@ -810,7 +841,7 @@ export const getRestoredStickyUserAnchor = (
     const entry = messages[index]
     const nextEntry = messages[index + 1]
 
-    if (entry?.type === 'message' && entry.message.role === 'user' && nextEntry) {
+    if (isUserPromptEntry(entry) && nextEntry) {
       return {
         stickyMessageId: entry.message.id,
         anchorEntryId: getRenderableEntryId(nextEntry),
@@ -836,13 +867,13 @@ export const getStickyRenderableUserMessageId = (
     const hasFollowingRenderableEntry = index < messages.length - 1
 
     if (getRenderableEntryId(entry) === topEntryId) {
-      if (entry.type === 'message' && entry.message.role === 'user') {
+      if (isUserPromptEntry(entry)) {
         return null
       }
       return previousStickyMessageId
     }
 
-    if (entry.type === 'message' && entry.message.role === 'user' && hasFollowingRenderableEntry) {
+    if (isUserPromptEntry(entry) && hasFollowingRenderableEntry) {
       previousStickyMessageId = entry.message.id
     }
   }

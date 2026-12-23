@@ -25,6 +25,7 @@ import type {
   StickyNoteViewState,
   WakeTimerMode,
 } from './schema.js'
+import { isAgentSession, isReflectionPrompt } from './reflection.js'
 import { createDefaultBrainstormState } from './brainstorm.js'
 import {
   appSettingsSchema,
@@ -45,6 +46,7 @@ import {
   defaultAppLanguage,
   getLocaleText,
   normalizeLanguage,
+  reflectionCopy,
 } from './i18n.js'
 import {
   AUTOMATIONBOARD_TOOL_MODEL,
@@ -696,6 +698,12 @@ export const createDefaultSettings = (language: AppLanguage = defaultAppLanguage
   seenDiscoveredModels: [],
   systemPrompt: defaultSystemPrompt,
   modelPromptRules: [],
+  reflectionEnabled: false,
+  reflectionRules: [{
+    id: 'gpt-reflection',
+    modelMatch: 'gpt',
+    prompt: reflectionCopy[language].defaultPrompt,
+  }],
   codexPersonality: 'default',
   codexFastMode: false,
   agentOutsideWorkspaceWriteEnabled: true,
@@ -988,6 +996,8 @@ export const normalizeAppSettings = (settings?: Partial<AppSettings> | null): Ap
     ],
     systemPrompt: normalizeStoredSystemPrompt(settings?.systemPrompt),
     modelPromptRules: normalizeModelPromptRules(settings?.modelPromptRules),
+    reflectionEnabled: settings?.reflectionEnabled === true,
+    reflectionRules: normalizeModelPromptRules(settings?.reflectionRules ?? defaults.reflectionRules),
     codexPersonality: normalizeCodexPersonality(settings?.codexPersonality),
     codexFastMode: typeof settings?.codexFastMode === 'boolean' ? settings.codexFastMode : false,
     computerUseEnabled:
@@ -2117,13 +2127,15 @@ export const createSessionHistoryEntry = (
     title:
       card.title.trim() ||
       titleFromPrompt(
-        card.messages.find((message) => message.role === 'user')?.content ?? '',
+        card.messages.find((message) => message.role === 'user' && !isReflectionPrompt(message))?.content ?? '',
         '',
       ) ||
       pendingWake?.prompt.trim().slice(0, 40) ||
       (pendingWake ? (language === 'en' ? 'Pending wake message' : '待唤醒消息') : '') ||
       getLocaleText(language).newChat,
     pendingWake,
+    // 重开会生成新卡，保留派发来源，但不把旧父卡 ID 接到新会话上。
+    ...(isAgentSession(card) ? { spawnedByAgent: true } : {}),
     ...(card.repeatLoopBatch ? { repeatLoopBatch: card.repeatLoopBatch } : {}),
     sessionId: card.sessionId,
     sessionModel: card.sessionModel,

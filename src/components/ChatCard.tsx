@@ -84,6 +84,7 @@ import {
   getRenderableEntryStructureKey,
   getTopVisibleRenderableEntryId,
   getStickyRenderableUserMessageId,
+  getStickyPrompt,
   getToolGroupKey,
   selectDockedAgentStatus,
   selectDockedTodo,
@@ -221,6 +222,7 @@ import {
 import type { QueuedSendHandler, QueuedSendSummary, SendMessageOptions } from './deferred-send-queue'
 import { QueuedSendNotice } from './QueuedSendNotice'
 import { MessageBubble, StreamingIndicator } from './MessageBubble'
+import { reflectionNotice } from '../../shared/reflection'
 import { getStructuredLabels } from './chat-card-rendering'
 import { useDialogFocus } from './dialog-focus'
 import {
@@ -1318,19 +1320,11 @@ const ChatTranscript = memo(
       }
     }, [isActive, messageListRef, renderableEntryStructureKey, scheduleStickyMessageIdSync])
 
-    const stickyMessage = useMemo(() => {
-      if (!stickyMessageId) {
-        return null
-      }
-
-      for (const entry of renderableMessages) {
-        if (entry.type === 'message' && entry.message.id === stickyMessageId) {
-          return entry.message
-        }
-      }
-
-      return null
-    }, [renderableMessages, stickyMessageId])
+    const stickyPrompt = useMemo(
+      () => isActive && stickyMessageId ? getStickyPrompt(renderableMessages, stickyMessageId) : null,
+      [isActive, renderableMessages, stickyMessageId],
+    )
+    const stickyMessage = stickyPrompt?.message
 
     const stickyJumpLabel =
       language === 'en' ? 'Jump to the original prompt position' : '\u8df3\u5230\u539f\u6d88\u606f\u4f4d\u7f6e'
@@ -1375,10 +1369,10 @@ const ChatTranscript = memo(
     const revealAllCompactedHistoryPressHandlers = usePrimaryMouseDownActivation<HTMLButtonElement>(
       onRevealAllCompactedHistory,
     )
-    // 运行中的子代理只在卡片底部保留一个沉底面板；没有运行中的就整个不渲染。
+    // 运行状态与本轮跨类型派发回执共用一个沉底面板。
     // 数据来自转录里最新一张 status 快照（docs/specs/claude-subagent-progress Slice 3）。
     const dockedAgentStatus = useMemo(
-      () => selectDockedAgentStatus(messages, { includeSettled: (childTabs?.length ?? 0) > 0 }),
+      () => selectDockedAgentStatus(messages, { includeSettled: (childTabs?.length ?? 0) > 0, showDelegationReceipt: true }),
       [childTabs, messages],
     )
     // 任务清单同样沉底：取最新一张快照，未完成就一直显示（2026-11-30，见 selectDockedTodo）。
@@ -1410,6 +1404,9 @@ const ChatTranscript = memo(
                   />
                 </div>
               </div>
+              {stickyPrompt?.reflectionId && (
+                <div className="message-reflection-notice" role="note">{reflectionNotice(language)}</div>
+              )}
             </div>
           ) : null}
           <div
@@ -1518,6 +1515,7 @@ const ChatTranscript = memo(
                 <MessageBubble
                   key={entry.message.id}
                   entryRef={(node) => registerRenderableEntry(entry.message.id, node)}
+                  reflectionPinned={entry.message.id === stickyPrompt?.reflectionId}
                   language={language}
                   message={entry.message}
                   workspacePath={workspacePath}

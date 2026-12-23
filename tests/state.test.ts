@@ -541,6 +541,23 @@ describe('ideReducer pane layout', () => {
     assert.equal(statusOf(imported.columns[0]!.cards[importedPane.activeTabId]), 'interrupted')
   })
 
+  it('keeps agent-created history ineligible for reflection through both reopen paths', () => {
+    for (const origin of [{ spawnedByAgent: true }, { parentCardId: 'old-parent' }, {}]) {
+      const state = createState()
+      state.sessionHistory = archiveCardToHistory([], { ...createCard(), ...origin }, 'D:/repo')
+      const entry = state.sessionHistory[0]!
+      for (const type of ['restoreSession', 'importExternalSession'] as const) {
+        const reopened = ideReducer(state, type === 'restoreSession'
+          ? { type, columnId: 'column-1', entryId: entry.id }
+          : { type, columnId: 'column-1', entry })
+        const column = reopened.columns[0]!
+        const card = column.cards[(column.layout as PaneNode).activeTabId]!
+        assert.equal(!!card.spawnedByAgent, Object.keys(origin).length > 0, type)
+        assert.equal(card.parentCardId, undefined)
+      }
+    }
+  })
+
   it('imports an external session with its archived provider, model, and session id', () => {
     const state = createState()
 

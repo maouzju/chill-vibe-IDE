@@ -11,3 +11,4 @@
   - 发送下一条消息时（`App.tsx`），若 `resumeSessionId` 存在、非 `/compact`、且存在同步游标，则切出游标之后的增量消息，经 `buildRouteCatchUpPrompt` / `collectRouteCatchUpAttachments` 附在当前用户消息前发出（仍带原 `sessionId` 以保住前缀缓存）。回合完成（非 compact，且非零响应停止）后清除同步游标；用量统计的 `stripChillVibePromptShell` 同步识别增量补发壳子。
 - Action：`setCardProviderProfile { columnId, cardId, profileId }`，`''` = 跟随全局。
 - UI：`ChatCard` 模型下拉菜单底部加「接口」分组；按钮标签在钉住时追加接口名。
+  - 待切换提示：`src/components/chat-route-switch-notice.ts` 的 `detectPendingRouteSwitch` 只看 `card.providerSessions`（`${provider}@route:` 寄存键 / `@sync-after` 游标）与 `sessionId`，渲染在输入区提示条里，发送完成后随 `sessionId` / 游标清理自动消失。

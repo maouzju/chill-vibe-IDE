@@ -230,3 +230,72 @@ test('backup profiles show placement-order priority ranks and update when dragge
   await expect(starCard.locator('.provider-profile-failover')).toContainText('备用 #1')
   await expect(yunCard.locator('.provider-profile-failover')).toContainText('备用 #2')
 })
+
+// 接口切换后、下一条消息发出前，卡片输入区提示用户即将换接口（docs/specs/per-card-provider-profile #8）。
+for (const theme of ['dark', 'light'] as const) {
+  test(`switching the active interface shows a pre-send notice on old sessions (${theme})`, async ({ page }) => {
+    const api = await mockApis(
+      page,
+      createPlaywrightState({
+        version: 1 as const,
+        settings: {
+          language: 'zh-CN',
+          theme,
+          providerProfiles: {
+            codex: profiles,
+            claude: { activeProfileId: '', profiles: [] },
+            gemini: { activeProfileId: '', profiles: [] },
+          } as unknown as AppSettings['providerProfiles'],
+        },
+        updatedAt: new Date().toISOString(),
+        columns: [
+          {
+            id: 'col-1',
+            title: 'Wheel',
+            provider: 'codex' as const,
+            workspacePath: 'D:\\Git\\chill-vibe',
+            model: 'gpt-6-luna',
+            cards: [
+              {
+                id: 'card-1',
+                title: '旧会话',
+                status: 'idle' as const,
+                size: 560,
+                provider: 'codex' as const,
+                model: 'gpt-6-luna',
+                reasoningEffort: 'medium',
+                draft: '',
+                sessionId: 'sess-duck',
+                sessionModel: 'gpt-6-luna',
+                messages: [
+                  { id: 'm1', role: 'user', content: '你好', createdAt: '2026-12-22T00:00:00.000Z' },
+                  { id: 'm2', role: 'assistant', content: '你好！', createdAt: '2026-12-22T00:00:01.000Z' },
+                ],
+              },
+            ],
+          },
+        ],
+      }),
+    )
+    await page.setViewportSize({ width: 1280, height: 900 })
+    await page.goto(appUrl)
+
+    const notice = page.locator('.composer-route-switch-notice')
+    await expect(notice).toHaveCount(0)
+
+    await page.getByRole('tab', { name: /路由|接口|Routing/ }).click()
+    await page
+      .locator('[data-provider-profile-card="p-yun"]')
+      .getByRole('button', { name: /^(启用|Use profile)$/ })
+      .click()
+    await expect.poll(() => api.current().settings.providerProfiles.codex.activeProfileId).toBe('p-yun')
+
+    await page.getByRole('tab', { name: /Chill Vibe/ }).click()
+    await expect(notice).toBeVisible()
+    await expect(notice).toContainText('Yun')
+    await expect(notice).toContainText('开启新会话')
+    await expect(page.locator('.card-footer')).toHaveScreenshot(`route-switch-notice-${theme}.png`, {
+      animations: 'disabled',
+    })
+  })
+}

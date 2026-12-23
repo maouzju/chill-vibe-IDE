@@ -1,4 +1,8 @@
 import { isMessageWindowTrimmed, type ContinueLoopRun } from './repeat-loop'
+import {
+  buildPendingRouteSwitchNotice,
+  detectPendingRouteSwitch,
+} from './chat-route-switch-notice'
 import { memo, useCallback, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { dispatchCliMissing, getCliMissingCopy } from '../cli-missing-prompt'
 import { clearHistoryFocus, getHistoryFocus } from '../session-history-restore'
@@ -4009,6 +4013,18 @@ const ChatCardView = ({
       return profile.baseUrl.trim()
     }
   }
+  // 接口切换后，卡片下一次发送会走新接口开新会话（或切回原接口时增量补发），发送前先告知用户。
+  const pendingRouteSwitchMode = isToolCard ? null : detectPendingRouteSwitch(card)
+  const routeSwitchProfile =
+    pinnedCardProfile ??
+    cardProviderProfiles.find((profile) => profile.id === activeProviderProfileId)
+  const pendingRouteSwitchNotice = pendingRouteSwitchMode
+    ? buildPendingRouteSwitchNotice(
+        pendingRouteSwitchMode,
+        routeSwitchProfile ? getProviderProfileLabel(routeSwitchProfile) : '',
+        language,
+      )
+    : null
   const displayedModelOption =
     (wheelPreviewKey !== null
       ? selectOptions.find((option) => getModelPickerOptionKey(option) === wheelPreviewKey)
@@ -5829,6 +5845,15 @@ const ChatCardView = ({
                   </HoverTooltip>
                 </div>
               </div>
+
+              {pendingRouteSwitchNotice ? (
+                <div
+                  className="composer-attachment-note composer-route-switch-notice"
+                  role="status"
+                >
+                  {pendingRouteSwitchNotice}
+                </div>
+              ) : null}
 
               {composerNotice ? (
                 <div

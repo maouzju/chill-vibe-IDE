@@ -4913,6 +4913,12 @@ button.idle-archive-row:focus-visible {
   color: var(--danger);
 }
 
+.composer-route-switch-notice {
+  border-color: color-mix(in srgb, var(--accent) 32%, var(--line));
+  background: color-mix(in srgb, var(--accent-soft) 62%, var(--menu-bg));
+  color: var(--ink-1);
+}
+
 .composer-attachment-preview-dialog {
   width: min(60rem, calc(100vw - 2rem));
 }

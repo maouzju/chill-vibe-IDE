@@ -377,6 +377,9 @@ export const chatCardSchema = z.object({
   // dynamic workflow 编排）。旧卡片的 reasoningEffort === 'ultracode' 仍按
   // 「超高 + ultracode」兼容解释，见 shared/reasoning.ts isClaudeUltracodeActive。
   ultracode: z.boolean().optional(),
+  // Codex persistent 长任务长期勾选（GPT-6.3 Astra）：勾上后每轮都以 persistent
+  // effort 发送；旧的一次性 `/persistent 任务` 指令仍兼容。optional：旧卡没有它。
+  persistentMode: z.boolean().optional(),
   // 这个会话是超管 agent 通过 create_session 派发的，不是用户亲手建的。只在派发
   // 那一刻写一次，之后不再变；tab 图标据此显示机器人而不是 provider 图标，
   // 让用户一眼分清哪些 tab 是自己开的、哪些是 agent 替自己开的。
@@ -1682,6 +1685,8 @@ export const chatRequestSchema = z.object({
   planMode: z.boolean().default(false),
   // 卡片上的 Ultracode 勾选项，与 reasoningEffort 正交（仅 Claude 生效）。
   ultracode: z.boolean().optional(),
+  // 卡片上长期勾选的 Codex persistent 长任务（仅 GPT-6.3 Astra 生效）。
+  persistentMode: z.boolean().optional(),
   streamId: z.string().min(1).optional(),
   sessionId: z.string().optional(),
   // Card identity lets the Claude keepalive pool key long-lived CLI processes

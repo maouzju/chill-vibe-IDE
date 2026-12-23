@@ -805,6 +805,7 @@ export type IdeAction =
           | 'planMode'
           | 'codexFastMode'
           | 'ultracode'
+          | 'persistentMode'
           | 'autoUrgeActive'
           | 'reflectionModel'
           | 'autoUrgeProfileId'
@@ -3774,6 +3775,9 @@ const ideReducerCore = (state: AppState, action: IdeAction): AppState => {
         reasoningEffort: context.provider === sourceCard.provider && context.model === sourceCard.model
           ? sourceCard.reasoningEffort : getPreferredReasoningEffort(state.settings, context.provider, context.model),
         thinkingEnabled: sourceCard.thinkingEnabled,
+        ...(context.provider === 'codex' && context.model === 'gpt-6.3-astra' && sourceCard.persistentMode === true
+          ? { persistentMode: true }
+          : {}),
         planMode: false,
         autoUrgeActive: false,
         autoUrgeProfileId: sourceCard.autoUrgeProfileId,

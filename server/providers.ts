@@ -2435,9 +2435,21 @@ export const buildCodexAppServerBaseInstructions = (request: ChatRequest) =>
     getWindowsShellSafetyInstruction(),
   ].join(' ')
 
-// 0.177.3 回环：persistent 注入独立时间预算，不是普通推理档。仅解析首条指令，不能写回卡片。
-const persistentTask = (request: ChatRequest) =>
-  isAstra63(request) ? /^\/persistent\s+([\s\S]+)$/i.exec(request.prompt.trim())?.[1] : undefined
+// 0.177.3 回环：persistent 注入独立时间预算，不是普通推理档。卡片长期勾选
+// （persistentMode）或首条 `/persistent 任务` 指令都触发；前缀只在本次请求里剥掉。
+const hasPersistentRequest = (request: ChatRequest) =>
+  isAstra63(request) && (
+    request.persistentMode === true ||
+    /^\/persistent\s+([\s\S]+)$/i.test(request.prompt.trim())
+  )
+
+const persistentTask = (request: ChatRequest) => {
+  if (!hasPersistentRequest(request)) return undefined
+  const prompt = request.prompt.trim()
+  const slash = /^\/persistent(?:\s+([\s\S]+))?$/i.exec(prompt)
+  if (request.persistentMode === true) return slash ? (slash[1] ?? '') : prompt
+  return slash?.[1]
+}
 
 export const buildCodexAppServerInput = (
   request: ChatRequest, attachmentPaths: string[], transferImages: readonly string[] = [],
@@ -2732,7 +2744,7 @@ const buildCodexTurnStartParams = (
   ...(options?.includeEffort === false
     ? {}
     : {
-        effort: persistentTask(request) ? 'persistent' : toCodexEffortValue(request.model, request.reasoningEffort, request.thinkingEnabled),
+        effort: hasPersistentRequest(request) ? 'persistent' : toCodexEffortValue(request.model, request.reasoningEffort, request.thinkingEnabled),
       }),
 })
 
@@ -3328,7 +3340,7 @@ const launchCodexAppServerRun = async (
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
 
-        if (includeEffort && !persistentTask(currentRequest) && isCodexAppServerEffortUnsupported(message)) {
+        if (includeEffort && !hasPersistentRequest(currentRequest) && isCodexAppServerEffortUnsupported(message)) {
           includeEffort = false
           sink.onLog(formatCodexEffortCompatibilityNotice(language))
           continue
@@ -3864,7 +3876,7 @@ const launchCodexAppServerRun = async (
       await sendNotification('initialized')
       await applyCodexManagedSandboxRequirements()
       // Do not start a normal turn if this CLI cannot honor the explicit long-task or audio request.
-      const wantsPersistent = Boolean(persistentTask(request))
+      const wantsPersistent = hasPersistentRequest(request)
       const wantsAudio = attachmentPaths.some(file => file.endsWith('.wav'))
       if (isAstra63(request) && (wantsPersistent || wantsAudio)) {
         const catalog = await sendRequest('model/list', { includeHidden: true }, 8000)
@@ -3876,8 +3888,8 @@ const launchCodexAppServerRun = async (
         const audioSupported = isRecord(entry) && Array.isArray(entry.inputModalities) && entry.inputModalities.includes('audio')
         if ((wantsPersistent && !persistentSupported) || (wantsAudio && !audioSupported)) {
           finishWithError(language === 'en'
-            ? 'Codex did not confirm support for this task. Update the CLI or remove /persistent and WAV attachments.'
-            : '当前 Codex 未确认支持这项功能。请升级 CLI，或移除 /persistent 和 WAV 附件。', 'env-setup')
+            ? 'Codex did not confirm support for this task. Update the CLI or turn off Persistent and remove WAV attachments.'
+            : '当前 Codex 未确认支持这项功能。请升级 CLI，或关闭 Persistent / 移除 WAV 附件。', 'env-setup')
           return
         }
       }

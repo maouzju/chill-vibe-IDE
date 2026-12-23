@@ -527,6 +527,7 @@ type ChatCardProps = {
         | 'adminAccess'
         | 'codexFastMode'
         | 'ultracode'
+        | 'persistentMode'
         | 'reasoningEffort'
         | 'backgroundWorkPending'
         | 'profileId'
@@ -5690,6 +5691,19 @@ const ChatCardView = ({
                               ))}
                             </select>
                           </ComposerSettingsRow>
+                          {effectiveProvider === 'codex' && reasoningModel === 'gpt-6.3-astra' ? (
+                            <ComposerSettingsRow
+                              label={text.persistentLabel}
+                              hint={text.persistentHint}
+                            >
+                              <input
+                                type="checkbox"
+                                className="composer-settings-checkbox"
+                                checked={card.persistentMode === true}
+                                onChange={(event) => onPatchCard({ persistentMode: event.target.checked })}
+                              />
+                            </ComposerSettingsRow>
+                          ) : null}
                           {effectiveProvider === 'codex' ? (
                             <ComposerSettingsRow
                               label={text.sessionFastLabel}

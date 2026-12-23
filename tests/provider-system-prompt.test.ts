@@ -49,6 +49,7 @@ const createRequest = (overrides: Partial<ChatRequest> = {}): ChatRequest => ({
   thinkingEnabled: overrides.thinkingEnabled ?? true,
   planMode: overrides.planMode ?? false,
   ultracode: overrides.ultracode,
+  persistentMode: overrides.persistentMode,
   streamId: overrides.streamId,
   sessionId: overrides.sessionId,
   repeatLoopRound: overrides.repeatLoopRound,
@@ -7173,6 +7174,64 @@ test('codex app-server injects a mid-turn message with turn/steer instead of int
 
 // 2026-11-21 审计：turn/steer 曾复用 5 秒确认超时。超时不等于服务端拒收——请求早已写进 stdin，
 // 渲染端却按失败退回「排队+打断」，同一条消息到达模型两次、子 agent 被打断。慢回执也必须算成功。
+// 2026-12-24: Codex persistent 改为卡片长期勾选（persistentMode）。勾选后每轮都用
+// persistent effort，提示词原样发送，不再要求用户每条消息手写 /persistent。
+test('codex app-server runs a card-persistent request with persistent effort and a plain prompt', async () => {
+  const capturePath = path.join(
+    os.tmpdir(),
+    `chill-vibe-codex-persistent-mode-${Date.now()}-${Math.random().toString(36).slice(2)}.jsonl`,
+  )
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+  try {
+    const requests = await withFakeProviderCommand(
+      'codex',
+      buildFakeCodexInterruptibleAppServerScript(capturePath),
+      async (workspacePath) => {
+        const child = await launchProviderRun(
+          createRequest({
+            provider: 'codex',
+            model: 'gpt-6.3-astra',
+            prompt: 'audit the release',
+            persistentMode: true,
+            language: 'en',
+            workspacePath,
+          }),
+          {
+            onSession: () => undefined,
+            onDelta: () => undefined,
+            onLog: () => undefined,
+            onAssistantMessage: () => undefined,
+            onActivity: () => undefined,
+            onDone: () => undefined,
+            onError: () => undefined,
+          },
+        )
+        assert.ok(child)
+        const deadline = Date.now() + 5_000
+        let captured: Array<{ method?: string; params?: Record<string, unknown> }> = []
+        while (Date.now() < deadline) {
+          captured = (await readFile(capturePath, 'utf8').catch(() => ''))
+            .trim()
+            .split(/\r?\n/)
+            .filter(Boolean)
+            .map((line) => JSON.parse(line) as { method?: string; params?: Record<string, unknown> })
+          if (captured.some((request) => request.method === 'turn/start')) break
+          await sleep(20)
+        }
+        child.kill()
+        return captured
+      },
+    )
+
+    const start = requests.find((request) => request.method === 'turn/start')
+    assert.equal(start?.params?.effort, 'persistent')
+    assert.deepEqual(start?.params?.input, [{ type: 'text', text: 'audit the release', text_elements: [] }])
+  } finally {
+    await rm(capturePath, { force: true }).catch(() => {})
+  }
+})
+
 test('codex app-server treats a slow turn/steer acknowledgement as delivered, not as a failure', async () => {
   const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
   const capturePath = path.join(

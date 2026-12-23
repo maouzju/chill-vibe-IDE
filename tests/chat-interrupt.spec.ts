@@ -13,6 +13,7 @@ type MockCardState = {
   provider?: 'codex' | 'claude'
   model?: string
   wakeTimerActive?: boolean
+  persistentMode?: boolean
   wakeTimerMode?: 'workspace-agents' | 'left-tab' | 'duration'
   wakeTimerDurationMinutes?: number
   wakeTimerArmedAt?: string
@@ -450,6 +451,7 @@ const installMockApis = async (
     provider?: string
     streamId: string
     confidentCloseEnabled?: boolean
+    persistentMode?: boolean
   }> = []
   let holdChatMessageResponse = initialHoldChatMessageResponse
   const heldChatMessageResponseResolvers: Array<() => void> = []
@@ -520,6 +522,7 @@ const installMockApis = async (
             sessionId: initialCard.sessionId,
             sessionModel: initialCard.sessionModel ?? (initialCard.sessionId ? initialModel : undefined),
             wakeTimerActive: initialCard.wakeTimerActive,
+            persistentMode: initialCard.persistentMode,
             wakeTimerMode: initialCard.wakeTimerMode,
             wakeTimerDurationMinutes: initialCard.wakeTimerDurationMinutes,
             wakeTimerArmedAt: initialCard.wakeTimerArmedAt,
@@ -659,6 +662,7 @@ const installMockApis = async (
       provider: body.provider,
       streamId,
       confidentCloseEnabled: body.confidentCloseEnabled,
+      persistentMode: body.persistentMode,
     })
     await waitForHeldChatMessageResponse()
     await route.fulfill({ status: 201, json: { streamId } })
@@ -2808,6 +2812,41 @@ test('Astra sends a dropped WAV and a single explicit persistent task', async ({
   const body = (await sent).postDataJSON()
   expect(body.prompt).toBe('/persistent review this clip')
   expect(body.attachments).toEqual([{ id: 'sample.wav', fileName: 'take.WAV', mimeType: 'audio/wav', sizeBytes: 32044 }])
+})
+
+// 2026-12-24：Codex persistent 应是长期勾选项（persistentMode），勾一次后每轮都
+// 带 persistent effort，事件保存后重载仍保持勾选。
+test('Astra persistent mode is a long-lived card checkbox', async ({ page }) => {
+  const mock = await installMockApis(page, {
+    initialCard: { status: 'idle', provider: 'codex', model: 'gpt-6.3-astra', messages: [] },
+  })
+  await page.goto(appUrl)
+  const openPersistentRow = async () => {
+    await page.locator('.pane-tab-panel.is-active .composer-settings-trigger').first().click()
+    const menu = page.locator('.composer-settings-menu').first()
+    await expect(menu).toBeVisible()
+    return menu.locator('.composer-settings-row', { hasText: 'Persistent' })
+  }
+
+  let row = await openPersistentRow()
+  const checkbox = row.locator('input[type="checkbox"]')
+  await expect(checkbox).not.toBeChecked()
+  await checkbox.click()
+  await expect(checkbox).toBeChecked()
+  await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.persistentMode).toBe(true)
+
+  await page.reload()
+  row = await openPersistentRow()
+  await expect(row.locator('input[type="checkbox"]')).toBeChecked()
+  await page.keyboard.press('Escape')
+
+  const textarea = getActiveComposerTextarea(page)
+  await textarea.fill('review this repo')
+  const sent = page.waitForRequest('**/api/chat/message')
+  await textarea.press('Enter')
+  const body = (await sent).postDataJSON()
+  expect(body.prompt).toBe('review this repo')
+  expect(body.persistentMode).toBe(true)
 })
 
 test('a late stop failure cannot take over a new stream on the same card', async ({ page }) => {

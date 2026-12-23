@@ -474,6 +474,8 @@ type LocaleText = {
   thinkingDepthInactiveHint: string
   ultracodeLabel: string
   ultracodeHint: string
+  persistentLabel: string
+  persistentHint: string
   composerSettings: string
   stickyNotePlaceholder: string
   stickyNoteTitle: string
@@ -1101,6 +1103,8 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
     thinkingDepthInactiveHint: '思考已关，这一档暂时不生效；直接选一个深度就会自动开启思考。',
     ultracodeLabel: 'Ultracode',
     ultracodeHint: 'Claude 专用：在当前思考深度上，让 Claude 自动编排多 Agent 工作流来做实质任务。和思考深度互不影响，耗量明显更大。',
+    persistentLabel: 'Persistent 长任务',
+    persistentHint: 'GPT-6.3 Astra 专用：勾选后每轮都以长任务模式执行（24 小时预算），可能消耗更多额度；取消勾选恢复正常档位。',
     composerSettings: '对话设置',
     placeholderSetWorkspace: '先点上方栏目标题，选一个项目文件夹',
     placeholderInputTask: '输入任务，回车发送',
@@ -1905,6 +1909,8 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
     thinkingDepthInactiveHint: 'Thinking is off, so this tier is not in effect yet — picking a depth turns thinking back on.',
     ultracodeLabel: 'Ultracode',
     ultracodeHint: 'Claude only: at the current thinking depth, Claude orchestrates multi-agent workflows for substantive tasks. Independent of thinking depth; uses noticeably more tokens.',
+    persistentLabel: 'Persistent mode',
+    persistentHint: 'GPT-6.3 Astra only: every turn runs in long-running mode (24-hour budget) and may use more quota. Uncheck to return to normal reasoning tiers.',
     composerSettings: 'Chat settings',
     placeholderSetWorkspace: 'Click the column title above to pick a project folder first',
     placeholderInputTask: 'Type a task and press Enter',

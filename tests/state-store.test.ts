@@ -451,6 +451,23 @@ describe('state-store persistence', () => {
     const loaded = await loadState()
     assert.equal(loaded.columns[0]?.cards[card.id]?.ultracode, true)
   })
+  // 2026-12-24：Codex persistent 改成长驻勾选项 persistentMode。卡片字段同样走手抄
+  // 白名单，漏掉即重启后勾选消失。
+  it('loadState keeps the per-card persistentMode toggle', async () => {
+    const state = createDefaultState('D:/persistent-mode-toggle')
+    const card = getFirstCard(state)
+    assert.ok(card)
+
+    const rawState = structuredClone(state) as unknown as Record<string, unknown>
+    const rawColumns = rawState.columns as Array<Record<string, unknown>>
+    const rawCards = rawColumns[0]?.cards as Record<string, Record<string, unknown>>
+    rawCards[card.id]!.persistentMode = true
+    await writeFile(path.join(tmpDir, 'state.json'), JSON.stringify(rawState, null, 2), 'utf8')
+
+    const { loadState } = await import('../server/state-store.ts')
+    const loaded = await loadState()
+    assert.equal(loaded.columns[0]?.cards[card.id]?.persistentMode, true)
+  })
   it('loadState returns defaults when file is missing', async () => {
     const { loadState } = await import('../server/state-store.ts')
     const loaded = await loadState()

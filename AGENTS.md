@@ -981,5 +981,6 @@ A living list of traps that have wasted time before. **When you hit a new pitfal
 | 572 | Codex CLI 0.179.0 可连续 19 秒不转发工具参数增量，旧 90 秒首字时限也会截断首输出等了 302 秒才成功的请求。 | 按线程与回合关联代理活动，逐片续静默时钟，合并显示计数且不重置重试预算。应用管理的 CLI 和代理传输时限多留一分钟，见 `docs/specs/codex-silence`。 |
 | 573 | Windows 临时目录有时返回 8.3 短路径，`where.exe` 返回长路径，导致测试误选已安装的真实 CLI。 | 把测试 shim 目录用 `realpath` 展开后放进 PATH，启动前核对命令实际落在该目录。 |
 | 574 | Claude 2.1.322 的 API 错误既发合成 assistant 又发 result，重复续传还会把每次「继续」拼入下次请求。普通回滚可能丢掉压缩后的工具进度。 | 以协议标志分流报错；只在原生父链证实连续拒绝时裁剪副本。重启 CLI 会重发环境和 MCP 提示；用真实 CLI 加本地模拟端点验证常驻与重新启动两条路径，见 stream-recovery-feedback。 |
+| 575 | **Codex 卡模型说「图贴出来了」，聊天里却没有图，也不是渲染坏了。** 2026-12-23 用户两次截图：模型在 exec 里调 `generatedImage()`/`image()` 认为已经贴给用户，但 Codex app-server 发来的是 `imageGeneration` / `imageView` item，旧 `parseCodexResponseEvent` 只认 command/reasoning/agentMessage，这两种 item 被静默丢弃。 | `server/codex-structured-output.ts` 解析 `imageGeneration`（优先 `savedPath`，退回内联 base64）与 `imageView`（`path`）为 `image` 事件，忽略 in-progress / failed；`server/providers.ts` 把 `image` 事件转成带 Markdown 图片的助手消息（内联 base64 落附件目录），复用本地图片协议 / 灯箱 / 快照渲染链。再报「说贴了但没图」先看会话 rollout 里有没有 `imageGeneration` / `imageView` item，以及消息正文有没有 `![](...)`。守卫 `tests/codex-structured-output.test.ts`、`tests/provider-system-prompt.test.ts`（imageGeneration/imageView）。 |
 
 - 2026-12-23：自动反思是用户回合的附加检查。鞭策和循环取原回答、控制指令取最新回复；重启时检查可恢复流的字段白名单。见 auto-reflection。

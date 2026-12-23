@@ -5,7 +5,7 @@ export type PendingRouteSwitchMode = 'new-session' | 'resume-catchup'
 
 type RouteSwitchCard = Pick<
   ChatCard,
-  'provider' | 'sessionId' | 'providerSessions' | 'messages' | 'status'
+  'provider' | 'sessionId' | 'sessionModel' | 'model' | 'providerSessions' | 'messages' | 'status'
 >
 
 const routeSessionStashPrefix = (provider: Provider) => `${provider}@route:`
@@ -26,7 +26,16 @@ export const detectPendingRouteSwitch = (card: RouteSwitchCard): PendingRouteSwi
     )
     return hasStashedRoute && card.messages.length > 0 ? 'new-session' : null
   }
-  return readRouteSessionSyncCursor(providerSessions, provider) ? 'resume-catchup' : null
+  if (!readRouteSessionSyncCursor(providerSessions, provider)) {
+    return null
+  }
+  // 真正发送时由 getResumeSessionIdForModel 决定能否续传：会话模型缺失或与当前模型不一致都会开新会话，不能承诺接回原会话。
+  const sessionModel = card.sessionModel?.trim()
+  const requestedModel = card.model?.trim()
+  if (!sessionModel || (requestedModel && requestedModel !== sessionModel)) {
+    return null
+  }
+  return 'resume-catchup'
 }
 
 export const buildPendingRouteSwitchNotice = (

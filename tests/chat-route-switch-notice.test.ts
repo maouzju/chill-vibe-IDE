@@ -17,6 +17,8 @@ const makeCard = (overrides: Record<string, unknown> = {}) => ({
   provider: 'claude' as const,
   status: 'idle' as const,
   sessionId: undefined as string | undefined,
+  model: 'claude-opus-4-7',
+  sessionModel: undefined as string | undefined,
   providerSessions: {} as Record<string, string>,
   messages: [makeMessage()],
   ...overrides,
@@ -65,12 +67,37 @@ test('detectPendingRouteSwitch skips empty cards and streaming cards', () => {
 test('detectPendingRouteSwitch flags a restored session waiting for catch-up', () => {
   const card = makeCard({
     sessionId: 'sess-original',
+    model: 'claude-opus-4-7',
+    sessionModel: 'claude-opus-4-7',
     providerSessions: {
       'claude@route:1234abcd': 'sess-b',
       'claude@sync-after': 'm1',
     },
   })
   assert.equal(detectPendingRouteSwitch(card), 'resume-catchup')
+})
+
+test('detectPendingRouteSwitch ignores catch-up when the session model no longer matches', () => {
+  const mismatched = makeCard({
+    sessionId: 'sess-original',
+    model: 'claude-sonnet-4-6',
+    sessionModel: 'claude-opus-4-7',
+    providerSessions: {
+      'claude@route:1234abcd': 'sess-b',
+      'claude@sync-after': 'm1',
+    },
+  })
+  assert.equal(detectPendingRouteSwitch(mismatched), null)
+
+  const withoutSessionModel = makeCard({
+    sessionId: 'sess-original',
+    model: 'claude-opus-4-7',
+    providerSessions: {
+      'claude@route:1234abcd': 'sess-b',
+      'claude@sync-after': 'm1',
+    },
+  })
+  assert.equal(detectPendingRouteSwitch(withoutSessionModel), null)
 })
 
 test('buildPendingRouteSwitchNotice explains both modes in Chinese and English', () => {

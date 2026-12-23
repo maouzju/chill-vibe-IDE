@@ -833,7 +833,8 @@ export const parseCodexResponseEvent = (event: unknown): CodexStructuredStreamEv
   }
 
   if (eventType === 'item.completed' && normalizedItemType === 'image_generation') {
-    if (readString(item, 'status') === 'failed') {
+    const status = readString(item, 'status')?.trim().toLowerCase()
+    if (status && status !== 'completed') {
       return []
     }
 
@@ -847,7 +848,7 @@ export const parseCodexResponseEvent = (event: unknown): CodexStructuredStreamEv
       return []
     }
 
-    const dataBase64 = result.replace(/^data:image\/[a-z0-9.+-]+;base64,/i, '').trim()
+    const dataBase64 = result.replace(/^data:[^,]*;base64,/i, '').trim()
     return dataBase64 ? [{ type: 'image', itemId, dataBase64 }] : []
   }
 

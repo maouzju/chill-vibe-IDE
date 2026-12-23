@@ -2632,12 +2632,28 @@ const codexImageExtension = (buffer: Buffer) => {
   ) {
     return 'webp'
   }
+  if (buffer.length >= 2 && buffer[0] === 0x42 && buffer[1] === 0x4d) {
+    return 'bmp'
+  }
+  if (buffer.length >= 12 && buffer.subarray(4, 8).toString('latin1') === 'ftyp') {
+    const brand = buffer.subarray(8, 12).toString('latin1')
+    if (brand === 'avif' || brand === 'avis') {
+      return 'avif'
+    }
+  }
+  if (buffer.length >= 4 && buffer[0] === 0x00 && buffer[1] === 0x00 && buffer[2] === 0x01 && buffer[3] === 0x00) {
+    return 'ico'
+  }
   return 'png'
 }
 
 const saveCodexInlineImage = (itemId: string, dataBase64: string): string | null => {
   try {
-    const buffer = Buffer.from(dataBase64, 'base64')
+    const compact = dataBase64.replace(/\s+/g, '')
+    if (!compact || compact.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/u.test(compact)) {
+      return null
+    }
+    const buffer = Buffer.from(compact, 'base64')
     if (buffer.length === 0) {
       return null
     }
@@ -2661,7 +2677,7 @@ const saveCodexInlineImage = (itemId: string, dataBase64: string): string | null
 
 const formatCodexImageMarkdown = (src: string, language: AppLanguage) => {
   const normalized = src.trim().replace(/\\/g, '/')
-  const destination = /[\s()<>]/.test(normalized) ? `<${normalized.replace(/>/g, '%3E')}>` : normalized
+  const destination = /[\s()<>]/.test(normalized) ? `<${normalized.replace(/>/g, '%3E').replace(/</g, '%3C')}>` : normalized
   const alt = language === 'en' ? 'Image' : '图片'
   return `![${alt}](${destination})`
 }

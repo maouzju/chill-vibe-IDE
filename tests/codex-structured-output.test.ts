@@ -775,12 +775,28 @@ test('imageGeneration falls back to inline base64 when the CLI did not save a fi
     }),
     [{ type: 'image', itemId: 'exec-inline', dataBase64: 'iVBORw0KGgo=' }],
   )
+
+  assert.deepEqual(
+    parseCodexResponseEvent({
+      method: 'item/completed',
+      params: {
+        item: {
+          id: 'exec-inline-charset',
+          type: 'imageGeneration',
+          status: 'completed',
+          result: 'data:image/png;charset=utf-8;base64,iVBORw0KGgo=',
+        },
+      },
+    }),
+    [{ type: 'image', itemId: 'exec-inline-charset', dataBase64: 'iVBORw0KGgo=' }],
+  )
 })
 
 test('imageGeneration and imageView ignore in-progress and failed items', () => {
   for (const event of [
     { type: 'item/started', params: { item: { id: 'a', type: 'imageGeneration', status: 'inProgress' } } },
     { type: 'item/completed', params: { item: { id: 'b', type: 'imageGeneration', status: 'failed', result: 'AAAA' } } },
+    { type: 'item/completed', params: { item: { id: 'b2', type: 'imageGeneration', status: 'inProgress', result: 'iVBORw0KGgo=' } } },
     { type: 'item/started', params: { item: { id: 'c', type: 'imageView', path: 'C:/Users/demo/a.png' } } },
     { type: 'item/completed', params: { item: { id: 'd', type: 'imageView', path: '' } } },
   ]) {

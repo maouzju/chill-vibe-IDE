@@ -2448,7 +2448,7 @@ const buildFakeCodexNoRolloutFoundResumeScript = (capturePath: string) =>
     '})',
   ].join('\n')
 
-const buildFakeCodexImageItemsScript = () =>
+const buildFakeCodexImageItemsScript = (savedPath = 'C:/Users/demo/.codex/generated_images/s/exec-gen-1.png') =>
   [
     "const readline = require('node:readline')",
     "const reply = (message) => process.stdout.write(`${JSON.stringify(message)}\\n`)",
@@ -2468,14 +2468,14 @@ const buildFakeCodexImageItemsScript = () =>
     '  }',
     "  if (request.method === 'turn/start' && request.id) {",
     '    reply({ id: request.id, result: {} })',
-    "    reply({ method: 'item/completed', params: { item: { id: 'exec-gen-1', type: 'imageGeneration', status: 'completed', result: 'iVBORw0KGgo=', savedPath: 'C:/Users/demo/.codex/generated_images/s/exec-gen-1.png' } } })",
-    "    reply({ method: 'item/completed', params: { item: { id: 'exec-view-1', type: 'imageView', path: 'C:/Users/demo/.codex/generated_images/s/exec-gen-1.png' } } })",
+    `    reply({ method: 'item/completed', params: { item: { id: 'exec-gen-1', type: 'imageGeneration', status: 'completed', result: 'iVBORw0KGgo=', savedPath: ${JSON.stringify(savedPath)} } } })`,
+    `    reply({ method: 'item/completed', params: { item: { id: 'exec-view-1', type: 'imageView', path: ${JSON.stringify(savedPath)} } } })`,
     "    reply({ method: 'turn/completed', params: {} })",
     '  }',
     '})',
   ].join('\n')
 
-const buildFakeCodexInlineImageScript = () =>
+const buildFakeCodexInlineImageScript = (result = 'iVBORw0KGgo=') =>
   [
     "const readline = require('node:readline')",
     "const reply = (message) => process.stdout.write(`${JSON.stringify(message)}\\n`)",
@@ -2495,7 +2495,7 @@ const buildFakeCodexInlineImageScript = () =>
     '  }',
     "  if (request.method === 'turn/start' && request.id) {",
     '    reply({ id: request.id, result: {} })',
-    "    reply({ method: 'item/completed', params: { item: { id: 'exec-inline-1', type: 'imageGeneration', status: 'completed', result: 'iVBORw0KGgo=' } } })",
+    `    reply({ method: 'item/completed', params: { item: { id: 'exec-inline-1', type: 'imageGeneration', status: 'completed', result: ${JSON.stringify(result)} } } })`,
     "    reply({ method: 'turn/completed', params: {} })",
     '  }',
     '})',
@@ -4970,6 +4970,52 @@ test('codex app-server localizes the inline image alt text for English UI', asyn
       kind: 'assistant_message',
       itemId: 'exec-view-1',
       content: '![Image](C:/Users/demo/.codex/generated_images/s/exec-gen-1.png)',
+    },
+    { kind: 'done' },
+  ])
+})
+
+test('codex app-server drops inline imageGeneration payloads that are not valid base64', async () => {
+  const events = await withFakeProviderCommand(
+    'codex',
+    buildFakeCodexInlineImageScript('not base64 at all!!!'),
+    async (workspacePath) =>
+      captureProviderEvents(
+        createRequest({
+          provider: 'codex',
+          language: 'zh-CN',
+          workspacePath,
+        }),
+      ),
+  )
+
+  assert.deepEqual(events, [{ kind: 'done' }])
+})
+
+test('codex app-server escapes angle brackets in image markdown destinations', async () => {
+  const events = await withFakeProviderCommand(
+    'codex',
+    buildFakeCodexImageItemsScript('C:/Users/demo/a<b.png'),
+    async (workspacePath) =>
+      captureProviderEvents(
+        createRequest({
+          provider: 'codex',
+          language: 'zh-CN',
+          workspacePath,
+        }),
+      ),
+  )
+
+  assert.deepEqual(events, [
+    {
+      kind: 'assistant_message',
+      itemId: 'exec-gen-1',
+      content: '![图片](<C:/Users/demo/a%3Cb.png>)',
+    },
+    {
+      kind: 'assistant_message',
+      itemId: 'exec-view-1',
+      content: '![图片](<C:/Users/demo/a%3Cb.png>)',
     },
     { kind: 'done' },
   ])

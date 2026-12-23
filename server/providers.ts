@@ -2659,10 +2659,11 @@ const saveCodexInlineImage = (itemId: string, dataBase64: string): string | null
   }
 }
 
-const formatCodexImageMarkdown = (src: string) => {
+const formatCodexImageMarkdown = (src: string, language: AppLanguage) => {
   const normalized = src.trim().replace(/\\/g, '/')
   const destination = /[\s()<>]/.test(normalized) ? `<${normalized.replace(/>/g, '%3E')}>` : normalized
-  return `![图片](${destination})`
+  const alt = language === 'en' ? 'Image' : '图片'
+  return `![${alt}](${destination})`
 }
 
 const buildCodexThreadStartParams = (request: ChatRequest, workspacePath: string) => ({
@@ -3431,7 +3432,7 @@ const launchCodexAppServerRun = async (
         if (!src) {
           continue
         }
-        const content = formatCodexImageMarkdown(src)
+        const content = formatCodexImageMarkdown(src, language)
         recordAssistantContentProgress(content, parsed.itemId)
         markVisibleStreamProgress()
         sink.onAssistantMessage({

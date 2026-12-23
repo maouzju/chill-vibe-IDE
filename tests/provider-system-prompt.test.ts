@@ -4946,6 +4946,35 @@ test('codex app-server surfaces imageGeneration and imageView items as inline ma
   ])
 })
 
+test('codex app-server localizes the inline image alt text for English UI', async () => {
+  const events = await withFakeProviderCommand(
+    'codex',
+    buildFakeCodexImageItemsScript(),
+    async (workspacePath) =>
+      captureProviderEvents(
+        createRequest({
+          provider: 'codex',
+          language: 'en',
+          workspacePath,
+        }),
+      ),
+  )
+
+  assert.deepEqual(events, [
+    {
+      kind: 'assistant_message',
+      itemId: 'exec-gen-1',
+      content: '![Image](C:/Users/demo/.codex/generated_images/s/exec-gen-1.png)',
+    },
+    {
+      kind: 'assistant_message',
+      itemId: 'exec-view-1',
+      content: '![Image](C:/Users/demo/.codex/generated_images/s/exec-gen-1.png)',
+    },
+    { kind: 'done' },
+  ])
+})
+
 test('codex app-server persists inline imageGeneration base64 into the attachments directory', async () => {
   const events = await withFakeProviderCommand(
     'codex',

@@ -781,7 +781,7 @@ test('imageGeneration and imageView ignore in-progress and failed items', () => 
   for (const event of [
     { type: 'item/started', params: { item: { id: 'a', type: 'imageGeneration', status: 'inProgress' } } },
     { type: 'item/completed', params: { item: { id: 'b', type: 'imageGeneration', status: 'failed', result: 'AAAA' } } },
-    { type: 'item/started', params: { item: { id: 'c', type: 'imageView', path: 'C:/a.png' } } },
+    { type: 'item/started', params: { item: { id: 'c', type: 'imageView', path: 'C:/Users/demo/a.png' } } },
     { type: 'item/completed', params: { item: { id: 'd', type: 'imageView', path: '' } } },
   ]) {
     assert.deepEqual(parseCodexResponseEvent(event), [], JSON.stringify(event))

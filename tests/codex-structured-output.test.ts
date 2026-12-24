@@ -715,11 +715,7 @@ test('Codex v2 preserves distinct collaboration events in both wire formats', ()
   }
 })
 
-// 症状（2026-12-23）：Codex 用 imagegen 生成图、或用 view_image 重新贴图时，
-// 模型在 exec 里调 generatedImage()/image() 认为已经贴给用户了；app-server 实际发来的是
-// imageGeneration / imageView item，旧解析器只认 command/reasoning/agentMessage，
-// 这两种 item 被静默丢弃，聊天里只剩一句「图贴出来了」而没有图。
-test('parses Codex imageGeneration and imageView items into image events', () => {
+test('Codex publishes generated images but groups image views as file reads', () => {
   assert.deepEqual(
     parseCodexResponseEvent({
       method: 'item/completed',
@@ -753,9 +749,30 @@ test('parses Codex imageGeneration and imageView items into image events', () =>
       },
     }),
     [{
-      type: 'image',
+      type: 'activity',
       itemId: 'exec-fae1aa9e',
-      src: 'C:/Users/demo/.codex/generated_images/s/exec-49bd80de.png',
+      kind: 'tool',
+      status: 'completed',
+      toolName: 'Read',
+      summary: 'exec-49bd80de.png',
+      toolInput: { file_path: 'C:/Users/demo/.codex/generated_images/s/exec-49bd80de.png' },
+    }],
+  )
+
+  // 根路径没有 basename，退回原路径，否则前端会因 summary 为空丢弃这条工具记录。
+  assert.deepEqual(
+    parseCodexResponseEvent({
+      method: 'item/completed',
+      params: { item: { id: 'exec-root-view', type: 'imageView', path: '/' } },
+    }),
+    [{
+      type: 'activity',
+      itemId: 'exec-root-view',
+      kind: 'tool',
+      status: 'completed',
+      toolName: 'Read',
+      summary: '/',
+      toolInput: { file_path: '/' },
     }],
   )
 })
@@ -794,11 +811,12 @@ test('imageGeneration falls back to inline base64 when the CLI did not save a fi
 
 test('imageGeneration and imageView ignore in-progress and failed items', () => {
   for (const event of [
-    { type: 'item/started', params: { item: { id: 'a', type: 'imageGeneration', status: 'inProgress' } } },
-    { type: 'item/completed', params: { item: { id: 'b', type: 'imageGeneration', status: 'failed', result: 'AAAA' } } },
-    { type: 'item/completed', params: { item: { id: 'b2', type: 'imageGeneration', status: 'inProgress', result: 'iVBORw0KGgo=' } } },
-    { type: 'item/started', params: { item: { id: 'c', type: 'imageView', path: 'C:/Users/demo/a.png' } } },
-    { type: 'item/completed', params: { item: { id: 'd', type: 'imageView', path: '' } } },
+    { method: 'item/started', params: { item: { id: 'a', type: 'imageGeneration', status: 'inProgress' } } },
+    { method: 'item/completed', params: { item: { id: 'b', type: 'imageGeneration', status: 'failed', result: 'AAAA' } } },
+    { method: 'item/completed', params: { item: { id: 'b2', type: 'imageGeneration', status: 'inProgress', result: 'iVBORw0KGgo=' } } },
+    { method: 'item/completed', params: { item: { id: 'c0', type: 'imageView', status: 'failed', path: 'a.png' } } },
+    { method: 'item/started', params: { item: { id: 'c', type: 'imageView', path: 'C:/Users/demo/a.png' } } },
+    { method: 'item/completed', params: { item: { id: 'd', type: 'imageView', path: '' } } },
   ]) {
     assert.deepEqual(parseCodexResponseEvent(event), [], JSON.stringify(event))
   }

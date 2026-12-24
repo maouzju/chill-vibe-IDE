@@ -2470,7 +2470,8 @@ const buildFakeCodexImageItemsScript = (savedPath = 'C:/Users/demo/.codex/genera
     "  if (request.method === 'turn/start' && request.id) {",
     '    reply({ id: request.id, result: {} })',
     `    reply({ method: 'item/completed', params: { item: { id: 'exec-gen-1', type: 'imageGeneration', status: 'completed', result: 'iVBORw0KGgo=', savedPath: ${JSON.stringify(savedPath)} } } })`,
-    `    reply({ method: 'item/completed', params: { item: { id: 'exec-view-1', type: 'imageView', path: ${JSON.stringify(savedPath)} } } })`,
+    "    for (const id of ['view-1', 'view-2']) reply({ method: 'item/completed', params: { item: { id, type: 'imageView', path: 'C:/Users/demo/view.png' } } })",
+    "    reply({ method: 'item/completed', params: { item: { id: 'result', type: 'agentMessage', text: '![result](C:/Users/demo/view.png)' } } })",
     "    reply({ method: 'turn/completed', params: {} })",
     '  }',
     '})',
@@ -4918,7 +4919,22 @@ test('codex app-server retries turn/start without effort when an older CLI rejec
   }
 })
 
-test('codex app-server surfaces imageGeneration and imageView items as inline markdown images', async () => {
+const expectedCodexImageReview = [
+  ...['view-1', 'view-2'].map(itemId => ({
+    kind: 'activity',
+    activity: {
+      itemId,
+      kind: 'tool',
+      status: 'completed',
+      toolName: 'Read',
+      summary: 'view.png',
+      toolInput: { file_path: 'C:/Users/demo/view.png' },
+    },
+  })),
+  { kind: 'assistant_message', itemId: 'result', content: '![result](C:/Users/demo/view.png)' },
+]
+
+test('codex app-server keeps repeated image views in tools and publishes generated and explicit images', async () => {
   const events = await withFakeProviderCommand(
     'codex',
     buildFakeCodexImageItemsScript(),
@@ -4938,11 +4954,7 @@ test('codex app-server surfaces imageGeneration and imageView items as inline ma
       itemId: 'exec-gen-1',
       content: '![图片](C:/Users/demo/.codex/generated_images/s/exec-gen-1.png)',
     },
-    {
-      kind: 'assistant_message',
-      itemId: 'exec-view-1',
-      content: '![图片](C:/Users/demo/.codex/generated_images/s/exec-gen-1.png)',
-    },
+    ...expectedCodexImageReview,
     { kind: 'done' },
   ])
 })
@@ -4967,11 +4979,7 @@ test('codex app-server localizes the inline image alt text for English UI', asyn
       itemId: 'exec-gen-1',
       content: '![Image](C:/Users/demo/.codex/generated_images/s/exec-gen-1.png)',
     },
-    {
-      kind: 'assistant_message',
-      itemId: 'exec-view-1',
-      content: '![Image](C:/Users/demo/.codex/generated_images/s/exec-gen-1.png)',
-    },
+    ...expectedCodexImageReview,
     { kind: 'done' },
   ])
 })
@@ -5013,11 +5021,7 @@ test('codex app-server escapes angle brackets in image markdown destinations', a
       itemId: 'exec-gen-1',
       content: '![图片](<C:/Users/demo/a%3Cb.png>)',
     },
-    {
-      kind: 'assistant_message',
-      itemId: 'exec-view-1',
-      content: '![图片](<C:/Users/demo/a%3Cb.png>)',
-    },
+    ...expectedCodexImageReview,
     { kind: 'done' },
   ])
 })

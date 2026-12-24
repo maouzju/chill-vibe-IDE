@@ -2623,10 +2623,7 @@ const writeCodexJsonRpcMessage = (
     })
   })
 
-// 症状（2026-12-23）：Codex 用 imagegen 生成图、或用 view_image 重新贴图后，
-// 聊天里只有一句「图贴出来了」而没有图。根因是 app-server 发来的 imageGeneration /
-// imageView item 被 parseCodexResponseEvent 丢弃。路径型直接引用原文件；只有内联
-// base64 时落到附件目录，再按普通 Markdown 图片消息交给渲染链。
+// Codex 生成图不一定出现在助手正文里。优先引用已有文件，只有内联数据才落附件目录。
 const codexImageExtension = (buffer: Buffer) => {
   if (buffer.length >= 4 && buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47) {
     return 'png'
@@ -3449,10 +3446,6 @@ const launchCodexAppServerRun = async (
       bufferedStructuredAgentMessageDeltas.delete(parsed.itemId)
       transientPlaceholderCandidateContentByItemId.delete(parsed.itemId)
 
-      // Codex 的 imagegen / view_image 不会写进 assistant 正文：模型在 exec 里调
-      // generatedImage()/image() 后只回一句「图贴出来了」。旧解析器丢掉
-      // imageGeneration / imageView item，聊天里就只剩一句空话。这里把图片落成
-      // 一条带 Markdown 图片的助手消息，渲染链（本地图片协议/灯箱/快照）原样复用。
       if (parsed.type === 'image') {
         compactionActivityDeduper.reset()
         askUserActivityDeduper.reset()

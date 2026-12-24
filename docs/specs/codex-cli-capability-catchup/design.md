@@ -19,6 +19,8 @@
 
 ## app-server 映射
 
+- 图片按事件用途分流：完成的 `imageView` 是读取文件，归入可展开的工具组，保留路径供点击，不生成助手图片消息；`imageGeneration` 自动展示生成结果。回复正文明确嵌入的图片照常展示，不按路径去重。失败和未完成的图片事件不展示。
+
 - `thread/start` 与 `thread/resume`：传入归一化后的 `approvalPolicy`，让线程级配置跟当前卡一致。
 - `turn/start`：传入同样的 `approvalPolicy`，确保单次请求也能覆盖。
 - `turn/interrupt`：停止按钮与流式中发送触发的打断发 `{ threadId, turnId }`（`turnId` 取自根线程的 `turn/started`），等 Codex 回 `turn/completed(status: interrupted)` 后才释放进程，8s 不回应才硬杀兜底；软中断成功时渲染端保留 `sessionId`，下一条消息用 `thread/resume` 续同一线程而不是 seeded 冷启动（pitfall #382）。

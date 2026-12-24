@@ -1,3 +1,4 @@
+import { basename } from 'node:path'
 import type { StreamActivity, StreamAssistantMessage } from '../shared/schema.js'
 import { finalizeStructuredEditedFile } from './structured-edits.js'
 
@@ -832,10 +833,26 @@ export const parseCodexResponseEvent = (event: unknown): CodexStructuredStreamEv
     ]
   }
 
-  if (eventType === 'item.completed' && normalizedItemType === 'image_generation') {
+  if (eventType === 'item.completed' && (normalizedItemType === 'image_generation' || normalizedItemType === 'image_view')) {
     const status = readString(item, 'status')?.trim().toLowerCase()
     if (status && status !== 'completed') {
       return []
+    }
+
+    // 2026-12-24：一次截图检查复用同一路径 33 次。按路径去重仍会误发第一张，
+    // 且会吞掉同名的新版本。查看走可展开的文件读取记录，只有生成结果自动贴图。
+    if (normalizedItemType === 'image_view') {
+      const path = readString(item, 'path')?.trim()
+      if (!path) return []
+      return [{
+        type: 'activity',
+        itemId,
+        kind: 'tool',
+        status: 'completed',
+        toolName: 'Read',
+        summary: basename(path) || path,
+        toolInput: { file_path: path },
+      }]
     }
 
     const savedPath = readString(item, 'savedPath')?.trim()
@@ -850,11 +867,6 @@ export const parseCodexResponseEvent = (event: unknown): CodexStructuredStreamEv
 
     const dataBase64 = result.replace(/^data:[^,]*;base64,/i, '').trim()
     return dataBase64 ? [{ type: 'image', itemId, dataBase64 }] : []
-  }
-
-  if (eventType === 'item.completed' && normalizedItemType === 'image_view') {
-    const path = readString(item, 'path')?.trim()
-    return path ? [{ type: 'image', itemId, src: path }] : []
   }
 
   if (eventType === 'item.completed' && normalizedItemType === 'agent_message') {

@@ -254,5 +254,6 @@ test('dropdown groups custom and built-in models by provider and series', async 
     'Gemini 4 Argon Thinking High',
     'Gemini 4 Argon Thinking Medium',
     'Gemini 4 Argon Thinking Low',
+    'Gemini 4 Neon',
   ])
 })

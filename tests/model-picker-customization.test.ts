@@ -144,6 +144,7 @@ describe('model picker customization (SPEC model-picker-customization)', () => {
         'Gemini 4 Argon Thinking High',
         'Gemini 4 Argon Thinking Medium',
         'Gemini 4 Argon Thinking Low',
+        'Gemini 4 Neon',
       ],
     )
   })
@@ -157,7 +158,7 @@ describe('model picker customization (SPEC model-picker-customization)', () => {
           { id: '2', provider: 'claude', model: 'claude-opus-6', label: 'Opus 6' },
           { id: '3', provider: 'claude', model: 'claude-opus-4-8', label: 'Opus 4.8' },
           { id: '4', provider: 'codex', model: 'gpt-6.3-sol', label: 'GPT-6.3 Sol' },
-          { id: '5', provider: 'gemini', model: 'gemini-4-neon', label: 'Gemini 4 Neon' },
+          { id: '5', provider: 'gemini', model: 'gemini-4-xenon', label: 'Gemini 4 Xenon' },
         ],
       },
       current: { provider: 'codex', model: 'deepseek-v4' },
@@ -181,6 +182,7 @@ describe('model picker customization (SPEC model-picker-customization)', () => {
         'gemini-4-hydrogen',
         'gemini-4-argon',
         'gemini-4-neon',
+        'gemini-4-xenon',
         'gemini-3.1-pro-preview',
         'gemini-3.9-flash',
         'gemini-3.8-flash',

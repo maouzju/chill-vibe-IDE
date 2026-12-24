@@ -61,6 +61,7 @@ describe('gemini provider catalog', () => {
       'gemini-4-carbon',
       'gemini-4-hydrogen',
       'gemini-4-argon',
+      'gemini-4-neon',
       'gemini-3.1-pro-preview',
       'gemini-3.8-flash',
       'gemini-3-flash-preview',
@@ -72,6 +73,7 @@ describe('gemini provider catalog', () => {
     assert.equal(resolveSlashModel('gemini', 'carbon'), 'gemini-4-carbon')
     assert.equal(resolveSlashModel('gemini', 'hydrogen'), 'gemini-4-hydrogen')
     assert.equal(resolveSlashModel('gemini', 'argon'), 'gemini-4-argon')
+    assert.equal(resolveSlashModel('gemini', 'neon'), 'gemini-4-neon')
     assert.equal(resolveSlashModel('gemini', '3-flash'), 'gemini-3-flash-preview')
     assert.equal(resolveSlashModel('gemini', 'flash'), 'gemini-3.8-flash')
     assert.equal(getProviderLabel('en', 'gemini'), 'Gemini')

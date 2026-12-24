@@ -327,6 +327,13 @@ export const MODEL_OPTIONS: ModelOption[] = [
     aliases: ['gemini-4-argon', 'argon', 'gemini-4', '4-argon'],
   },
   {
+    // 2026-11-27 现场起卡上实际在用（AGENTS.md 坑位 #497/#519），此前一直漏在目录外，选择器里看不到。
+    label: 'Gemini 4 Neon',
+    provider: 'gemini',
+    model: 'gemini-4-neon',
+    aliases: ['gemini-4-neon', 'neon', '4-neon'],
+  },
+  {
     label: 'Gemini 3.1 Pro',
     provider: 'gemini',
     model: 'gemini-3.1-pro-preview',

@@ -221,6 +221,8 @@ This section governs agents working on **this Chill Vibe IDE repository**. It is
 
 - **2026-12-23：Claude 停止后占用回落，不等于停止触发压缩或缓存过期。** 先按卡片、会话和时间对齐 server.log 的 `chat-stop`、`claude-pool`（看 `changed`）、`claude-session-repair`，再比原生请求和用量。换档可换进程但不换会话；`emptyThinkingRemoved` 可能同时计入对话和请求副本，不能直接换算成丢失的消息或 token。缓存命中要核对是否同一轮。见 context-usage-auto-compact。
 
+- **2026-12-23：Claude CLI 2.1.322 的 1M 长回合可能一直不发 `compact_boundary`。** 实测会话连续上报 `input_tokens=2`、`cache_read_input_tokens=999998`，但 JSONL 里没有 `compact_boundary` / `compact_metadata`；API 侧已到 1M，CLI 本地压缩判定可能仍认为未到阈值。Chill Vibe 的发送前自动压缩只在下一条用户消息前运行，不能把当前回合的 100% 当成已压缩；排查时按同一 session 对齐原始 JSONL，确认下一次发送后的 `reset`，不要只看圆环。
+
 - **Claude 新模型显示 200K 不一定是实际限制。** 2.1.322 对未知 claude-* 可能忽略 MAX_CONTEXT_TOKENS。先用同一个模型比对 CLI 启动参数、实际上游 ID 和 result.modelUsage；1M 提示只在 CLI 边界加，别改存档或仅抬高前端分母。见 claude-window-inference。
 
 - **2026-12-21：Codex 的 contextCompaction 也可能只是淘汰旧音频。** 0.177.3 实测未触及 token 阈值仍反复上报，误建隐藏 /compact 会折叠聊天。按同一完成项的原生记录核对，不能按占比或间隔吞掉真实压缩。见 context-usage-auto-compact。

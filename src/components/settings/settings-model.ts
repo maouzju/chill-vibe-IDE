@@ -1,5 +1,5 @@
 import { archiveCopy, reflectionCopy } from '../../../shared/i18n'
-import { cliCompatNeedsAction, type CliCompatStatus } from '../../../shared/cli-compat'
+import { cliCompatBehindRecommended, cliCompatNeedsAction, type CliCompatStatus } from '../../../shared/cli-compat'
 import {
   isCliLoginProfile,
   isCliRoutingEnabledFor,
@@ -395,6 +395,10 @@ export type HealthLight = {
   viaCliLogin?: boolean
   /** 版本灯：兼容版后台下载任务，UI 据此显示「下载中」/失败原因，否则点了像没反应。 */
   task?: { status: 'running' | 'succeeded' | 'failed'; message: string } | null
+  /** 版本灯：在兼容区间内但低于推荐版本（建议对齐推荐版，不是不可用）。 */
+  recommended?: boolean
+  /** 版本灯：建议/需要对齐到的推荐版本号。 */
+  recommendedVersion?: string
 }
 
 export type EnvironmentHealth = {
@@ -469,21 +473,38 @@ export const deriveEnvironmentHealth = (input: EnvironmentHealthInput): Environm
     if (!entries || available === null) {
       return { state: 'unknown', fix: null, providers: [] }
     }
+    const fixFor = (entry: (typeof entries)[number]): HealthFix =>
+      entry.installed
+        ? { kind: 'activate-compat', provider: entry.provider }
+        : { kind: 'install-compat', provider: entry.provider }
+    let behind: (typeof entries)[number] | null = null
     for (const entry of entries) {
       // 没装的 provider 不算版本问题：那是 CLI 灯的事。
       if (!available.includes(entry.provider) && !entry.systemVersion && !entry.active) {
         continue
       }
-      if (!cliCompatNeedsAction(entry)) {
-        continue
+      if (cliCompatNeedsAction(entry)) {
+        return {
+          state: 'warn',
+          fix: fixFor(entry),
+          providers: [entry.provider],
+          task: entry.task ?? null,
+          recommendedVersion: entry.compatibleVersion,
+        }
       }
+      // 区间内但低于推荐版：不阻塞，但升级 IDE 后建议对齐推荐版本；超出区间的问题优先。
+      if (!behind && cliCompatBehindRecommended(entry)) {
+        behind = entry
+      }
+    }
+    if (behind) {
       return {
         state: 'warn',
-        fix: entry.installed
-          ? { kind: 'activate-compat', provider: entry.provider }
-          : { kind: 'install-compat', provider: entry.provider },
-        providers: [entry.provider],
-        task: entry.task ?? null,
+        fix: fixFor(behind),
+        providers: [behind.provider],
+        task: behind.task ?? null,
+        recommended: true,
+        recommendedVersion: behind.compatibleVersion,
       }
     }
     return { state: 'ok', fix: null, providers: available }

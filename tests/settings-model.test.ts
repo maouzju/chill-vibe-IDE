@@ -325,6 +325,64 @@ describe('deriveEnvironmentHealth', () => {
     assert.deepEqual(installedInactive.version.fix, { kind: 'activate-compat', provider: 'codex' })
   })
 
+  it('flags an in-range CLI that is behind the recommended version as a recommendation, not a mismatch', () => {
+    const base = {
+      onboardingStatus: onboarding(true, true),
+      providers: providers(true, true),
+      settings: createDefaultSettings(),
+    }
+    const behind = deriveEnvironmentHealth({
+      ...base,
+      cliCompatStatus: compat({
+        claude: {
+          compatibleVersion: '2.1.358',
+          minCompatibleVersion: '2.1.354',
+          systemVersion: '2.1.354',
+        },
+      }),
+    })
+    assert.equal(behind.version.state, 'warn')
+    assert.equal(behind.version.recommended, true)
+    assert.equal(behind.version.recommendedVersion, '2.1.358')
+    assert.deepEqual(behind.version.providers, ['claude'])
+    assert.deepEqual(behind.version.fix, { kind: 'install-compat', provider: 'claude' })
+
+    const installedInactive = deriveEnvironmentHealth({
+      ...base,
+      cliCompatStatus: compat({
+        claude: {
+          compatibleVersion: '2.1.358',
+          minCompatibleVersion: '2.1.354',
+          installed: true,
+          active: false,
+          systemVersion: '2.1.354',
+        },
+      }),
+    })
+    assert.equal(installedInactive.version.recommended, true)
+    assert.deepEqual(installedInactive.version.fix, { kind: 'activate-compat', provider: 'claude' })
+
+    // 超出区间的严重问题优先于「低于推荐版」。
+    const both = deriveEnvironmentHealth({
+      ...base,
+      cliCompatStatus: compat({
+        claude: { compatibleVersion: '2.1.358', minCompatibleVersion: '2.1.354', systemVersion: '2.1.354' },
+        codex: { compatibleVersion: '0.177.3', systemVersion: '0.170.0' },
+      }),
+    })
+    assert.equal(both.version.recommended, undefined)
+    assert.deepEqual(both.version.providers, ['codex'])
+    assert.deepEqual(both.version.fix, { kind: 'install-compat', provider: 'codex' })
+
+    const aligned = deriveEnvironmentHealth({
+      ...base,
+      cliCompatStatus: compat({
+        claude: { compatibleVersion: '2.1.358', minCompatibleVersion: '2.1.354', systemVersion: '2.1.358' },
+      }),
+    })
+    assert.equal(aligned.version.state, 'ok')
+  })
+
   it('ignores providers that are not installed when judging version compatibility', () => {
     const health = deriveEnvironmentHealth({
       onboardingStatus: onboarding(true, false),

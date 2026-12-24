@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import {
+  cliCompatBehindRecommended,
   cliCompatNeedsAction,
   isCliVersionInRange,
   type CliCompatEntry,
@@ -13,14 +14,16 @@ import { AppButton } from './AppButton'
 const texts = {
   'zh-CN': {
     title: 'CLI 兼容版本',
-    note: '本版本 IDE 已验证兼容下列 CLI 版本区间，区间内的 CLI 无需更新。一键下载会把推荐版本装在 IDE 数据目录，不影响系统全局 CLI，并自动切换为使用兼容版。',
+    note: '本版本 IDE 已验证兼容下列 CLI 版本区间；区间内可用，但低于推荐版本时建议更新对齐（更新 IDE 后推荐版本可能提高）。一键下载会把推荐版本装在 IDE 数据目录，不影响系统全局 CLI，并自动切换为使用兼容版。',
     compatible: '兼容版本',
     system: '系统 CLI',
     notFound: '未找到',
     using: '当前使用',
     usingCompat: '兼容版',
     usingSystem: '系统 CLI',
-    systemIsCompat: '（已是兼容版本，无需切换）',
+    systemIsCompat: '（已是推荐版本）',
+    systemBehind: '（低于推荐版本，建议更新）',
+    compatBehind: '（低于推荐版本，建议更新）',
     download: '下载兼容版并切换',
     downloading: '下载中…',
     useCompat: '切换到兼容版',
@@ -30,7 +33,7 @@ const texts = {
   },
   en: {
     title: 'CLI compatibility',
-    note: 'This IDE build is verified against the CLI version ranges below; any CLI inside the range needs no update. One click downloads the recommended version into the IDE data folder (your global CLI is untouched) and switches to it.',
+    note: 'This IDE build is verified against the CLI version ranges below. CLIs inside the range still work, but one below the recommended version should be updated to match (the recommended version can rise after an IDE update). One click downloads the recommended version into the IDE data folder (your global CLI is untouched) and switches to it.',
     compatible: 'Compatible',
     system: 'System CLI',
     notFound: 'not found',
@@ -38,7 +41,9 @@ const texts = {
     usingCompat: 'compatible build',
     usingSystem: 'system CLI',
     download: 'Download & switch',
-    systemIsCompat: ' (already the compatible version, nothing to do)',
+    systemIsCompat: ' (already the recommended version)',
+    systemBehind: ' (below the recommended version, update advised)',
+    compatBehind: ' (below the recommended version, update advised)',
     downloading: 'Downloading…',
     useCompat: 'Use compatible build',
     useSystem: 'Use system CLI',
@@ -121,9 +126,11 @@ export function CliCompatSettings({
         const running = entry.task?.status === 'running'
         const minVersion = entry.minCompatibleVersion ?? entry.compatibleVersion
         const activeInRange = isCliVersionInRange(entry.activeVersion, minVersion, entry.compatibleVersion)
+        const needsAction = cliCompatNeedsAction(entry)
+        const behind = cliCompatBehindRecommended(entry)
         const inUse = entry.activeVersion
-          ? `${text.usingCompat} v${entry.activeVersion}${activeInRange ? '' : text.outdated.replace('{v}', entry.activeVersion)}`
-          : `${text.usingSystem}${cliCompatNeedsAction(entry) ? '' : text.systemIsCompat}`
+          ? `${text.usingCompat} v${entry.activeVersion}${activeInRange ? (behind ? text.compatBehind : '') : text.outdated.replace('{v}', entry.activeVersion)}`
+          : `${text.usingSystem}${needsAction ? '' : behind ? text.systemBehind : text.systemIsCompat}`
 
         return (
           <div key={entry.provider} className="cli-compat-row" data-provider={entry.provider}>
@@ -134,7 +141,7 @@ export function CliCompatSettings({
               {` · ${text.using}: ${inUse}`}
             </p>
             <div className="settings-actions">
-              {cliCompatNeedsAction(entry) && (!entry.installed || !entry.active) ? (
+              {(needsAction || behind) && (!entry.installed || !entry.active) ? (
                 entry.installed ? (
                   <AppButton
                     type="button"

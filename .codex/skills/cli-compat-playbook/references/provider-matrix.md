@@ -7,7 +7,7 @@
 
 | 维度 | Claude Code | Codex CLI | Gemini CLI |
 |---|---|---|---|
-| 推荐 / 最低版本 | 2.1.357 / 2.1.354 | 0.177.3 / 0.177.3 | 0.72.0 / 0.24.0 |
+| 推荐 / 最低版本 | 2.1.358 / 2.1.354 | 0.177.3 / 0.177.3 | 0.72.0 / 0.24.0 |
 | 无头模式 | `-p --output-format stream-json --include-partial-messages` | `codex exec` / `codex app-server` | `-o stream-json` |
 | 长驻 / 插话 | keepalive + `--input-format stream-json` | app-server + `turn/steer` | 单次进程，无插话 / 无软中断 |
 | prompt 传递 | 位置参数（必须在可变参数之后） | app-server JSON-RPC | stdin（不走 `-p`） |

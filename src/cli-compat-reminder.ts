@@ -1,4 +1,4 @@
-import { cliCompatNeedsAction, type CliCompatEntry } from '../shared/cli-compat'
+import { cliCompatNeedsPrompt, type CliCompatEntry } from '../shared/cli-compat'
 
 export const reminderKey = (entry: CliCompatEntry) =>
   ['cli-reminder', entry.provider, entry.activeVersion ?? entry.systemVersion,
@@ -6,5 +6,5 @@ export const reminderKey = (entry: CliCompatEntry) =>
 
 export const shouldRemind = (entry: CliCompatEntry, decision: string | null, now: number) =>
   Boolean((entry.activeVersion ?? entry.systemVersion)?.match(/\d+\.\d+/)) &&
-  entry.task?.status !== 'running' && cliCompatNeedsAction(entry) &&
+  entry.task?.status !== 'running' && cliCompatNeedsPrompt(entry) &&
   decision !== 'confirmed' && !(Number(decision) > now)

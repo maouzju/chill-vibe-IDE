@@ -1,5 +1,5 @@
 ﻿import { useEffect, useState } from 'react'
-import type { CliCompatStatus } from '../../shared/cli-compat'
+import { cliCompatNeedsAction, type CliCompatStatus } from '../../shared/cli-compat'
 import type { AppLanguage } from '../../shared/schema'
 import { reminderKey, shouldRemind } from '../cli-compat-reminder'
 import { AppButton } from './AppButton'
@@ -37,6 +37,7 @@ export function CliCompatReminder({ status, language, onSettings }: {
   }, [])
 
   if (!group) return null
+  const severe = pending.some(cliCompatNeedsAction)
   const dismiss = (permanent: boolean, timestamp: number) => {
     const decision = permanent ? 'confirmed' : String(timestamp + 86_400_000)
     for (const entry of pending) {
@@ -53,14 +54,18 @@ export function CliCompatReminder({ status, language, onSettings }: {
     <aside className="cli-reminder" aria-live="polite" data-testid="cli-reminder">
       <strong>{confirm
         ? (zh ? '关闭这些版本的提醒？' : 'Stop reminders for these versions?')
-        : (zh ? '当前 CLI 版本未经验证' : 'Unverified CLI versions')}</strong>
+        : severe
+          ? (zh ? '当前 CLI 版本未经验证' : 'Unverified CLI versions')
+          : (zh ? '建议把 CLI 更新到推荐版本' : 'Recommended CLI update available')}</strong>
       {pending.map(entry => (
         <div key={entry.provider}>
           {names[entry.provider]} {entry.activeVersion ?? entry.systemVersion}
           {zh ? ' · 推荐 ' : ' · Recommended: '}{entry.compatibleVersion}
         </div>
       ))}
-      <div>{zh ? '使用当前版本可能无法发送消息或恢复会话。' : 'Sending messages or resuming sessions may fail.'}</div>
+      <div>{severe
+        ? (zh ? '使用当前版本可能无法发送消息或恢复会话。' : 'Sending messages or resuming sessions may fail.')
+        : (zh ? '当前版本仍可用，但新版 Chill Vibe 已对齐更新的 CLI，建议一键更新对齐推荐版本。' : 'Your CLI still works, but this Chill Vibe build targets a newer one. Updating to the recommended version is advised.')}</div>
       <div className="cli-reminder-actions">
         {confirm ? <>
           <AppButton onClick={() => setConfirming('')}>{zh ? '取消' : 'Cancel'}</AppButton>

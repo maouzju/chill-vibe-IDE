@@ -45,8 +45,11 @@ const describe = (
   if (light.task?.status === 'failed') {
     return text.detail.compatFailed(light.task.message)
   }
-  return light.state === 'ok'
-    ? text.detail.versionOk
+  if (light.state === 'ok') {
+    return text.detail.versionOk
+  }
+  return light.recommended
+    ? text.detail.versionRecommended(names(light.providers), light.recommendedVersion ?? '')
     : text.detail.versionMismatch(names(light.providers))
 }
 
@@ -88,7 +91,9 @@ export function EnvironmentHealthCard({ language, health, pending, onFix, onRefr
                 <strong>{text[key]}</strong>
                 <span className="settings-note">{describe(key, light, language, text)}</span>
               </div>
-              <span className="settings-health-state">{text.state[light.state]}</span>
+              <span className="settings-health-state">
+                {light.recommended ? text.state.recommended : text.state[light.state]}
+              </span>
               {light.fix ? (
                 <AppButton
                   tone="primary"

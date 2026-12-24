@@ -52,6 +52,7 @@ const zh = {
       warn: '需要处理',
       error: '有问题',
       unknown: '检测中',
+      recommended: '建议更新',
     },
     detail: {
       cliOk: 'Claude CLI 和 Codex CLI 都能用。',
@@ -62,6 +63,8 @@ const zh = {
       accountMissing: '请登录账号或填写 API key。',
       versionOk: '正在使用验证过的 CLI 版本。',
       versionMismatch: (provider: string) => `${provider} 的版本和本 IDE 验证过的不一致。`,
+      versionRecommended: (provider: string, recommended: string) =>
+        `${provider} 兼容但低于本 IDE 推荐的版本，建议更新到 v${recommended}。`,
       unknown: '正在检测……',
       compatDownloading: '正在下载兼容版，可能要一两分钟……',
       compatFailed: (reason: string) => `下载失败：${reason}`,
@@ -150,6 +153,7 @@ const en: typeof zh = {
       warn: 'Needs attention',
       error: 'Problem',
       unknown: 'Checking',
+      recommended: 'Update recommended',
     },
     detail: {
       cliOk: 'Both Claude CLI and Codex CLI are available.',
@@ -160,6 +164,8 @@ const en: typeof zh = {
       accountMissing: 'Sign in or enter an API key.',
       versionOk: 'Using the verified CLI versions.',
       versionMismatch: (provider: string) => `${provider} is not on the version this IDE was verified with.`,
+      versionRecommended: (provider: string, recommended: string) =>
+        `${provider} works but is older than the version this IDE recommends. Update to v${recommended}.`,
       unknown: 'Checking…',
       compatDownloading: 'Downloading the compatible build, this can take a minute or two…',
       compatFailed: (reason: string) => `Download failed: ${reason}`,

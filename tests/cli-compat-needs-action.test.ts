@@ -2,7 +2,9 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import {
+  cliCompatBehindRecommended,
   cliCompatNeedsAction,
+  cliCompatNeedsPrompt,
   compareCliVersions,
   isCliVersionInRange,
   compatibleCliVersions,
@@ -101,7 +103,33 @@ test('claude compat floor covers the CLI version Opus 5.6 and Sonnet 5.6 require
   assert.equal(
     cliCompatNeedsAction({ ...base, compatibleVersion: version, minCompatibleVersion: minVersion, systemVersion: '2.1.354' }),
     false,
+    '2.1.354 stays usable inside the range',
   )
+  // 但 2.1.354 低于推荐版，升级 IDE 后要建议对齐推荐版（2026-12-24 用户要求）。
+  assert.equal(
+    cliCompatBehindRecommended({ ...base, compatibleVersion: version, minCompatibleVersion: minVersion, systemVersion: '2.1.354' }),
+    true,
+  )
+  assert.equal(
+    cliCompatBehindRecommended({ ...base, compatibleVersion: version, minCompatibleVersion: minVersion, systemVersion: version }),
+    false,
+  )
+  assert.equal(
+    cliCompatNeedsPrompt({ ...base, compatibleVersion: version, minCompatibleVersion: minVersion, systemVersion: '2.1.354' }),
+    true,
+  )
+})
+
+test('behind-recommended covers in-range older CLI but never out-of-range or missing ones', () => {
+  const older = { ...ranged, systemVersion: '2.1.280' }
+  assert.equal(cliCompatBehindRecommended(older), true)
+  assert.equal(cliCompatBehindRecommended({ ...ranged, systemVersion: '2.1.284' }), false)
+  assert.equal(cliCompatBehindRecommended({ ...ranged, systemVersion: '2.1.279' }), false)
+  assert.equal(cliCompatBehindRecommended({ ...ranged, systemVersion: '2.1.285' }), false)
+  assert.equal(cliCompatBehindRecommended({ ...ranged, systemVersion: null }), false)
+  // 旧兼容副本在区间内同理。
+  assert.equal(cliCompatBehindRecommended({ ...ranged, activeVersion: '2.1.282', systemVersion: null }), true)
+  assert.equal(cliCompatBehindRecommended({ ...ranged, activeVersion: '2.1.284', systemVersion: '2.1.280' }), false)
 })
 
 import { reminderKey, shouldRemind } from '../src/cli-compat-reminder.ts'
@@ -113,6 +141,11 @@ test('compat reminder requires a known mismatch and expires only temporary dismi
   assert.equal(shouldRemind(old, '101', 101), true)
   assert.equal(shouldRemind(old, 'confirmed', 999999999), false)
   assert.equal(shouldRemind(base, null, 100), false)
+  // 区间内但低于推荐版本也要提醒；换了推荐版本号后旧的「不再提醒」不再压住它。
+  const behind = { ...ranged, systemVersion: '2.1.280' }
+  assert.equal(shouldRemind(behind, null, 100), true)
+  assert.notEqual(reminderKey(behind), reminderKey({ ...behind, compatibleVersion: '2.1.300' }))
+  assert.equal(shouldRemind(behind, 'confirmed', 100), false)
   assert.equal(shouldRemind({ ...old, systemVersion: null }, null, 100), false)
   assert.equal(shouldRemind({ ...old, active: true, activeVersion: base.compatibleVersion }, null, 100), false)
   assert.equal(shouldRemind({ ...old, task: { status: 'running', message: '' } }, null, 100), false)

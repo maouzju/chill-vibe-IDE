@@ -1,5 +1,6 @@
 ﻿# Codex CLI 能力追平任务
 
+- [x] 用 provider 测试区分生成链接、查看记录与正文贴图，改写生成结果消息，验证点击预览。
 - [x] 对照本机 Codex CLI 0.130.0 help / app-server schema，确认缺口。
 - [x] 写 SPEC，限定第一片补齐范围。
 - [x] 加红测：Codex app-server payload 支持 on-request 审批和 workspace-write 网络开关。

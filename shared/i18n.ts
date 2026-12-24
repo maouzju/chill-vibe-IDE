@@ -691,6 +691,11 @@ type LocaleText = {
 
   // App Update
   settingsGroupUpdate: string
+  imageGenerated: string
+  updateDesktopOnly: string
+  updateReminderToggle: string
+  updateView: string
+  updateDismiss: string
   updateChecking: string
   updateAvailable: (version: string) => string
   updateDownloading: (percent: number) => string
@@ -1481,6 +1486,11 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
     automationBoardMessagesTruncated: (hidden) => `上方还有 ${hidden} 条，拖出为 tab 可查看全部`,
 
     settingsGroupUpdate: '应用更新',
+    imageGenerated: '已生成图片',
+    updateDesktopOnly: '请在桌面端检查和安装更新。',
+    updateReminderToggle: '有新版本时提醒我',
+    updateView: '查看更新',
+    updateDismiss: '不再提醒此版本',
     updateChecking: '正在检查更新...',
     updateAvailable: (version) => `发现新版本 ${version}`,
     updateDownloading: (percent) => `正在下载更新... ${percent}%`,
@@ -2301,6 +2311,11 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
     automationBoardMessagesTruncated: (hidden) => `${hidden} earlier message(s) hidden — pop out as a tab to see all`,
 
     settingsGroupUpdate: 'App Update',
+    imageGenerated: 'Image generated',
+    updateDesktopOnly: 'Open the desktop app to check for and install updates.',
+    updateReminderToggle: 'Notify me about new versions',
+    updateView: 'View update',
+    updateDismiss: 'Dismiss this version',
     updateChecking: 'Checking for updates...',
     updateAvailable: (version) => `Version ${version} is available`,
     updateDownloading: (percent) => `Downloading update... ${percent}%`,

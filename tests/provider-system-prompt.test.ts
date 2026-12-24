@@ -4934,7 +4934,7 @@ const expectedCodexImageReview = [
   { kind: 'assistant_message', itemId: 'result', content: '![result](C:/Users/demo/view.png)' },
 ]
 
-test('codex app-server keeps repeated image views in tools and publishes generated and explicit images', async () => {
+test('codex app-server keeps repeated image views in tools and links generated files without changing explicit images', async () => {
   const events = await withFakeProviderCommand(
     'codex',
     buildFakeCodexImageItemsScript(),
@@ -4952,14 +4952,14 @@ test('codex app-server keeps repeated image views in tools and publishes generat
     {
       kind: 'assistant_message',
       itemId: 'exec-gen-1',
-      content: '![图片](C:/Users/demo/.codex/generated_images/s/exec-gen-1.png)',
+      content: '[已生成图片](C:/Users/demo/.codex/generated_images/s/exec-gen-1.png)',
     },
     ...expectedCodexImageReview,
     { kind: 'done' },
   ])
 })
 
-test('codex app-server localizes the inline image alt text for English UI', async () => {
+test('codex app-server localizes the generated image link for English UI', async () => {
   const events = await withFakeProviderCommand(
     'codex',
     buildFakeCodexImageItemsScript(),
@@ -4977,7 +4977,7 @@ test('codex app-server localizes the inline image alt text for English UI', asyn
     {
       kind: 'assistant_message',
       itemId: 'exec-gen-1',
-      content: '![Image](C:/Users/demo/.codex/generated_images/s/exec-gen-1.png)',
+      content: '[Image generated](C:/Users/demo/.codex/generated_images/s/exec-gen-1.png)',
     },
     ...expectedCodexImageReview,
     { kind: 'done' },
@@ -5019,7 +5019,7 @@ test('codex app-server escapes angle brackets in image markdown destinations', a
     {
       kind: 'assistant_message',
       itemId: 'exec-gen-1',
-      content: '![图片](<C:/Users/demo/a%3Cb.png>)',
+      content: '[已生成图片](<C:/Users/demo/a%3Cb.png>)',
     },
     ...expectedCodexImageReview,
     { kind: 'done' },
@@ -5040,8 +5040,8 @@ test('codex app-server persists inline imageGeneration base64 into the attachmen
       )
       const message = captured.find((event) => event.kind === 'assistant_message')
       const content = message?.kind === 'assistant_message' ? message.content : ''
-      const match = content.match(/^!\[图片\]\((.+)\)$/)
-      assert.ok(match?.[1], `expected a markdown image, got: ${content}`)
+      const match = content.match(/^\[已生成图片\]\((.+)\)$/)
+      assert.ok(match?.[1], `expected a generated image link, got: ${content}`)
       const dataDir = process.env.CHILL_VIBE_DATA_DIR ?? ''
       const written = await readdir(path.join(dataDir, 'attachments'))
       assert.ok(written.some((name) => name.startsWith('codex-image-') && name.endsWith('.png')), `expected an image attachment, got: ${written.join(', ')}`)

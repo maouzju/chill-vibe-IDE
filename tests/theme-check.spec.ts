@@ -4051,6 +4051,11 @@ test('settings panel lands on the basics view with a left nav and a single colum
   await expect(visibleGroups.getByRole('heading', { name: /默认模型|Default model/ })).toBeVisible()
   await expect(visibleGroups.getByRole('heading', { name: /应用更新|App Update/ })).toBeVisible()
 
+  const updates = settingsPanel.locator('#settings-item-update')
+  await expect(updates.getByRole('checkbox')).toHaveCount(0)
+  await expect(updates.getByRole('button')).toBeDisabled()
+  await expect(updates.getByRole('status')).toContainText(/桌面端|desktop app/i)
+
   // 健康卡在最上面：缺 Codex CLI → CLI 灯黄 + 一键安装。
   const healthCard = page.getByTestId('settings-health-card')
   await expect(healthCard.locator('[data-health="cli"]')).toHaveAttribute('data-state', 'warn')
@@ -11577,3 +11582,96 @@ for (const theme of ['dark', 'light'] as const) {
     await expect(shell.locator('.message-entry-system')).toHaveCount(0)
   })
 }
+
+test.describe('desktop application updates', () => {
+  for (const theme of ['dark', 'light'] as const) {
+    test(`app update reminder in ${theme}`, async ({ page }) => {
+      const state = createMockState()
+      state.settings.theme = theme
+      state.settings.language = 'zh-CN'
+      await mockAppApis(page, { state })
+      await page.clock.install()
+      await page.addInitScript(() => {
+        const api = window.electronAPI!
+        api.getAppVersion = async () => '0.22.45'
+        api.checkForUpdate = async () => {
+          const latestVersion = localStorage.getItem('mock-release') ?? '0.22.46'
+          return { hasUpdate: true, latestVersion, assetUrl: latestVersion }
+        }
+        api.downloadUpdate = async url => {
+          sessionStorage.setItem('downloads', String(Number(sessionStorage.getItem('downloads')) + 1))
+          return url
+        }
+        api.onUpdateDownloadProgress = () => () => {}
+      })
+      await page.setViewportSize({ width: theme === 'light' ? 1280 : 390, height: 800 })
+      await page.goto(appUrl)
+      const notice = page.locator('.app-update-notice')
+      await expect(notice).toContainText('0.22.46', { timeout: 10000 })
+      await expect(notice).toHaveScreenshot(`app-update-notice-${theme}.png`)
+      await notice.getByRole('button', { name: '不再提醒此版本' }).click()
+      await expect(notice).toHaveCount(0)
+      await page.reload()
+      await expect.poll(() => page.evaluate(() => sessionStorage.getItem('downloads'))).toBe('2')
+      await page.clock.fastForward('04:00:01')
+      await expect(notice).toHaveCount(0)
+      await expect(page.evaluate(() => sessionStorage.getItem('downloads'))).resolves.toBe('2')
+      await page.evaluate(() => localStorage.setItem('mock-release', '0.22.47'))
+      await page.clock.fastForward('04:00:01')
+      await expect(notice).toContainText('0.22.47')
+      await notice.getByRole('button', { name: '查看更新' }).click()
+      const toggle = page.getByRole('checkbox', { name: '有新版本时提醒我' })
+      await expect(toggle).toBeVisible()
+      await expect(page.locator('#settings-item-update')).toHaveScreenshot(`app-update-settings-${theme}.png`)
+      await toggle.uncheck()
+      await page.evaluate(() => localStorage.setItem('mock-release', '0.22.48'))
+      await page.reload()
+      await expect.poll(() => page.evaluate(() => sessionStorage.getItem('downloads'))).toBe('4')
+      await expect(notice).toHaveCount(0)
+    })
+  }
+
+  test('app update after sleep keeps the ready installer usable during a slow recheck', async ({ page }) => {
+    await mockAppApis(page)
+    await page.clock.install()
+    await page.addInitScript(() => {
+      const api = window.electronAPI!
+      api.getAppVersion = async () => '0.22.45'
+      api.onUpdateDownloadProgress = () => () => {}
+      api.downloadUpdate = async url => {
+        sessionStorage.setItem('download', url)
+        return 'ready.zip'
+      }
+      api.installUpdate = async path => { sessionStorage.setItem('installed', path) }
+      let checks = 0
+      api.checkForUpdate = async () => {
+        sessionStorage.setItem('checks', String(++checks))
+        if (checks === 1) return { hasUpdate: false }
+        if (checks === 2) return { hasUpdate: true, latestVersion: '0.22.46', assetUrl: 'release.zip' }
+        if (checks === 3) throw new Error('offline')
+        return new Promise(resolve => window.addEventListener('finish-probe', () => {
+          resolve({ hasUpdate: true, latestVersion: '0.22.47', assetUrl: 'next.zip' })
+        }, { once: true }))
+      }
+    })
+    await page.goto(appUrl)
+    await expect.poll(() => page.evaluate(() => sessionStorage.getItem('checks'))).toBe('1')
+    const notice = page.locator('.app-update-notice')
+    await expect(notice).toHaveCount(0)
+    await page.clock.setSystemTime(new Date(Date.now() + 5 * 3600000))
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await notice.getByRole('button').first().click()
+    const install = page.locator('#settings-item-update .is-ready button')
+    await expect(install).toBeVisible()
+    for (const count of ['3', '4']) {
+      await page.clock.fastForward('04:00:02')
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+      await expect.poll(() => page.evaluate(() => sessionStorage.getItem('checks'))).toBe(count)
+      await expect(install).toBeVisible()
+    }
+    await install.click()
+    await expect.poll(() => page.evaluate(() => sessionStorage.getItem('installed'))).toBe('ready.zip')
+    await page.evaluate(() => window.dispatchEvent(new Event('finish-probe')))
+    expect(await page.evaluate(() => sessionStorage.getItem('download'))).toBe('release.zip')
+  })
+})

@@ -20949,3 +20949,51 @@ body.is-col-resizing .automation-board-lane-resize-handle::after {
   gap: 6px;
   margin-top: 12px;
 }
+
+.app-update-notice {
+  position: fixed;
+  /* Keep the workspace and card tab controls accessible. */
+  top: 112px;
+  right: 16px;
+  z-index: 39;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100vw - 32px);
+  box-sizing: border-box;
+  padding: 8px 8px 8px 16px;
+  background: var(--surface-1);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--shadow-md);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.app-update-notice:has(~ .cli-reminder) {
+  display: none;
+}
+
+.app-update-notice button {
+  flex: none;
+  padding: 4px 6px;
+  color: var(--accent);
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  font: inherit;
+  cursor: pointer;
+}
+
+.app-update-notice button:last-child {
+  color: var(--text-secondary);
+  font-size: 18px;
+  line-height: 20px;
+}
+
+.app-update-notice button:hover,
+.app-update-notice button:focus-visible {
+  background: var(--surface-2);
+  color: var(--text);
+}

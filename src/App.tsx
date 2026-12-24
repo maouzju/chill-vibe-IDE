@@ -1,3 +1,4 @@
+import { useAppUpdate } from './use-app-update'
 import { archiveCopy, reflectionCopy } from '../shared/i18n'
 import { applyClaudeAgentStatusPush } from '../shared/claude-agent-push'
 import { CLI_MISSING_EVENT, dispatchCliMissing, getCliMissingCopy, shouldPromptCliMissing, type CliMissingEventDetail } from './cli-missing-prompt'
@@ -229,16 +230,10 @@ import {
   toggleMaximizeWindow,
   type ProxyStatsCounts,
   type ProxyStatsSummary,
-  type UpdateCheckResult,
-  getAppVersion,
-  checkForUpdate,
   clearUserData,
   dismissRecentCrashRecovery,
-  downloadUpdate,
   fetchFileList,
-  installUpdate,
   searchFiles,
-  onUpdateDownloadProgress,
   resolveStateRecoveryOption,
   searchCities,
   type CitySuggestion,
@@ -641,16 +636,6 @@ const findSessionRestoreColumnId = (state: AppState, entry: Pick<SessionHistoryE
   state.columns.find(
     (column) => normalizeWorkspaceHistoryKey(column.workspacePath) === normalizeWorkspaceHistoryKey(entry.workspacePath),
   )?.id ?? state.columns[0]?.id
-
-// The update banner used to show one generic sentence for every failure, so a stalled
-// download and a missing release asset looked identical and there was nothing to act on.
-// IPC wraps the real message in "Error invoking remote method '…': Error: …" — strip that
-// scaffolding so the user sees the actual reason.
-const describeUpdateDownloadError = (error: unknown) => {
-  const raw = error instanceof Error ? error.message : String(error)
-  const unwrapped = raw.replace(/^Error invoking remote method '[^']*':\s*/, '')
-  return unwrapped.replace(/^(?:Error|Uncaught \w*Error):\s*/, '').trim() || raw
-}
 
 const getStateRecoveryOptionLabel = (
   language: AppState['settings']['language'],
@@ -1070,11 +1055,11 @@ function App() {
   const [draggingDockedChipId, setDraggingDockedChipId] = useState<string | null>(null)
   const [dockInsertion, setDockInsertion] = useState<DockInsertion | null>(null)
   const topbarTabListRef = useRef<HTMLDivElement>(null)
-  const [updateStatus, setUpdateStatus] = useState<'idle' | 'checking' | 'downloading' | 'ready' | 'installing' | 'no-update' | 'error'>('idle')
-  const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null)
-  const [downloadProgress, setDownloadProgress] = useState(0)
-  const [downloadedUpdatePath, setDownloadedUpdatePath] = useState<string | null>(null)
-  const [updateDownloadError, setUpdateDownloadError] = useState<string | null>(null)
+  const {
+    canCheckForUpdates, appVersion, updateStatus, updateResult, downloadProgress, updateDownloadError,
+    handleCheckForUpdate, handleInstallUpdate, reminderVersion, dismissReminder,
+    remindersEnabled, setRemindersEnabled,
+  } = useAppUpdate()
   const [codexFastModeDialogOpen, setCodexFastModeDialogOpen] = useState(false)
   const [remoteMonitorDialogOpen, setRemoteMonitorDialogOpen] = useState(false)
   const [remoteMonitorInfo, setRemoteMonitorInfo] = useState<RemoteMonitorStartResponse | null>(null)
@@ -1124,7 +1109,6 @@ function App() {
     [],
   )
   const workspaceOpenRequestRef = useRef(new Map<string, string>())
-  const [appVersion, setAppVersion] = useState('')
   const [weatherCityDraft, setWeatherCityDraft] = useState('')
   const [weatherCitySuggestions, setWeatherCitySuggestions] = useState<CitySuggestion[]>([])
   const [weatherCitySuggestionsOpen, setWeatherCitySuggestionsOpen] = useState(false)
@@ -1845,56 +1829,6 @@ function App() {
   }, [routingOpen, routingSubTab, proxyStatsRange])
 
   useEffect(() => {
-    let cancelled = false
-
-    void getAppVersion().then((version) => {
-      if (!cancelled) setAppVersion(version)
-    }).catch(() => undefined)
-
-    setUpdateStatus('checking')
-    void checkForUpdate().then((result) => {
-      if (cancelled) return
-      setUpdateResult(result)
-
-      if (result.error) {
-        setUpdateStatus('error')
-        return
-      }
-
-        if (result.hasUpdate && result.assetUrl) {
-          setUpdateStatus('downloading')
-          setDownloadProgress(0)
-          setUpdateDownloadError(null)
-          void downloadUpdate(result.assetUrl).then((path) => {
-            if (cancelled) return
-            setDownloadedUpdatePath(path)
-            setUpdateStatus('ready')
-          }).catch((error: unknown) => {
-            if (cancelled) return
-            setUpdateDownloadError(describeUpdateDownloadError(error))
-            setUpdateStatus('error')
-        })
-      } else {
-        setUpdateStatus('no-update')
-      }
-    }).catch(() => {
-      if (!cancelled) setUpdateStatus('error')
-    })
-
-    return () => {
-      cancelled = true
-    }
-  }, [])
-
-  useEffect(() => {
-    if (updateStatus !== 'downloading') return
-    const unsubscribe = onUpdateDownloadProgress((progress) => {
-      setDownloadProgress(progress)
-    })
-    return unsubscribe
-  }, [updateStatus])
-
-  useEffect(() => {
     if (!clearUserDataDialogOpen) {
       return
     }
@@ -1935,43 +1869,6 @@ function App() {
       document.body.style.overflow = previousOverflow
     }
   }, [codexFastModeDialogOpen])
-
-  const handleCheckForUpdate = useCallback(() => {
-    setUpdateStatus('checking')
-    setDownloadProgress(0)
-    setDownloadedUpdatePath(null)
-    setUpdateDownloadError(null)
-
-    void checkForUpdate().then((result) => {
-      setUpdateResult(result)
-
-      if (result.error) {
-        setUpdateStatus('error')
-        return
-      }
-
-      if (result.hasUpdate && result.assetUrl) {
-        setUpdateStatus('downloading')
-        // A retry resumes from the .part file the failed attempt left in temp, so the
-        // bar legitimately starts somewhere above zero — do not reset it here.
-        void downloadUpdate(result.assetUrl).then((path) => {
-          setDownloadedUpdatePath(path)
-          setUpdateStatus('ready')
-        }).catch((error: unknown) => {
-          setUpdateDownloadError(describeUpdateDownloadError(error))
-          setUpdateStatus('error')
-        })
-      } else {
-        setUpdateStatus('no-update')
-      }
-    }).catch(() => setUpdateStatus('error'))
-  }, [])
-
-  const handleInstallUpdate = useCallback(() => {
-    if (!downloadedUpdatePath) return
-    setUpdateStatus('installing')
-    void installUpdate(downloadedUpdatePath).catch(() => setUpdateStatus('error'))
-  }, [downloadedUpdatePath])
 
   const openClearUserDataDialog = useCallback(() => {
     setClearUserDataDialogOpen(true)
@@ -14183,6 +14080,21 @@ function App() {
           <p className="settings-note">{text.updateCurrentVersion(appVersion)}</p>
         ) : null}
 
+        {canCheckForUpdates ? (
+          <label className="settings-toggle">
+            <span>{text.updateReminderToggle}</span>
+            <input
+              type="checkbox"
+              checked={remindersEnabled}
+              onChange={event => setRemindersEnabled(event.target.checked)}
+            />
+          </label>
+        ) : (
+          <div className="update-banner" role="status">
+            <span>{text.updateDesktopOnly}</span>
+          </div>
+        )}
+
         {updateStatus === 'checking' ? (
           <div className="update-banner is-checking" role="status">
             <span>{text.updateChecking}</span>
@@ -14235,7 +14147,7 @@ function App() {
         <div className="settings-actions">
           <AppButton
             type="button"
-            disabled={updateStatus === 'checking' || updateStatus === 'downloading' || updateStatus === 'installing'}
+            disabled={!canCheckForUpdates || updateStatus === 'checking' || updateStatus === 'downloading' || updateStatus === 'installing'}
             onClick={handleCheckForUpdate}
           >
             {text.updateCheckNow}
@@ -15563,6 +15475,18 @@ function App() {
         </div>
       ) : null}
 
+      {reminderVersion && !settingsOpen && !onboardingOpen && (
+        <aside className="app-update-notice" role="status">
+          <span>{text.updateAvailable(reminderVersion)}</span>
+          <button type="button" onClick={() => {
+            dismissReminder()
+            setActiveTopTab('settings')
+            focusSettingsItem('update')
+          }}>{text.updateView}</button>
+          <button type="button" aria-label={text.updateDismiss} title={text.updateDismiss}
+            onClick={dismissReminder}>×</button>
+        </aside>
+      )}
       {activeTab === 'ambience' && !onboardingOpen && cliCompatStatus && (
         <CliCompatReminder
           status={cliCompatStatus}

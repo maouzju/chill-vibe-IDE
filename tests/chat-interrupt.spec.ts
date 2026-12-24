@@ -2669,6 +2669,8 @@ test('reused ask-user itemId does not inherit an earlier answered state', async 
     `stop:${mock.requestStreamId(0)}`,
     'message:Deep',
   ])
+  // The stop route emits done after its HTTP response; let that callback finish before teardown.
+  await page.unrouteAll({ behavior: 'wait' })
 })
 
 test('reused ask-user itemId does not inherit an unsubmitted draft selection', async ({ page }) => {

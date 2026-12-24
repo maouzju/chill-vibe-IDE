@@ -985,6 +985,8 @@ A living list of traps that have wasted time before. **When you hit a new pitfal
 | 572 | Codex CLI 0.179.0 可连续 19 秒不转发工具参数增量，旧 90 秒首字时限也会截断首输出等了 302 秒才成功的请求。 | 按线程与回合关联代理活动，逐片续静默时钟，合并显示计数且不重置重试预算。应用管理的 CLI 和代理传输时限多留一分钟，见 `docs/specs/codex-silence`。 |
 | 573 | Windows 临时目录有时返回 8.3 短路径，`where.exe` 返回长路径，导致测试误选已安装的真实 CLI。 | 把测试 shim 目录用 `realpath` 展开后放进 PATH，启动前核对命令实际落在该目录。 |
 | 574 | Claude 2.1.322 的 API 错误既发合成 assistant 又发 result，重复续传还会把每次「继续」拼入下次请求。普通回滚可能丢掉压缩后的工具进度。 | 以协议标志分流报错；只在原生父链证实连续拒绝时裁剪副本。重启 CLI 会重发环境和 MCP 提示；用真实 CLI 加本地模拟端点验证常驻与重新启动两条路径，见 stream-recovery-feedback。 |
-| 575 | Codex 生成图可能不在正文里，但不能把看图也当发图。2026-12-24 实测一次检查复用同一临时路径 33 次。 | imageGeneration 转 Markdown（优先 savedPath，缺失时保存内联数据），imageView 走可展开的 Read 工具记录。重贴已有图片用正文 Markdown。测试用 method: item/completed 或 type: item.completed，混写会让负例假绿。守卫：codex-structured-output、provider-system-prompt。 |
+| 575 | Codex 查看、生成、主动贴图是三件事。2026-12-25 实测多轮改图会把每版中间稿都铺满聊天。 | imageGeneration 只发可点击的普通 Markdown 链接消息（优先 savedPath，缺失时保存内联数据），imageView 走可展开的 Read 工具记录。只有正文主动贴图才内嵌。测试用 method: item/completed 或 type: item.completed，混写会让负例假绿。守卫：codex-structured-output、provider-system-prompt、chat-file-reference-open。 |
 
 - 2026-12-23：自动反思是用户回合的附加检查。鞭策和循环取原回答、控制指令取最新回复；重启时检查可恢复流的字段白名单。见 auto-reflection。
+
+- 2026-12-25：后台复查更新和安装不能共用一个不可抢占的忙标志。模拟慢复查时「更新并重启」仍可见但点击被吞；安装应优先并作废迟到的复查结果。守卫：theme-check 的 desktop application updates。

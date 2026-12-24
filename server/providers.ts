@@ -21,6 +21,7 @@ import { getAttachmentsDir } from './app-paths.js'
 
 import {
   defaultAppLanguage,
+  getLocaleText,
   getProviderLabel,
   normalizeLanguage,
 } from '../shared/i18n.js'
@@ -2684,11 +2685,12 @@ const saveCodexInlineImage = (itemId: string, dataBase64: string): string | null
   }
 }
 
-const formatCodexImageMarkdown = (src: string, language: AppLanguage) => {
+// 中间稿只留可点开的消息；助手在正文主动贴出的成品仍按原文展示。
+const formatCodexGeneratedImageLink = (src: string, language: AppLanguage) => {
   const normalized = src.trim().replace(/\\/g, '/')
   const destination = /[\s()<>]/.test(normalized) ? `<${normalized.replace(/>/g, '%3E').replace(/</g, '%3C')}>` : normalized
-  const alt = language === 'en' ? 'Image' : '图片'
-  return `![${alt}](${destination})`
+  const label = getLocaleText(language).imageGenerated
+  return `[${label}](${destination})`
 }
 
 const buildCodexThreadStartParams = (request: ChatRequest, workspacePath: string) => ({
@@ -3453,7 +3455,7 @@ const launchCodexAppServerRun = async (
         if (!src) {
           continue
         }
-        const content = formatCodexImageMarkdown(src, language)
+        const content = formatCodexGeneratedImageLink(src, language)
         recordAssistantContentProgress(content, parsed.itemId)
         markVisibleStreamProgress()
         sink.onAssistantMessage({

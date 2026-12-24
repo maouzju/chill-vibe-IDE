@@ -10,14 +10,14 @@ const fileContent = Array.from({ length: 40 }, (_, index) => `const line${index 
 const installChatWithFileReference = async (
   page: Page,
   theme: 'dark' | 'light' = 'dark',
-  options: { fileMissing?: boolean; toolFilePath?: string } = {},
+  options: { fileMissing?: boolean; toolFilePath?: string; generatedImages?: boolean } = {},
 ) => {
   await installMockElectronBridge(page)
 
   let state = createPlaywrightState({
     version: 1 as const,
     settings: {
-      language: 'en',
+      language: options.generatedImages ? 'zh-CN' : 'en',
       theme,
       fontScale: 1,
       lineHeightScale: 1,
@@ -66,14 +66,17 @@ const installChatWithFileReference = async (
               {
                 id: 'assistant-1',
                 role: 'assistant',
-                content: '真正的耗时在 `src/sample.ts:12` 里，另见 `writeFileSync` 的调用。',
+                content: options.generatedImages
+                  ? '[已生成图片](<C:/Users/Test User/.codex/generated_images/s/draft (1).png>)'
+                  : '真正的耗时在 `src/sample.ts:12` 里，另见 `writeFileSync` 的调用。',
                 createdAt: new Date().toISOString(),
               },
               {
                 id: 'assistant-2',
                 role: 'assistant',
-                content:
-                  '网页查阅器已生成：[trash/card-viewer.html](trash/card-viewer.html)，产物都在 [导出目录](trash/feishu-card-export) 下。',
+                content: options.generatedImages
+                  ? '[已生成图片](C:/Users/demo/attachments/codex-image-final.png)'
+                  : '网页查阅器已生成：[trash/card-viewer.html](trash/card-viewer.html)，产物都在 [导出目录](trash/feishu-card-export) 下。',
                 createdAt: new Date().toISOString(),
               },
             ],
@@ -154,6 +157,32 @@ const installChatWithFileReference = async (
 
   await page.route('**/api/files/nearest-tsconfig', async (route) => {
     await route.fulfill({ json: { compilerOptions: null } })
+  })
+}
+
+for (const theme of ['dark', 'light'] as const) {
+  test(`generated image messages only open the requested preview in ${theme}`, async ({ page }) => {
+    await page.setViewportSize({ width: theme === 'dark' ? 640 : 1280, height: 780 })
+    await installChatWithFileReference(page, theme, { generatedImages: true })
+    await page.goto(appUrl)
+    const links = page.getByRole('link', { name: '已生成图片' })
+    await expect(links).toHaveCount(2)
+    await expect(page.locator('.message-content img')).toHaveCount(0)
+    const dialog = page.locator('.image-lightbox')
+    for (const [index, filename] of ['draft (1).png', 'codex-image-final.png'].entries()) {
+      if (index === 0) {
+        await links.first().focus()
+        await page.keyboard.press('Enter')
+      } else {
+        await links.nth(index).click()
+      }
+      await expect(dialog).toBeVisible()
+      const src = await dialog.locator('img').getAttribute('src')
+      expect(new URL(src!).searchParams.get('src')).toContain(filename)
+      await dialog.locator('.image-lightbox-close').click()
+      await expect(dialog).toBeHidden()
+    }
+    await expect(page.locator('.pane-tab')).toHaveCount(1)
   })
 }
 

@@ -88,6 +88,22 @@ test('claude compat floor covers the CLI version the default Fable 5.2 model req
   )
 })
 
+// 2026-12-24 官方发布说明：Opus 5.6 / Sonnet 5.6 自 CLI 2.1.354 起成为默认模型，官方建议 2.1.354+。
+//   默认卡就是 Opus 5.6，Sonnet 5.6 也在主/子代理列表里；2.1.322 旧兼容副本必须被提示升级。
+test('claude compat floor covers the CLI version Opus 5.6 and Sonnet 5.6 require', () => {
+  const { version, minVersion } = compatibleCliVersions.claude
+  assert.equal(compareCliVersions(minVersion, '2.1.354') >= 0, true)
+  assert.equal(compareCliVersions(version, minVersion) >= 0, true)
+  assert.equal(
+    cliCompatNeedsAction({ ...base, compatibleVersion: version, minCompatibleVersion: minVersion, systemVersion: '2.1.322' }),
+    true,
+  )
+  assert.equal(
+    cliCompatNeedsAction({ ...base, compatibleVersion: version, minCompatibleVersion: minVersion, systemVersion: '2.1.354' }),
+    false,
+  )
+})
+
 import { reminderKey, shouldRemind } from '../src/cli-compat-reminder.ts'
 
 test('compat reminder requires a known mismatch and expires only temporary dismissal', () => {

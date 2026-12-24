@@ -9,6 +9,10 @@ import type { Provider } from './schema.js'
 // version = 推荐版本（一键下载装它，也是兼容区间上限）；minVersion = 仍保证可用的最老版本。
 // 区间 [minVersion, version] 内的 CLI 一律不提示更新，用户不必跟着每个 IDE 版本升级 CLI。
 // 抬 version 时 minVersion 默认不动；只有当新代码真的依赖了新 CLI 才有的能力（参数/协议/工具）时才抬它。
+// 2026-12-24 claude 2.1.322→2.1.357：2.1.354 起 Opus 5.6 / Sonnet 5.6 成为官方默认模型（官方建议 2.1.354+），
+//   minVersion 随之抬到 2.1.354。2.1.357 实测：--help 只增 --allow-account-switch（83→84），用到的参数全在；
+//   stream-json 单发 + stream-json 输入常驻两轮、--resume、签名回传、Stop 钩子（background_tasks/session_crons）全通；
+//   Opus/Sonnet 5.6 原生报告 1M 窗口且 modelUsage 键去掉 [1m] 后缀（读取端按去后缀匹配），上游模型 ID 不带后缀。
 // 2026-12-23: probe-claude-signed-resume.mts — Claude 2.1.322 forwards signed, hidden
 // thinking across High → XHigh process replacement. No new CLI capability required.
 // 2026-12-11: Codex 0.177.3 true-CLI model/list exposes gpt-6.3-astra; 0.177.1/0.176.1 do not.
@@ -28,7 +32,7 @@ import type { Provider } from './schema.js'
 //   另验：--settings 注入的安全/完成边界钩子照常触发；续聊 result.total_cost_usd 两版都是整会话累计（非新版回归）；
 //   MCP 工具改为先 ToolSearch 再调用，tool_result 里多出 {type:'tool_reference'}，claude-tool-result.ts 只取文字会安全跳过。
 export const compatibleCliVersions: Record<Provider, { version: string; minVersion: string; npmPackage: string }> = {
-  claude: { version: '2.1.322', minVersion: '2.1.290', npmPackage: '@anthropic-ai/claude-code' },
+  claude: { version: '2.1.357', minVersion: '2.1.354', npmPackage: '@anthropic-ai/claude-code' },
   codex: { version: '0.177.3', minVersion: '0.177.3', npmPackage: '@openai/codex' },
   // 2026-10-14 本机实测 0.24.5 的 `-o stream-json` / `--resume` / `--approval-mode` 均可用；
   // 2026-12-03 配套升级至 0.72.0（GEMINI_CLI_HOME overlay + hooksConfig + 鉴权/信任 env + .jsonl/slug 兼容），

@@ -485,6 +485,11 @@ test('the Claude context window comes from what the CLI itself reports', () => {
   const variants = { modelUsage: { 'opaque[1m]': {contextWindow:1000000}, opaque: {contextWindow:32000} } }
   assert.equal(readClaudeContextWindow(variants, 'opaque'), 32000)
   assert.equal(readClaudeContextWindow(variants, 'opaque[1m]'), 1000000)
+  // 2026-12-24 实测 CLI 2.1.357：Opus 5.6 启动参数仍是 claude-opus-5-6[1m]，但 result.modelUsage 键不再带 [1m]。
+  assert.equal(
+    readClaudeContextWindow({ modelUsage: { 'claude-opus-5-6': { contextWindow: 1000000 } } }, 'claude-opus-5-6[1m]'),
+    1000000,
+  )
   assert.equal(readClaudeContextWindow(realSuccessResult), 200000)
   assert.equal(readClaudeContextWindow(realCompactResult), 200000)
   assert.equal(readClaudeContextWindow({ type: 'result' }), undefined)

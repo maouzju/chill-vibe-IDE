@@ -56,5 +56,10 @@ export const applyClaudeWindowEnv = async (
   }
   const discovered = lookup(model)
   const size = inferClaudeWindow(model, env, discovered)
+  // 2.1.357 实测：[1m] 只选容量，原生压缩仍按 400k。让 CLI 自留输出余量，
+  // 用启动环境而非 --autocompact，避免旧 CLI 因未知参数拒绝续聊。最低支持 100k。
+  const compact = pick('CLAUDE_CODE_AUTO_COMPACT_WINDOW')
+  if (compact) env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = compact
+  else if (size && size >= 100_000) env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = String(size)
   if (size && (size !== million || discovered)) env.CLAUDE_CODE_MAX_CONTEXT_TOKENS = String(size)
 }

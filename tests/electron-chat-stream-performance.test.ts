@@ -122,6 +122,22 @@ const createStressDataDir = async (workspacePath: string) => {
 
 const countLogMatches = (body: string, text: string) => body.split(text).length - 1
 
+// 性能测试跑的是真实应用：本机系统 CLI 版本不在兼容区间时会弹出 CLI 提醒横幅，
+// 它盖在第 5 列的加会话按钮上，点击会被拦截。先把它关掉（明天再提醒），让测量不依赖本机 CLI 版本。
+const dismissCliReminder = async (page: Page) => {
+  const notice = page.getByTestId('cli-reminder')
+  try {
+    await notice.waitFor({ state: 'visible', timeout: 5_000 })
+  } catch {
+    return
+  }
+  const remindLater = notice.getByRole('button', { name: /Remind me tomorrow|明天再提醒/ })
+  if (await remindLater.count()) {
+    await remindLater.click()
+  }
+  await notice.waitFor({ state: 'detached', timeout: 5_000 }).catch(() => undefined)
+}
+
 const waitForBoardReady = async (page: Page) => {
   await page.waitForFunction(
     ({ expectedColumnCount, expectedTabCount }) => {
@@ -962,6 +978,7 @@ test('twenty simultaneous Electron agent tabs stay responsive while typing, queu
     const page = await app.firstWindow()
     await waitForBoardReady(page)
     startupMs = Date.now() - startupStartedAt
+    await dismissCliReminder(page)
     await installHeartbeatProbe(page)
     await startAllStreams(page)
 

@@ -9,6 +9,7 @@ import { mergeImportedProviderProfiles } from '../shared/provider-profile-import
 import type { AppSettings } from '../shared/schema.ts'
 
 type RestorableEnvVar =
+  | 'CLAUDE_CODE_AUTO_COMPACT_WINDOW'
   | 'CLAUDE_CONFIG_DIR'
   | 'CLAUDE_CODE_MAX_CONTEXT_TOKENS'
   | 'CLAUDE_CODE_DISABLE_1M_CONTEXT'
@@ -1158,7 +1159,7 @@ describe('cc-switch provider profile import merge', () => {
 
   it('applies the inferred context on Claude runs without leaking it into the next model', async t => {
     const { resolveProviderRuntime, setProviderRuntimeSettingsOverride } = await import('../server/providers.ts')
-    for (const key of ['CLAUDE_CONFIG_DIR','CLAUDE_CODE_MAX_CONTEXT_TOKENS','CLAUDE_CODE_DISABLE_1M_CONTEXT','ANTHROPIC_DEFAULT_OPUS_MODEL','ANTHROPIC_DEFAULT_SONNET_MODEL'] as const) {
+    for (const key of ['CLAUDE_CONFIG_DIR','CLAUDE_CODE_AUTO_COMPACT_WINDOW','CLAUDE_CODE_MAX_CONTEXT_TOKENS','CLAUDE_CODE_DISABLE_1M_CONTEXT','ANTHROPIC_DEFAULT_OPUS_MODEL','ANTHROPIC_DEFAULT_SONNET_MODEL'] as const) {
       const old = process.env[key]
       t.after(() => restoreEnvVar(key, old))
       delete process.env[key]
@@ -1172,6 +1173,21 @@ describe('cc-switch provider profile import merge', () => {
     assert.equal(first.env.ANTHROPIC_DEFAULT_SONNET_MODEL, 'claude-sonnet-5-6[1m]')
     const second = await resolveProviderRuntime('claude', { model: 'opaque' })
     assert.equal(second.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS, undefined)
+    assert.equal(second.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW, undefined)
+    assert.equal(first.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW, '512000')
+    const windowFor = async (model: string) =>
+      (await resolveProviderRuntime('claude', { model })).env.CLAUDE_CODE_AUTO_COMPACT_WINDOW
+    for (const cliRoutingEnabled of [false, true]) {
+      setProviderRuntimeSettingsOverride({ ...createDefaultState('').settings, cliRoutingEnabled })
+      assert.equal(await windowFor('claude-opus-5-6'), '1000000')
+      assert.equal(await windowFor('claude-sonnet-5-6[1m]'), '1000000')
+      assert.equal(await windowFor('custom-64k'), undefined)
+    }
+    process.env.CLAUDE_CODE_DISABLE_1M_CONTEXT = '1'
+    assert.equal(await windowFor('opus'), '200000')
+    delete process.env.CLAUDE_CODE_DISABLE_1M_CONTEXT
+    process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = '300000'
+    assert.equal(await windowFor('opus'), '300000')
   })
 
   // 子 agent 只能填别名；CLI 2.1.280 的 `sonnet` 仍指向 claude-sonnet-5（2026-09-29 实测），

@@ -211,6 +211,8 @@ This section governs agents working on **this Chill Vibe IDE repository**. It is
 
 ## Known Pitfalls
 
+- **2026-12-24：Claude 的模型容量不是自动压缩窗口。** 2.1.357 / 358 指定 [1m] 仍可能按 400k 压缩。升级时用隔离目录、本地模拟端点查新建和原号续聊的 debug 日志 effectiveWindow，不能只查 result.modelUsage。见 claude-window-inference。
+
 - **2026-12-23：跨类型 wait 不是后台任务。** Claude 发 pending 标记后正常结束也会撤销批号并中断子进程。用 `scripts/probe-cross-provider-subagents.mjs --early-stop` 验证收尾前取回，另跑 `--ignore-stop` 确认忽略提醒也不假报成功。常驻面板按轮绑定，旧轮取消不得覆盖新轮；插话前后的两路可能在同一张快照里，终态回执不要参与运行判定。
 
 - **2026-12-23：会话重开和原卡重启是两条路径。** 仅在聊天卡 schema 记录来源不够。验证活动卡读盘、历史侧栏导入和普通历史恢复；轻量预览会剥离消息元数据，判定自动消息不能靠匹配正文。见 auto-reflection。

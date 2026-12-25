@@ -207,6 +207,7 @@ Guardrails:
 
 Always protect the gate: batch candidate fixes before restarting; a mid-gate change invalidates the evidence. Never run Playwright alongside `pnpm test:quality`, even with a separate port. Verify smoke evidence belongs to this run. Before handoff:
 - Clean up release scratch files before final handoff (`.tmp-release-notes-*`, `.tmp-gh-upload-*`, `.tmp-curl-*`) unless they are intentionally needed for audit evidence.
+- If the full Playwright gate has one isolated timeout while the rest of the run passes, rerun the affected spec through `scripts/run-playwright-specs.ps1 -Specs <spec>` on a free `PW_PORT`; record both the full-run count and the focused rerun instead of accepting or hiding the failure.
 
 Read only the relevant recovery section when its condition applies. Current workflow rules take precedence; prior releases do not grant approval.
 

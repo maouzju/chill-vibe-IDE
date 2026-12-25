@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { createCard, createDefaultState, createPane, createSessionHistoryEntry } from '../shared/default-state.ts'
@@ -289,6 +289,112 @@ test('docked archive keeps the entire column off the hot path, survives restart 
   await assert.rejects(store.loadDockArchive('../state',dir))
   await writeFile(path.join(dir,'docked-archives',entry.key+'.json'), '{}')
   await assert.rejects(store.loadDockArchive(entry.key,dir))
+})
+
+test('restart recovers valid unregistered dock snapshots without reviving restored or corrupt columns', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'cv-orphan-docks-'))
+  const before = process.env.CHILL_VIBE_DATA_DIR
+  process.env.CHILL_VIBE_DATA_DIR = dir
+  t.after(async () => {
+    if (before === undefined) delete process.env.CHILL_VIBE_DATA_DIR
+    else process.env.CHILL_VIBE_DATA_DIR = before
+    await rm(dir, { recursive: true, force: true })
+  })
+
+  const state = fixture(1)
+  const archived = structuredClone(state.columns[0]!)
+  archived.docked = true
+  archived.id = 'orphan-column'
+  archived.cards = { orphan: { ...archived.cards.c0!, id: 'orphan' } }
+  archived.cards.orphan2 = { ...archived.cards.orphan!, id: 'orphan2' }
+  archived.layout = createPane(['orphan', 'orphan2'], 'orphan')
+  const entry = await store.saveDockArchive(archived, dir)
+  const active = await store.saveDockArchive({ ...state.columns[0]!, docked: true }, dir)
+  const cardConflict = await store.saveDockArchive({ ...state.columns[0]!, id: 'other', docked: true }, dir)
+  const older = await store.saveDockArchive({ ...archived, title: 'older' }, dir)
+  const archiveCardConflict = await store.saveDockArchive({ ...archived, id: 'archive-conflict', title: 'same card' }, dir)
+  const cancelled = await store.saveDockArchive({ ...createDefaultState('D:/Cancelled').columns[0]!, docked: true }, dir)
+  const folder = path.join(dir, 'docked-archives')
+  const corrupt = 'a'.repeat(64)
+  await writeFile(path.join(folder, corrupt + '.json'), '{}')
+  await store.saveState({ ...state, archivedDocks: [] })
+  assert.deepEqual((await loadStateForRenderer()).state.archivedDocks, [])
+  const request = path.join(folder, 'recover.json')
+  await writeFile(request, JSON.stringify([active.key, cardConflict.key, corrupt, entry.key, older.key, archiveCardConflict.key, entry.key]))
+
+  const recovered = (await loadStateForRenderer()).state
+  assert.equal(recovered.archivedDocks?.length, 1)
+  assert.equal(recovered.archivedDocks?.[0]?.key, entry.key)
+  assert.equal(recovered.archivedDocks?.[0]?.workspacePath, archived.workspacePath)
+  const recoveredBody = await store.loadDockArchive(entry.key, dir)
+  assert.deepEqual(JSON.parse(JSON.stringify(recoveredBody)), JSON.parse(JSON.stringify(archived)),
+    'recovery must expose the exact original chats, not rebuild them from previews')
+  assert.equal(Object.values(recoveredBody.cards).reduce((sum, card) => sum + card.messages.length, 0),
+    Object.values(archived.cards).reduce((sum, card) => sum + card.messages.length, 0))
+  assert.deepEqual((await store.readDockRegistrations(dir)).map(r => r.key), [entry.key])
+  assert.equal((await readdir(folder)).includes('recover.json'), false)
+  assert.ok((await readdir(folder)).includes(cancelled.key + '.json'))
+  assert.equal((await loadStateForRenderer()).state.archivedDocks?.length, 1)
+
+  const partial = { ...archived, cards: { orphan: archived.cards.orphan }, layout: createPane(['orphan'], 'orphan') }
+  await store.saveState({ ...recovered, columns: [...recovered.columns, partial], archivedDocks: [] })
+  assert.equal((await loadStateForRenderer()).state.archivedDocks?.length, 1)
+  await store.saveState({ ...recovered, columns: [...recovered.columns, archived], archivedDocks: [], restoredDockKeys: [entry.key] })
+  assert.equal((await loadStateForRenderer()).state.archivedDocks?.length, 0)
+
+  const missingKey = 'b'.repeat(64)
+  await writeFile(request, JSON.stringify([missingKey]))
+  await loadStateForRenderer()
+  await assert.rejects(readFile(request, 'utf8'), { code: 'ENOENT' },
+    'a permanently missing archive must not leave an endlessly retried request')
+})
+
+test('startup recovery takes priority over an explicit dock repair request', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'cv-dock-recovery-order-'))
+  const before = process.env.CHILL_VIBE_DATA_DIR
+  process.env.CHILL_VIBE_DATA_DIR = dir
+  t.after(async () => {
+    if (before === undefined) delete process.env.CHILL_VIBE_DATA_DIR
+    else process.env.CHILL_VIBE_DATA_DIR = before
+    await rm(dir, { recursive: true, force: true })
+  })
+
+  const state = fixture(1)
+  await saveState(state)
+  const tempPath = path.join(dir, 'state.tmp.recovery-order')
+  await writeFile(tempPath, JSON.stringify(state))
+  const now = Date.now()
+  await utimes(tempPath, now / 1000 + 2, now / 1000 + 2)
+  const archive = structuredClone(state.columns[0]!)
+  archive.docked = true
+  const entry = await store.saveDockArchive(archive, dir)
+  await writeFile(path.join(dir, 'docked-archives', 'recover.json'), JSON.stringify([entry.key]))
+
+  const loaded = await loadStateForRenderer()
+  assert.ok(loaded.recovery.startup?.issues.length)
+  assert.equal(loaded.state.archivedDocks?.length ?? 0, 0)
+  assert.equal(await readFile(path.join(dir, 'docked-archives', 'recover.json'), 'utf8'), JSON.stringify([entry.key]))
+})
+
+test('stale saves keep committed dock registrations, but a restore and reset can retire them', async t => {
+  const { dir, state } = await temporaryRestore(t)
+  const dock = { ...createDefaultState('D:/Archived').columns[0]!, docked: true }
+  const entry = await store.saveDockArchive(dock, dir)
+  const other = await store.saveDockArchive({ ...createDefaultState('D:/Second').columns[0]!, docked: true }, dir)
+  await saveState({ ...state, archivedDocks: [entry] })
+  await store.queueSaveState({ ...state, archivedDocks: [other] })
+  const keys = async () => (await store.readDockRegistrations(dir)).map(row => row.key)
+  assert.deepEqual(await keys(), [other.key, entry.key])
+  await saveState(state)
+  assert.deepEqual(await keys(), [other.key, entry.key])
+  await saveState({ ...state, columns: [...state.columns, dock], archivedDocks: [other], restoredDockKeys: [entry.key] })
+  assert.deepEqual(await keys(), [other.key])
+  await store.finishArchiveRestore({ kind: 'dock', key: entry.key }, dir)
+  await store.saveState({ ...state, archivedDocks: [entry, other] })
+  assert.deepEqual(await keys(), [other.key], 'stale save must not re-register a cleaned-up snapshot')
+  await store.resetState()
+  assert.deepEqual(await keys(), [])
+  assert.equal((await loadStateForRenderer()).state.archivedDocks?.length ?? 0, 0)
 })
 
 test('manual and idle archives: explicit opt in, indexed body hits, verified long restore and backup cleanup', async t => {

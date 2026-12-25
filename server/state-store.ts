@@ -3052,6 +3052,29 @@ const saveStateToDataDir = async (
     console.warn('[state-store] Failed to persist compacted card history:', error)
   })
   const sanitizedState = sanitizeStateResult(state, { writingHistoryFiles: true }).state
+  // 旧窗口保存的整份状态可能缺少刚登记的分区。漏项不代表取消归档；
+  // 只有显式恢复、重置或快照失效时才移除，不能仅凭活动列 ID 推断恢复成功。
+  if (!options.allowEmptyOverwrite) {
+    const committed = await readDockRegistrations(dataDir)
+    const restoredDockKeys = new Set(state.restoredDockKeys ?? [])
+    // This is a renderer intent, not a durable setting. It must be consumed by
+    // this save and never become a replayable cleanup command after restart.
+    sanitizedState.restoredDockKeys = []
+    // 已经完成恢复并清理的快照，不能被迟到的旧状态重新登记并顶掉活动列。
+    // 传入登记没有匹配哈希的正文时直接丢弃；否则一份旧 snapshot 会让每次保存都失败。
+    const incoming = (await Promise.all((sanitizedState.archivedDocks ?? []).map(async (row) =>
+      await readDockArchive(row.key, dataDir).then(() => row, () => null),
+    ))).filter((row): row is NonNullable<typeof row> => row !== null)
+    sanitizedState.archivedDocks = incoming
+    const retained = (await Promise.all(committed.map(async (row) => {
+      if (incoming.some(next => next.key === row.key)) return null
+      if (restoredDockKeys.has(row.key)) return null
+      const archive = await readDockArchive(row.key, dataDir).catch(() => null)
+      if (!archive) return null
+      return row
+    }))).filter((row): row is NonNullable<typeof row> => row !== null)
+    if (retained.length) sanitizedState.archivedDocks = [...sanitizedState.archivedDocks ?? [], ...retained]
+  }
   const safeState = await mergePersistedSessionHistory(sanitizedState, dataDir)
   await writeSessionHistorySidecars(safeState.sessionHistory, dataDir)
   const lightweightState: AppState = {
@@ -3168,7 +3191,13 @@ export const captureRendererCrash = async (
 
 export const loadStateForRenderer = async (): Promise<AppStateLoadResponse> => {
   const dataDir = getAppDataDir()
-  const state = await loadRendererStartupState(dataDir)
+  // State recovery must win over dock-repair.  Repair writes state.json; doing it
+  // before the recovery prompt can make a newer temp state look stale and hide it.
+  const startupBeforeDockRepair = await inspectStartupRecovery(dataDir)
+  let state = await loadRendererStartupState(dataDir)
+  if (!startupBeforeDockRepair && await recoverRequestedDocks(dataDir)) {
+    state = await loadRendererStartupState(dataDir)
+  }
   const recentCrash = await readRecentCrashRecovery(dataDir)
   const interruptedSessions = recentCrash ? null : inspectInterruptedSessionRecovery(state)
   const recoveredState = renderInterruptedSessionsAsIdle(state, interruptedSessions)
@@ -3196,7 +3225,7 @@ export const loadStateForRenderer = async (): Promise<AppStateLoadResponse> => {
   return {
     state: trimmedRendererState,
     recovery: {
-      startup: await inspectStartupRecovery(dataDir),
+      startup: startupBeforeDockRepair ?? await inspectStartupRecovery(dataDir),
       recentCrash,
       interruptedSessions,
       promptVault: await getPromptVaultOffer(dataDir, state.settings).catch(() => null),
@@ -3368,8 +3397,9 @@ export const readDockRegistrations = async (dataDir: string) => {
   const cached = getCachedStateEntry(dataDir)
   if (cached?.diskStamp && cached.diskStamp === await getStateDiskStamp(dataDir)) return cached.state.archivedDocks ?? []
   try {
-    const raw = JSON.parse(await readFile(getStateFilePathForDir(dataDir), 'utf8'))
-    return dockArchiveSchema.array().parse(raw.archivedDocks ?? [])
+    const raw = JSON.parse(await readFile(getStateFilePathForDir(dataDir), 'utf8')) as AppState
+    return Array.isArray(raw.archivedDocks)
+      ? raw.archivedDocks.filter(row => dockArchiveSchema.safeParse(row).success) : []
   } catch {
     return []
   }
@@ -3386,18 +3416,92 @@ export const loadDockArchive = async (key: string, dataDir = getAppDataDir()) =>
   return column
 }
 
+const validateDockColumn = (column: BoardColumn) => {
+  // 一个分区可能有数百张卡片，逐卡校验而不整体深拷贝。保留原 ID 和压缩历史引用。
+  boardColumnSchema.omit({ cards: true }).parse(column)
+  if (!column.docked || !column.workspacePath.trim()) throw new Error('Not a docked workspace')
+  let lastUsedAt = 0
+  for (const [id, card] of Object.entries(column.cards)) {
+    if (id !== card.id || card.status !== 'idle' || card.streamId) throw new Error('Invalid or busy card')
+    chatCardSchema.parse(card)
+    lastUsedAt = card.messages.reduce((time, m) => Math.max(time, Date.parse(m.createdAt) || 0),
+      Math.max(lastUsedAt, card.lastViewedAt ?? 0))
+  }
+  return lastUsedAt
+}
+
+// 旧档正文可能仍在，但备份先于确认写入，扫目录会公开取消或失败的归档。
+// 仅消费用户指定的键；拿写锁后重读主状态，不用启动预览回写，避免丢掉并发修改或完整历史。
+const recoverRequestedDocks = async (dataDir: string) => {
+  const folder = path.join(dataDir, 'docked-archives')
+  const request = path.join(folder, 'recover.json')
+  if (!await stat(request).catch(() => null)) return false
+  return withWriteLock(async () => {
+    const keys = dockArchiveSchema.shape.key.array().parse(JSON.parse(await readFile(request, 'utf8')))
+    const file = getStateFilePathForDir(dataDir)
+    const original = await readFile(file, 'utf8')
+    const raw: unknown = JSON.parse(original)
+    if (!isPlausibleRawState(raw) || await stat(getWalFilePath(dataDir)).catch(() => null)) return false
+    const rows = dockArchiveSchema.array().parse(raw.archivedDocks ?? [])
+    const columns = new Set([...raw.columns.map(c => c.id), ...rows.map(row => row.columnId)])
+    const cards = new Set(raw.columns.flatMap(c => Object.keys(c.cards)))
+    const known = new Set(rows.map(row => row.key))
+    // 两个旧快照可能来自同一列的不同时间点。先把已登记快照里的卡片 ID
+    // 纳入冲突集，避免恢复后才在 reducer 里静默拒绝第二份。
+    for (const row of rows) {
+      try {
+        for (const id of Object.keys((await readDockArchive(row.key, dataDir)).cards)) cards.add(id)
+      } catch (error) {
+        console.warn('[state-store] Could not inspect an existing dock archive:', row.key, error)
+      }
+    }
+    const retryKeys: string[] = []
+    for (const key of new Set(keys)) {
+      if (known.has(key)) continue
+      try {
+        const column = await readDockArchive(key, dataDir)
+        const lastUsedAt = validateDockColumn(column)
+        const ids = Object.keys(column.cards)
+        if (columns.has(column.id) || ids.some(id => cards.has(id))) continue
+        const info = await stat(path.join(folder, key + '.json'))
+        rows.push(dockArchiveSchema.parse({ key, columnId: column.id, workspacePath: column.workspacePath,
+          cardCount: ids.length, lastUsedAt, archivedAt: info.mtime.toISOString(),
+          position: column.dockedOrder ?? raw.columns.length }))
+        columns.add(column.id)
+        for (const id of ids) cards.add(id)
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code
+        // ENOENT is terminal: restore cleanup deliberately removes the snapshot, so keeping
+        // its stale request would retry forever. Permission/lock errors can clear later.
+        if (code === 'EACCES' || code === 'EBUSY' || code === 'EPERM') {
+          retryKeys.push(key)
+          console.warn('[state-store] Will retry unavailable requested dock archive:', key, error)
+        } else {
+          console.warn('[state-store] Skipping invalid requested dock archive:', key, error)
+        }
+      }
+    }
+    if (rows.length > (raw.archivedDocks?.length ?? 0)) {
+      const content = JSON.stringify({ ...raw, archivedDocks: rows }, null, 2) + '\n'
+      await writeSidecarFileDurably(path.join(folder, 'before-recovery.bak'), original)
+      if (await readFile(file, 'utf8') !== original) throw new Error('State changed during dock recovery')
+      await atomicWriteFile(file, content, dataDir)
+    }
+    if (retryKeys.length > 0) {
+      await writeSidecarFileDurably(request, JSON.stringify(retryKeys))
+    } else {
+      await unlink(request)
+    }
+    return true
+  }).catch(error => {
+    console.warn('[state-store] Could not complete requested dock recovery:', error)
+    return false
+  })
+}
+
 export const saveDockArchive = async (column: BoardColumn, dataDir = getAppDataDir()) =>
   withWriteLock(async () => {
-    // 一个分区可能有数百张卡片，逐卡校验而不整体深拷贝。保留原 ID 和压缩历史引用。
-    boardColumnSchema.omit({ cards: true }).parse(column)
-    if (!column.docked || !column.workspacePath.trim()) throw new Error('Not a docked workspace')
-    let lastUsedAt = 0
-    for (const [id, card] of Object.entries(column.cards)) {
-      if (id !== card.id || card.status !== 'idle' || card.streamId) throw new Error('Invalid or busy card')
-      chatCardSchema.parse(card)
-      lastUsedAt = card.messages.reduce((time, m) => Math.max(time, Date.parse(m.createdAt) || 0),
-        Math.max(lastUsedAt, card.lastViewedAt ?? 0))
-    }
+    const lastUsedAt = validateDockColumn(column)
     const text = JSON.stringify(column)
     const key = dockHash(text)
     const folder = path.join(dataDir, 'docked-archives')

@@ -1486,6 +1486,9 @@ export const appStateSchema = z.object({
   }),
   columns: z.array(boardColumnSchema),
   archivedDocks: z.array(dockArchiveSchema).optional(),
+  // Renderer-only intent carried through the save that follows restoreDock.
+  // It is cleared before this field is written to disk.
+  restoredDockKeys: z.array(z.string()).optional(),
   sessionHistory: z.array(sessionHistoryEntrySchema).default([]),
   stickyNoteArchive: z.record(z.string(), stickyNoteArchiveEntrySchema).default({}),
   // Keyed by workspacePath, like stickyNoteArchive above.

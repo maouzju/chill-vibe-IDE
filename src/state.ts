@@ -3159,7 +3159,10 @@ const ideReducerCore = (state: AppState, action: IdeAction): AppState => {
           state.columns.some(c => c.id === column.id || Object.keys(c.cards).some(id => Object.hasOwn(column.cards, id)))) return state
       const columns = [...state.columns]
       columns.splice(entry.position, 0, column)
-      return touchState({ ...state, columns, archivedDocks: state.archivedDocks?.filter(row => row.key !== key) })
+      return touchState({ ...state, columns,
+        archivedDocks: state.archivedDocks?.filter(row => row.key !== key),
+        restoredDockKeys: [...state.restoredDockKeys ?? [], key],
+      })
     }
     case 'archiveIdleTabs': {
       const next = archiveIdleTabs(state, action.items)

@@ -1877,6 +1877,7 @@ export const createDefaultState = (
     settings: createDefaultSettings(normalizedLanguage),
     updatedAt: now(),
     sessionHistory: [],
+    restoredDockKeys: [],
     stickyNoteArchive: {},
     automationBoards: {},
     columns: [

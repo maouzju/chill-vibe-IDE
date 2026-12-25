@@ -3301,25 +3301,31 @@ function App() {
         return
       }
 
-      const profiles = appStateRef.current.settings.providerProfiles[provider].profiles
+      const collection = appStateRef.current.settings.providerProfiles[provider]
+      const profiles = collection.profiles
       const profile = {
         id: crypto.randomUUID(),
         name: draft.name.trim() || `${getProviderLabel(appStateRef.current.settings.language, provider)} ${profiles.length + 1}`,
         baseUrl: draft.baseUrl.trim(),
         apiKey,
       }
-
+      // 添加新接口只入库、不抢当前启用项；只有这个服务商完全没有任何可用接口时才启用它。
+      const hasActiveProfile = profiles.some((existing) => existing.id === collection.activeProfileId)
       const actions: IdeAction[] = [
         {
           type: 'upsertProviderProfile',
           provider,
           profile,
         },
-        {
-          type: 'setActiveProviderProfile',
-          provider,
-          profileId: profile.id,
-        },
+        ...(hasActiveProfile
+          ? []
+          : [
+              {
+                type: 'setActiveProviderProfile' as const,
+                provider,
+                profileId: profile.id,
+              },
+            ]),
       ]
       persistAfterActions(actions, applyActions(actions))
 

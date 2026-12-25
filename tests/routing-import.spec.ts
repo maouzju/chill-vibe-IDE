@@ -402,6 +402,26 @@ test('a missing CLI links directly to environment setup without changing profile
   await expect(page.locator('#settings-item-environment').getByRole('button', { name: installMissingToolsPattern })).toBeVisible()
 })
 
+test('adding a profile keeps the current active profile when one is already in use', async ({ page }) => {
+  await mockBaseApis(page, createStateWithProfiles())
+  await openRoutingPanel(page)
+  const section = page.locator('#app-panel-routing .switch-provider-section').first()
+  await section.locator('.is-draft input[type=password]').fill('sk-new-test')
+  await section.locator('.is-draft .btn-primary').click()
+  await expect(section.locator('[data-provider-profile-card="claude-profile-1"]')).toHaveClass(/is-active/)
+  await expect(section.locator('.provider-profile-card.is-active input[type=password]')).toHaveValue('sk-claude')
+  await expect(section.locator('.provider-profile-card.is-active')).toHaveCount(1)
+})
+
+test('adding the first profile activates it when no profile is in use', async ({ page }) => {
+  await mockBaseApis(page)
+  await openRoutingPanel(page)
+  const section = page.locator('#app-panel-routing .switch-provider-section').first()
+  await section.locator('.is-draft input[type=password]').fill('sk-first-test')
+  await section.locator('.is-draft .btn-primary').click()
+  await expect(section.locator('.provider-profile-card.is-active input[type=password]')).toHaveValue('sk-first-test')
+})
+
 test('changing profile during browser consent takes precedence over auto activation', async ({ page }) => {
   await mockBaseApis(page, createStateWithProfiles())
   await openRoutingPanel(page)
@@ -423,6 +443,9 @@ test('changing profile during browser consent takes precedence over auto activat
   const section = page.locator('.switch-provider-section').first()
   await section.locator('.is-draft input[type=password]').fill('sk-new-test')
   await section.locator('.is-draft .btn-primary').click()
+  // 新加接口不会自动启用（见上一条），这里显式切到新接口，模拟用户在授权期间改选。
+  await section.getByRole('button', { name: '启用', exact: true }).click()
+  await expect(section.locator('.provider-profile-card.is-active input[type=password]')).toHaveValue('sk-new-test')
   await page.evaluate(() => window.dispatchEvent(new Event('authorize')))
   await expect(claude.getByRole('button', { name: '启用账号' })).toBeVisible()
   await expect(section.locator('.provider-profile-card.is-active input[type=password]')).toHaveValue('sk-new-test')

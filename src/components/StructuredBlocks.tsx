@@ -19,7 +19,7 @@ import { resolveReportedModelLabel } from '../../shared/models'
 import { resolveOpenableFilePath } from './structured-file-paths'
 import { SubagentDetailAnchor } from './SubagentDetailTooltip'
 import { buildReadLinePresentation, buildToolDetails } from './structured-tool-details'
-import type { ToolDetail } from './structured-tool-details'
+import type { SkillFilePathLookup, ToolDetail } from './structured-tool-details'
 import {
   clearAskUserDraft,
   getAskUserDraft,
@@ -446,13 +446,15 @@ export const StructuredToolCard = ({
   data,
   workspacePath,
   onOpenFile,
+  skillPaths,
 }: {
   language: AppLanguage
   data: StructuredToolMessage
   workspacePath?: string
   onOpenFile?: (relativePath: string, options?: { line?: number }) => void
+  skillPaths?: SkillFilePathLookup
 }) => {
-  const details = buildToolDetails(language, data.toolName, data.toolInput, workspacePath)
+  const details = buildToolDetails(language, data.toolName, data.toolInput, workspacePath, skillPaths)
   const action = /^mcp_{1,2}chill_vibe_agents_{1,2}(delegate|wait)$/.exec(data.toolName)?.[1]
   const generic = action && [data.toolName, '使用工具: ' + data.toolName, 'Use tool: ' + data.toolName].includes(data.summary)
   const summary = generic
@@ -673,6 +675,7 @@ const StructuredToolGroupCardView = ({
   entryRef,
   workspacePath,
   onOpenFile,
+  skillPaths,
 }: {
   language: AppLanguage
   items: StructuredToolGroupItem[]
@@ -682,6 +685,7 @@ const StructuredToolGroupCardView = ({
   entryRef?: (node: HTMLElement | null) => void
   workspacePath: string
   onOpenFile?: (relativePath: string, options?: { line?: number }) => void
+  skillPaths?: SkillFilePathLookup
 }) => {
   const summary = buildToolGroupSummary(items, language)
   const labels = getStructuredLabels(language)
@@ -771,6 +775,7 @@ const StructuredToolGroupCardView = ({
               data={item.data}
               workspacePath={workspacePath}
               onOpenFile={onOpenFile}
+              skillPaths={skillPaths}
             />
           ),
         )}
@@ -958,6 +963,7 @@ const areStructuredToolGroupCardPropsEqual = (
     previous.collapsed !== next.collapsed ||
     previous.entryId !== next.entryId ||
     previous.workspacePath !== next.workspacePath ||
+    previous.skillPaths !== next.skillPaths ||
     Boolean(previous.onOpenFile) !== Boolean(next.onOpenFile) ||
     previous.items.length !== next.items.length
   ) {

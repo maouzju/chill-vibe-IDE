@@ -234,6 +234,7 @@ import {
   StructuredTodoDock,
   StructuredToolGroupCard,
 } from './StructuredBlocks'
+import type { SkillFilePathLookup } from './structured-tool-details'
 import {
   ChartIcon,
   ClaudeIcon,
@@ -1020,6 +1021,7 @@ type ChatTranscriptProps = {
   onSelectAskUserOption: (answerKey: string, label: string) => void
   onJumpToStickyMessageSource: (targetScrollTop: number) => void
   onOpenFile?: (relativePath: string, options?: { line?: number }) => void
+  skillPaths?: SkillFilePathLookup
   onForkConversation?: (messageId: string) => void
   childTabs?: Array<{ id: string; title: string }>
   onOpenChildTab?: (cardId: string) => void
@@ -1076,6 +1078,7 @@ const ChatTranscript = memo(
     onSelectAskUserOption,
     onJumpToStickyMessageSource,
     onOpenFile,
+    skillPaths,
     onForkConversation,
     childTabs,
     onOpenChildTab,
@@ -1512,6 +1515,7 @@ const ChatTranscript = memo(
                     collapsed={effectiveCollapsed}
                     onToggle={() => onToggleToolGroup(groupKey)}
                     onOpenFile={onOpenFile}
+                    skillPaths={skillPaths}
                   />
                 )
               }
@@ -1532,6 +1536,7 @@ const ChatTranscript = memo(
                   }
                   onSelectAskUserOption={onSelectAskUserOption}
                   onOpenFile={onOpenFile}
+                  skillPaths={skillPaths}
                   onForkFromHere={
                     onForkConversation && entry.message.role === 'user'
                       ? () => onForkConversation(entry.message.id)
@@ -3497,6 +3502,18 @@ const ChatCardView = ({
   const effectiveSlashCommandsStatus =
     loadRemoteSlashCommands ? slashCommandsStatus : 'ready'
 
+  // 技能调用卡要能点开看 SKILL.md：slash 命令表里每条 skill 都带服务端发现的绝对路径。
+  // 单独 memo 成稳定引用，免得流式 token 刷新把整批工具组卡重渲染拖下水。
+  const skillPaths = useMemo<SkillFilePathLookup>(() => {
+    const lookup: Record<string, string> = {}
+    for (const command of slashCommands) {
+      if (command.source !== 'skill' || !command.skillPath) continue
+      const key = command.name.trim().toLowerCase()
+      if (key && !(key in lookup)) lookup[key] = command.skillPath
+    }
+    return lookup
+  }, [slashCommands])
+
   useEffect(() => {
     setSlashMenuDismissed(resolveSlashMenuDismissedAfterQueryChange)
   }, [slashQuery])
@@ -5329,6 +5346,7 @@ const ChatCardView = ({
                 onSelectAskUserOption={handleSelectAskUserOption}
                 onJumpToStickyMessageSource={jumpToStickyMessageSource}
                 onOpenFile={openFileCallback}
+                skillPaths={skillPaths}
                 onForkConversation={onForkConversation}
               />
 

@@ -55,3 +55,43 @@ test('without a workspace the file detail stays plain text', () => {
   assert.equal(details.length > 0, true)
   assert.deepEqual(details.filter((detail) => detail.openPath), [])
 })
+
+test('Skill tool details expose the skill file path so the user can open it', () => {
+  const skillPath = 'C:/Users/demo/.claude/skills/predict-needs/SKILL.md'
+  const details = buildToolDetails(
+    'zh-CN',
+    'Skill',
+    { skill: 'predict-needs' },
+    WORKSPACE,
+    { 'predict-needs': skillPath },
+  )
+  const fileDetail = details.find((detail) => detail.openPath)
+
+  assert.ok(fileDetail, `expected the skill file to be openable: ${JSON.stringify(details)}`)
+  assert.equal(fileDetail.value, skillPath)
+  assert.equal(fileDetail.openPath, skillPath)
+})
+
+test('Skill details resolve workspace skills relative to the workspace and match names case-insensitively', () => {
+  const workspaceSkillPath = 'D:/Git/chill-vibe/.claude/skills/demo/SKILL.md'
+  const details = buildToolDetails(
+    'zh-CN',
+    'Skill',
+    { skill: 'Demo', args: '--flag' },
+    WORKSPACE,
+    { demo: workspaceSkillPath },
+  )
+  const fileDetail = details.find((detail) => detail.openPath)
+
+  assert.ok(fileDetail, `expected the workspace skill to be openable: ${JSON.stringify(details)}`)
+  assert.equal(fileDetail.openPath, '.claude/skills/demo/SKILL.md')
+  assert.ok(details.some((detail) => detail.value === 'Demo'))
+  assert.ok(details.some((detail) => detail.value === '--flag'))
+})
+
+test('Skill details without a known skill file still show the skill name but no editor target', () => {
+  const details = buildToolDetails('zh-CN', 'Skill', { skill: 'unknown-skill' }, WORKSPACE, {})
+
+  assert.ok(details.some((detail) => detail.value === 'unknown-skill'))
+  assert.deepEqual(details.filter((detail) => detail.openPath), [])
+})

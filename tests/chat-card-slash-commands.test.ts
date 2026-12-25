@@ -109,6 +109,29 @@ test('slash command list equality keeps identical results idempotent', () => {
   )
 })
 
+test('slash command list equality notices a same-named skill pointing at a different SKILL.md', () => {
+  const previous: SlashCommand[] = [
+    {
+      name: 'plan',
+      description: 'Plan',
+      source: 'skill',
+      skillProvider: 'claude',
+      skillPath: 'C:/Users/demo/.claude/skills/plan/SKILL.md',
+    },
+  ]
+  const next: SlashCommand[] = [
+    {
+      name: 'plan',
+      description: 'Plan',
+      source: 'skill',
+      skillProvider: 'codex',
+      skillPath: 'C:/Users/demo/.codex/skills/plan/SKILL.md',
+    },
+  ]
+
+  assert.equal(areSlashCommandListsEqual(previous, next), false)
+})
+
 test('empty native slash command results fall back to local app commands', () => {
   const localCommands: SlashCommand[] = [
     { name: 'help', description: 'Help', source: 'app' },

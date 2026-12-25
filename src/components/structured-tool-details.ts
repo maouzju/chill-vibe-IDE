@@ -90,11 +90,29 @@ const buildFilePathDetail = (
   }
 }
 
+export type SkillFilePathLookup = Readonly<Record<string, string>>
+
+// Skill 名来自 CLI 工具入参，大小写/首尾空白不一定和 slash 命令表一致。
+export const resolveSkillFilePath = (
+  skillName: string | undefined,
+  skillPaths?: SkillFilePathLookup,
+) => {
+  const key = skillName?.trim().toLowerCase()
+  if (!key || !skillPaths) return undefined
+  const direct = skillPaths[key]
+  if (direct) return direct
+  for (const [candidate, value] of Object.entries(skillPaths)) {
+    if (candidate.trim().toLowerCase() === key && value) return value
+  }
+  return undefined
+}
+
 export const buildToolDetails = (
   language: AppLanguage,
   toolName: string,
   toolInput?: Record<string, string>,
   workspacePath?: string,
+  skillPaths?: SkillFilePathLookup,
 ): ToolDetail[] => {
   if (!toolInput) return []
   const en = language === 'en'
@@ -147,6 +165,14 @@ export const buildToolDetails = (
     case 'WebSearch': {
       const details: ToolDetail[] = []
       if (toolInput.query) details.push({ label: en ? 'query' : '搜索', value: toolInput.query })
+      return details
+    }
+    case 'Skill': {
+      const details: ToolDetail[] = []
+      if (toolInput.skill) details.push({ label: en ? 'skill' : '技能', value: toolInput.skill })
+      if (toolInput.args) details.push({ label: en ? 'args' : '参数', value: toolInput.args })
+      const skillPath = resolveSkillFilePath(toolInput.skill, skillPaths)
+      if (skillPath) details.push(buildFilePathDetail(language, skillPath, workspacePath))
       return details
     }
     default:

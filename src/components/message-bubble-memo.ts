@@ -1,4 +1,5 @@
 import type { AppLanguage, ChatMessage } from '../../shared/schema'
+import type { SkillFilePathLookup } from './structured-tool-details'
 
 export type MessageBubbleProps = {
   language: AppLanguage
@@ -7,6 +8,7 @@ export type MessageBubbleProps = {
   answeredOption: string | null
   onSelectAskUserOption: (answerKey: string, label: string) => void
   onOpenFile?: (relativePath: string) => void
+  skillPaths?: SkillFilePathLookup
   isStickyToTop?: boolean
   reflectionPinned?: boolean
   onForkFromHere?: () => void
@@ -35,6 +37,7 @@ export const areMessageBubblePropsEqual = (
   previous.answeredOption === next.answeredOption &&
   previous.isStickyToTop === next.isStickyToTop &&
   previous.reflectionPinned === next.reflectionPinned &&
+  previous.skillPaths === next.skillPaths &&
   previous.isStreamingTail === next.isStreamingTail &&
   Boolean(previous.onOpenFile) === Boolean(next.onOpenFile) &&
   Boolean(previous.onForkFromHere) === Boolean(next.onForkFromHere)

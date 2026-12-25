@@ -12,10 +12,10 @@ import {
   getStructuredLabels,
   summarizeCommandDisplay,
 } from '../src/components/chat-card-rendering.tsx'
-import { StructuredAgentsCard } from '../src/components/StructuredBlocks.tsx'
+import { StructuredAgentsCard, StructuredToolCard } from '../src/components/StructuredBlocks.tsx'
 import { buildSubagentDetailRows } from '../src/components/subagent-detail.ts'
 import { getStructuredToolGroupRenderWindow } from '../src/components/structured-tool-group-window.ts'
-import { buildRenderableMessages, parseStructuredAgentsMessage } from '../src/components/chat-card-parsing.ts'
+import { buildRenderableMessages, parseStructuredAgentsMessage, parseStructuredToolMessage } from '../src/components/chat-card-parsing.ts'
 
 ;(globalThis as typeof globalThis & { React: typeof React }).React = React
 
@@ -550,6 +550,40 @@ test('renders structured Claude tool blocks', () => {
 
   assert.match(markup, />Read</)
   assert.match(markup, /Read App\.tsx \(lines 471-520\)/)
+})
+
+test('skill tool cards are expandable so the SKILL.md file can be opened', () => {
+  const data = parseStructuredToolMessage({
+    id: 'skill-1',
+    role: 'assistant',
+    content: '',
+    createdAt: '2026-12-26T00:00:00.000Z',
+    meta: {
+      kind: 'tool',
+      provider: 'claude',
+      structuredData: JSON.stringify({
+        itemId: 'toolu_skill',
+        status: 'completed',
+        toolName: 'Skill',
+        summary: '调用技能: predict-needs',
+        toolInput: { skill: 'predict-needs' },
+      }),
+    },
+  } as ChatCardModel['messages'][number])
+
+  assert.ok(data, 'expected a structured tool message')
+  const markup = renderToStaticMarkup(
+    <StructuredToolCard
+      language="zh-CN"
+      data={data}
+      workspacePath="D:/Git/chill-vibe"
+      onOpenFile={() => undefined}
+      skillPaths={{ 'predict-needs': 'C:/Users/demo/.claude/skills/predict-needs/SKILL.md' }}
+    />,
+  )
+
+  assert.doesNotMatch(markup, /no-expand/)
+  assert.match(markup, /调用技能: predict-needs/)
 })
 
 test('does not append a second line range when the server summary already carries one', () => {

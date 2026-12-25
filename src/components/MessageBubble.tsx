@@ -202,6 +202,7 @@ const MessageContent = ({
   answeredOption,
   onSelectAskUserOption,
   onOpenFile,
+  skillPaths,
   isStickyPreview = false,
   isStreamingTail = false,
 }: {
@@ -211,6 +212,7 @@ const MessageContent = ({
   answeredOption: string | null
   onSelectAskUserOption: (answerKey: string, label: string) => void
   onOpenFile?: (relativePath: string, options?: { line?: number }) => void
+  skillPaths?: MessageBubbleProps['skillPaths']
   isStickyPreview?: boolean
   isStreamingTail?: boolean
 }) => {
@@ -314,6 +316,7 @@ const MessageContent = ({
           data={tool}
           workspacePath={workspacePath}
           onOpenFile={onOpenFile}
+          skillPaths={skillPaths}
         />
       </div>
     )
@@ -359,6 +362,7 @@ const MessageBubbleView = ({
   answeredOption,
   onSelectAskUserOption,
   onOpenFile,
+  skillPaths,
   isStickyToTop = false,
   reflectionPinned,
   onForkFromHere,
@@ -426,6 +430,7 @@ const MessageBubbleView = ({
         answeredOption={answeredOption}
         onSelectAskUserOption={onSelectAskUserOption}
         onOpenFile={onOpenFile}
+        skillPaths={skillPaths}
         isStickyPreview={isStickyToTop && message.role === 'user'}
         isStreamingTail={isStreamingTail}
       />

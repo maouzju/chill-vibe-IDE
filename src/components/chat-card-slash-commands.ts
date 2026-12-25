@@ -68,7 +68,9 @@ export const areSlashCommandListsEqual = (
       nextCommand !== undefined &&
       command.name === nextCommand.name &&
       command.description === nextCommand.description &&
-      command.source === nextCommand.source
+      command.source === nextCommand.source &&
+      command.skillProvider === nextCommand.skillProvider &&
+      command.skillPath === nextCommand.skillPath
     )
   })
 }

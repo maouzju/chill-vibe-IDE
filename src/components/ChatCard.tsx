@@ -1527,7 +1527,6 @@ const ChatTranscript = memo(
                 <MessageBubble
                   key={entry.message.id}
                   entryRef={(node) => registerRenderableEntry(entry.message.id, node)}
-                  reflectionPinned={entry.message.id === stickyPrompt?.reflectionId}
                   language={language}
                   message={entry.message}
                   workspacePath={workspacePath}

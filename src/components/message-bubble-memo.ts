@@ -10,7 +10,6 @@ export type MessageBubbleProps = {
   onOpenFile?: (relativePath: string) => void
   skillPaths?: SkillFilePathLookup
   isStickyToTop?: boolean
-  reflectionPinned?: boolean
   onForkFromHere?: () => void
   entryRef?: (node: HTMLDivElement | null) => void
   isStreamingTail?: boolean
@@ -36,7 +35,6 @@ export const areMessageBubblePropsEqual = (
   previous.workspacePath === next.workspacePath &&
   previous.answeredOption === next.answeredOption &&
   previous.isStickyToTop === next.isStickyToTop &&
-  previous.reflectionPinned === next.reflectionPinned &&
   previous.skillPaths === next.skillPaths &&
   previous.isStreamingTail === next.isStreamingTail &&
   Boolean(previous.onOpenFile) === Boolean(next.onOpenFile) &&

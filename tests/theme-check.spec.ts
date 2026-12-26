@@ -6395,17 +6395,18 @@ for (const theme of ['dark', 'light'] as const) {
     await expect(list.getByText('空输入和重复提交也都测过了。')).toBeVisible()
     await page.setViewportSize({ width: 420, height: 740 })
     const sticky = page.locator('.message-sticky-overlay').first()
-    await notice.evaluate(el => {
+    const scrollToNotice = () => notice.evaluate(el => {
       const panel = el.closest('.message-list')!
       panel.scrollTop += el.getBoundingClientRect().top - panel.getBoundingClientRect().top - 112
     })
+    await scrollToNotice()
     await expect(sticky.locator('[data-sticky-message-id="manual"]')).toBeInViewport()
     await expect(sticky).toContainText(content)
     await expect(sticky.locator('[data-renderable-id="auto"]')).toHaveCount(0)
     await expect(notice).toBeInViewport()
     const tag = sticky.getByText('已发送反思消息', { exact: true })
     await expect(tag).toBeVisible()
-    await expect(notice.getByRole('note')).toHaveCount(0)
+    await expect(notice.getByRole('note')).toBeInViewport()
     const question = await readRect(sticky.locator('.message-user'))
     const badge = await readRect(tag)
     expect(badge.top).toBeGreaterThan(question.bottom)
@@ -6416,6 +6417,9 @@ for (const theme of ['dark', 'light'] as const) {
     await expect(notice).not.toBeInViewport()
     await expect(sticky.locator('[data-sticky-message-id="manual"]')).toBeInViewport()
     await expect(sticky).toContainText(content)
+    await expect(tag).toBeInViewport()
+    await scrollToNotice()
+    await expect(notice.getByRole('note')).toBeInViewport()
     await expect(tag).toBeInViewport()
     await sticky.getByRole('button').click()
     await expect(list.locator('[data-renderable-id="manual"]')).toBeInViewport()

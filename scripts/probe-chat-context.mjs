@@ -9,7 +9,7 @@ import { once } from 'node:events'
 import { randomUUID } from 'node:crypto'
 import { spawn } from 'node:child_process'
 
-// node --import tsx scripts/probe-chat-context.mjs codex [--skills] [--controls] [--instructions]
+// node --import tsx scripts/probe-chat-context.mjs codex [--skills] [--controls] [--instructions] [--custom-base]
 // Run one family per process: Codex itself installs built-in skills on first use.
 // The default unit is UTF-8 bytes. For a common token estimate point
 // CV_CONTEXT_TOKENIZER_DIR at a temporary npm prefix containing js-tiktoken.
@@ -44,9 +44,13 @@ Object.assign(process.env, {
 })
 await mkdir(process.env.CODEX_HOME)
 await mkdir(process.env.CLAUDE_CONFIG_DIR)
-const checkCodex = provider === 'codex' && process.argv.includes('--instructions')
+const customBase = provider === 'codex' && process.argv.includes('--custom-base')
+const checkCodex = provider === 'codex' && (customBase || process.argv.includes('--instructions'))
+let legacyWarnings = 0
 if (checkCodex) {
-  await writeFile(path.join(process.env.CODEX_HOME, 'config.toml'), 'developer_instructions = "CV_PERSONAL_SENTINEL"\n')
+  if (customBase) await writeFile(path.join(process.env.CODEX_HOME, 'base.md'), 'CV_CUSTOM_BASE')
+  const baseConfig = customBase ? 'model_instructions_file = "base.md"\n' : ''
+  await writeFile(path.join(process.env.CODEX_HOME, 'config.toml'), baseConfig + 'developer_instructions = "CV_PERSONAL_SENTINEL"\n')
   await writeFile(path.join(workspacePath, 'AGENTS.md'), 'CV_PROJECT_SENTINEL')
 }
 if (process.argv.includes('--skills')) {
@@ -297,7 +301,9 @@ async function host(provider, model, prompt, sessionId, mode, cardId) {
           sessionId = s
         },
         onDelta() {},
-        onLog() {},
+        onLog(msg) {
+          if (checkCodex && msg.includes('这条旧会话无法核实原生指令')) legacyWarnings++
+        },
         onAssistantMessage() {},
         onActivity() {},
         onDone: resolve,
@@ -343,6 +349,8 @@ try {
         if (priorThread) assert.equal(session, priorThread, 'unexpected Codex thread replacement')
         const parts = body.input.flatMap((item) => item.content?.map((part) => part.text) ?? [])
         if (!nativeBase) nativeBase = body.input.find((item) => item.role === 'developer' && item.content)?.content[0].text
+        if (customBase) assert.equal(nativeBase, 'CV_CUSTOM_BASE')
+        assert.equal(legacyWarnings, 0, 'unexpected legacy base warning')
         if (mode !== 'legacy' || i > 1) {
           const bases = parts.filter((part) => part?.includes(nativeBase))
           assert.ok(nativeBase && bases.length === 1, mode + ': missing or duplicated native model instructions')

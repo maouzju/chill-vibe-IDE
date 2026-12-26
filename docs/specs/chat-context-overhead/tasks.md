@@ -34,3 +34,4 @@
 - 0.177.3 / Astra，空目录同一 CLI 模拟端点对照（o200k_base）：原生首轮 9992、修复后 10626；续聊 10106 / 10746。差异约 640，不是实际扣费。旧 7006 的结果来自错误覆盖，不能作为目标。
 - `node --import tsx scripts/probe-chat-context.mjs codex --instructions [--skills]`：用临时个人和项目哨兵对比原生、新建、旧会话、开关变化的连续三轮。旧版首轮因原生缺失失败；仅首次恢复的方案到第三轮又退回旧基础，现已按原会话持续恢复。历史中的旧文字仍保留，不改写用户存档。
 - 反例：自定义 model_instructions_file 的 Sol 新会话仍沿用个人基础说明；Astra → Sol → Astra 原生模型指令逐段同 CLI 对照相同。config/read 失败不写两项覆盖字段，权限收紧后重新生成宿主规则。
+- `--custom-base`：旧会话指定 model_instructions_file 时 CLI 本身优先使用用户文件，不取内置条目，不再误报恢复失败。

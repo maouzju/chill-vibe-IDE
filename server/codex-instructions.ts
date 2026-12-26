@@ -72,9 +72,10 @@ export async function prepareCodexInstructions(
   let baseInstructions: string | undefined
   // Failed metadata reads must not permanently classify an old thread as native.
   const legacy = id ? previous?.codexLegacyBase ?? await legacyHostBase(send, id).catch(() => undefined) : false
-  if (legacy) {
+  // An explicit personal model file already takes precedence over the saved base on resume.
+  if (legacy && !config?.model_instructions_file && !config?.instructions) {
     const cli = await command().catch(() => undefined)
-    if (cli && config && !config.model_instructions_file && !config.instructions) {
+    if (cli && config) {
       baseInstructions = await bundledBase(cli, request, env, version).catch(() => undefined)
     }
     if (!baseInstructions) log(request.language === 'en'

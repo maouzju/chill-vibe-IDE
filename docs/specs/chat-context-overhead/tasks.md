@@ -16,7 +16,7 @@
 | Gemini CLI 0.72.0 / 4 Carbon | 8753 | 10719 | 10488 | 10517 | 18482 |
 | Pi 1.12.0 / GPT-6.3 Astra | 1418 | 2054 | 1929 | 2007 | 2232 |
 
-- Codex 的 baseInstructions 替代一段原生说明，不能把宿主生成的约 616 个 token 直接加在原生总量上。工具表主要在 input 中。第二条请求仍含首轮内容，但四路均只有一份未完成标记约定。
+- 历史基线（修复前）：Codex 的 baseInstructions 替代一段原生说明，不能把宿主生成的约 616 个 token 直接加在原生总量上。工具表主要在 input 中。第二条请求仍含首轮内容，但四路均只有一份未完成标记约定。
 - Gemini 的 22 个浏览器和 16 个桌面工具声明合计约 7635，远大于控制提示本身。两个开关默认关闭。没有按问句猜测是否应关掉用户授权的工具，也没有拦截或改写供应商请求。Codex、Claude、Pi 能延迟发现这些工具。
 - 一次反例：共用隔离目录顺次测时，先跑的 Codex 自动装入系统技能，后续 Claude/Gemini 多了一批索引。改为每次只测一种 CLI；另以每家六个合成技能验证。跨 CLI 检索关闭/开启对比，Codex 上 12 个外部技能的额外索引约从 640 降至 445，未加载正文。
 - 383 项逻辑测试、质量检查、三家真实 CLI 跨类型派发及 Pi 的四协议、插话、恢复、权限反例已通过。所有模型响应使用本地模拟端点。
@@ -25,3 +25,12 @@
 
 - `node --import tsx scripts/measure-harness-context.mjs [--controls] [--close]` 只计算 IDE 说明字节和本机技能目录；不读保存的设置和历史，不算项目规则或 CLI 原生声明。
 - `node --import tsx scripts/probe-chat-context.mjs codex [--skills] [--controls]` 用 PATH 上的真实 CLI，参数可换成 claude、gemini 或 pi。每次重建隔离目录与假凭据。默认只输出字节，如需统一估算，设置 CV_CONTEXT_TOKENIZER_DIR 为已安装 js-tiktoken 的独立 npm 前缀，产品无需此依赖。--controls 仅用于已装好对应控制 MCP 的测试机，返回固定文本，不发送操作指令。
+
+## Codex 原生指令保留（2026-12-26）
+
+- [x] 先以原生对照和个人、项目哨兵复现，再覆盖续聊变更和旧会话迁移。
+- [x] 修改普通卡指令合成与同号恢复；验证实际请求、路由分叉、权限收紧及开关变化。
+
+- 0.177.3 / Astra，空目录同一 CLI 模拟端点对照（o200k_base）：原生首轮 9992、修复后 10626；续聊 10106 / 10746。差异约 640，不是实际扣费。旧 7006 的结果来自错误覆盖，不能作为目标。
+- `node --import tsx scripts/probe-chat-context.mjs codex --instructions [--skills]`：用临时个人和项目哨兵对比原生、新建、旧会话、开关变化的连续三轮。旧版首轮因原生缺失失败；仅首次恢复的方案到第三轮又退回旧基础，现已按原会话持续恢复。历史中的旧文字仍保留，不改写用户存档。
+- 反例：自定义 model_instructions_file 的 Sol 新会话仍沿用个人基础说明；Astra → Sol → Astra 原生模型指令逐段同 CLI 对照相同。config/read 失败不写两项覆盖字段，权限收紧后重新生成宿主规则。

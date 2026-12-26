@@ -18,7 +18,7 @@ import { buildGeminiPrompt } from '../server/gemini-runtime.ts'
 import { buildCodexArgs } from '../server/providers.ts'
 
 // docs/specs/confident-close「已有会话」：Gemini 续聊不再带系统提示，开关一变就在下一条消息里补一次约定，
-// 之后不再重复；Codex 续聊时 CLI 每轮都按传入的 instructions 重建 developer 消息（2026-12-03 真 CLI 探针），不用补。
+// 之后不再重复；Codex 0.177.3 app-server 另按完整宿主指令指纹补发。
 
 const CONFIDENT_TAG = /chill-vibe-confident-close/
 const PENDING_TAG = /chill-vibe-pending/
@@ -93,6 +93,16 @@ describe('createAgentConventionSessionStore', () => {
     assert.deepEqual(await store.get('s1'), state)
     const reopened = createAgentConventionSessionStore(() => filePath)
     assert.deepEqual(await reopened.get('s1'), state)
+  })
+
+  it('persists Codex-only updates even when both marker flags stay the same', async () => {
+    const file = await tempStorePath()
+    const store = createAgentConventionSessionStore(() => file)
+    const state = buildAgentConventionState(conventionRequest(false))
+    await store.remember('codex:c', { ...state, codexInstructions: 'old' })
+    await store.remember('codex:c', { ...state, codexInstructions: 'new', codexLegacyBase: true })
+    const reopened = createAgentConventionSessionStore(() => file)
+    assert.deepEqual(await reopened.get('codex:c'), { ...state, codexInstructions: 'new', codexLegacyBase: true })
   })
 
   it('keeps only the most recent sessions', async () => {

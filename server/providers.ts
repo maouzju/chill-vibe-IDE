@@ -160,6 +160,7 @@ import {
 } from './gemini-runtime.js'
 import { buildAgentPendingInstruction } from '../shared/agent-pending-marker.js'
 import { buildConfidentCloseInstruction } from '../shared/confident-close-marker.js'
+import { prepareCodexInstructions } from './codex-instructions.js'
 import { planAgentConventionSync } from './agent-convention-sync.js'
 import {
   discoverProviderSkills,
@@ -2735,20 +2736,6 @@ const buildCodexThreadStartParams = (request: ChatRequest, workspacePath: string
   cwd: workspacePath,
   approvalPolicy: getCodexApprovalPolicy(request),
   sandbox: getCodexSandboxMode(request),
-  baseInstructions: buildCodexAppServerBaseInstructions(request),
-})
-
-const buildCodexThreadResumeParams = (
-  request: ChatRequest,
-  workspacePath: string,
-  threadId: string,
-) => ({
-  threadId,
-  model: request.model || undefined,
-  cwd: workspacePath,
-  approvalPolicy: getCodexApprovalPolicy(request),
-  sandbox: getCodexSandboxMode(request),
-  baseInstructions: buildCodexAppServerBaseInstructions(request),
 })
 
 const buildCodexTurnStartParams = (
@@ -3397,12 +3384,13 @@ const launchCodexAppServerRun = async (
     }
   }
 
-  const startThreadOnce = async () => {
-    if (!currentRequest.sessionId) {
-      return await sendRequest('thread/start', buildCodexThreadStartParams(currentRequest, currentRequest.workspacePath))
-    }
+  type ComposeInstructions = Awaited<ReturnType<typeof prepareCodexInstructions>>
+  const startThreadOnce = async (instructions: ReturnType<ComposeInstructions>) => {
+    const common = buildCodexThreadStartParams(currentRequest, currentRequest.workspacePath)
+    const start = () => sendRequest('thread/start', { ...common, ...instructions.start })
+    if (!currentRequest.sessionId) return await start()
 
-    const params = buildCodexThreadResumeParams(currentRequest, currentRequest.workspacePath, currentRequest.sessionId)
+    const params = { ...common, threadId: currentRequest.sessionId, ...instructions.resume }
     try {
       return await sendRequest('thread/resume', params)
     } catch (error) {
@@ -3439,13 +3427,13 @@ const launchCodexAppServerRun = async (
 
       currentRequest = { ...currentRequest, sessionId: undefined }
       emittedSessionId = null
-      const fresh = await sendRequest('thread/start', buildCodexThreadStartParams(currentRequest, currentRequest.workspacePath))
+      const fresh = await start()
       sink.onLog(formatCodexStaleSessionRecoveryNotice(language))
       return fresh
     }
   }
 
-  const startThread = async () => {
+  const startThread = async (compose: ComposeInstructions) => {
     let writerDelayMs = 100
     // 2026-12-22：退出保存超时后，重启空继续仍撞上旧写者，约一分钟后同号可用。
     // 只延长空继续的取锁窗口，不延长停止宽限，也不重发 turn/start。
@@ -3454,7 +3442,9 @@ const launchCodexAppServerRun = async (
     let writerDeadline: number | undefined
     while (true) {
       try {
-        return await startThreadOnce()
+        const instructions = compose(buildCodexAppServerBaseInstructions(currentRequest))
+        const response = await startThreadOnce(instructions)
+        return { response, instructions }
       } catch (error) {
         if (establishingRoutingFork) throw error
         const message = error instanceof Error ? error.message : String(error)
@@ -3897,7 +3887,7 @@ const launchCodexAppServerRun = async (
 
   void (async () => {
     try {
-      await sendRequest('initialize', {
+      const initialized = await sendRequest('initialize', {
         clientInfo: {
           name: 'chill-vibe',
           title: 'Chill Vibe',
@@ -3906,7 +3896,11 @@ const launchCodexAppServerRun = async (
         capabilities: isAstra63(request) ? { experimentalApi: true } : null,
       })
       await sendNotification('initialized')
-      await applyCodexManagedSandboxRequirements()
+      const [, prepared] = await Promise.all([
+        applyCodexManagedSandboxRequirements(),
+        prepareCodexInstructions(currentRequest, isRecord(initialized) ? readString(initialized, 'userAgent') ?? '' : '',
+          sendRequest, () => resolveCommand('codex'), safetyRuntime.env, message => sink.onLog(message)),
+      ])
       // Do not start a normal turn if this CLI cannot honor the explicit long-task or audio request.
       const wantsPersistent = hasPersistentRequest(request)
       const wantsAudio = attachmentPaths.some(file => file.endsWith('.wav'))
@@ -3941,10 +3935,12 @@ const launchCodexAppServerRun = async (
         }
       }
 
-      const threadResponse = await startThread()
+      const started = await startThread(prepared)
       waitingForWriter = false
       if (finished || child.killed || codexInterruptRequested) return
 
+      if (!started) return
+      const { response: threadResponse, instructions } = started
       const threadRecord = isRecord(threadResponse) ? readRecord(threadResponse, 'thread') : null
       rolloutPath = threadRecord ? readString(threadRecord, 'path') : undefined
       const threadId = (threadRecord ? readString(threadRecord, 'id') : undefined) ?? currentRequest.sessionId
@@ -3973,6 +3969,8 @@ const launchCodexAppServerRun = async (
         return
       }
 
+      await instructions.sync(threadId, Boolean(currentRequest.sessionId))
+      if (finished || child.killed || codexInterruptRequested) return
       await startTurnWithCompatibilityFallback(threadId)
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Codex run failed.'

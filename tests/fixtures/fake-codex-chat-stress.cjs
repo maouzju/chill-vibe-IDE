@@ -136,6 +136,11 @@ reader.on('line', (line) => {
     return
   }
 
+  if (['config/read', 'thread/read', 'thread/inject_items'].includes(request.method) && request.id) {
+    reply({ id: request.id, result: { config: {} } })
+    return
+  }
+
   if (request.method === 'configRequirements/read' && request.id) {
     // The production runner probes this optional modern Codex method before
     // starting a thread. Fail fast like an older compatible CLI instead of

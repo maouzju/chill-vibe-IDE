@@ -9,7 +9,7 @@ import { once } from 'node:events'
 import { randomUUID } from 'node:crypto'
 import { spawn } from 'node:child_process'
 
-// node --import tsx scripts/probe-chat-context.mjs codex [--skills] [--controls]
+// node --import tsx scripts/probe-chat-context.mjs codex [--skills] [--controls] [--instructions]
 // Run one family per process: Codex itself installs built-in skills on first use.
 // The default unit is UTF-8 bytes. For a common token estimate point
 // CV_CONTEXT_TOKENIZER_DIR at a temporary npm prefix containing js-tiktoken.
@@ -44,6 +44,11 @@ Object.assign(process.env, {
 })
 await mkdir(process.env.CODEX_HOME)
 await mkdir(process.env.CLAUDE_CONFIG_DIR)
+const checkCodex = provider === 'codex' && process.argv.includes('--instructions')
+if (checkCodex) {
+  await writeFile(path.join(process.env.CODEX_HOME, 'config.toml'), 'developer_instructions = "CV_PERSONAL_SENTINEL"\n')
+  await writeFile(path.join(workspacePath, 'AGENTS.md'), 'CV_PROJECT_SENTINEL')
+}
 if (process.argv.includes('--skills')) {
   for (const provider of ['codex', 'claude', 'gemini']) {
     for (let i = 0; i < 6; i++) {
@@ -148,7 +153,7 @@ for (const provider of ['codex', 'claude', 'gemini'])
 setProviderRuntimeSettingsOverride(settings)
 const { resolveProviderRuntime } = await import('../server/providers.ts')
 const { geminiSseProxyPool } = await import('../server/gemini-sse-proxy.ts')
-async function direct(provider, model, prompt, session) {
+async function direct(provider, model, prompt, session, legacy = false) {
   const runtime = await resolveProviderRuntime(provider === 'pi' ? 'codex' : provider, { model })
   const cmd = await resolveCommand(provider)
   const env = { ...runtime.env }
@@ -215,6 +220,7 @@ async function direct(provider, model, prompt, session) {
     cwd: workspacePath,
     approvalPolicy: 'never',
     sandbox: 'danger-full-access',
+    ...(legacy ? { baseInstructions: 'CV_OLD <ask-user-question> <chill-vibe-pending minutes="1">' } : {}),
     ...(session ? { threadId: session } : {}),
   }
   createInterface({ input: child.stdout }).on('line', (line) => {
@@ -276,7 +282,7 @@ async function host(provider, model, prompt, sessionId, mode, cardId) {
     language: 'zh-CN',
     computerUseEnabled: mode === 'extras',
     desktopControlEnabled: mode === 'extras',
-    confidentCloseEnabled: mode === 'extras',
+    confidentCloseEnabled: mode === 'extras' || (mode === 'changed' && !!sessionId),
     crossProviderSkillReuseEnabled: mode !== 'off',
   })
   let child, timer
@@ -305,10 +311,12 @@ async function host(provider, model, prompt, sessionId, mode, cardId) {
   }
   return sessionId
 }
+let nativeBase
 const modes = [
   'native',
   ...(process.argv.includes('--skills') ? ['off'] : []),
   'cv',
+  ...(checkCodex ? ['legacy', 'changed'] : []),
   ...(process.argv.includes('--controls') ? ['extras'] : []),
 ]
 try {
@@ -320,23 +328,42 @@ try {
   for (const mode of modes) {
     const cardId = randomUUID()
     let session
-    for (let i = 1; i <= 2; i++) {
+    for (let i = 1; i <= (checkCodex ? 3 : 2); i++) {
       const prompt = i === 1 ? '你好 CV_SAMPLE_A' : '继续 CV_SAMPLE_B'
       const prev = seen.length
+      const priorThread = session
       session =
-        mode === 'native'
-          ? await direct(provider, model, prompt, session)
+        mode === 'native' || (mode === 'legacy' && i === 1)
+          ? await direct(provider, model, prompt, session, mode === 'legacy')
           : await host(provider, model, prompt, session, mode, cardId)
       const hit = seen.slice(prev).filter((b) => JSON.stringify(b).includes('CV_SAMPLE_' + (i === 1 ? 'A' : 'B')))
       assert.equal(hit.length, 1, provider + '/' + mode + '/' + i + ': expected one request')
       const body = hit[0]
-      if (i === 2) assert.ok(JSON.stringify(body).includes('CV_REPLY'), 'missing prior assistant answer')
+      if (checkCodex) {
+        if (priorThread) assert.equal(session, priorThread, 'unexpected Codex thread replacement')
+        const parts = body.input.flatMap((item) => item.content?.map((part) => part.text) ?? [])
+        if (!nativeBase) nativeBase = body.input.find((item) => item.role === 'developer' && item.content)?.content[0].text
+        if (mode !== 'legacy' || i > 1) {
+          const bases = parts.filter((part) => part?.includes(nativeBase))
+          assert.ok(nativeBase && bases.length === 1, mode + ': missing or duplicated native model instructions')
+          if (mode === 'legacy') {
+            const lastUpdate = parts.filter((part) => part?.startsWith('<model_instructions>')).at(-1)
+            assert.ok(lastUpdate?.includes(nativeBase), 'legacy host base returned after migration')
+          }
+        }
+        if (mode === 'changed') assert.equal(parts.join('\n').includes('<chill-vibe-confident-close>'), i >= 2)
+        for (const sentinel of ['CV_PROJECT_SENTINEL', 'CV_PERSONAL_SENTINEL']) {
+          assert.equal(parts.join('\n').split(sentinel).length - 1, 1, sentinel)
+        }
+      }
+      if (i >= 2) assert.ok(JSON.stringify(body).includes('CV_REPLY'), 'missing prior assistant answer')
       const { instructions, input, messages, system, systemInstruction, contents, tools } = body
       const sys = instructions ?? system ?? systemInstruction,
         data = input ?? messages ?? contents
       const sum = [sys, data, tools].reduce((n, v) => n + size(v), 0)
       const copies = JSON.stringify(body).split('<chill-vibe-pending').length - 1
-      assert.equal(copies, mode === 'native' ? 0 : 1, 'unexpected host prompt count')
+      const updated = (mode === 'legacy' || mode === 'changed') && i >= 2
+      assert.equal(copies, mode === 'native' ? 0 : updated ? 2 : 1, 'unexpected host prompt count')
       console.log(mode, i, { system: size(sys), conversation: size(data), tools: size(tools), sum, copies })
     }
   }

@@ -2,8 +2,7 @@
 //
 // 症状：设置里开 / 关「自信关闭」后，已有的 Gemini 卡照旧按开会话时的约定走，要新开会话才生效。
 // 根因：gemini-cli 没有 append-system-prompt，系统提示只在新会话首回合拼进 stdin，`--resume` 不再带。
-//   Claude 每次起进程都重带系统提示（常驻进程签名含 confidentClose）；Codex exec resume 与 app-server
-//   thread/resume 每轮按传入的 instructions 重建 developer 消息（2026-12-03 codex-cli 0.156.1 真 CLI 抓包），都不用补。
+//   Codex 0.177.3 续聊会重放原 developer，复用摘要存储，按需补发（chat-context-overhead）。
 // 被否决：每轮都带约定——浪费 token 还每轮改动消息前缀；记在卡片上——要改 schema / 渲染层，服务端按会话号记一份就够。
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
@@ -19,7 +18,7 @@ import { writeStickyNoteFileAtomically } from './sticky-note-store.js'
 type ConventionRequest = Pick<ChatRequest, 'language' | 'confidentCloseEnabled'>
 
 /** 会话里最近一次生效的约定指纹：文本哈希，自信关闭关着时为 'off'。 */
-export type AgentConventionState = { pending: string; confidentClose: string }
+export type AgentConventionState = { pending: string; confidentClose: string; codexInstructions?: string; codexLegacyBase?: boolean }
 
 const CONFIDENT_CLOSE_OFF = 'off'
 
@@ -129,20 +128,27 @@ export const createAgentConventionSessionStore = (
   return {
     async get(sessionId) {
       const entry = (await load()).get(sessionId)
-      return entry ? { pending: entry.pending, confidentClose: entry.confidentClose } : undefined
+      if (!entry) return
+      const { pending, confidentClose, codexInstructions, codexLegacyBase } = entry
+      return {
+        pending, confidentClose,
+        ...(typeof codexInstructions === 'string' ? { codexInstructions } : {}),
+        ...(typeof codexLegacyBase === 'boolean' ? { codexLegacyBase } : {}),
+      }
     },
     async remember(sessionId, state) {
       const id = sessionId.trim()
       if (!id) return
       const sessions = await load()
       const existing = sessions.get(id)
-      if (existing && existing.pending === state.pending && existing.confidentClose === state.confidentClose) {
+      if (existing && existing.pending === state.pending && existing.confidentClose === state.confidentClose &&
+          existing.codexInstructions === state.codexInstructions && existing.codexLegacyBase === state.codexLegacyBase) {
         return
       }
       // 单调计数而不是时间戳：同一毫秒里连记几条也能分出先后。
       clock = Math.max(clock + 1, Date.now())
       sessions.delete(id)
-      sessions.set(id, { pending: state.pending, confidentClose: state.confidentClose, at: clock })
+      sessions.set(id, { ...state, at: clock })
       if (sessions.size > limit) {
         const oldest = [...sessions.entries()].sort((a, b) => a[1].at - b[1].at).slice(0, sessions.size - limit)
         for (const [key] of oldest) sessions.delete(key)
@@ -158,9 +164,13 @@ export const createAgentConventionSessionStore = (
   }
 }
 
-let defaultStore: AgentConventionSessionStore | null = null
+let defaultStore: { file: string; store: AgentConventionSessionStore } | undefined
 // 懒建：数据目录要等 Electron 配好 CHILL_VIBE_DATA_DIR 之后才算数（pitfall 77 / 79）。
-export const getAgentConventionSessionStore = () => (defaultStore ??= createAgentConventionSessionStore())
+export const getAgentConventionSessionStore = () => {
+  const file = getAgentConventionSessionsFilePath()
+  if (defaultStore?.file !== file) defaultStore = { file, store: createAgentConventionSessionStore(() => file) }
+  return defaultStore.store
+}
 
 /**
  * 一轮 Gemini 发送前调用：续聊时算出要补带的约定；回合正常结束后用 `remember(实际会话号)` 记下已生效的指纹。

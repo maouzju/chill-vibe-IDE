@@ -1088,14 +1088,39 @@ test('codex app-server injects opposite-provider workspace skills when cross-pro
       .split(/\r?\n/)
       .map((line) => JSON.parse(line) as { method?: string; params?: Record<string, unknown> })
     const threadStart = requests.find((request) => request.method === 'thread/start')
-    const baseInstructions = String(threadStart?.params?.baseInstructions ?? '')
+    const developerInstructions = String(threadStart?.params?.developerInstructions ?? '')
 
-    assert.match(baseInstructions, /Cross-provider skill reuse is enabled\./)
-    assert.match(baseInstructions, /agent-reach \(claude\)/)
-    assert.match(baseInstructions, /Search the web and supported platforms/)
-    assert.match(baseInstructions, /SKILL\.md/)
+    assert.equal(threadStart?.params?.baseInstructions, undefined)
+    assert.match(developerInstructions, /^CV_PERSONAL_SENTINEL\n\n/)
+    assert.match(developerInstructions, /Cross-provider skill reuse is enabled\./)
+    assert.match(developerInstructions, /agent-reach \(claude\)/)
+    assert.match(developerInstructions, /Search the web and supported platforms/)
+    assert.match(developerInstructions, /SKILL\.md/)
   } finally {
     await rm(capturePath, { force: true }).catch(() => {})
+  }
+})
+
+test('Codex leaves both native instruction fields alone if config/read fails and adds one developer item', async () => {
+  const capturePath = path.join(os.tmpdir(), 'cv-instruction-fallback-' + crypto.randomUUID() + '.jsonl')
+  try {
+    const script = buildFakeCodexAppServerScript(capturePath).replace(
+      "result: { config: { developer_instructions: 'CV_PERSONAL_SENTINEL' } }",
+      "error: { code: -32601, message: 'Method not found' }",
+    )
+    const outcome = await withFakeProviderCommand('codex', script, workspacePath =>
+      captureProviderOutcome(createRequest({ workspacePath, systemPrompt: 'CV_HOST_SENTINEL' })))
+    assert.deepEqual(outcome, { kind: 'done' })
+    const frames = (await readFile(capturePath, 'utf8')).trim().split(/\r?\n/).map(line => JSON.parse(line))
+    const start = frames.find(f => f.method === 'thread/start')
+    assert.ok(!('baseInstructions' in start.params) && !('developerInstructions' in start.params))
+    const injections = frames.filter(f => f.method === 'thread/inject_items')
+    assert.equal(injections.length, 1)
+    assert.equal(injections[0].params.items[0].role, 'developer')
+    assert.match(injections[0].params.items[0].content[0].text, /CV_HOST_SENTINEL/)
+    assert.ok(frames.indexOf(injections[0]) < frames.findIndex(f => f.method === 'turn/start'))
+  } finally {
+    await rm(capturePath, { force: true })
   }
 })
 
@@ -1153,11 +1178,11 @@ test('codex app-server does not inject a claude skill shadowed by a same-name co
       .split(/\r?\n/)
       .map((line) => JSON.parse(line) as { method?: string; params?: Record<string, unknown> })
     const threadStart = requests.find((request) => request.method === 'thread/start')
-    const baseInstructions = String(threadStart?.params?.baseInstructions ?? '')
+    const developerInstructions = String(threadStart?.params?.developerInstructions ?? '')
 
-    assert.match(baseInstructions, /claude-only \(claude\)/)
-    assert.doesNotMatch(baseInstructions, /shared-review \(claude\)/)
-    assert.ok(!baseInstructions.includes(claudeShadowedSkillPath))
+    assert.match(developerInstructions, /claude-only \(claude\)/)
+    assert.doesNotMatch(developerInstructions, /shared-review \(claude\)/)
+    assert.ok(!developerInstructions.includes(claudeShadowedSkillPath))
   } finally {
     await rm(capturePath, { force: true }).catch(() => {})
   }
@@ -1205,7 +1230,7 @@ test('explicit cross-provider skill invocation is not repeated in system instruc
       .map((line) => JSON.parse(line) as { method?: string; params?: Record<string, unknown> })
     const threadStart = requests.find((request) => request.method === 'thread/start')
     const turnStart = requests.find((request) => request.method === 'turn/start')
-    const baseInstructions = String(threadStart?.params?.baseInstructions ?? '')
+    const developerInstructions = String(threadStart?.params?.developerInstructions ?? '')
     const input = Array.isArray(turnStart?.params?.input) ? turnStart.params.input : []
     const promptText =
       input.length > 0 && typeof input[0] === 'object' && input[0] !== null && 'text' in input[0]
@@ -1214,8 +1239,8 @@ test('explicit cross-provider skill invocation is not repeated in system instruc
 
     assert.ok(promptText.includes(skillPath))
     assert.match(promptText, /Use \$agent-reach at /)
-    assert.doesNotMatch(baseInstructions, /agent-reach \(claude\)/)
-    assert.ok(!baseInstructions.includes(skillPath))
+    assert.doesNotMatch(developerInstructions, /agent-reach \(claude\)/)
+    assert.ok(!developerInstructions.includes(skillPath))
   } finally {
     await rm(capturePath, { force: true }).catch(() => {})
   }
@@ -1265,10 +1290,10 @@ test('codex app-server skips opposite-provider skill injection when cross-provid
       .split(/\r?\n/)
       .map((line) => JSON.parse(line) as { method?: string; params?: Record<string, unknown> })
     const threadStart = requests.find((request) => request.method === 'thread/start')
-    const baseInstructions = String(threadStart?.params?.baseInstructions ?? '')
+    const developerInstructions = String(threadStart?.params?.developerInstructions ?? '')
 
-    assert.doesNotMatch(baseInstructions, /Cross-provider skill reuse is enabled\./)
-    assert.doesNotMatch(baseInstructions, /agent-reach \(claude\)/)
+    assert.doesNotMatch(developerInstructions, /Cross-provider skill reuse is enabled\./)
+    assert.doesNotMatch(developerInstructions, /agent-reach \(claude\)/)
   } finally {
     await rm(capturePath, { force: true }).catch(() => {})
   }
@@ -1503,9 +1528,9 @@ test('codex app-server injects archive recall MCP config and instruction for com
     assert.match(joinedArgs, /CHILL_VIBE_ARCHIVE_RECALL_FILE=/)
 
     const threadStart = events.find((event) => event.method === 'thread/start')
-    const baseInstructions = String(threadStart?.params?.baseInstructions ?? '')
-    assert.match(baseInstructions, /search_compacted_history/)
-    assert.match(baseInstructions, /Do not say an older attachment is unavailable/)
+    const developerInstructions = String(threadStart?.params?.developerInstructions ?? '')
+    assert.match(developerInstructions, /search_compacted_history/)
+    assert.match(developerInstructions, /Do not say an older attachment is unavailable/)
   } finally {
     await rm(capturePath, { force: true }).catch(() => {})
   }
@@ -1723,6 +1748,18 @@ const withFakeProviderCommand = async <T>(
     "  process.stdout.write('Usage: fake-cli [options]\\nOptions:\\n  -p, --print   Print response and exit\\n')",
     '  process.exit(0)',
     '}',
+    // Don't attach stdin readers to exit-only fixtures. Keep captures of all RPCs intact.
+    provider === 'codex' && scriptSource.includes('readline')
+      ? [
+          "require('node:readline').createInterface({ input: process.stdin }).on('line', line => {",
+          "  const { id, method } = JSON.parse(line)",
+          "  if (!id) return",
+          ...['config/read', 'thread/read', 'thread/inject_items']
+            .filter(method => !scriptSource.includes(method))
+            .map(method => `  if (method === '${method}') process.stdout.write(JSON.stringify({ id, result: { config: {} } })+'\\n')`),
+          "})",
+        ].join('\n')
+      : '',
     scriptSource,
   ].join('\n')
   await writeFile(entrypointPath, helpGuardedSource, 'utf8')
@@ -2111,6 +2148,7 @@ const buildFakeCodexAppServerScript = (capturePath: string) =>
     '    reply({ id: request.id, result: {} })',
     '    return',
     '  }',
+    "  if (request.method === 'config/read') { reply({ id: request.id, result: { config: { developer_instructions: 'CV_PERSONAL_SENTINEL' } } }); return }",
     "  if (request.method === 'thread/start' && request.id) {",
     "    if (rejectUnsupported(request, ['persistExtendedHistory', 'experimentalRawEvents'])) {",
     '      return',
@@ -5931,7 +5969,7 @@ test('codex app-server applies managed sandbox requirements before starting the 
 
     assert.deepEqual(threadStarts.map((request) => request.params?.sandbox), ['workspace-write'])
     assert.equal(requests.find(r => r.method === 'delegateAccess')?.params?.status, 403)
-    assert.doesNotMatch(String(threadStarts[0]?.params?.baseInstructions), /chill_vibe_agents/)
+    assert.doesNotMatch(String(threadStarts[0]?.params?.developerInstructions), /chill_vibe_agents/)
     assert.equal(threadStarts[0]?.params?.approvalPolicy, 'never')
     assert.deepEqual(turnStart?.params?.sandboxPolicy, {
       type: 'workspaceWrite',
@@ -6006,6 +6044,7 @@ test('codex app-server installs and precisely trusts the Chill Vibe safety hook 
       'initialize',
       'initialized',
       'configRequirements/read',
+      'config/read',
       'hooks/list',
       'config/batchWrite',
       'hooks/list',
@@ -6090,6 +6129,7 @@ test('codex app-server treats a non-persisting safety hook trust write as a fata
       'initialize',
       'initialized',
       'configRequirements/read',
+      'config/read',
       'hooks/list',
       'config/batchWrite',
       'hooks/list',
@@ -6146,6 +6186,7 @@ test('codex app-server leaves hook args and home environment unchanged when both
       'initialize',
       'initialized',
       'configRequirements/read',
+      'config/read',
       'thread/start',
       'turn/start',
     ])
@@ -6673,17 +6714,21 @@ test('codex forks only a missing IDE routing provider and sends the pending prom
         .filter(f => /^(thread|turn)\//.test(f.method))
       if (provider !== 'chill_vibe_switch') {
         assert.deepEqual(events, [{ kind: 'error', message: detail }])
-        assert.deepEqual(frames.map(f => f.method), ['thread/resume'])
+        assert.deepEqual(frames.map(f => f.method), ['thread/read', 'thread/resume'])
         assert.deepEqual(sessions, [])
         continue
       }
       assert.deepEqual(events, [{ kind: 'done' }])
       assert.deepEqual(sessions, ['thread-fork'])
-      assert.deepEqual(frames.map(f => f.method), ['thread/resume', 'thread/fork', 'turn/start'])
-      assert.deepEqual(frames[1].params, frames[0].params)
-      assert.equal(frames[1].params.threadId, 'original')
-      assert.equal(frames[2].params.threadId, 'thread-fork')
-      assert.equal(frames[2].params.input[0].text, 'keep this turn')
+      assert.deepEqual(frames.map(f => f.method), ['thread/read', 'thread/resume', 'thread/fork', 'thread/inject_items', 'turn/start'])
+      const [, resume, fork, update, turn] = frames
+      assert.deepEqual(fork.params, resume.params)
+      assert.equal(fork.params.threadId, 'original')
+      assert.equal(fork.params.baseInstructions, undefined)
+      assert.equal(update.params.threadId, 'thread-fork')
+      assert.equal(update.params.items[0].role, 'developer')
+      assert.equal(turn.params.threadId, 'thread-fork')
+      assert.equal(turn.params.input[0].text, 'keep this turn')
     } finally {
       await rm(capturePath, { force: true })
     }
@@ -6728,8 +6773,8 @@ test('codex compacts only the validated routing fork and does not send a prompt'
       .filter(f => /^(thread|turn)\//.test(f.method))
     assert.deepEqual(events, [{ kind: 'done' }])
     assert.deepEqual(sessions, ['thread-fork'])
-    assert.deepEqual(frames.map(f => f.method), ['thread/resume', 'thread/fork', 'thread/compact/start'])
-    assert.equal(frames[2].params.threadId, 'thread-fork')
+    assert.deepEqual(frames.map(f => f.method), ['thread/read', 'thread/resume', 'thread/fork', 'thread/compact/start'])
+    assert.equal(frames[3].params.threadId, 'thread-fork')
   } finally {
     await rm(capturePath, { force: true })
   }

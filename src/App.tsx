@@ -529,7 +529,8 @@ import {
   type HealthFix,
 } from './components/settings/settings-model'
 import { getSettingsPanelText } from './components/settings/settings-text'
-import { compatibleCliVersions, type CliCompatStatus } from '../shared/cli-compat'
+import { PiSetupContext } from './components/pi-setup-context'
+import { cliCompatNeedsAction, compatibleCliVersions, type CliCompatStatus } from '../shared/cli-compat'
 import { findChildCards, getSubagentNavigationActions } from './components/subagent-cross-column-navigation'
 import {
   CloseIcon,
@@ -7145,7 +7146,7 @@ function App() {
             const live = getColumn(columnId)?.cards[card.id]
             if (
               recoverable && !lostStreamStopReason && !isAutoCompactRun &&
-              live?.provider === 'codex' && live.status === 'streaming' &&
+              live && (live.provider === 'codex' || live.agentEngine) && live.status === 'streaming' &&
               sessionId && live.sessionId?.trim() === sessionId &&
               !freshRecoveryAttemptRef.current.has(card.id)
             ) {
@@ -7502,6 +7503,8 @@ function App() {
           const previouslyRejectedUpstream =
             card.provider === 'claude' && isClaudePreviouslyRejectedUpstreamError(message)
           if (!shouldScheduleFallbackRetryAfterStreamFailure({
+            agentEngine: card.agentEngine,
+            recoverable,
             message,
             recoveryMode,
             previouslyRejectedUpstream,
@@ -8411,7 +8414,7 @@ function App() {
         return false
       }
 
-      const providerStatus = providerByName[card.provider] as ProviderStatus | undefined
+      const providerStatus = card.agentEngine ? undefined : providerByName[card.provider] as ProviderStatus | undefined
       const language = appStateRef.current.settings.language
       const languageText = getLocaleText(language)
       const currentModel =
@@ -8439,12 +8442,12 @@ function App() {
             `${thinkingDepthLabel}: ${getReasoningLabel(card.provider, currentReasoning, language)} (${currentReasoning})`,
             `${languageText.statusWorkspace}: ${column.workspacePath || languageText.statusWorkspaceUnset}`,
             `${languageText.statusSession}: ${card.sessionId ?? languageText.statusSessionPending}`,
-            `${languageText.statusCli}: ${providerStatus?.available ? (providerStatus.command ?? languageText.statusCliAvailable) : languageText.statusCliUnavailable}`,
+            `${languageText.statusCli}: ${card.agentEngine ? 'Pi' : providerStatus?.available ? (providerStatus.command ?? languageText.statusCliAvailable) : languageText.statusCliUnavailable}`,
           ]
 
-          if (card.provider === 'codex') {
+          if (!card.agentEngine && card.provider === 'codex') {
             lines.push(`${languageText.statusSlashMode}: ${languageText.codexSlashMode}`)
-          } else if (card.provider === 'claude') {
+          } else if (!card.agentEngine && card.provider === 'claude') {
             lines.push(`${languageText.statusSlashMode}: ${languageText.claudeSlashMode}`)
           }
 
@@ -8577,7 +8580,7 @@ function App() {
       return
     }
 
-    const providerStatus = providerByName[card.provider] as ProviderStatus | undefined
+    const providerStatus = card.agentEngine ? undefined : providerByName[card.provider] as ProviderStatus | undefined
     const resolvedModel = normalizeModel(
       card.provider,
       card.model || appStateRef.current.settings.requestModels[card.provider],
@@ -9128,6 +9131,7 @@ function App() {
         workspacePath: column.workspacePath,
         model: resolvedModel,
         ...(card.profileId ? { profileId: card.profileId } : {}),
+        ...(card.agentEngine ? { agentEngine: card.agentEngine } : {}),
         reasoningEffort: resolvedReasoningEffort,
         thinkingEnabled: card.thinkingEnabled !== false,
         planMode: effectivePlanMode,
@@ -9386,7 +9390,7 @@ function App() {
       return
     }
 
-    const providerStatus = providerByName[card.provider] as ProviderStatus | undefined
+    const providerStatus = card.agentEngine ? undefined : providerByName[card.provider] as ProviderStatus | undefined
 
     if (isProviderStatusExplicitlyUnavailable(providerStatus)) {
       dispatchCliMissing(card.provider, 'send')
@@ -9467,6 +9471,7 @@ function App() {
         workspacePath: column.workspacePath,
         model: resolvedModel,
         ...(card.profileId ? { profileId: card.profileId } : {}),
+        ...(card.agentEngine ? { agentEngine: card.agentEngine } : {}),
         reasoningEffort: resolvedReasoningEffort,
         thinkingEnabled: card.thinkingEnabled !== false,
         planMode: card.planMode ?? false,
@@ -9594,7 +9599,7 @@ function App() {
       return false
     }
 
-    const providerStatus = providerByName[card.provider] as ProviderStatus | undefined
+    const providerStatus = card.agentEngine ? undefined : providerByName[card.provider] as ProviderStatus | undefined
     const resolvedModel = normalizeModel(
       card.provider,
       card.model || appStateRef.current.settings.requestModels[card.provider],
@@ -9908,6 +9913,7 @@ function App() {
         workspacePath: column.workspacePath,
         model: resolvedModel,
         ...(card.profileId ? { profileId: card.profileId } : {}),
+        ...(card.agentEngine ? { agentEngine: card.agentEngine } : {}),
         reasoningEffort: resolvedReasoningEffort,
         thinkingEnabled: card.thinkingEnabled !== false,
         planMode: card.planMode ?? false,
@@ -11045,6 +11051,12 @@ function App() {
   const focusSettingsItem = useCallback((id: string) => {
     setSettingsFocusRequest((current) => ({ id, token: (current?.token ?? 0) + 1 }))
   }, [])
+
+  const openPiSetup = useCallback(() => {
+    setActiveTopTab('settings')
+    focusSettingsItem('cli-compat')
+  }, [focusSettingsItem, setActiveTopTab])
+  const piNeedsSetup = cliCompatStatus?.entries.some(entry => entry.provider === 'pi' && cliCompatNeedsAction(entry))
 
   // 新手引导：输入框聚焦或发送时发现没装 CLI，弹「需要先安装」对话框（见 src/cli-missing-prompt.ts）。
   const [cliMissingProvider, setCliMissingProvider] = useState<Provider | null>(null)
@@ -15032,6 +15044,7 @@ function App() {
         hidden={activeTab !== 'ambience'}
         onWheelCapture={handleBoardWheelCapture}
       >
+        <PiSetupContext.Provider value={piNeedsSetup ? openPiSetup : null}>
         {visibleColumns.map((column) => {
           const sessionHistory =
             sessionHistoryByWorkspacePath.get(normalizeWorkspaceHistoryKey(column.workspacePath)) ?? emptySessionHistory
@@ -15138,6 +15151,13 @@ function App() {
               appState.stickyNoteArchive[column.workspacePath]?.viewState
             }
             onPatchCard={(cardId, patch) => {
+              if ('agentEngine' in patch) {
+                cancelFallbackRetry(cardId, { resetCount: true })
+                streamRecoveryRetrySchedulerRef.current.cancel(cardId)
+                const action: IdeAction = { type: 'setCardAgentEngine', columnId: column.id, cardId, agentEngine: patch.agentEngine }
+                persistAfterAction(action.type, applyAction(action))
+                return
+              }
               // 换接口要连带寄存 / 归还原生会话，走专门的 action 而不是普通 updateCard。
               if ('profileId' in patch) {
                 const { profileId, ...rest } = patch
@@ -15343,6 +15363,7 @@ function App() {
             />
           )
         })}
+        </PiSetupContext.Provider>
       </main>
 
       {cliMissingProvider ? (() => {

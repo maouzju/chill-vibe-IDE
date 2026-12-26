@@ -546,3 +546,28 @@ test('picking Codex only drops cost and prompt metrics instead of showing fake z
   await expect(view.locator('.usage-table tbody tr').first().locator('td.usage-num').nth(1)).toHaveText('—')
   await expect(view.locator('.usage-table thead')).toContainText('Share (tokens)')
 })
+
+for (const theme of ['dark','light'] as const) {
+  test(`usage exposes Pi only when it has run, with a token-only filter in ${theme}`,async ({page})=>{
+    await page.setViewportSize({width: theme==='dark' ? 1280 : 560,height:1000})
+    await installMockApis(page,theme)
+    await page.route('**/api/claude-usage**',async route=>{
+      const providers = new URL(route.request().url()).searchParams.getAll('provider')
+      const data = createUsageFixture('2026-09-29','2026-10-28', providers)
+      await route.fulfill({json:{...data,hasPiUsage:true,byProvider:{...data.byProvider,
+        pi:{tokens:31000,outputTokens:1000,costUsd:0,sessions:2}}}})
+    })
+    await page.goto(appUrl)
+    const { view } = await openClaudeUsageView(page)
+    const picker = view.locator('[data-picker="usage-provider"]')
+    const pi = picker.locator('button',{hasText:'Pi'})
+    await expect(pi).toBeVisible()
+    const requested = page.waitForRequest(r=>r.url().includes('/api/claude-usage')&&new URL(r.url()).searchParams.getAll('provider').join(',')==='pi')
+    await pi.click()
+    await requested
+    await expect(view.locator('[data-picker="usage-metric"]')).toBeHidden()
+    await expect(pi).toHaveClass(/is-active/)
+    await page.mouse.move(1,1)
+    await expect(picker).toHaveScreenshot(`pi-usage-${theme}.png`)
+  })
+}

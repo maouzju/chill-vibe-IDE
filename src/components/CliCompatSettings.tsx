@@ -56,6 +56,7 @@ const providerLabels: Record<CliCompatEntry['provider'], string> = {
   claude: 'Claude Code',
   codex: 'Codex',
   gemini: 'Gemini CLI',
+  pi: 'Pi',
 }
 
 export function CliCompatSettings({
@@ -123,6 +124,7 @@ export function CliCompatSettings({
       <h3 className="settings-group-title">{text.title}</h3>
       <p className="settings-note">{text.note}</p>
       {status?.entries.map((entry) => {
+        const pi = entry.provider === 'pi'
         const running = entry.task?.status === 'running'
         const minVersion = entry.minCompatibleVersion ?? entry.compatibleVersion
         const activeInRange = isCliVersionInRange(entry.activeVersion, minVersion, entry.compatibleVersion)
@@ -135,10 +137,11 @@ export function CliCompatSettings({
         return (
           <div key={entry.provider} className="cli-compat-row" data-provider={entry.provider}>
             <p className="settings-note">
-              <strong>{providerLabels[entry.provider]}</strong>
+              <strong>{pi ? (language === 'en' ? 'Pi (optional)' : 'Pi（可选）') : providerLabels[entry.provider]}</strong>
               {` · ${text.compatible} ${minVersion === entry.compatibleVersion ? '' : `v${minVersion} ~ `}v${entry.compatibleVersion}`}
               {` · ${text.system} ${entry.systemVersion ? `v${entry.systemVersion}` : text.notFound}`}
-              {` · ${text.using}: ${inUse}`}
+              {(!pi || entry.activeVersion || entry.systemVersion) && ` · ${text.using}: ${inUse}`}
+              {pi && !entry.activeVersion && !entry.systemVersion && ' · Node.js ≥ 22.19'}
             </p>
             <div className="settings-actions">
               {(needsAction || behind) && (!entry.installed || !entry.active) ? (
@@ -156,11 +159,11 @@ export function CliCompatSettings({
                     disabled={pending || running}
                     onClick={() => void run(() => installCliCompat(entry.provider))}
                   >
-                    {running ? text.downloading : text.download}
+                    {running ? text.downloading : pi ? (language === 'en' ? 'Install Pi' : '安装 Pi') : text.download}
                   </AppButton>
                 )
               ) : null}
-              {entry.activeVersion ? (
+              {entry.activeVersion && (!pi || entry.systemVersion) ? (
                 <AppButton
                   type="button"
                   disabled={pending || running}

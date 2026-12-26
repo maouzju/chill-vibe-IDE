@@ -4,7 +4,7 @@
 >
 > This repo uses [`AGENTS.md`](./AGENTS.md) as the **sole source of truth** for all AI agent behavior.
 > You **MUST** read and internalize `AGENTS.md` in full before writing or modifying any code.
-> Skipping it is **not acceptable** — it contains the TDD workflow, tier rules, theme safety checks, and pitfall list that govern every change.
+> Skipping it is **not acceptable** — it contains the TDD workflow, tier rules, theme safety checks, and on-demand pitfall index that govern every change.
 >
 > **Key non-negotiable from AGENTS.md:**
 > - **Tier 1 (logic changes): risk-based TDD.** Bug fixes and high-risk logic (state, persistence, server, schema, Electron bridges) must go red → green: failing test FIRST, then fix. Low-risk changes (pure refactors, glue, static catalog/config tweaks) may prove-after, but must still ship with a passing targeted test. See AGENTS.md Tier 1.

@@ -233,6 +233,8 @@ const readBudget = async (request: ChatRequest, env: NodeJS.ProcessEnv) => {
   const reserve = Buffer.byteLength(request.systemPrompt) + request.attachments.length * imageReserve
   const prior = request.sessionId ? request.modelTransfer?.priorUsage : undefined
   const remaining = (size: number) => Math.floor(Math.min(prior?.size ?? size, size) * 0.8) - reserve - (prior?.used ?? 0)
+  // Pi uses its own catalog and storage, not the machine's native model limits.
+  if (request.agentEngine) return remaining(128_000)
   if (request.provider === 'gemini') return remaining(GEMINI_CLI_TOKEN_LIMIT)
   if (request.provider === 'claude') {
     // 200k 只作为完全未知时的保守发送预算，不能封顶已知的大窗口或写回占用读数。
@@ -284,7 +286,7 @@ const formatEntry = (message: ChatMessage, evidence?: Evidence): Entry => {
 }
 
 const pack = (entries: Entry[], budget: number, request: ChatRequest) => {
-  const inlineImages = request.provider === 'codex'
+  const inlineImages = !request.agentEngine && request.provider === 'codex'
   const included = new Set(request.attachments.map(file => file.id))
   const selected = new Set<Entry>()
   const keep = (entry: Entry) => {

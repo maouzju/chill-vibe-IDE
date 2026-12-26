@@ -107,3 +107,5 @@ CLI / 版本 / 路径：
 结论：根因层（CLI / 上游 / 宿主 / 环境）
 守卫：测试名 / 脚本 / 坑位编号
 ```
+
+Pi：准备 PATH 上的 Pi 1.12.0 后运行 `node --import tsx scripts/probe-pi-harness.mts`；配齐原生 CLI 可加 `--compare` 比较同一输入首个请求体的 UTF-8 字节，不代表实际账单。构建后用 `node --import tsx scripts/probe-pi-desktop.mts` 验证隐藏窗口发送和冷重启续聊。

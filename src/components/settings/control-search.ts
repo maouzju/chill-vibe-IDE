@@ -64,7 +64,7 @@ export function resolveSettingsChat(
 
 export const supportsSessionSetting = (id: SessionSetting, card: ChatCard, settings: AppSettings) => {
   switch (id) {
-    case 'fast': return card.provider === 'codex'
+    case 'fast': return !card.agentEngine && card.provider === 'codex'
     case 'repeat-loop': return settings.repeatLoopEnabled
     case 'wake-timer': return settings.wakeTimerEnabled
     default: return true

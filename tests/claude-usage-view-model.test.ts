@@ -117,7 +117,9 @@ describe('filterUsageProjects', () => {
 
 describe('usage provider filter', () => {
   it('expands the filter into the providers the request asks for', () => {
-    assert.deepEqual(resolveUsageProviders('all'), ['claude', 'codex', 'gemini'])
+    assert.deepEqual(resolveUsageProviders('all'), ['claude', 'codex', 'gemini', 'pi'])
+    assert.deepEqual(resolveUsageProviders('pi'), ['pi'])
+    assert.deepEqual(availableUsageMetrics('pi'), ['tokens'])
     assert.deepEqual(resolveUsageProviders('codex'), ['codex'])
   })
 

@@ -12,3 +12,7 @@
 - Action：`setCardProviderProfile { columnId, cardId, profileId }`，`''` = 跟随全局。
 - UI：`ChatCard` 模型下拉菜单底部加「接口」分组；按钮标签在钉住时追加接口名。
   - 待切换提示：`src/components/chat-route-switch-notice.ts` 的 `detectPendingRouteSwitch` 只看 `card.providerSessions`（`${provider}@route:` 寄存键 / `@sync-after` 游标）与 `sessionId`，渲染在输入区提示条里，发送完成后随 `sessionId` / 游标清理自动消失。
+
+### Pi 引擎
+
+卡片选择 Pi 后，寄存签名还包含引擎和实际绑定接口。切回原生引擎使用原有签名；补发只走一次已有游标。模型服务商和执行引擎是两个独立维度，见 pi-harness。

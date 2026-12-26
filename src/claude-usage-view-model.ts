@@ -3,18 +3,20 @@
  * 不依赖 React，组件只负责画（docs/specs/claude-usage-ledger design「前端」）。
  */
 
+import { usageProviders, type UsageProvider } from '../shared/schema'
+
 export const claudeUsagePresets = ['today', 'yesterday', 'last7', 'last30', 'thisMonth', 'lastMonth', 'all'] as const
 export type ClaudeUsagePreset = (typeof claudeUsagePresets)[number]
 
 export const claudeUsageMetrics = ['cost', 'tokens', 'prompts', 'promptChars'] as const
 export type ClaudeUsageMetric = (typeof claudeUsageMetrics)[number]
 
-/** 来源筛选条的取值：`all` = 三个来源都要；否则只看一个。 */
-export const usageProviderFilters = ['all', 'claude', 'codex', 'gemini'] as const
+/** 来源筛选条的取值：`all` = 全部来源；否则只看一个。 */
+export const usageProviderFilters = ['all', ...usageProviders] as const
 export type UsageProviderFilter = (typeof usageProviderFilters)[number]
 
-export const resolveUsageProviders = (filter: UsageProviderFilter): Array<'claude' | 'codex' | 'gemini'> =>
-  filter === 'all' ? ['claude', 'codex', 'gemini'] : [filter]
+export const resolveUsageProviders = (filter: UsageProviderFilter): UsageProvider[] =>
+  filter === 'all' ? [...usageProviders] : [filter]
 
 /**
  * 选中的来源里没有 Claude 时，费用 / 提示词都不适用（只有 Claude 有价格估算与提示词统计，

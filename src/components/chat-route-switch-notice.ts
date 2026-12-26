@@ -42,7 +42,17 @@ export const buildPendingRouteSwitchNotice = (
   mode: PendingRouteSwitchMode,
   profileLabel: string,
   language: AppLanguage,
+  engine?: string,
 ): string => {
+  if (engine) {
+    const name = [engine, profileLabel.trim()].filter(Boolean).join(' · ')
+    if (language === 'en') return mode === 'new-session'
+      ? name + ': your next message starts a new session with chat history. Switch back to resume the original.'
+      : name + ': your next message resumes the earlier session with updates since you left.'
+    return name + (mode === 'new-session'
+      ? '：下条消息会带上聊天记录开启新会话，切回可继续原会话。'
+      : '：下条消息会接回原会话，并补上期间的新消息。')
+  }
   const label = profileLabel.trim()
   if (language === 'en') {
     if (mode === 'new-session') {

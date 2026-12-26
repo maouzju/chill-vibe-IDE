@@ -3,7 +3,7 @@ import {
   buildPendingRouteSwitchNotice,
   detectPendingRouteSwitch,
 } from './chat-route-switch-notice'
-import { memo, useCallback, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useContext, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { dispatchCliMissing, getCliMissingCopy } from '../cli-missing-prompt'
 import { clearHistoryFocus, getHistoryFocus } from '../session-history-restore'
 import type {
@@ -120,6 +120,7 @@ import {
   type ProgrammaticScrollIntent,
 } from './chat-scroll'
 import { syncComposerTextareaHeight } from './chat-composer-textarea'
+import { PiSetupContext } from './pi-setup-context'
 import { ComposerSettingsRow } from './ComposerSettingsRow'
 import { WakeTimerSettingsPanel } from './WakeTimerSettingsPanel'
 import { WakeTimerStatus } from './WakeTimerStatus'
@@ -532,6 +533,7 @@ type ChatCardProps = {
         | 'reasoningEffort'
         | 'backgroundWorkPending'
         | 'profileId'
+        | 'agentEngine'
       >
     >,
   ) => void
@@ -1691,6 +1693,7 @@ const ChatCardView = ({
     step: () => {},
     flush: () => {},
   })
+  const openPiSetup = useContext(PiSetupContext)
   const [settingsMenuOpen, setSettingsMenuOpen] = useState(false)
   // 滚轮调档后短暂报出档位名；seq 每次自增让同一档名的气泡也能重播动画。
   const [reasoningFlash, setReasoningFlash] = useState<{ value: string; seq: number } | null>(null)
@@ -3523,7 +3526,7 @@ const ChatCardView = ({
       return []
     }
 
-    const commands = card.provider === 'codex' && card.model === 'gpt-6.3-astra'
+    const commands = !card.agentEngine && card.provider === 'codex' && card.model === 'gpt-6.3-astra'
       ? [...slashCommands.filter(command => command.name !== 'persistent'), {
           name: 'persistent',
           description: language === 'en' ? 'Run this task in long-running mode (may use more quota)' : '本次用长任务模式执行，可能消耗更多额度',
@@ -3531,7 +3534,7 @@ const ChatCardView = ({
         }]
       : slashCommands
     return filterSlashCommands(commands, slashQuery)
-  }, [card.model, card.provider, language, slashCommands, slashQuery])
+  }, [card.agentEngine, card.model, card.provider, language, slashCommands, slashQuery])
   const activeSlashIndex =
     filteredSlashCommands.length === 0
       ? 0
@@ -4041,6 +4044,8 @@ const ChatCardView = ({
         pendingRouteSwitchMode,
         routeSwitchProfile ? getProviderProfileLabel(routeSwitchProfile) : '',
         language,
+        card.agentEngine ? 'Pi' : card.contextTransfer?.sourceSessionId?.startsWith('pi-')
+          ? (language === 'en' ? 'Native' : '原生') : undefined,
       )
     : null
   const displayedModelOption =
@@ -4938,7 +4943,7 @@ const ChatCardView = ({
 
   const renderModelSelect = (location: 'header' | 'composer') => (
     <div
-      className={`model-select-shell${location === 'composer' ? ' composer-model-select is-composer-anchor' : ''}${showCardProfilePicker && pinnedCardProfile ? ' has-card-profile' : ''}`}
+      className={`model-select-shell${card.agentEngine ? ' has-agent-engine' : ''}${location === 'composer' ? ' composer-model-select is-composer-anchor' : ''}${showCardProfilePicker && pinnedCardProfile ? ' has-card-profile' : ''}`}
       ref={modelMenuRef}
     >
       <button
@@ -4948,7 +4953,9 @@ const ChatCardView = ({
         aria-label={text.statusModel}
         aria-haspopup="listbox"
         aria-expanded={modelMenuOpen}
-        title={text.statusModel}
+        title={card.agentEngine && displayedModelOption
+          ? 'Pi · ' + getModelOptionLabel(displayedModelOption)
+          : text.statusModel}
         draggable={false}
         disabled={card.status === 'streaming'}
         onClick={(event) => {
@@ -4960,7 +4967,10 @@ const ChatCardView = ({
         {displayedModelOption ? (
           <>
             {getModelOptionIcon(displayedModelOption)}
-            <span className="model-select-label">{getModelOptionLabel(displayedModelOption)}</span>
+            <span className="model-select-label">
+              {card.agentEngine ? (card.agentEngine === 'pi-chat' && card.provider === 'codex' ? 'Pi Chat · ' : 'Pi · ') : ''}
+              {getModelOptionLabel(displayedModelOption)}
+            </span>
             {showCardProfilePicker && pinnedCardProfile ? (
               <span className="model-select-profile">{getProviderProfileLabel(pinnedCardProfile)}</span>
             ) : null}
@@ -5709,7 +5719,35 @@ const ChatCardView = ({
                               ))}
                             </select>
                           </ComposerSettingsRow>
-                          {effectiveProvider === 'codex' && reasoningModel === 'gpt-6.3-astra' ? (
+                          <ComposerSettingsRow
+                            as="div"
+                            label={language === 'en' ? 'Agent engine' : '执行引擎'}
+                            hint={language === 'en'
+                              ? 'Only this card changes. Install Pi in Settings → CLI compatibility. Use an API key or local model. Pi Chat uses Chat Completions. For subscriptions, keep the native CLI.'
+                              : '只改这张卡。在设置 → CLI 兼容版本安装 Pi，配合 API 密钥或本地模型使用。Pi Chat 走 Chat Completions。会员登录请用原生引擎。'}
+                          >
+                            <select
+                              className="reasoning-select composer-engine-select"
+                              aria-label={language === 'en' ? 'Agent engine' : '执行引擎'}
+                              disabled={card.status === 'streaming' || hasRunningSubagents || card.backgroundWorkPending || isAgentDeclaredPending(card)}
+                              value={!card.agentEngine ? 'native' : card.provider === 'codex' ? card.agentEngine : 'pi'}
+                              onChange={event => {
+                                const value = event.target.value
+                                if (value === 'setup') {
+                                  setSettingsMenuOpen(false)
+                                  openPiSetup?.()
+                                  return
+                                }
+                                onPatchCard({ agentEngine: value === 'pi' || value === 'pi-chat' ? value : undefined })
+                              }}
+                            >
+                              <option value="native">{language === 'en' ? 'Native' : '原生'}</option>
+                              {!openPiSetup || card.agentEngine ? <option value="pi">Pi</option> : null}
+                              {card.provider === 'codex' && (!openPiSetup || card.agentEngine) ? <option value="pi-chat">Pi Chat</option> : null}
+                              {openPiSetup ? <option value="setup">{language === 'en' ? 'Set up Pi…' : '安装 Pi…'}</option> : null}
+                            </select>
+                          </ComposerSettingsRow>
+                          {!card.agentEngine && effectiveProvider === 'codex' && reasoningModel === 'gpt-6.3-astra' ? (
                             <ComposerSettingsRow
                               label={text.persistentLabel}
                               hint={text.persistentHint}
@@ -5722,7 +5760,7 @@ const ChatCardView = ({
                               />
                             </ComposerSettingsRow>
                           ) : null}
-                          {effectiveProvider === 'codex' ? (
+                          {!card.agentEngine && effectiveProvider === 'codex' ? (
                             <ComposerSettingsRow
                               label={text.sessionFastLabel}
                               hint={text.sessionFastHint}
@@ -5748,7 +5786,7 @@ const ChatCardView = ({
                               </select>
                             </ComposerSettingsRow>
                           ) : null}
-                          {effectiveProvider === 'claude' ? (
+                          {!card.agentEngine && effectiveProvider === 'claude' ? (
                             <ComposerSettingsRow label={text.ultracodeLabel} hint={text.ultracodeHint}>
                               <input
                                 type="checkbox"

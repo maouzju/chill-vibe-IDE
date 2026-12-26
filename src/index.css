@@ -9489,6 +9489,24 @@ div.changes-summary-file[data-open-file-path]:hover {
   white-space: nowrap;
 }
 
+/* Leave room for the engine prefix without clipping the distinguishing model suffix. */
+.composer-input-row > .composer-model-select.has-agent-engine {
+  max-width: 11.5rem;
+}
+
+.composer-input-row > .composer-model-select.has-agent-engine.has-card-profile {
+  max-width: 17.5rem;
+}
+
+.composer-model-select.has-agent-engine .model-select {
+  max-width: 100%;
+}
+
+.composer-input-row > .composer-model-select.has-agent-engine .model-select-label {
+  max-width: 9.3rem;
+  flex-shrink: 1;
+}
+
 .composer-input-row > .composer-model-select .model-option-icon {
   color: var(--ink-3);
 }
@@ -9947,6 +9965,7 @@ div.changes-summary-file[data-open-file-path]:hover {
   max-width: 5.25rem;
 }
 
+.composer-settings-row .composer-engine-select,
 .composer-settings-row .session-fast-select {
   width: 7.5rem;
   max-width: 7.5rem;

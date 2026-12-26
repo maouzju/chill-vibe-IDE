@@ -168,6 +168,7 @@ describe('settings control lookup', () => {
     const settings = createDefaultSettings()
     assert.equal(supportsSessionSetting('fast', { ...chat, provider: 'claude' }, settings), false)
     assert.equal(supportsSessionSetting('fast', { ...chat, provider: 'codex' }, settings), true)
+    assert.equal(supportsSessionSetting('fast', { ...chat, provider: 'codex', agentEngine:'pi' }, settings), false)
     assert.equal(supportsSessionSetting('wake-timer', chat, { ...settings, wakeTimerEnabled: false }), false)
     assert.equal(supportsSessionSetting('repeat-loop', chat, { ...settings, repeatLoopEnabled: false }), false)
   })

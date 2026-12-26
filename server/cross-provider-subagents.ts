@@ -33,7 +33,7 @@ export const canDelegate = (request: ChatRequest) =>
   Boolean(request.cardId?.trim()) && !request.readOnly && !request.planMode && !request.disableSubagents &&
   !request.adminAccess && !request.origin && request.networkAccessEnabled !== false &&
   request.approvalPolicy !== 'on-request' && (!request.sandboxMode || request.sandboxMode === 'danger-full-access') &&
-  !(request.provider === 'codex' && request.agentOutsideWorkspaceWriteEnabled === false)
+  !((request.agentEngine || request.provider === 'codex') && request.agentOutsideWorkspaceWriteEnabled === false)
 
 const catalogFor = (provider: Provider) =>
   [...new Set(models.map(o => o.provider))]
@@ -42,6 +42,11 @@ const catalogFor = (provider: Provider) =>
 export const delegationInstruction = (parent: ChatRequest) => {
   const list = catalogFor(parent.provider)
   const en = parent.language === 'en'
+  if (parent.agentEngine) {
+    return (en
+      ? 'For requested delegation use tool_search to find chill_vibe_agents.delegate (tasks: [{model,prompt}]). Children run their native CLIs. Use list_profiles and profileId only for an explicit route; the same provider requires one. Do not guess. Share only essential context. If running, call wait with batchId until done; check each result. Targets: '
+      : '需要派发时用 tool_search 找 chill_vibe_agents.delegate（tasks: [{model,prompt}]），子任务走各自原生 CLI。仅点名接口时先查 list_profiles 再填 profileId；同服务商必须指定接口。不可猜测，只传必要内容。running 时用 batchId 调 wait 直到结束，逐项检查。目标：') + list
+  }
   const search = { claude: 'ToolSearch', codex: 'ALL_TOOLS / tool_search', gemini: '' }[parent.provider]
   const lookup = !search ? '' : en ? ' If deferred, find chill_vibe_agents with ' + search + '.'
     : ' 工具未列出时，用 ' + search + ' 搜 chill_vibe_agents。'

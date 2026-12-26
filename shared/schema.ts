@@ -10,6 +10,9 @@ import { defaultSystemPrompt } from './system-prompt.js'
 
 export const providerSchema = z.enum(['codex', 'claude', 'gemini'])
 // 本地模型条目只能挂在 codex/claude 两个 harness 上（Gemini CLI 不走本地推理路径）。
+// Only non-native choices are persisted. A missing field keeps old cards on their own CLI.
+export const agentEngineSchema = z.enum(['pi', 'pi-chat'])
+export type AgentEngine = z.infer<typeof agentEngineSchema>
 export const localModelHarnessSchema = z.enum(['codex', 'claude'])
 export type Provider = z.infer<typeof providerSchema>
 
@@ -292,6 +295,7 @@ export const chatCardSchema = z.object({
   // 这张卡单独钉住的供应商配置（docs/specs/per-card-provider-profile）。缺省 = 跟随全局启用项；
   // profile 被删或没有密钥时运行时按缺省处理。
   profileId: z.string().optional(),
+  agentEngine: agentEngineSchema.optional(),
   streamId: z.string().min(1).optional(),
   status: cardStatusSchema,
   size: z.number().positive().optional(),
@@ -661,6 +665,7 @@ export const sessionHistoryEntrySchema = z.object({
   provider: providerSchema,
   model: z.string().default(''),
   // 卡片钉住的接口跟着归档走，从历史重开仍走原接口、接回原会话（docs/specs/per-card-provider-profile）。
+  agentEngine: agentEngineSchema.optional(),
   profileId: z.string().optional(),
   workspacePath: z.string().min(1),
   messages: z.array(chatMessageSchema).default([]),
@@ -1683,6 +1688,7 @@ export const chatRequestSchema = z.object({
   model: z.string().optional().default(''),
   // 卡片钉住的供应商配置 id（docs/specs/per-card-provider-profile）；省略 = 跟随全局。
   profileId: z.string().optional(),
+  agentEngine: agentEngineSchema.optional(),
   reasoningEffort: z.string().default('max'),
   thinkingEnabled: z.boolean().default(true),
   planMode: z.boolean().default(false),
@@ -2792,15 +2798,15 @@ export type GitFileLineDiffResponse = z.infer<typeof gitFileLineDiffSchema>
 const usageDayKeySchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
 
 /** 用量来源。费用估算只有 claude 有（docs/specs/claude-usage-ledger EX-2）。 */
-export const usageProviderSchema = z.enum(['claude', 'codex', 'gemini'])
+export const usageProviderSchema = z.enum(['claude', 'codex', 'gemini', 'pi'])
 export type UsageProvider = z.infer<typeof usageProviderSchema>
 export const usageProviders = usageProviderSchema.options
 
 export const claudeUsageRequestSchema = z.object({
   from: usageDayKeySchema,
   to: usageDayKeySchema,
-  /** 要统计哪些来源；默认三个都要（EX-3）。 */
-  providers: z.array(usageProviderSchema).default(['claude', 'codex', 'gemini']),
+  /** 要统计哪些来源；默认全部来源（EX-3）。 */
+  providers: z.array(usageProviderSchema).default([...usageProviders]),
   /** Chill Vibe 已配置的工作区路径；cwd 落在其下的会话归该工作区（FR-4）。 */
   workspaces: z.array(z.string()).default([]),
   /** 用户设置里的自动鞭策文案；提示词统计要把它们剔除（FR-5）。 */
@@ -2861,6 +2867,7 @@ export const claudeUsageResponseSchema = z.object({
    * 含 Codex / Gemini 时按 token（费用只有 Claude 有，跨来源不可比）。
    */
   shareBasis: z.enum(['cost', 'tokens']).default('cost'),
+  hasPiUsage: z.literal(true).optional(),
   /** 每个来源在所选时段内的合计；没数据的来源不出现。 */
   byProvider: z
     .partialRecord(

@@ -89,7 +89,7 @@ export const settingsItemCatalog: readonly SettingsItemMeta[] = [
       '这个 IDE 版本验证过的 CLI 版本；一键下载装在应用目录，不动你系统里的 CLI；',
       'The CLI versions this IDE build was verified against; one click installs them privately without touching your system CLI.',
     ),
-    keywords: ['compat', '兼容', 'version', '版本', 'cli'],
+    keywords: ['compat', '兼容', 'version', '版本', 'cli', 'pi', '执行引擎'],
   },
 
   // ---- 模型与对话 ----
@@ -469,7 +469,9 @@ export const deriveEnvironmentHealth = (input: EnvironmentHealthInput): Environm
   })()
 
   const version: HealthLight = (() => {
-    const entries = input.cliCompatStatus?.entries
+    const entries = input.cliCompatStatus?.entries.filter(
+      (entry): entry is typeof entry & { provider: Provider } => entry.provider !== 'pi',
+    )
     if (!entries || available === null) {
       return { state: 'unknown', fix: null, providers: [] }
     }

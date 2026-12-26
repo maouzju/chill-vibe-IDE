@@ -76,6 +76,7 @@ import {
   sessionHistoryPendingWakeSchema,
   wakeTimerModes,
   providerSchema,
+  agentEngineSchema,
   type AppState,
   type AppStateLoadResponse,
   type AutomationBoardItem,
@@ -182,14 +183,14 @@ const setCachedState = (state: AppState, dataDir = getAppDataDir(), diskStamp: s
 }
 
 const isUntouchedEmptyChatCard = (
-  card: Pick<ChatCard, 'status' | 'messages' | 'draft' | 'sessionId' | 'streamId' | 'profileId'>,
+  card: Pick<ChatCard, 'status' | 'messages' | 'draft' | 'sessionId' | 'streamId' | 'profileId' | 'agentEngine'>,
 ) =>
   card.status === 'idle' &&
   card.messages.length === 0 &&
   !card.draft.trim() &&
   !card.sessionId &&
   !card.streamId &&
-  !card.profileId?.trim()
+  !card.agentEngine && !card.profileId?.trim()
 
 const getSessionHistoryMessageCount = (
   entry: Pick<SessionHistoryEntry, 'messages' | 'messageCount'>,
@@ -1068,6 +1069,7 @@ const normalizePersistedCard = (
     model: normalizedModel,
     // 卡片单独钉住的供应商配置：手抄白名单，漏掉即重启后退回全局接口。
     profileId: normalizeOptionalString(card.profileId),
+    agentEngine: agentEngineSchema.safeParse(card.agentEngine).data,
     reasoningEffort: normalizeReasoningEffort(provider, typeof card.reasoningEffort === 'string' ? card.reasoningEffort : undefined),
     thinkingEnabled: typeof card.thinkingEnabled === 'boolean' ? card.thinkingEnabled : fallback.thinkingEnabled,
     planMode: typeof card.planMode === 'boolean' ? card.planMode : fallback.planMode,
@@ -1257,6 +1259,7 @@ const normalizePersistedSessionHistoryEntry = (
     provider,
     model: typeof entry.model === 'string' ? normalizeStoredModel(provider, entry.model) : getDefaultModel(provider),
     profileId: normalizeOptionalString(entry.profileId),
+    agentEngine: agentEngineSchema.safeParse(entry.agentEngine).data,
     spawnedByAgent: entry.spawnedByAgent === true ? true : undefined,
     workspacePath,
     messages,
@@ -2386,6 +2389,7 @@ const sanitizeStateResult = (raw: unknown, options?: { writingHistoryFiles?: boo
                     sessionId: card.sessionId,
                     streamId: hasRecoverableStream ? card.streamId : undefined,
                     profileId: card.profileId,
+                    agentEngine: card.agentEngine,
                   }) &&
                   startupPreferredModel !== normalizedModel &&
                   (normalizedModel === getDefaultModel(card.provider) ||

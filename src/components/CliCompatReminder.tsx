@@ -4,7 +4,7 @@ import type { AppLanguage } from '../../shared/schema'
 import { reminderKey, shouldRemind } from '../cli-compat-reminder'
 import { AppButton } from './AppButton'
 
-const names = { claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini CLI' }
+const names = { pi: 'Pi', claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini CLI' }
 
 function readDecision(key: string) {
   try { return localStorage.getItem(key) } catch { return null }

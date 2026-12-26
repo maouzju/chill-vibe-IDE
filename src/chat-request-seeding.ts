@@ -607,7 +607,8 @@ export const shouldProbeNativeSessionExists = ({
   resumeSessionId: string | undefined
   messageCount: number
   streaming: boolean
-}): boolean => provider !== 'codex' && Boolean(resumeSessionId?.trim()) && messageCount > 0 && !streaming
+}): boolean => (provider !== 'codex' || Boolean(resumeSessionId?.startsWith('pi-'))) &&
+  Boolean(resumeSessionId?.trim()) && messageCount > 0 && !streaming
 
 // 换模型之后、新会话的第一次重放用哪一档预算。
 //

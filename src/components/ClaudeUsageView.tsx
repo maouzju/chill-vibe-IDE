@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { CLAUDE_PRICING_COPIED_ON } from '../../shared/claude-pricing'
 import { getLocaleText } from '../../shared/i18n'
-import type { AppLanguage, ClaudeUsageResponse } from '../../shared/schema'
+import type { AppLanguage, ClaudeUsageResponse, UsageProvider } from '../../shared/schema'
 import { fetchClaudeUsage } from '../api'
 import {
   availableUsageMetrics,
@@ -189,7 +189,7 @@ export function ClaudeUsageView({
     promptChars: text.usageMetricPromptChars,
   }
 
-  const providerLabels: Record<'claude' | 'codex' | 'gemini', string> = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini' }
+  const providerLabels: Record<UsageProvider, string> = { pi: 'Pi', claude: 'Claude', codex: 'Codex', gemini: 'Gemini' }
   const providerLabel = (provider: string) => (providerLabels as Record<string, string>)[provider] ?? provider
   const metrics = availableUsageMetrics(providerFilter)
   // 选中的来源里没有 Claude 就没有费用（也没有提示词）：KPI 的费用格显示破折号并说明原因
@@ -264,6 +264,7 @@ export function ClaudeUsageView({
         </div>
         <div className="stats-range-picker" role="group" data-picker="usage-provider" aria-label={text.usageProviderFilterLabel}>
           {usageProviderFilters.map((candidate) => {
+            if (candidate === 'pi' && !data?.hasPiUsage && providerFilter !== 'pi') return null
             const tokens = candidate === 'all' ? null : data?.byProvider[candidate]?.tokens
             return (
               <button
@@ -532,7 +533,10 @@ export function ClaudeUsageView({
                 </tbody>
               </table>
             </div>
-            <div className="usage-note">{text.usagePriceNote(CLAUDE_PRICING_COPIED_ON)}</div>
+            <div className="usage-note">
+              {text.usagePriceNote(CLAUDE_PRICING_COPIED_ON)}
+              {data.hasPiUsage ? (language === 'en' ? ' Pi counts tokens separately, without pricing.' : ' Pi 单独统计 Token，不估算费用。') : ''}
+            </div>
           </div>
         </>
       ) : (

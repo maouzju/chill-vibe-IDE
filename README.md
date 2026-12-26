@@ -33,6 +33,7 @@ It replaces the habit of opening five Cursor or VS Code windows and Alt-Tabbing 
 **2. Any model, same conversation**
 
 - Codex, Claude, and Gemini cards in the same board, each with its own model and reasoning-effort setting.
+- Optional [Pi](https://pi.dev/) engine: choose **Agent engine → Set up Pi…** in a chat card, install it, then select Pi on that card. Requires Node.js 22.19+ and a configured API key or local model. Use Pi Chat for OpenAI Chat Completions, and keep the native engine for subscriptions. Pi usage is listed separately in Usage.
 - Switch provider or model mid-conversation: context moves with the task, and switching back resumes the original native session.
 - Fork a conversation from any message.
 - Per-card context usage meter; the app runs `/compact` before your next message when the window is nearly full (threshold is configurable).
@@ -193,6 +194,7 @@ Chill Vibe 是一个 **ADE（Agent Development Environment，Agent 开发环境�
 **2. 模型随便换，对话不重来**
 
 - Codex、Claude、Gemini 的卡可以放在同一张看板里，每张卡单独选模型和思考档位。
+- 可选 [Pi](https://pi.dev/)：在聊天输入框的设置里选「执行引擎 → 安装 Pi…」，安装后回到这张卡选 Pi。需要 Node.js 22.19 以上和已配置密钥的接口或本地模型。OpenAI Chat Completions 接口选 Pi Chat，会员登录用原生引擎。用量页单列 Pi 的 Token。
 - 对话中途换 Provider 或模型：上下文跟着任务走，切回去时接上原来的原生会话。
 - 可以从任意一条消息分叉出新会话。
 - 每张卡显示上下文占用；快满时在下一条消息发出前自动先 `/compact`（阈值可调）。

@@ -114,3 +114,9 @@ test('buildPendingRouteSwitchNotice explains both modes in Chinese and English',
   const enCatchUp = buildPendingRouteSwitchNotice('resume-catchup', '', 'en')
   assert.match(enCatchUp, /resumes the original session/)
 })
+
+test('an engine switch does not claim that the account has changed',()=>{
+  const text=buildPendingRouteSwitchNotice('new-session','my account','zh-CN','Pi')
+  assert.ok(text.includes('Pi'))
+  assert.ok(!text.includes('接口已切换'))
+})

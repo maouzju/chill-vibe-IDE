@@ -16,6 +16,7 @@ import {
   getConfiguredModel,
   getNewSessionModel,
   getCardPinnedProviderProfile,
+  getModelBoundProviderProfile,
   getFirstPane,
   getAutomationBoard,
   getLayoutTabIds,
@@ -257,13 +258,18 @@ const parkedRouteKey = (provider: Provider) => `${provider}#route`
 //   （保住原前缀命中缓存）；期间没新增消息则纯净恢复。
 // 卡片自己的路由签名（docs/specs/per-card-provider-profile）：卡钉住了可用的 profile 就用那个 profile，
 // 切换服务商会替换卡上的 profileId；寄存的会话仍须按原来的钉选计算路由。
-const cardRoutingSignature = (settings: AppSettings, card: ChatCard, provider: Provider) => {
+const cardRoutingSignature = (settings: AppSettings, card: ChatCard, provider: Provider,
+  model = card.provider === provider ? card.model : card.providerSessions[sessionModelKey(provider)]) => {
   const pin = card.provider === provider ? card.profileId : card.providerSessions[parkedProfileKey(provider)]
-  const pinned = getCardPinnedProviderProfile(settings, provider, pin)
-  if (pinned) {
-    return [pinned.id, pinned.baseUrl.trim(), pinned.apiKey.trim()].join('\0')
-  }
-  return providerRoutingSignature(settings, provider)
+  const engine = card.agentEngine === 'pi-chat' && provider !== 'codex' ? 'pi' : card.agentEngine
+  if (engine && isLocalModelToken(model)) return engine + '\0' + model
+  const pinned = getCardPinnedProviderProfile(settings, provider, pin) ??
+    (engine ? getModelBoundProviderProfile(settings, provider, model) : undefined)
+  const signature = pinned
+    ? [pinned.id, pinned.baseUrl.trim(), pinned.apiKey.trim()].join('\0')
+    : providerRoutingSignature(settings, provider)
+  // Preserve existing native stash keys. Different RPC engines never share an ID.
+  return engine ? engine + '\0' + signature : signature
 }
 
 // 单张卡换中转站：切走时寄存会话与消息游标，切回时恢复原会话并在有新增消息时标记增量游标。签名没变原样返回。
@@ -631,6 +637,12 @@ export type IdeAction =
       columnId: string
       cardId: string
       profileId: string
+    }
+  | {
+      type: 'setCardAgentEngine'
+      columnId: string
+      cardId: string
+      agentEngine?: ChatCard['agentEngine']
     }
   | {
       type: 'upsertLocalModelEntry'
@@ -1895,7 +1907,19 @@ const selectCardModel = (
     !isLocalModelToken(from) && !isLocalModelToken(to)
   const existingTransfer = card.contextTransfer
   let sessionPatch: Pick<Partial<ChatCard>, 'sessionId' | 'sessionModel' | 'providerSessions' | 'contextTransfer' | 'profileId'> = {}
-  if (modelChanged && chatSwitch && !providerChanged && previousSessionId &&
+  const fromRoute = card.agentEngine && modelChanged && chatSwitch && !providerChanged
+    ? cardRoutingSignature(nextState.settings, card, provider, previousEffectiveModel) : undefined
+  const toRoute = fromRoute && cardRoutingSignature(nextState.settings, card, provider, nextEffectiveModel)
+  if (fromRoute && toRoute && fromRoute !== toRoute) {
+    const swapped = swapCardRouteSession(card, provider, fromRoute, toRoute)
+    sessionPatch = {
+      sessionId: swapped.sessionId, sessionModel: swapped.sessionId ? nextEffectiveModel : undefined,
+      providerSessions: swapped.providerSessions,
+      contextTransfer: hasTransferableContext
+        ? { sourceProvider: provider, sourceModel: previousEffectiveModel, sourceSessionId: previousSessionId }
+        : undefined,
+    }
+  } else if (modelChanged && chatSwitch && !providerChanged && previousSessionId &&
       compatible(previousEffectiveModel, nextEffectiveModel)) {
     // Each CLI can resume its own tagged native conversation when only the model changes.
     // Do not replace a live session with an older anchor (pitfall #397).
@@ -1908,11 +1932,14 @@ const selectCardModel = (
     // A → B → C → A 时 B 的钉选不能把 A 的原生会话带到另一接口。
     // 归档正文可能早于设置修改，恢复时也核对接口，不能只靠切配置时清理预览。
     const route = saved[parkedRouteKey(provider)]
-    const routeMatches = !route || route === routeSessionStashKey(provider, cardRoutingSignature(nextState.settings, card, provider))
+    const routeMatches = !route || route === routeSessionStashKey(provider, cardRoutingSignature(nextState.settings, card, provider, nextEffectiveModel))
     const targetPin = getCardPinnedProviderProfile(nextState.settings, provider, saved[parkedProfileKey(provider)])
     const parkedModel = saved[sessionModelKey(provider)]
     const parked = parkedModel && compatible(parkedModel, nextEffectiveModel) ? saved[provider] : undefined
-    const anchor = existingTransfer?.sourceProvider === provider &&
+    const sourceId = existingTransfer?.sourceSessionId
+    const sameEngine = card.agentEngine ? sourceId?.startsWith('pi-' + provider + '-') &&
+      (sourceId.includes('-chat-') === (card.agentEngine === 'pi-chat' && provider === 'codex')) : !sourceId?.startsWith('pi-')
+    const anchor = sameEngine && existingTransfer?.sourceProvider === provider &&
       normalizeStoredModel(provider, existingTransfer.sourceModel) === nextEffectiveModel &&
       !isLocalModelToken(nextEffectiveModel) ? existingTransfer : undefined
     const restored = routeMatches ? parked || anchor?.sourceSessionId : undefined
@@ -2034,6 +2061,7 @@ const buildRestoredCard = (state: AppState, entry: SessionHistoryEntry, id: stri
   provider: entry.provider,
   model: entry.model,
   ...(entry.profileId ? { profileId: entry.profileId } : {}),
+  ...(entry.agentEngine ? { agentEngine: entry.agentEngine } : {}),
   reasoningEffort: getPreferredReasoningEffort(state.settings, entry.provider, entry.model),
   thinkingEnabled: true,
   planMode: false,
@@ -2600,6 +2628,25 @@ const ideReducerCore = (state: AppState, action: IdeAction): AppState => {
           profiles: rest,
         })),
       )
+    }
+    case 'setCardAgentEngine': {
+      const current = state.columns.find(column => column.id === action.columnId)?.cards[action.cardId]
+      if (!current || current.agentEngine === action.agentEngine || current.status === 'streaming' ||
+          hasRunningSubagentsCached(current.messages) || isAgentDeclaredPending(current) || current.backgroundWorkPending ||
+          toolCardModels.has(current.model)) return state
+      let next: ChatCard = { ...current, agentEngine: action.agentEngine }
+      // A → B → change engine → A must also swap A's parked ID, not only the visible card's.
+      for (const provider of ['codex', 'claude', 'gemini'] as const) {
+        next = swapCardRouteSession(next, provider,
+          cardRoutingSignature(state.settings, current, provider),
+          cardRoutingSignature(state.settings, next, provider))
+      }
+      if (current.messages.length && (!next.sessionId || readRouteSessionSyncCursor(next.providerSessions, next.provider))) {
+        next.contextTransfer = current.sessionId && current.sessionModel
+          ? { sourceProvider: current.provider, sourceModel: current.sessionModel, sourceSessionId: current.sessionId }
+          : current.contextTransfer
+      }
+      return touchState(updateCard(state, action.columnId, action.cardId, () => next))
     }
     case 'setCardProviderProfile': {
       const current = state.columns.find((column) => column.id === action.columnId)?.cards[action.cardId]
@@ -3775,6 +3822,7 @@ const ideReducerCore = (state: AppState, action: IdeAction): AppState => {
         provider: context.provider,
         model: context.model,
         ...(context.profileId ? { profileId: context.profileId } : {}),
+        ...(context.agentEngine ? { agentEngine: context.agentEngine } : {}),
         reasoningEffort: context.provider === sourceCard.provider && context.model === sourceCard.model
           ? sourceCard.reasoningEffort : getPreferredReasoningEffort(state.settings, context.provider, context.model),
         thinkingEnabled: sourceCard.thinkingEnabled,

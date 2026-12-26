@@ -196,3 +196,7 @@ stats-card 的 FR-3 当年把「扫全部 jsonl」列为非目标，理由是「
 - 验收：红→绿单测（Codex 增量 / 去重 / 重复 token_count / fork 抄历史；Gemini 流式扫描与
   `JSON.parse` 结果一致 / 文件变化替换；哈希反算项目；多来源合并与筛选）；`pnpm test:quality`；
   主题回归补「多来源」亮 / 暗截图；真实数据跑一遍并与文件内容对数。
+
+### EX-4 可选 Pi 引擎
+
+Pi 作为独立用量来源（不是新模型服务商），按工具回合的实际响应计入总量、工作区与活跃日；不复制会话原文，也不推算价格。只在用过 Pi 后显示筛选项。旧的只看 Claude / Codex / Gemini 查询不混入 Pi。见 pi-harness。

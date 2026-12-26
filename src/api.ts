@@ -883,6 +883,7 @@ export const requestChat = async (request: ChatRequest): Promise<ChatStartRespon
 // truncated before the fork point. Returns the new session id, or null when no
 // native fork was possible (caller falls back to the seeded replay path).
 export const forkProviderSession = async (request: ForkSessionRequest): Promise<string | null> => {
+  if (request.sessionId.startsWith('pi-')) return null
   const parsed = forkSessionRequestSchema.parse(request)
   const fn = requireDesktopAction(getDesktopApi()?.forkProviderSession)
   const response = await readDesktop(() => fn(parsed), forkSessionResponseSchema)

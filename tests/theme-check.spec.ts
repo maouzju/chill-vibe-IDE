@@ -44,6 +44,93 @@ for (const theme of ['dark', 'light'] as const) {
     await expect(group).toHaveScreenshot(`official-accounts-narrow-${theme}.png`)
   })
 
+  test(`Pi optional installation in ${theme}`, async ({page}) => {
+    const state = createMockState()
+    state.settings.theme = theme
+    await mockAppApis(page, {state})
+    const entry = {provider:'pi', compatibleVersion:'1.12.0', installed:false, active:false,
+      activeVersion:null, systemVersion:null, task:null}
+    await page.route('**/api/cli-compat/status',route => route.fulfill({json:{entries:[entry]}}))
+    let installs=0
+    await page.route('**/api/cli-compat/install',async route => {
+      expect(route.request().postDataJSON()).toEqual({provider:'pi'})
+      installs++
+      await route.fulfill({json:{entries:[{...entry,installed:true,active:true,activeVersion:entry.compatibleVersion}]}})
+    })
+    await page.setViewportSize({width: theme === 'dark' ? 1280 : 600, height:850})
+    await page.goto(appUrl)
+    await page.locator('.composer-settings-trigger').first().click()
+    const engine = page.locator('.composer-engine-select')
+    await expect(engine.locator('option[value="setup"]')).toHaveCount(1)
+    await engine.selectOption('setup')
+    await expect(page.locator('#settings-item-cli-compat')).toBeInViewport()
+    const row = page.locator('.cli-compat-row[data-provider="pi"]')
+    await expect(row).toContainText('可选')
+    await expect(row).not.toContainText('当前使用')
+    await page.mouse.move(1,1)
+    await expect(row).toHaveScreenshot(`pi-install-${theme}.png`,{maxDiffPixelRatio:0.002})
+    await row.getByRole('button',{name:'安装 Pi'}).click()
+    await expect(row).toContainText('兼容版 v1.12.0')
+    expect(installs).toBe(1)
+  })
+
+  test(`Pi card engine in ${theme}`, async ({ page }) => {
+    const state = createMockState()
+    state.settings.theme = theme
+    await mockAppApis(page, { state })
+    await page.route('**/api/cli-compat/status',route => route.fulfill({json:{entries:[{
+      provider:'pi', compatibleVersion:'1.12.0', installed:true, active:true, activeVersion:'1.12.0', systemVersion:null, task:null,
+    }]}}))
+    await page.route('**/api/providers',route => route.fulfill({json:[{provider:'codex', available:false}]}))
+    const requests: Record<string, unknown>[] = []
+    await page.route('**/api/chat/message', async route => {
+      const request = route.request().postDataJSON()
+      requests.push(request)
+      await route.fulfill({json:{streamId:request.streamId}})
+    })
+    await page.setViewportSize({width: theme === 'dark' ? 1280 : 560, height: 820})
+    await page.goto(appUrl)
+    const trigger = page.locator('.composer-settings-trigger').first()
+    const menu = page.locator('.composer-settings-menu')
+    const engine = menu.getByRole('combobox',{name:'执行引擎'})
+    await trigger.click()
+    await expect(engine).toHaveValue('native')
+    await engine.selectOption('pi-chat')
+    await expect(page.locator('.model-select-label').first()).toContainText('Pi')
+    await expect(menu.locator('.session-fast-select')).toHaveCount(0)
+    await engine.selectOption('native')
+    await expect(menu.locator('.session-fast-select')).toBeVisible()
+    await engine.selectOption('pi')
+    await page.mouse.move(1,1)
+    await engine.blur()
+    await expect(menu).toHaveScreenshot(`pi-engine-${theme}.png`)
+    await trigger.click()
+    const composer = page.locator('.composer textarea').first()
+    await composer.fill('test with Pi')
+    await composer.press('Enter')
+    await expect.poll(()=>requests.length).toBe(1)
+    expect(requests[0]).toMatchObject({agentEngine:'pi',provider:'codex',prompt:'test with Pi'})
+    await trigger.click()
+    await expect(engine).toBeDisabled()
+  })
+
+  test(`Pi keeps the model identifier visible in a narrow card in ${theme}`, async ({page}) => {
+    const state=createMockState()
+    state.settings.theme=theme
+    const card=Object.values(state.columns[0]!.cards)[0]!
+    card.agentEngine='pi-chat'
+    card.model='gpt-6.3-astra'
+    card.title='Test'
+    await mockAppApis(page,{state})
+    await page.setViewportSize({width:390,height:800})
+    await page.goto(appUrl)
+    const label=page.locator('.composer .model-select-label').first()
+    await expect(label).toContainText('Astra')
+    expect(await label.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+    await page.mouse.move(1,1)
+    await expect(page.locator('.composer-input-row').first()).toHaveScreenshot(`pi-composer-${theme}.png`)
+  })
+
   test(`session Fast mode in ${theme}`, async ({ page }) => {
     const state = createMockState()
     state.settings.theme = theme

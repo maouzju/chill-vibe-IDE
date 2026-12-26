@@ -4,6 +4,7 @@ import { isRequestTooLarge } from '../shared/request-too-large.js'
 import { activeWriterThread, isRetryableStreamDisconnect } from '../shared/stream-error-text.js'
 import { providerSupportsLosslessSessionFork } from '../shared/provider-session-fork.js'
 import type {
+  AgentEngine,
   ChatMessage,
   ImageAttachment,
   Provider,
@@ -122,6 +123,8 @@ export const resolveManualRecoveryPlan = ({
 }
 
 export const shouldScheduleFallbackRetryAfterStreamFailure = ({
+  agentEngine,
+  recoverable,
   message = '',
   recoveryMode,
   previouslyRejectedUpstream,
@@ -130,6 +133,8 @@ export const shouldScheduleFallbackRetryAfterStreamFailure = ({
   relaySessionBlocked = false,
   modelSafeguardRefusal = false,
 }: {
+  agentEngine?: AgentEngine
+  recoverable?: boolean
   message?: string
   recoveryMode?: StreamErrorRecoveryMode
   previouslyRejectedUpstream: boolean
@@ -138,6 +143,7 @@ export const shouldScheduleFallbackRetryAfterStreamFailure = ({
   relaySessionBlocked?: boolean
   modelSafeguardRefusal?: boolean
 }) =>
+  !(agentEngine && recoverable === false) &&
   recoveryMode !== 'replay-history' &&
   !previouslyRejectedUpstream &&
   !lostStreamStopReason &&

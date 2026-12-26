@@ -485,3 +485,23 @@ test('cross-provider skill reuse connects all three providers and surfaces exter
     await rm(homePath, { recursive: true, force: true })
   }
 })
+
+test('Pi advertises the selected family skills without promising other families or a native CLI when reuse is off', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'cv-pi-skills-'))
+  try {
+    await withTemporarySkillHome(root, async () => {
+      await writeSkill(root,'codex','my-own','本地技能')
+      await writeSkill(root,'claude','hidden','Do not advertise')
+      const request = {provider:'codex' as const, agentEngine:'pi' as const,language:'en' as const,
+        workspacePath:root,prompt:'hi',crossProviderSkillReuseEnabled:false}
+      const listed = await prepareProviderSkillReuse(request)
+      assert.match(listed.systemInstructions,/my-own/)
+      assert.match(listed.systemInstructions,/Pi/)
+      assert.doesNotMatch(listed.systemInstructions,/hidden|reuse is enabled|Stay on codex/)
+      const explicit = await prepareProviderSkillReuse({...request,prompt:'/my-own help'})
+      assert.match(explicit.prompt,/# my-own/)
+      assert.equal(explicit.prompt.split('本地技能').length,2)
+      assert.equal(explicit.systemInstructions,'')
+    })
+  } finally { await rm(root,{recursive:true,force:true}) }
+})

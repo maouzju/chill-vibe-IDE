@@ -1,6 +1,8 @@
 import { z } from 'zod'
 
-import type { Provider } from './schema.js'
+// A harness is installable without becoming a model family or a required dependency.
+export const cliCompatProviderSchema = z.enum(['claude', 'codex', 'gemini', 'pi'])
+export type CliCommand = z.infer<typeof cliCompatProviderSchema>
 
 // 每次发版确认兼容了哪个 CLI 版本，就改这里——它是「这个 IDE 版本保证兼容的 CLI」唯一出处，
 // 设置面板展示它、一键下载的也是它。验证手段：scripts/probe-codex-app-server.mjs、
@@ -32,7 +34,9 @@ import type { Provider } from './schema.js'
 //   minVersion 抬到 2.1.290：默认模型 claude-fable-5-2 在 2.1.280 上服务端直接 400「version 2.1.290 or newer is required」。
 //   另验：--settings 注入的安全/完成边界钩子照常触发；续聊 result.total_cost_usd 两版都是整会话累计（非新版回归）；
 //   MCP 工具改为先 ToolSearch 再调用，tool_result 里多出 {type:'tool_reference'}，claude-tool-result.ts 只取文字会安全跳过。
-export const compatibleCliVersions: Record<Provider, { version: string; minVersion: string; npmPackage: string }> = {
+export const compatibleCliVersions: Record<CliCommand, { version: string; minVersion: string; npmPackage: string }> = {
+  // 2026-12-26: probe-pi-harness.mts checks RPC agent_settled and the extension gate on Windows.
+  pi: { version: '1.12.0', minVersion: '1.12.0', npmPackage: '@earendil-works/pi-coding-agent' },
   claude: { version: '2.1.358', minVersion: '2.1.354', npmPackage: '@anthropic-ai/claude-code' },
   codex: { version: '0.177.3', minVersion: '0.177.3', npmPackage: '@openai/codex' },
   // 2026-10-14 本机实测 0.24.5 的 `-o stream-json` / `--resume` / `--approval-mode` 均可用；
@@ -58,8 +62,6 @@ export const compareCliVersions = (left: string, right: string) => {
 
 export const isCliVersionInRange = (version: string | null | undefined, min: string, max: string) =>
   Boolean(version) && compareCliVersions(version!, min) >= 0 && compareCliVersions(version!, max) <= 0
-
-export const cliCompatProviderSchema = z.enum(['claude', 'codex', 'gemini'])
 
 export const cliCompatEntrySchema = z.object({
   provider: cliCompatProviderSchema,

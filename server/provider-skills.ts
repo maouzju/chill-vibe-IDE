@@ -109,9 +109,8 @@ const getUniqueExistingRoots = async (roots: string[]) => {
     const resolvedRoot = path.resolve(root)
     const key = process.platform === 'win32' ? resolvedRoot.toLowerCase() : resolvedRoot
 
-    if (seen.has(key) || !(await pathExists(resolvedRoot))) {
-      continue
-    }
+    if (seen.has(key)) continue
+    seen.add(key)
 
     try {
       const stats = await stat(resolvedRoot)
@@ -122,7 +121,6 @@ const getUniqueExistingRoots = async (roots: string[]) => {
       continue
     }
 
-    seen.add(key)
     result.push(resolvedRoot)
   }
 
@@ -213,14 +211,32 @@ const parseSkillMetadata = (contents: string, fallbackName: string): SkillMetada
   }
 }
 
+// Re-indexing used to reread every SKILL.md body on every send. Cache only
+// detached metadata, never the body; explicit /skill still reads it afresh.
+const metadataCache = new Map<string, { signature: string; metadata: SkillMetadata }>()
+const readSkillMetadata = async (file: string, fallbackName: string) => {
+  const info = await stat(file, { bigint: true })
+  if (!info.isFile()) return null
+  const signature = [info.ino, info.size, info.mtimeNs, info.ctimeNs].join(':')
+  const cached = metadataCache.get(file)
+  if (cached?.signature === signature) return cached.metadata
+
+  const metadata = parseSkillMetadata(stripUtf8Bom(await readFile(file, 'utf8')), fallbackName)
+  if (metadata.name.length + (metadata.description?.length ?? 0) <= 8192) {
+    if (metadataCache.size >= 256) metadataCache.delete(metadataCache.keys().next().value!)
+    metadataCache.set(file, { signature, metadata: structuredClone(metadata) })
+  }
+  return metadata
+}
+
 const readSkill = async (
   provider: Provider,
   skillPath: string,
   fallbackName: string,
 ): Promise<DiscoveredProviderSkill | null> => {
   try {
-    const contents = stripUtf8Bom(await readFile(skillPath, 'utf8'))
-    const metadata = parseSkillMetadata(contents, fallbackName)
+    const metadata = await readSkillMetadata(skillPath, fallbackName)
+    if (!metadata) return null
     const name = metadata.name.trim().toLowerCase()
 
     if (!skillNamePattern.test(name)) {
@@ -252,7 +268,9 @@ const discoverSkillPathsUnderRoot = async (root: string) => {
     const dirPath = path.join(root, entry.name)
     const skillPath = path.join(dirPath, 'SKILL.md')
 
-    if (await pathExists(skillPath)) {
+    // Only dot directories need early disambiguation. Ordinary candidates are
+    // stat'ed together in bounded readSkill batches below.
+    if (!entry.name.startsWith('.') || await pathExists(skillPath)) {
       directSkillPaths.push({
         skillPath,
         fallbackName: entry.name,
@@ -260,9 +278,7 @@ const discoverSkillPathsUnderRoot = async (root: string) => {
       continue
     }
 
-    if (entry.name.startsWith('.')) {
-      nestedRoots.push(dirPath)
-    }
+    nestedRoots.push(dirPath)
   }
 
   for (const nestedRoot of nestedRoots) {
@@ -276,12 +292,7 @@ const discoverSkillPathsUnderRoot = async (root: string) => {
       const dirPath = path.join(nestedRoot, entry.name)
       const skillPath = path.join(dirPath, 'SKILL.md')
 
-      if (await pathExists(skillPath)) {
-        directSkillPaths.push({
-          skillPath,
-          fallbackName: entry.name,
-        })
-      }
+      directSkillPaths.push({ skillPath, fallbackName: entry.name })
     }
   }
 
@@ -396,7 +407,7 @@ export const buildSkillSlashPrompt = (
     return request.prompt
   }
 
-  const description = skill.description ? `\nDescription: ${skill.description}` : ''
+  const description = skill.description && !inlinedDocument?.includes(skill.description) ? `\nDescription: ${skill.description}` : ''
   const userPrompt = parsed.args.trim()
   const body = inlinedDocument
     ? request.language === 'en'
@@ -439,7 +450,7 @@ export const expandSkillSlashPrompt = async (
 }
 
 const formatCrossProviderSkillInstructions = (
-  request: Pick<ChatRequest, 'provider' | 'language'>,
+  request: Pick<ChatRequest, 'provider' | 'language' | 'agentEngine'>,
   skills: readonly DiscoveredProviderSkill[],
 ) => {
   if (skills.length === 0) {
@@ -448,29 +459,37 @@ const formatCrossProviderSkillInstructions = (
 
   const externalProviders = [...new Set(skills.map((skill) => skill.skillProvider))]
   const providerSummary = externalProviders.join(' / ')
-  const skillList = skills
-    .map((skill) => {
-      const description = skill.description ? ` - ${skill.description}` : ''
-      return `- ${skill.name} (${skill.skillProvider})${description}\n  Path: ${skill.skillPath}`
-    })
-    .join('\n')
-
-  if (request.language === 'en') {
-    return [
-      'Cross-provider skill reuse is enabled.',
-      `This run uses ${request.provider}, but it can also reuse these ${providerSummary} skills from local SKILL.md files:`,
-      skillList,
-      'When the user names one of these skills or the task clearly matches it, read that SKILL.md first and follow its workflow. Reusing a skill does not switch provider CLIs; it only reuses the local instructions.',
-      'Decode SKILL.md as UTF-8. Prefer your native file-read tool; through PowerShell use Get-Content -Encoding UTF8, because a bare Get-Content decodes with the system ANSI code page and mojibakes non-ASCII text.',
-    ].join('\n')
+  // Repeated home paths consume context on every turn. Keep short lists absolute
+  // and derive the relative path from disk, never from the frontmatter alias.
+  const roots = new Map<string, number>()
+  const rootOf = (skill: DiscoveredProviderSkill) => path.dirname(path.dirname(skill.skillPath))
+  for (const skill of skills) {
+    const root = rootOf(skill)
+    roots.set(root, (roots.get(root) ?? 0) + 1)
   }
+  const aliases = new Map([...roots].filter(([, count]) => count >= 3)
+    .map(([root], i) => [root, 'cv' + i]))
+  const skillList = [
+    ...Array.from(aliases, ([root, id]) => id + ' = ' + root),
+    ...skills.map((skill) => {
+      const root = rootOf(skill)
+      const alias = aliases.get(root)
+      const location = alias ? path.join(alias, path.relative(root, skill.skillPath)) : skill.skillPath
+      return '- ' + skill.name + ' (' + skill.skillProvider + ') ' + location +
+        (skill.description ? ' — ' + skill.description : '')
+    }),
+  ].join('\n')
 
+  if (request.agentEngine) {
+    return (request.language === 'en'
+      ? 'Pi: on name or clear match, first read and follow the listed SKILL.md (UTF-8; PowerShell: Get-Content -Encoding UTF8).'
+      : 'Pi：点名或明显匹配时先读对应 SKILL.md 并照做（UTF-8，PowerShell 用 Get-Content -Encoding UTF8）。') + '\n' + skillList
+  }
   return [
-    '跨 Provider Skill 复用已开启。',
-    `本次运行使用 ${request.provider}，但也可以复用这些 ${providerSummary} 的本地 SKILL.md：`,
+    request.language === 'en'
+      ? 'Cross-provider skill reuse is enabled. On name or clear match, first read and follow the local SKILL.md (UTF-8; PowerShell: Get-Content -Encoding UTF8). Stay on ' + request.provider + '; skills from ' + providerSummary + ':'
+      : '跨 Provider Skill 复用已开启。点名或明显匹配时先读对应 SKILL.md 并照做（UTF-8，PowerShell 用 Get-Content -Encoding UTF8）。仍用 ' + request.provider + '，可复用 ' + providerSummary + ' 技能：',
     skillList,
-    '当用户点名某个 skill，或任务明显匹配它时，先读取对应 SKILL.md，再按其中流程执行。复用 skill 不代表切换 CLI，只是复用本地说明文件。',
-    '读取 SKILL.md 必须按 UTF-8 解码：优先用原生读文件工具；若走 PowerShell，请用 Get-Content -Encoding UTF8，因为裸 Get-Content 会按系统 ANSI 代码页解码，把中文读成乱码。',
   ].join('\n')
 }
 
@@ -532,15 +551,18 @@ export const buildCrossProviderSkillInstructions = async (
 }
 
 export const prepareProviderSkillReuse = async (
-  request: Pick<ChatRequest, 'provider' | 'workspacePath' | 'language' | 'prompt'> & {
+  request: Pick<ChatRequest, 'agentEngine' | 'provider' | 'workspacePath' | 'language' | 'prompt'> & {
     crossProviderSkillReuseEnabled?: boolean
   },
 ) => {
+  const parsed = parseSlashCommandInput(request.prompt)
+  if (!parsed?.name && !request.agentEngine && request.crossProviderSkillReuseEnabled === false) {
+    return { prompt: request.prompt, systemInstructions: '', externalSkillDirectories: [] }
+  }
   const skills = await discoverProviderSkills(
     request.workspacePath,
     getReusableSkillProviders(request.provider, request.crossProviderSkillReuseEnabled),
   )
-  const parsed = parseSlashCommandInput(request.prompt)
   const explicitSkill = parsed?.name
     ? skills.find((skill) => skill.name === parsed.name) ?? null
     : null
@@ -552,11 +574,11 @@ export const prepareProviderSkillReuse = async (
       )
     : request.prompt
   const crossProviderSkills =
-    request.crossProviderSkillReuseEnabled === false
+    !request.agentEngine && request.crossProviderSkillReuseEnabled === false
       ? []
       : skills.filter(
           (skill) =>
-            skill.skillProvider !== request.provider && skill.name !== explicitSkill?.name,
+            (request.agentEngine || skill.skillProvider !== request.provider) && skill.name !== explicitSkill?.name,
         )
   const externalSkillDirectories = collectExternalSkillDirectories(
     request.workspacePath,

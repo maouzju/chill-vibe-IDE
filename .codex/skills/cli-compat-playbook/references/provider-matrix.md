@@ -204,3 +204,7 @@
 4. **argv 只写一处**：每个 provider 一个 `build*Args()`。
 5. **会话与模型 / 接口绑定**：换之前寄存，切回来归还。
 6. **新能力先探针**：探针脚本进 `scripts/probe-<provider>-*`，可重复运行。
+
+## 可选引擎 Pi
+
+Pi 1.12.0 走 RPC，复用模型族与接口，不扩展 Provider。入口 server/pi-runtime.ts，扩展 server/pi-bridge.mjs，事件 server/pi-stream.ts。只走配置的密钥或本地服务，原生会员登录、Fast、Ultracode 和 persistent 留在原生引擎。

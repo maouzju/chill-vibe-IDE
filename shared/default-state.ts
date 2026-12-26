@@ -2145,6 +2145,7 @@ export const createSessionHistoryEntry = (
     provider: card.provider,
     model: card.model,
     ...(card.profileId ? { profileId: card.profileId } : {}),
+    ...(card.agentEngine ? { agentEngine: card.agentEngine } : {}),
     workspacePath,
     messageCount: card.messages.length,
     messages: card.messages,

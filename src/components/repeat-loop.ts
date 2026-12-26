@@ -141,7 +141,7 @@ export const getRepeatLoopResult = (batch: RepeatLoopBatch | undefined, run: num
   batch && run > 0 ? batch.results[batch.results.length - (batch.completed - run) - 1] : undefined
 
 export type RepeatLoopForkSource = Pick<ChatCard,
-  'messages' | 'sessionId' | 'sessionModel' | 'provider' | 'model' | 'profileId' | 'messageCount'
+  'messages' | 'sessionId' | 'sessionModel' | 'provider' | 'model' | 'profileId' | 'agentEngine' | 'messageCount'
 > & { archiveEntryId?: string }
 
 export const withRepeatLoopPrefix = (messages: ChatCard['messages'], prefix?: ChatCard['messages']) => {
@@ -180,6 +180,7 @@ export const resolveRepeatLoopForkSource = (
     provider: source.provider,
     model: source.model,
     profileId: source.profileId,
+    agentEngine: source.agentEngine,
   }
 }
 

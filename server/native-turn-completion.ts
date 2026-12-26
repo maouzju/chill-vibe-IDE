@@ -1,4 +1,5 @@
 import fs from 'fs'
+import { piSessionFile } from './pi-sessions.js'
 
 import { findClaudeSessionFile, findCodexRolloutFile } from './session-fork.js'
 
@@ -260,13 +261,34 @@ export const getCodexNativeTurnCompletion = async (
   }
 }
 
+const classifyPiTail = (text: string): NativeTurnCompletion => {
+  for (const line of text.trimEnd().split('\n').reverse()) {
+    const entry = tryParseJson(line)
+    if (!isRecord(entry)) return 'unknown'
+    if (entry.type !== 'message') continue
+    const message = entry.message
+    if (!isRecord(message)) return 'unknown'
+    if (message.role === 'user' || message.role === 'toolResult') return 'incomplete'
+    if (message.role !== 'assistant') continue
+    return message.stopReason === 'stop' && Array.isArray(message.content) &&
+      message.content.some(p => p?.type === 'text' && typeof p.text === 'string' && p.text.trim())
+      ? 'completed' : 'incomplete'
+  }
+  return 'unknown'
+}
+
 // 按 provider 分派；Gemini 没有尾部判定，按 fail-open 契约直接 unknown（别拿它的 id 去扫 Codex rollout）。
 export const getNativeTurnCompletion = async (
   provider: 'codex' | 'claude' | 'gemini',
   sessionId: string,
-): Promise<NativeTurnCompletion> =>
-  provider === 'claude'
+): Promise<NativeTurnCompletion> => {
+  if (sessionId.startsWith('pi-')) {
+    const file = piSessionFile(sessionId, provider)
+    return file ? readNativeSessionTailVerdict(file, classifyPiTail, {}).catch(() => 'unknown' as const) : 'unknown'
+  }
+  return provider === 'claude'
     ? getClaudeNativeTurnCompletion(sessionId)
     : provider === 'codex'
       ? getCodexNativeTurnCompletion(sessionId)
       : 'unknown'
+}

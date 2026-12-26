@@ -6,10 +6,11 @@ import path from 'node:path'
 import {
   compatibleCliVersions,
   isCliVersionInRange,
+  cliCompatProviderSchema,
+  type CliCommand,
   type CliCompatEntry,
   type CliCompatStatus,
 } from '../shared/cli-compat.js'
-import type { Provider } from '../shared/schema.js'
 import { getAppDataDir } from './app-paths.js'
 import { writeServerLog } from './crash-logger.js'
 import { decodeConsoleOutput } from './file-encoding.js'
@@ -19,16 +20,16 @@ import { resolveProviderCommandLaunch } from './provider-command-launch.js'
 // 「切换使用」只是往 active.json 记一个版本号，resolveCommand 优先读它；
 // 为什么不写进 state.json 的 settings：旧包会用旧 schema 重写 state.json 把新字段剥掉
 // （见 memory stale-packaged-build-strips-new-settings），独立文件不受影响。
-const providers = ['claude', 'codex', 'gemini'] as const
+const providers = cliCompatProviderSchema.options
 
 export const getCliCompatRoot = () => path.join(getAppDataDir(), 'cli-compat')
 
 const getActiveFilePath = (root: string) => path.join(root, 'active.json')
 
-export const getCompatInstallPrefix = (provider: Provider, version: string, root = getCliCompatRoot()) =>
+export const getCompatInstallPrefix = (provider: CliCommand, version: string, root = getCliCompatRoot()) =>
   path.join(root, provider, version)
 
-export const getCompatBinPath = (provider: Provider, version: string, root = getCliCompatRoot()) =>
+export const getCompatBinPath = (provider: CliCommand, version: string, root = getCliCompatRoot()) =>
   path.join(
     getCompatInstallPrefix(provider, version, root),
     'node_modules',
@@ -38,14 +39,14 @@ export const getCompatBinPath = (provider: Provider, version: string, root = get
 
 export const readActiveCompatVersions = async (
   root = getCliCompatRoot(),
-): Promise<Partial<Record<Provider, string>>> => {
+): Promise<Partial<Record<CliCommand, string>>> => {
   try {
     const parsed = JSON.parse(await readFile(getActiveFilePath(root), 'utf8')) as unknown
     if (!parsed || typeof parsed !== 'object') {
       return {}
     }
 
-    const result: Partial<Record<Provider, string>> = {}
+    const result: Partial<Record<CliCommand, string>> = {}
     for (const provider of providers) {
       const value = (parsed as Record<string, unknown>)[provider]
       if (typeof value === 'string' && value.trim()) {
@@ -58,8 +59,17 @@ export const readActiveCompatVersions = async (
   }
 }
 
-export const writeActiveCompatVersion = async (
-  provider: Provider,
+// 2026-12-26: unique temporary filenames prevented rename collisions but three
+// concurrent installs still overwrote two choices. Serialize the read/modify/write.
+let activeMutation = Promise.resolve()
+export const writeActiveCompatVersion = (provider: CliCommand, version: string | null, root = getCliCompatRoot()) => {
+  const result = activeMutation.then(() => writeActiveVersion(provider, version, root))
+  activeMutation = result.catch(() => {})
+  return result
+}
+
+const writeActiveVersion = async (
+  provider: CliCommand,
   version: string | null,
   root = getCliCompatRoot(),
 ) => {
@@ -92,7 +102,7 @@ const compatLaunchProbeCache = new Map<string, boolean>()
 const defaultCompatLaunchProbe: CompatLaunchProbe = async (bin) => (await readCliVersion(bin)) !== null
 
 export const resolveCompatCommand = async (
-  provider: Provider,
+  provider: CliCommand,
   root = getCliCompatRoot(),
   probe: CompatLaunchProbe = defaultCompatLaunchProbe,
 ) => {
@@ -208,14 +218,14 @@ const isCompatLaunchable = async (bin: string, probe: CompatLaunchProbe) => {
 }
 
 export class CliCompatManager {
-  private readonly tasks = new Map<Provider, Task>()
-  private readonly resolveSystemCommand: (provider: Provider) => Promise<string | null | undefined>
+  private readonly tasks = new Map<CliCommand, Task>()
+  private readonly resolveSystemCommand: (provider: CliCommand) => Promise<string | null | undefined>
   private readonly readSystemVersion: (command: string) => Promise<string | null>
   private readonly root: string | undefined
   private readonly probe: CompatLaunchProbe
 
   constructor(
-    resolveSystemCommand: (provider: Provider) => Promise<string | null | undefined>,
+    resolveSystemCommand: (provider: CliCommand) => Promise<string | null | undefined>,
     readSystemVersion: (command: string) => Promise<string | null> = readCliVersion,
     options: { root?: string; probe?: CompatLaunchProbe } = {},
   ) {
@@ -234,20 +244,24 @@ export class CliCompatManager {
     const entries = await Promise.all(
       providers.map(async (provider): Promise<CliCompatEntry> => {
         const { version: compatibleVersion, minVersion: minCompatibleVersion } = compatibleCliVersions[provider]
-        const resolvedCompat = await resolveCompatCommand(provider, root, this.probe)
-        const active = await readActiveCompatVersions(root)
-        const activeVersion = resolvedCompat ? (active[provider] ?? null) : null
+        // Snapshot the task *before* probing. Returning succeeded alongside a
+        // stale inactive pointer stops the UI poll one tick too early.
+        const task = this.tasks.get(provider) ?? null
         const systemCommand = await this.resolveSystemCommand(provider).catch(() => null)
+        const systemVersion = systemCommand ? await this.readSystemVersion(systemCommand) : null
+        const installed = await isCompatLaunchable(getCompatBinPath(provider, compatibleVersion, root), this.probe)
+        const resolvedCompat = await resolveCompatCommand(provider, root, this.probe)
+        const activeVersion = resolvedCompat ? (await readActiveCompatVersions(root))[provider] ?? null : null
 
         return {
           provider,
           compatibleVersion,
           minCompatibleVersion,
-          installed: await isCompatLaunchable(getCompatBinPath(provider, compatibleVersion, root), this.probe),
+          installed,
           active: activeVersion === compatibleVersion,
           activeVersion,
-          systemVersion: systemCommand ? await this.readSystemVersion(systemCommand) : null,
-          task: this.tasks.get(provider) ?? null,
+          systemVersion,
+          task,
         }
       }),
     )
@@ -255,7 +269,7 @@ export class CliCompatManager {
     return { entries }
   }
 
-  async setActive(provider: Provider, active: boolean) {
+  async setActive(provider: CliCommand, active: boolean) {
     const version = compatibleCliVersions[provider].version
     const root = this.getRoot()
     const bin = getCompatBinPath(provider, version, root)
@@ -271,7 +285,7 @@ export class CliCompatManager {
   }
 
   // 下载完成后自动切换到兼容版，这就是「一个按钮」的全部语义。
-  async install(provider: Provider) {
+  async install(provider: CliCommand) {
     if (this.tasks.get(provider)?.status !== 'running') {
       const { version, npmPackage } = compatibleCliVersions[provider]
       this.tasks.set(provider, { status: 'running', message: `${npmPackage}@${version}` })
@@ -281,8 +295,9 @@ export class CliCompatManager {
     return this.getStatus()
   }
 
-  private async runInstall(provider: Provider, version: string, npmPackage: string) {
-    const prefix = getCompatInstallPrefix(provider, version)
+  private async runInstall(provider: CliCommand, version: string, npmPackage: string) {
+    const root = this.getRoot()
+    const prefix = getCompatInstallPrefix(provider, version, root)
     const tail: string[] = []
 
     try {
@@ -303,7 +318,7 @@ export class CliCompatManager {
         child.on('close', resolve)
       })
 
-      const bin = getCompatBinPath(provider, version)
+      const bin = getCompatBinPath(provider, version, root)
       const installedVersion = existsSync(bin) ? await readCliVersion(bin) : null
       if (exitCode !== 0 || installedVersion !== version) {
         throw new Error(
@@ -311,7 +326,8 @@ export class CliCompatManager {
         )
       }
 
-      await writeActiveCompatVersion(provider, version)
+      compatLaunchProbeCache.set(`${bin}|${statSync(bin).mtimeMs}`, true)
+      await writeActiveCompatVersion(provider, version, root)
       this.tasks.set(provider, { status: 'succeeded', message: version })
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)

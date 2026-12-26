@@ -20,6 +20,27 @@ const supportedClaudeVersion = compatibleCliVersions.claude.minVersion
 const supportedCodexVersion = compatibleCliVersions.codex.minVersion
 
 describe('cli compat manager', () => {
+  it('concurrent optional and native activations preserve every independent choice', async () => {
+    const root = makeRoot()
+    await Promise.all((['codex', 'pi', 'gemini'] as const).map(name =>
+      writeActiveCompatVersion(name,compatibleCliVersions[name].version, root)))
+    const active = await readActiveCompatVersions(root)
+    assert.deepEqual(Object.keys(active).sort(), ['codex','gemini','pi'])
+  })
+
+  it('activation while the system CLI probe is in flight must not leave the UI on a stale inactive version', async () => {
+    const root = makeRoot()
+    const version = compatibleCliVersions.pi.version
+    const bin = getCompatBinPath('pi',version,root)
+    mkdirSync(path.dirname(bin), {recursive:true})
+    writeFileSync(bin,'')
+    const manager = new CliCompatManager(async provider => {
+      if (provider === 'pi') await writeActiveCompatVersion('pi', version,root)
+      return null
+    },async()=>null,{root,probe:launches})
+    assert.equal((await manager.getStatus()).entries.find(e=>e.provider==='pi')?.active, true)
+  })
+
   it('resolves nothing until a compat version is both installed and active', async () => {
     const root = makeRoot()
     assert.equal(await resolveCompatCommand('claude', root, launches), null)

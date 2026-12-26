@@ -16,6 +16,7 @@ import {
   type ClaudeUsageLedger,
 } from './claude-usage-ledger.js'
 import { getCodexUsageLedger, type CodexUsageLedger } from './codex-usage-ledger.js'
+import { createPiUsageReader } from './pi-usage.js'
 import { getExternalHistoryHomeDirs } from './external-history.js'
 import { geminiProjectHash, getGeminiUsageLedger, type GeminiUsageLedger } from './gemini-usage-ledger.js'
 import type { UsageRow, UsageScanState } from './usage-ledger-common.js'
@@ -30,6 +31,7 @@ import type { UsageRow, UsageScanState } from './usage-ledger-common.js'
 const OTHER_PROJECTS_IN_COLOR_ORDER = 7
 
 type AllUsageDeps = {
+  piDir?: string
   claude?: ClaudeUsageLedger
   codex?: CodexUsageLedger
   gemini?: GeminiUsageLedger
@@ -118,6 +120,7 @@ export const createAllUsage = (deps: AllUsageDeps = {}) => {
   const claude = deps.claude ?? getClaudeUsageLedger()
   const codex = deps.codex ?? getCodexUsageLedger()
   const gemini = deps.gemini ?? getGeminiUsageLedger()
+  const pi = createPiUsageReader(deps.piDir)
   const homeDirs = deps.homeDirs ?? getExternalHistoryHomeDirs
   const tmpDir = deps.tmpDir ?? os.tmpdir()
 
@@ -130,10 +133,15 @@ export const createAllUsage = (deps: AllUsageDeps = {}) => {
     const claudeDetailed = selected.has('claude') ? await claude.queryDetailed(request) : null
     const base = claudeDetailed?.response ?? emptyClaudePart(request)
     const scan = scanStates()
+    const piRows = await pi().catch(() => {
+      scan.error ??= 'Pi usage is unavailable.'
+      return []
+    })
+    const piInfo = piRows.length ? {hasPiUsage:true as const} : {}
 
     // 只选 Claude：账本自己的响应原样返回，旧行为一字不动
     if (selected.size === 1 && selected.has('claude')) {
-      return { ...base, scan }
+      return { ...base, ...piInfo, scan }
     }
 
     const homes = homeDirs()
@@ -154,6 +162,8 @@ export const createAllUsage = (deps: AllUsageDeps = {}) => {
     const otherRows: Array<{ provider: UsageProvider; row: UsageRow }> = []
     if (selected.has('codex')) for (const row of codex.rows()) otherRows.push({ provider: 'codex', row })
     if (selected.has('gemini')) for (const row of gemini.rows(resolveHash)) otherRows.push({ provider: 'gemini', row })
+
+    if (selected.has('pi')) for (const row of piRows) otherRows.push({provider:'pi',row})
 
     const projects = new Map<string, ProjectAccumulator>()
     const getProject = (attribution: ClaudeProjectAttribution) => {
@@ -203,7 +213,7 @@ export const createAllUsage = (deps: AllUsageDeps = {}) => {
 
     const allTimeTokens = new Map<string, number>(claudeDetailed?.allTimeTokens ?? [])
     const byProvider: ClaudeUsageResponse['byProvider'] = { ...base.byProvider }
-    const providerSessions: Record<UsageProvider, Set<string>> = { claude: new Set(), codex: new Set(), gemini: new Set() }
+    const providerSessions: Record<UsageProvider, Set<string>> = { claude: new Set(), codex: new Set(), gemini: new Set(), pi: new Set() }
     let spanFrom = base.span?.from ?? null
     let spanTo = base.span?.to ?? null
 
@@ -228,7 +238,7 @@ export const createAllUsage = (deps: AllUsageDeps = {}) => {
       summary.tokens += row.tokens
       summary.outputTokens += row.outputTokens
     }
-    for (const provider of ['codex', 'gemini'] as const) {
+    for (const provider of ['codex', 'gemini', 'pi'] as const) {
       const summary = byProvider[provider]
       if (summary) summary.sessions = new Set(Array.from(providerSessions[provider], (key) => key.slice(key.indexOf('|') + 1))).size
     }
@@ -279,6 +289,7 @@ export const createAllUsage = (deps: AllUsageDeps = {}) => {
       projects: rows,
       shareBasis: 'tokens',
       byProvider,
+      ...piInfo,
       colorOrder: Array.from(allTimeTokens.entries())
         .sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]))
         .slice(0, OTHER_PROJECTS_IN_COLOR_ORDER)

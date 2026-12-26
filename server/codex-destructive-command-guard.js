@@ -3057,6 +3057,10 @@ export const evaluateToolUse = async (input, options = {}) => {
     input,
     options.env
       ? {
+          workspaceRoot: env.CHILL_VIBE_PROTECTED_WORKSPACE,
+          protectedHome: env.CHILL_VIBE_PROTECTED_HOME,
+          codexHome: env.CHILL_VIBE_PROTECTED_CODEX_HOME,
+          appDataDir: env.CHILL_VIBE_PROTECTED_APP_DATA,
           destructiveCommandProtectionEnabled: resolveBooleanSetting(
             undefined,
             env.CHILL_VIBE_DESTRUCTIVE_COMMAND_PROTECTION_ENABLED,

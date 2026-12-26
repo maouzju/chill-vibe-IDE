@@ -114,7 +114,7 @@ description: 为本地 AI CLI（Claude Code / Codex / Gemini CLI）做兼容适�
 ### 阶段 5 — 收尾（缺一不可）
 
 - 更新 `shared/cli-compat.ts`（推荐版本 / minVersion，注明实测日期和验证手段）；
-- 新坑写进 `AGENTS.md` 的 Known Pitfalls（编号 + 症状 + 诱因 + 修法 + 守卫）；
+- 新坑写进 `AGENTS.md` 所链接的 `docs/known-pitfalls.md`（编号 + 症状 + 诱因 + 修法 + 守卫）；
 - 行为/UX 变化同步 `docs/specs/<slug>/`；
 - 需要时更新本 skill 的 `references/history.md` 和 `known-traps.md`；
 - 按 `AGENTS.md` 打包（确认修复后自动 `pnpm electron:build`）。
@@ -159,7 +159,7 @@ description: 为本地 AI CLI（Claude Code / Codex / Gemini CLI）做兼容适�
 
 这个 skill 是活文档，跟着兼容修复一起长：
 
-- 每修一个新兼容问题：`references/history.md` 加一行（症状 / 根因层 / 修法），新反模式进 `known-traps.md`，完整判据进 `AGENTS.md` 的 Known Pitfalls。
+- 每修一个新兼容问题：`references/history.md` 加一行（症状 / 根因层 / 修法），新反模式进 `known-traps.md`，完整判据进 `docs/known-pitfalls.md`。
 - 每次抬 CLI 版本：更新 `references/provider-matrix.md` 的版本行，并同步 `shared/cli-compat.ts` 的实测注释。
 - 每次接新 provider / 新模型：按对应 checklist 逐项打勾，缺的项就是还没做完。
 - 只写可复用的判断和落点，不抄整段代码；行号会漂，函数名和文件名才是锚点。

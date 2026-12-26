@@ -93,7 +93,7 @@ describe('all usage (claude + codex + gemini)', () => {
     const codex = createCodexUsageLedger({ dataDir: path.join(root, 'data-codex'), sessionsDirs: () => [codexDir] })
     const gemini = createGeminiUsageLedger({ dataDir: path.join(root, 'data-gemini'), tmpDirs: () => [geminiDir] })
     await Promise.all([claude.scan(), codex.scan(), gemini.scan()])
-    return createAllUsage({ claude, codex, gemini, homeDirs: () => [path.join(root, 'home')], tmpDir: path.join(root, 'tmpdir') })
+    return createAllUsage({ claude, codex, gemini, piDir: root, homeDirs: () => [path.join(root, 'home')], tmpDir: path.join(root, 'tmpdir') })
   }
 
   const write = (file: string, body: string) => {
@@ -156,6 +156,29 @@ describe('all usage (claude + codex + gemini)', () => {
     assert.equal(response.kpi.topProject, 'demo-alpha')
     assert.ok(Math.abs(response.projects.reduce((sum, project) => sum + project.share, 0) - 1) < 1e-9)
     assert.deepEqual(response.colorOrder.slice(0, 2), ['demo-alpha', 'demo-beta'])
+  })
+
+  it('adds Pi usage exactly once, including concurrent cards and a later append, with no invented API costs', async () => {
+    const { appendPiUsage } = await import('../server/pi-usage.ts')
+    const { claudeUsageResponseSchema } = await import('../shared/schema.ts')
+    const usage = await build()
+    const before = await usage.query(request())
+    assert.equal(before.hasPiUsage, undefined)
+    const day = new Date(2026, 10, 22, 11)
+    const append = (id: string) => appendPiUsage(id, 'D:/demo-alpha', 'custom', {used: 100, outputTokens: 9}, root, day)
+    await Promise.all([append('a'),append('a'),append('b')])
+    const [pi,all] = await Promise.all([usage.query(request({providers:['pi']})),usage.query(request())])
+    assert.equal(claudeUsageResponseSchema.parse(pi).hasPiUsage, true)
+    assert.deepEqual(pi.byProvider.pi,{tokens:300,outputTokens:27,costUsd:0,sessions:2})
+    assert.equal(pi.kpi.sessions,2)
+    assert.equal(all.kpi.totalTokens,before.kpi.totalTokens + 300)
+    assert.equal(all.kpi.totalCostUsd,before.kpi.totalCostUsd)
+    assert.equal(all.kpi.sessions,before.kpi.sessions+2)
+    await append('b')
+    assert.equal((await usage.query(request())).byProvider.pi?.tokens,400)
+    assert.equal((await usage.query(request({providers:['codex']}))).byProvider.pi,undefined)
+    assert.equal((await usage.query(request({providers:['claude']}))).hasPiUsage,true)
+    assert.equal((await build().then(u=>u.query(request()))).byProvider.pi?.tokens,400)
   })
 
   it('keeps the cost-based behaviour when only Claude is selected', async () => {

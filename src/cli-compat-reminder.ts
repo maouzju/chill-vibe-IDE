@@ -5,6 +5,6 @@ export const reminderKey = (entry: CliCompatEntry) =>
     entry.minCompatibleVersion ?? entry.compatibleVersion, entry.compatibleVersion].join(':')
 
 export const shouldRemind = (entry: CliCompatEntry, decision: string | null, now: number) =>
-  Boolean((entry.activeVersion ?? entry.systemVersion)?.match(/\d+\.\d+/)) &&
+  entry.provider !== 'pi' && Boolean((entry.activeVersion ?? entry.systemVersion)?.match(/\d+\.\d+/)) &&
   entry.task?.status !== 'running' && cliCompatNeedsPrompt(entry) &&
   decision !== 'confirmed' && !(Number(decision) > now)

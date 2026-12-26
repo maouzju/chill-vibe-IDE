@@ -113,6 +113,7 @@ import { isCodexAudioEviction } from './codex-audio-eviction.js'
 import { createCodexAgentStatusTracker } from './codex-agent-status.js'
 import { createClaudeAgentStatusTracker, syntheticClaudeAgentId } from './claude-agent-status.js'
 import { stripClaudeProtocolTail } from '../shared/claude-protocol-markers.js'
+import type { CliCommand } from '../shared/cli-compat.js'
 import { readCachedCliVersion, resolveCompatCommand } from './cli-compat-manager.js'
 import { writeServerLog } from './crash-logger.js'
 import {
@@ -290,6 +291,11 @@ export type StreamSink = {
 }
 
 export type ProviderRuntime = {
+  piRoute?: {
+    api: 'openai-responses' | 'openai-completions' | 'anthropic-messages' | 'google-generative-ai'
+    baseUrl: string
+    apiKey: string
+  }
   codexTimeouts?: ReturnType<typeof codexTimeoutsFor>
   args: string[]
   env: NodeJS.ProcessEnv
@@ -367,16 +373,18 @@ export const recordProviderProxyStatsEvent = (request: unknown) => {
   })
 }
 
-const providerCommandPreferences: Record<Provider, string[]> =
+const providerCommandPreferences: Record<CliCommand, string[]> =
   process.platform === 'win32'
     ? {
         codex: ['codex.exe', 'codex.cmd', 'codex'],
         claude: ['claude.exe', 'claude.cmd', 'claude'],
+        pi: ['pi.exe', 'pi.cmd', 'pi'],
         gemini: ['gemini.exe', 'gemini.cmd', 'gemini'],
       }
     : {
         codex: ['codex'],
         claude: ['claude'],
+        pi: ['pi'],
         gemini: ['gemini'],
       }
 
@@ -438,7 +446,7 @@ const getCodexAskUserQuestionInstruction = (language: AppLanguage) =>
 // 不归 Chill Vibe 管；(c) 改用户的 PowerShell profile —— 污染用户全局环境。
 // provider CLI 自己 spawn PowerShell，Chill Vibe 只能从系统提示这一侧修。
 const getWindowsShellSafetyInstruction = () =>
-  'Windows shell safety: shell commands run in PowerShell. If a command argument contains double quotes (for example ripgrep patterns that search JSON such as name": "value), wrap that argument in single quotes or use a here-string/script file. Do not put unescaped embedded double quotes inside a double-quoted PowerShell argument; it causes ParserError: TerminatorExpectedAtEndOfString. Prefer rg --fixed-strings for literal JSON/key searches. Windows file reading: this host runs Windows PowerShell 5.1, where Get-Content decodes BOM-less files with the system ANSI code page (GBK on a Chinese Windows), so shell-reading a UTF-8 file silently mojibakes every non-ASCII character. Prefer your native file-read tool over the shell. When you must use the shell, pass -Encoding UTF8 to Get-Content, or use [System.IO.File]::ReadAllText($path, [System.Text.UTF8Encoding]::new($false)). If shell output comes back as dense unfamiliar CJK characters where readable text was expected, that is this decoding bug: re-read the file as UTF-8 instead of reporting the file as corrupted or empty.'
+  'Windows shell safety: PowerShell 5.1, use single quotes or here-strings around embedded double quotes (avoid TerminatorExpectedAtEndOfString); rg --fixed-strings for literals. Read UTF-8 via native tools, Get-Content -Encoding UTF8 or [IO.File]::ReadAllText($path,[Text.UTF8Encoding]::new($false)). Default ANSI/GBK corrupts BOM-less reads: retry UTF-8 before reporting damage.'
 
 const getClaudeAskUserQuestionInstruction = (language: AppLanguage) =>
   normalizeLanguage(language) === 'en'
@@ -859,13 +867,14 @@ const resolveSiblingProviderEnv = async (
   return env
 }
 
-type RuntimeRoute = { localModelId?: string; model?: string; profileId?: string; requireProfile?: boolean }
+type RuntimeRoute = { agentEngine?: ChatRequest['agentEngine']; localModelId?: string; model?: string; profileId?: string; requireProfile?: boolean }
 
 export const resolveProviderRuntime = async (
   provider: Provider,
   options: RuntimeRoute = {},
 ): Promise<ProviderRuntime> => {
   const runtime = await resolveProviderRuntimeCore(provider, options)
+  if (options.agentEngine) return runtime
   const siblingEnv = await resolveSiblingProviderEnv(provider).catch(() => ({}) as NodeJS.ProcessEnv)
   return Object.keys(siblingEnv).length > 0
     ? { ...runtime, env: { ...runtime.env, ...siblingEnv } }
@@ -892,7 +901,7 @@ const resolveProviderRuntimeCore = async (
   // claudeSilentTurnReminderOffEnv 关掉 CLI 逼模型每步汇报一句的沉默提醒（pitfall #523）。
   // 子 agent 并发上限来自设置（默认 50，CLI 自带 20），放在 process.env 之后：设置界面是用户明确的选择（pitfall #518）。
   const baseEnv =
-    provider === 'claude'
+    provider === 'claude' && !options.agentEngine
       ? await resolveClaudeRuntimeEnvironment({
           env: {
             ...buildClaudeAgentAliasModelEnv(),
@@ -920,6 +929,10 @@ const resolveProviderRuntimeCore = async (
       ? settings.localModelEntries.find((entry) => entry.id === options.localModelId)
       : undefined
 
+    if (options.agentEngine && options.localModelId && (!localEntry || localEntry.harness !== provider ||
+        localEntry.model !== options.model || settings.localModelEntries.filter(e => e.id === options.localModelId).length !== 1)) {
+      throw new Error('Pi local model unavailable')
+    }
     if (options.requireProfile && options.localModelId) throw new Error('Incompatible profile')
     if (options.localModelId && !localEntry) {
       return {
@@ -941,7 +954,7 @@ const resolveProviderRuntimeCore = async (
     // 绑定的配置没填密钥就当没绑定：否则下面 !apiKey 早退会让请求悄悄落到用户 ~/.claude、~/.codex 自带的端点。
     // 卡片单独钉住的接口（docs/specs/per-card-provider-profile）比模型绑定更具体，排在它前面；
     // 钉住的可以是官方会员登录，所以这里不要求密钥，下面按 cli-login 分流。
-    const resolvePinned = options.requireProfile ? getDelegationProfile : getCardPinnedProviderProfile
+    const resolvePinned = options.requireProfile || options.agentEngine ? getDelegationProfile : getCardPinnedProviderProfile
     const cardPinnedProfile = localEntry
       ? undefined
       : resolvePinned(settings, provider, options.profileId)
@@ -954,6 +967,16 @@ const resolveProviderRuntimeCore = async (
         ? candidateBoundProfile
         : undefined
 
+    // Pi cannot inherit a native CLI membership. A stale pin/binding must not send
+    // the card to a default account, even if the host has credentials in its env.
+    if (options.agentEngine && !localEntry) {
+      const binding = settings.modelPickerCustomModels.find(e => e.provider === provider && e.model === options.model && e.profileId)
+      const id = options.profileId?.trim() || binding?.profileId || settings.providerProfiles[provider].activeProfileId
+      const profile = getDelegationProfile(settings, provider, id)
+      if (!profile || isCliLoginProfile(profile) || (!boundProfile && !isCliRoutingEnabledFor(settings, provider))) {
+        throw new Error('Pi requires an API profile')
+      }
+    }
     if (!localEntry && !boundProfile && !isCliRoutingEnabledFor(settings, provider)) {
       if (provider === 'claude' && options.model) await applyClaudeWindowEnv(baseEnv, options.model)
       return {
@@ -981,6 +1004,15 @@ const resolveProviderRuntimeCore = async (
         }
       : (boundProfile ?? getActiveProviderProfile(settings, provider))
 
+    if (options.agentEngine) {
+      const apiKey = activeProfile?.apiKey.trim()
+      const baseUrl = activeProfile?.baseUrl.trim() || defaultProviderBaseUrls[provider]
+      // Pi treats !command and $NAME as executable/interpolated settings.
+      if (!apiKey || /^[!$]/.test(apiKey) || !/^https?:\/\//i.test(baseUrl)) throw new Error('Invalid Pi profile')
+      const api = provider === 'claude' ? 'anthropic-messages' : provider === 'gemini' ? 'google-generative-ai'
+        : options.agentEngine === 'pi-chat' ? 'openai-completions' : 'openai-responses'
+      return { args: [], env: baseEnv, piRoute: { api, apiKey, baseUrl } }
+    }
     if (provider === 'claude' && options.model) await applyClaudeWindowEnv(baseEnv, options.model, activeProfile)
 
     if (!localEntry && isCliLoginProfile(boundProfile ?? getActiveProviderProfile(settings, provider))) {
@@ -1121,6 +1153,7 @@ const resolveProviderRuntimeCore = async (
   } catch {
     // A profile may disappear between batch validation and CLI startup. Ordinary
     // cards can follow the default; an explicitly routed job must not bill it.
+    if (options.agentEngine) throw new Error('Pi requires a valid API key profile or local model.')
     if (options.requireProfile) throw new Error('Cannot start with the requested ' + provider + ' profile')
     return {
       args: [],
@@ -1215,10 +1248,10 @@ export const resolveLocalModelEntry = async (
 }
 
 // 设置里「兼容版 CLI」激活时优先用它（server/cli-compat-manager.ts），否则走系统 PATH。
-export const resolveCommand = async (provider: Provider) =>
+export const resolveCommand = async (provider: CliCommand) =>
   (await resolveCompatCommand(provider)) ?? (await resolveSystemCommand(provider))
 
-export const resolveSystemCommand = async (provider: Provider) => {
+export const resolveSystemCommand = async (provider: CliCommand) => {
   const lookup = await new Promise<string[]>((resolve) => {
     const child = spawn(commandLookupTool, providerCommandPreferences[provider], {
       stdio: ['ignore', 'pipe', 'ignore'],
@@ -3955,6 +3988,10 @@ export const launchProviderRun = async (
     claudeSessionPool?: ClaudeSessionPool | null
   },
 ): Promise<ChildProcess | null> => {
+  if (!request.agentEngine && request.sessionId?.startsWith('pi-')) {
+    sink.onError(request.language === 'en' ? 'Switch back to Pi to continue this session.' : '请切回 Pi 继续此会话。')
+    return null
+  }
   let cross: CrossProviderRuntime | null = null
   if (canDelegate(request) && !isManualCodexCompactRequest(request)) {
     try {
@@ -4042,6 +4079,10 @@ const launchProviderCore = async (
     return null
   }
 
+  if (currentRequest.agentEngine && currentRequest.attachments.some(isWavAttachment)) {
+    sink.onError(language === 'en' ? 'Pi does not accept WAV. Use native GPT-6.3 Astra.' : 'Pi 不接收 WAV，请改用原生 GPT-6.3 Astra。')
+    return null
+  }
   if (!isAstra63(currentRequest) && currentRequest.attachments.some(isWavAttachment)) {
     sink.onError(language === 'en' ? 'WAV attachments require GPT-6.3 Astra.' : '请切回 GPT-6.3 Astra 或移除 WAV 附件。')
     return null
@@ -4069,13 +4110,23 @@ const launchProviderCore = async (
       model: localModelEntry?.model ?? '',
     }
   }
-  const runtime = await resolveProviderRuntime(currentRequest.provider, {
-    localModelId: requestedLocalModelId ?? undefined,
-    model: currentRequest.model,
-    profileId: currentRequest.profileId,
-    requireProfile,
-  })
-  if (cross && currentRequest.provider !== 'claude') {
+  let runtime: ProviderRuntime
+  try {
+    runtime = await resolveProviderRuntime(currentRequest.provider, {
+      agentEngine: currentRequest.agentEngine,
+      localModelId: requestedLocalModelId ?? undefined,
+      model: currentRequest.model,
+      profileId: currentRequest.profileId,
+      requireProfile,
+    })
+  } catch (error) {
+    if (!currentRequest.agentEngine) throw error
+    sink.onError(language === 'en'
+      ? 'Select a valid API key profile or a local model. Pi cannot use the native CLI login.'
+      : '请为 Pi 选择已填密钥的有效接口或本地模型。会员登录请用原生引擎。', 'switch-config', { recoverable: false })
+    return null
+  }
+  if (cross && !currentRequest.agentEngine && currentRequest.provider !== 'claude') {
     runtime.env = { ...runtime.env, ...cross.env }
   }
 
@@ -4156,6 +4207,24 @@ const launchProviderCore = async (
     systemPrompt: [currentRequest.systemPrompt, ...extraSystemPrompt].filter(part => part.trim()).join('\n\n'),
   } : currentRequest
 
+  if (prepared.agentEngine) {
+    const { launchPiRun } = await import('./pi-runtime.js')
+    const command = await resolveCommand('pi')
+    const instructions = [
+      buildProviderSystemPrompt(language, getRequestBaseSystemPrompt(prepared)),
+      ...(prepared.disableSubagents ? [getDisableSubagentsInstruction(language)] : []),
+      ...getTurnInstructions(prepared),
+      ...(process.platform === 'win32' ? [getWindowsShellSafetyInstruction()] : []),
+    ].join('\n')
+    return launchWithTransferArchive(archiveRecallRuntime, sink, target => launchPiRun(prepared, target, {
+      command, runtime, instructions, attachmentPaths,
+      mcpConfigs: [
+        adminRuntime?.claudeMcpConfig, computerUseRuntime?.claudeMcpConfig,
+        desktopControlRuntime?.claudeMcpConfig, jevRuntime?.claudeMcpConfig, archiveRecallRuntime?.claudeMcpConfig,
+        cross && {mcpServers:{chill_vibe_agents:{url:cross.url,headers:{Authorization:'Bearer '+cross.env.CHILL_VIBE_AGENT_TOKEN}}}},
+      ],
+    }))
+  }
   if (currentRequest.provider === 'gemini') {
     return launchWithTransferArchive(archiveRecallRuntime, sink, target => launchGeminiRun(
       prepared,

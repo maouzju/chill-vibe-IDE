@@ -176,6 +176,7 @@ export type PaneViewProps = {
         | 'tabPinned'
         | 'toolTabTitle'
         | 'profileId'
+        | 'agentEngine'
       >
     >,
   ) => void
@@ -1718,7 +1719,7 @@ const PaneViewView = ({
               {isActive || keepInactiveRuntime ? (
                 <ChatCard
                   card={card}
-                  providerReady={!isProviderStatusExplicitlyUnavailable(providers[card.provider])}
+                  providerReady={Boolean(card.agentEngine) || !isProviderStatusExplicitlyUnavailable(providers[card.provider])}
                   workspacePath={column.workspacePath}
                   language={language}
                   systemPrompt={systemPrompt}

@@ -1,3 +1,4 @@
+import { piSessionFile } from './pi-sessions.js'
 import { readdir, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -127,6 +128,12 @@ export const checkNativeSessionExists = async ({
   env?: NodeJS.ProcessEnv
 }): Promise<NativeSessionExists> => {
   const id = sessionId.trim()
+  if (id.startsWith('pi-')) {
+    const file = piSessionFile(id, provider)
+    if (!file) return undefined
+    return stat(file).then(info => info.isFile() && info.size > 0,
+      (e: NodeJS.ErrnoException) => e.code === 'ENOENT' ? false : undefined)
+  }
   // 只有一个 8 位短号（或更短、或空）时无从区分是哪条会话，交给调用方按原样发。
   if (id.length <= 8) {
     return undefined

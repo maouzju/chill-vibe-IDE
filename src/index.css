@@ -6358,6 +6358,26 @@ button.idle-archive-row:focus-visible {
 }
 
 @container transcript (height < 16rem) {
+  /* A stacked thumbnail and caption can cover the last reply even with a one-line clamp. */
+  .message-sticky-overlay .message-attachment-list {
+    --message-attachment-thumb-size: min(2.5rem, 22cqh);
+    max-height: var(--message-attachment-thumb-size);
+  }
+
+  .message-content.is-sticky-preview:has(.message-attachment-list + .message-sticky-preview-text) {
+    flex-direction: row;
+    align-items: center;
+  }
+
+  .message-content.is-sticky-preview:has(.message-sticky-preview-text) .message-attachment-list {
+    flex: none;
+    max-width: 35%;
+  }
+
+  .message-sticky-overlay .message-attachment-list:has(> .message-attachment-frame:only-child) {
+    width: var(--message-attachment-thumb-size);
+  }
+
   .message-sticky-preview-text {
     -webkit-line-clamp: 2;
   }

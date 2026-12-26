@@ -5379,6 +5379,39 @@ test('the latest user prompt stays pinned to the top once its reply takes over a
   await expectStickyPrompt('light')
 })
 
+for (const theme of ['dark', 'light'] as const) {
+  test(`pinned image and caption leave the final reply readable in a short ${theme} pane`, async ({ page }) => {
+    const state = createAttachmentPreviewState()
+    state.settings.theme = theme
+    state.settings.fontScale = theme === 'dark' ? 1 : 1.35
+    const messages = state.columns[0]!.cards[0]!.messages
+    messages[0]!.content = '帮我检查一下截图里的布局，窄窗口也要能看清楚。'
+    messages.push({
+      id: 'long-reply',
+      role: 'assistant',
+      content: '检查了项目名、会话标签和输入框。\n\n'.repeat(30) + '模型名不再遮住发送按钮。\n\n最后一行也能完整显示。',
+      createdAt: '2026-04-05T12:09:00.000Z',
+    })
+    await mockAppApis(page, { state })
+    await page.route('**/api/attachments/*', route => route.fulfill({ contentType: 'image/svg+xml', body: attachmentPreviewSvg }))
+    await page.goto(appUrl)
+    const list = page.locator('.message-list').first()
+    const pinned = page.locator('.message-sticky-overlay')
+    await expect(list).toBeVisible()
+    await page.setViewportSize(theme === 'dark' ? { width: 390, height: 320 } : { width: 440, height: 380 })
+    await list.evaluate(node => { node.scrollTop = node.scrollHeight })
+    await expect(pinned.locator('.message-attachment-frame')).toBeVisible()
+    await expect(pinned.locator('.message-sticky-preview-text')).toBeVisible()
+    const last = list.locator('[data-renderable-id="long-reply"] p').last()
+    await expect(last).toBeInViewport({ ratio: 1 })
+    const fade = await pinned.evaluate(node => parseFloat(getComputedStyle(node, '::before').height))
+    expect((await readRect(last)).top).toBeGreaterThanOrEqual((await readRect(pinned)).bottom + fade)
+    await expect(page.locator('.message-transcript-shell')).toHaveScreenshot(`pinned-caption-short-${theme}.png`)
+    await pinned.locator('.message-sticky-jump-target').click()
+    await expect(pinned).toBeHidden()
+  })
+}
+
 test('sticky user prompts keep image attachments compact while reading the reply in both themes', async ({ page }) => {
   const state = createAttachmentPreviewState()
   state.settings.language = 'en'

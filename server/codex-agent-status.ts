@@ -582,6 +582,9 @@ export const createCodexAgentStatusTracker = ({
       return agent ? publicAgent(agent) : undefined
     },
     isChildThread: (threadId: string | null | undefined) => Boolean(threadId && agents.has(threadId)),
+    markRootTurnStarted() {
+      rootCompletionDeferred = false
+    },
     markRootTurnCompleted: (): 'finish' | 'defer' => {
       if (!hasRunningAgents()) {
         rootCompletionDeferred = false

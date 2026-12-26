@@ -3208,7 +3208,7 @@ const launchCodexAppServerRun = async (
   // 被否决：只改 reducer 保留 sessionId 但仍硬杀——硬杀不写 turn_aborted、悬空 function_call 能否
   //   resume 本地零样本，没实证不赌。
   let activeTurnId: string | null = null
-  let completedRootSessionId: string | undefined
+  let completedRoot: { sessionId: string } | undefined
   let interruptFallbackKillTimer: ReturnType<typeof setTimeout> | undefined
   let codexInterruptRequested = false
   // 回合中插话：Codex app-server 的 turn/steer（expectedTurnId 是服务端前置校验，回合对不上直接拒）。
@@ -3222,8 +3222,18 @@ const launchCodexAppServerRun = async (
     const result = await sendRequest('turn/settings/update', { threadId: emittedSessionId, turnId, effort }, 5000)
     return !finished && !codexInterruptRequested && activeTurnId === turnId && isRecord(result) && result.status === 'applied'
   }
-  ;(child as InterruptibleChild).injectUserMessage = async (message) => {
-    if (finished || codexInterruptRequested || manualCompactRequest || !emittedSessionId || !activeTurnId) {
+  const beginRootTurn = (turnId: string) => {
+    completedRoot = undefined
+    agentStatusTracker.markRootTurnStarted()
+    activeTurnId = turnId
+    if (emittedSessionId && !codexInterruptRequested) {
+      stopObserving = observeCodexTurn(emittedSessionId, turnId, noteGeneration)
+    }
+  }
+
+  const injectMessage = async (message: MidTurnMessage) => {
+    if (finished || codexInterruptRequested || manualCompactRequest || !emittedSessionId ||
+        (!activeTurnId && completedRoot?.sessionId !== emittedSessionId)) {
       return false
     }
     if (!isAstra63(currentRequest) && message.attachments.some(isWavAttachment)) return false
@@ -3232,8 +3242,24 @@ const launchCodexAppServerRun = async (
       { ...currentRequest, prompt: message.prompt, attachments: message.attachments, sessionId: undefined },
       paths,
     )
-    if (input.length === 0 || finished || !activeTurnId) {
-      return false
+    if (!input.length || finished || codexInterruptRequested || !emittedSessionId) return false
+    if (!activeTurnId) {
+      if (completedRoot?.sessionId !== emittedSessionId || !agentStatusTracker.hasRunningAgents()) return false
+      // 2026-12-27：根回合 01:22:42 已完成，仍等子任务时两次追发都无法 steer。
+      // 同进程沿用原线程设置，只交新输入。写入前撤销旧收尾，避免最后一个子任务
+      // 在 turn/started 之前返回时关掉整个进程。拒收才恢复原来的完成判定。
+      const previousCompletion = completedRoot
+      agentStatusTracker.markRootTurnStarted()
+      try {
+        const result = await sendRequest('turn/start', { threadId: emittedSessionId, input })
+        const turnId = isRecord(result) ? readString(readRecord(result, 'turn') ?? {}, 'id') : undefined
+        // 通知可能先于 RPC 回执到达，不能复活已经结束的回合。
+        if (turnId && completedRoot === previousCompletion && !finished) beginRootTurn(turnId)
+        return true
+      } catch {
+        if (!finished && !activeTurnId && agentStatusTracker.markRootTurnCompleted() === 'finish') finishWithDone()
+        return false
+      }
     }
     try {
       // 不设确认超时（2026-11-21 审计）：请求已写进 stdin，超时不等于被拒；按失败退回
@@ -3249,6 +3275,13 @@ const launchCodexAppServerRun = async (
       return false
     }
   }
+  // 连发按提交顺序处理，后续消息使用上一次 start 确认的回合号。
+  let injectionTail = Promise.resolve()
+  ;(child as InterruptibleChild).injectUserMessage = (message) => {
+    const result = injectionTail.then(() => injectMessage(message))
+    injectionTail = result.then(() => undefined, () => undefined)
+    return result
+  }
   let waitingForWriter = false
   let establishingRoutingFork = false
   ;(child as InterruptibleChild).interruptTurn = () => {
@@ -3262,7 +3295,7 @@ const launchCodexAppServerRun = async (
     }
     // 2026-12-13：主回合已完成、仍等子代理时追发，按硬杀清会话丢了 467 条历史。
     // 此时只需结束等待；不能向已完成的回合发 interrupt，也不能把启动空窗当成可续接。
-    if (!activeTurnId && completedRootSessionId === emittedSessionId) {
+    if (!activeTurnId && completedRoot?.sessionId === emittedSessionId) {
       settleAgentPanelForRunEnd('interrupted')
       finishWithDone()
       return true
@@ -3659,11 +3692,7 @@ const launchCodexAppServerRun = async (
       const isRoot = !sourceThread || sourceThread === emittedSessionId
       if (isRoot && sourceTurn && activeTurnId && sourceTurn !== activeTurnId) return
       if (method === 'turn/started' && isRoot && sourceTurn && !activeTurnId) {
-        completedRootSessionId = undefined
-        activeTurnId = sourceTurn
-        if (emittedSessionId && !codexInterruptRequested) {
-          stopObserving = observeCodexTurn(emittedSessionId, activeTurnId, noteGeneration)
-        }
+        beginRootTurn(sourceTurn)
       }
 
       // 上下文占用的实时信号（docs/specs/context-usage-auto-compact）。只认根线程：子 agent 线程有
@@ -3764,8 +3793,9 @@ const launchCodexAppServerRun = async (
           //   回硬杀清会话（#549 的 467 条历史就是这条路径丢的）。
           const completedTurn = readRecord(params, 'turn')
           const turnStatus = completedTurn ? readString(completedTurn, 'status') : undefined
-          completedRootSessionId = turnStatus === 'completed' || turnStatus === undefined
-            ? readString(params, 'threadId') ?? emittedSessionId ?? undefined
+          const sessionId = readString(params, 'threadId') ?? emittedSessionId
+          completedRoot = sessionId && (turnStatus === 'completed' || turnStatus === undefined)
+            ? { sessionId }
             : undefined
           syncAgentWorkState()
         }

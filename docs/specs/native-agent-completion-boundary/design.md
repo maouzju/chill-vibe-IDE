@@ -103,3 +103,7 @@ Claude keepalive 空闲输出采用严格 turn-start gate：
 5. pool 红测：system init不唤醒；顶层 message_start唤醒；active attachment 继续丢弃 sidechain。
 6. Codex agent tracker回归：子线程完成不结束父流，最后子线程结算后只释放一次根完成。
 7. 定向测试后运行 `pnpm test:quality`、`pnpm electron:build`，并重启当前 Electron dev runtime。
+
+## Codex 等待子任务时插话（2026-12-27）
+
+活动回合用 turn/steer。已完成且仍等子任务的根线程在同一 app-server 用 turn/start，仅提交新输入并继承线程设置。启动期间暂缓旧回合收尾，拒收时恢复等待或收尾。显式停止和手动延后保持原语义。

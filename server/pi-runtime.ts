@@ -15,7 +15,8 @@ import { prepareDestructiveCommandGuardRuntime } from './codex-safety.js'
 import { resolveProviderCommandLaunch } from './provider-command-launch.js'
 import { appendPiUsage } from './pi-usage.js'
 import { createPiLineReader, createPiStream, piRecord } from './pi-stream.js'
-import type { InterruptibleChild, ProviderRuntime, StreamSink } from './providers.js'
+import { resolvePiCodexLogin } from './pi-codex-login.js'
+import { readCodexStartupValue, resolveCommand, type InterruptibleChild, type ProviderRuntime, type StreamSink } from './providers.js'
 
 type PiOptions = {
   command?: string | null
@@ -97,7 +98,7 @@ const checkTool = async (
 export async function launchPiRun(request: ChatRequest, sink: StreamSink, options: PiOptions) {
   const { command, runtime, attachmentPaths, instructions, mcpConfigs } = options
   const en = request.language === 'en'
-  const route = runtime.piRoute
+  const selectedRoute = runtime.piRoute
   const setupError = (message: string) => {
     sink.onError(message, 'env-setup', { recoverable: false })
     return null
@@ -109,7 +110,7 @@ export async function launchPiRun(request: ChatRequest, sink: StreamSink, option
     )
   }
   const model = request.model.trim()
-  if (!route || !model || /^-|[\s*?\0]/.test(model)) {
+  if (!selectedRoute || !model || /^-|[\s*?\0]/.test(model)) {
     return setupError(engineText(en).select)
   }
   if (
@@ -120,14 +121,15 @@ export async function launchPiRun(request: ChatRequest, sink: StreamSink, option
     return setupError(engineText(en).sandbox)
   }
 
+  const member = selectedRoute.api === 'openai-codex-responses'
   const compact = request.origin === 'auto-compact' || (!attachmentPaths.length && request.prompt.trim() === '/compact')
-  const prefix = 'pi-' + request.provider + '-' + (route.api === 'openai-completions' ? 'chat-' : '')
+  const prefix = 'pi-' + request.provider + '-' + (selectedRoute.api === 'openai-completions' ? 'chat-' : '')
   const id = request.sessionId || prefix + randomUUID()
   const file = piSessionFile(id, request.provider)
   if (
     !file ||
     !id.startsWith(prefix) ||
-    id.includes('-chat-') !== (route.api === 'openai-completions') ||
+    id.includes('-chat-') !== (selectedRoute.api === 'openai-completions') ||
     (compact && !request.sessionId)
   ) {
     return setupError(engineText(en).match)
@@ -149,6 +151,8 @@ export async function launchPiRun(request: ChatRequest, sink: StreamSink, option
     )
   }
   let dir: string | undefined
+  let credential = selectedRoute.apiKey
+  const redact = (message: string) => credential ? message.replaceAll(credential, '[redacted]') : message
   const cleanup = () => {
     writers.delete(file)
     release?.()
@@ -159,6 +163,12 @@ export async function launchPiRun(request: ChatRequest, sink: StreamSink, option
     const header = request.sessionId
       ? await readHeader(file).catch((e: NodeJS.ErrnoException) => (e.code === 'ENOENT' ? null : undefined))
       : undefined
+    // The session file is the sole account binding. After logout or account
+    // change, replaying a missing file could send old messages to a different user.
+    if (header === null && member) {
+      cleanup()
+      return setupError(engineText(en).memberHistory)
+    }
     if (header === null && !compact) {
       // Nothing reached the provider. Ask the existing single-replay path for
       // the visible history, never replay after authentication/transport errors.
@@ -200,14 +210,28 @@ export async function launchPiRun(request: ChatRequest, sink: StreamSink, option
           ...(hasMcp ? ['tool_search'] : []),
         ]
     const safety = await prepareDestructiveCommandGuardRuntime(request, runtime.env)
+    let identity = credential
+    if (member) {
+      const codex = await resolveCommand('codex').catch(() => null)
+      const login = codex && await resolvePiCodexLogin(refreshToken =>
+        readCodexStartupValue(codex, runtime, { method: 'getAuthStatus', params: { includeToken: true, refreshToken } }),
+      ).catch(() => null)
+      if (!login) {
+        cleanup()
+        return setupError(engineText(en).memberLogin)
+      }
+      credential = login.apiKey
+      identity = login.identity
+    }
+    const route = { ...selectedRoute, apiKey: credential }
     const binding = createHash('sha256')
-      .update(JSON.stringify([id, route.api, route.baseUrl, route.apiKey]))
+      .update(JSON.stringify([id, route.api, route.baseUrl, identity]))
       .digest('hex')
     const env = launchEnv(safety.env, {
       route,
       model,
       servers,
-      catalog: catalog[request.provider],
+      catalog: member ? 'openai-codex' : catalog[request.provider],
       binding,
       resume: Boolean(header),
     })
@@ -289,7 +313,7 @@ export async function launchPiRun(request: ChatRequest, sink: StreamSink, option
     }
     const fail = (why: string) => {
       if (finish())
-        sink.onError(why.replaceAll(route.apiKey, '[redacted]').slice(0, 2000), undefined, { recoverable: false })
+        sink.onError(redact(why).slice(0, 2000), undefined, { recoverable: false })
     }
     // A command acknowledgement is not a completed turn. Bound the startup and
     // prompt handshake; Pi's own HTTP idle timeout covers long model calls.
@@ -446,7 +470,7 @@ export async function launchPiRun(request: ChatRequest, sink: StreamSink, option
   } catch (error) {
     cleanup()
     return setupError(
-      error instanceof Error ? error.message.replaceAll(route.apiKey, '[redacted]') : 'Pi startup failed.',
+      error instanceof Error ? redact(error.message) : 'Pi startup failed.',
     )
   }
 }

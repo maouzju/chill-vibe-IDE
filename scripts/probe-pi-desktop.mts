@@ -1,6 +1,7 @@
 // pnpm build; node --import tsx scripts/probe-pi-desktop.mts
 // Hidden Electron, private state and a real Pi on PATH. No user's card or endpoint.
 import assert from 'node:assert/strict'
+import { pathToFileURL } from 'node:url'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -8,6 +9,7 @@ import { createServer } from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { _electron as electron } from '@playwright/test'
+import { engineText } from '../shared/i18n.ts'
 import { createDefaultState } from '../shared/default-state.ts'
 import { createHeadlessElectronRuntimeEnv } from '../tests/electron-test-env.ts'
 import { getElectronTestRendererUrl } from '../tests/ensure-electron-runtime-build.ts'
@@ -16,13 +18,18 @@ const root = await mkdtemp(path.join(os.tmpdir(), 'cv-pi-desktop-'))
 const workspace = path.join(root, 'sample')
 const dataDir = path.join(root, 'data')
 const capture = process.env.CV_PI_SCREENSHOTS
+// Pass the real Pi CLI JS entry as CV_PI_MEMBER_CLI to exercise Codex membership.
+const memberCli = process.env.CV_PI_MEMBER_CLI
 const replies = ['收到第一条。', '第二条也收到了。']
 const requests: string[] = []
-const key = randomUUID()
+let attempts = 0
+let key = randomUUID()
 const server = createServer(async (req, res) => {
+  attempts++
   const data = []
   for await (const c of req) data.push(c)
-  if (req.headers.authorization !== 'Bearer ' + key || req.url !== '/v1/responses') return res.writeHead(404).end()
+  if (req.headers.authorization !== 'Bearer ' + key || req.url !== (memberCli ? '/backend-api/codex/responses' : '/v1/responses') ||
+      (memberCli && req.headers['chatgpt-account-id'] !== 'fixture-account')) return res.writeHead(404).end()
   const body = Buffer.concat(data).toString('utf8')
   requests.push(body)
   const text = replies[requests.length - 1] ?? 'Unexpected extra turn'
@@ -91,11 +98,66 @@ try {
       },
     ],
   }
+  if (memberCli) {
+    // Redirect only inside the disposable Pi process. Production cannot override
+    // the membership host. Disable web sockets so the fixture always observes SSE.
+    await mkdir(path.join(root, '.codex'))
+    const loop = 'http://127.0.0.1:' + (server.address() as { port: number }).port
+    const wrapper = [
+      '#!/usr/bin/env node',
+      "import { zstdDecompressSync } from 'node:zlib'",
+      "import { Socket } from 'node:net'",
+      "const connect = Socket.prototype.connect",
+      "Socket.prototype.connect = function (...args) {",
+      "  const opts = Array.isArray(args[0]) ? args[0][0] : args[0]",
+      "  if (opts?.host !== '127.0.0.1') throw Error('Only loopback allowed: ' + opts?.host)",
+      "  return connect.apply(this, args)",
+      "}",
+      "Object.defineProperty(globalThis, 'WebSocket', { get: () => undefined, set() {} })",
+      'const original = globalThis.fetch',
+      'const loopFetch = (url, init) => {',
+      "  if (String(url) !== 'https://chatgpt.com/backend-api/codex/responses') throw Error('Unexpected URL')",
+      '  const headers = new Headers(init.headers)',
+      "  const body = headers.get('content-encoding') === 'zstd' ? zstdDecompressSync(init.body) : init.body",
+      "  headers.delete('content-encoding')",
+      '  return original(' + JSON.stringify(loop) + ' + new URL(url).pathname, { ...init, headers, body })',
+      '}',
+      "Object.defineProperty(globalThis, 'fetch', { get: () => loopFetch, set() {} })",
+      'await import(' + JSON.stringify(pathToFileURL(memberCli).href) + ')',
+    ].join('\n')
+    await writeFile(path.join(root, 'pi.mjs'), wrapper, { mode: 0o755 })
+    if (process.platform === 'win32') await writeFile(path.join(root, 'pi.cmd'), '@node "%dp0%\\pi.mjs" %*')
+    else await writeFile(path.join(root, 'pi'), wrapper, { mode: 0o755 })
+    // Windows inherits Path, and a second PATH entry can silently lose precedence.
+    const { resolveSystemCommand } = await import('../server/providers.ts')
+    const codex = await resolveSystemCommand('codex')
+    assert.ok(codex)
+    process.env.PATH = [root, path.dirname(codex), path.dirname(process.execPath),
+      ...(process.platform === 'win32' ? [path.join(process.env.SystemRoot!, 'System32')] : ['/usr/bin', '/bin']),
+    ].join(path.delimiter)
+    assert.equal(await resolveSystemCommand('pi'), path.join(root, process.platform === 'win32' ? 'pi.cmd' : 'pi'))
+    state.settings.providerProfiles.codex = {
+      activeProfileId: 'member',
+      profiles: [{ id: 'member', name: '官方会员登录', authMode: 'cli-login', baseUrl: '', apiKey: '' }],
+    }
+  }
   const file = path.join(dataDir, 'state.json')
   await writeFile(file, JSON.stringify(state))
   const executablePath = process.env.CV_PI_EXE
   let originalId = ''
-  for (let round = 0; round < 2; round++) {
+  for (let round = 0; round < (memberCli ? 4 : 2); round++) {
+    if (round === 3) {
+      await writeFile(path.join(root, '.codex', 'auth.json'), JSON.stringify({ auth_mode: 'apikey', OPENAI_API_KEY: 'unrelated' }))
+    } else if (memberCli) {
+      const enc = (v: object) => Buffer.from(JSON.stringify(v)).toString('base64url')
+      const claims = { sub: 'fixture', exp: Math.floor(Date.now() / 1000) + 3600, jti: randomUUID(),
+        'https://api.openai.com/auth': { chatgpt_account_id: 'fixture-account', chatgpt_user_id: round === 2 ? 'different-user' : 'fixture', chatgpt_plan_type: 'plus' } }
+      key = enc({ alg: 'none' }) + '.' + enc(claims) + '.fixture'
+      await writeFile(path.join(root, '.codex', 'auth.json'), JSON.stringify({
+        auth_mode: 'chatgpt', last_refresh: new Date().toISOString(),
+        tokens: { access_token: key, id_token: key, account_id: 'fixture-account', refresh_token: 'fixture-refresh' },
+      }))
+    }
     const app = await electron.launch({
       executablePath,
       args: [...(executablePath ? [] : ['.']), '--user-data-dir=' + path.join(root, 'user')],
@@ -155,6 +217,15 @@ try {
       await textarea.fill(prompt)
       if (!round) await shot('3-send')
       await textarea.press('Enter')
+      if (round >= 2) {
+        const expected = round === 2 ? engineText(false).binding : engineText(false).memberLogin
+        await page.getByText(expected, { exact: true }).first().waitFor()
+        await page.waitForFunction(() => !document.querySelector('.card-shell.is-streaming'))
+        assert.equal(attempts, 2, 'changed account or non-member login must never reach the model')
+        await shot(round === 2 ? '6-account' : '7-login')
+        console.log('blocked before network:', round === 2 ? 'account changed' : 'API key instead of membership')
+        continue
+      }
       await page.getByText(replies[round]!, { exact: true }).first().waitFor({ timeout: 30000 })
       await page.waitForFunction(() => !document.querySelector('.card-shell.is-streaming'))
       await shot(round ? '5-restored' : '4-reply')
@@ -171,6 +242,11 @@ try {
       await app.close()
     }
     const saved = JSON.parse(await readFile(file, 'utf8')).columns[0].cards[card.id]
+    if (memberCli) {
+      assert.ok(!JSON.stringify(saved).includes(key))
+      const history = await readFile(path.join(dataDir, 'pi-sessions', saved.sessionId + '.jsonl'), 'utf8')
+      assert.ok(!history.includes(key) && !history.includes('fixture-refresh'))
+    }
     assert.equal(saved.agentEngine, 'pi')
     assert.ok(saved.sessionId.startsWith('pi-codex-'))
     if (round) assert.equal(saved.sessionId, originalId)

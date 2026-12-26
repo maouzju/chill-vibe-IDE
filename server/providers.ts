@@ -292,8 +292,20 @@ export type StreamSink = {
   ) => void
 }
 
+class PiMembershipError extends Error {
+  readonly chat: boolean
+  constructor(chat: boolean) {
+    super('Pi does not support this login mode')
+    this.chat = chat
+  }
+}
+
 export type ProviderRuntime = {
   piRoute?: {
+    api: 'openai-codex-responses'
+    baseUrl: 'https://chatgpt.com/backend-api'
+    apiKey?: never
+  } | {
     api: 'openai-responses' | 'openai-completions' | 'anthropic-messages' | 'google-generative-ai'
     baseUrl: string
     apiKey: string
@@ -973,14 +985,20 @@ const resolveProviderRuntimeCore = async (
         ? candidateBoundProfile
         : undefined
 
-    // Pi cannot inherit a native CLI membership. A stale pin/binding must not send
-    // the card to a default account, even if the host has credentials in its env.
+    // Validate the exact selection before a missing pin can fall back to another
+    // account. A membership uses Codex's official endpoint, never saved API fields.
     if (options.agentEngine && !localEntry) {
-      const binding = settings.modelPickerCustomModels.find(e => e.provider === provider && e.model === options.model && e.profileId)
-      const id = options.profileId?.trim() || binding?.profileId || settings.providerProfiles[provider].activeProfileId
+      const binding = settings.modelPickerCustomModels.find(e => e.provider === provider && e.model === options.model?.trim() && e.profileId)
+      const explicit = options.profileId?.trim() || binding?.profileId
+      const id = explicit || settings.providerProfiles[provider].activeProfileId
       const profile = getDelegationProfile(settings, provider, id)
-      if (!profile || isCliLoginProfile(profile) || (!boundProfile && !isCliRoutingEnabledFor(settings, provider))) {
-        throw new Error('Pi requires an API profile')
+      if (!profile || (!explicit && !isCliRoutingEnabledFor(settings, provider))) throw new Error('Invalid Pi profile')
+      if (isCliLoginProfile(profile)) {
+        if (provider !== 'codex' || options.agentEngine !== 'pi') throw new PiMembershipError(provider === 'codex')
+        return {
+          ...resolveCliLoginRuntime('codex', baseEnv),
+          piRoute: { api: 'openai-codex-responses', baseUrl: 'https://chatgpt.com/backend-api' },
+        }
       }
     }
     if (!localEntry && !boundProfile && !isCliRoutingEnabledFor(settings, provider)) {
@@ -1156,10 +1174,11 @@ const resolveProviderRuntimeCore = async (
         OPENAI_BASE_URL: runtimeBaseUrl,
       },
     }
-  } catch {
+  } catch (error) {
+    if (error instanceof PiMembershipError) throw error
     // A profile may disappear between batch validation and CLI startup. Ordinary
     // cards can follow the default; an explicitly routed job must not bill it.
-    if (options.agentEngine) throw new Error('Pi requires a valid API key profile or local model.')
+    if (options.agentEngine) throw new Error('Invalid Pi profile or local model.')
     if (options.requireProfile) throw new Error('Cannot start with the requested ' + provider + ' profile')
     return {
       args: [],
@@ -4124,7 +4143,12 @@ const launchProviderCore = async (
     })
   } catch (error) {
     if (!currentRequest.agentEngine) throw error
-    sink.onError(engineText(language === 'en').invalidProfile, 'switch-config', { recoverable: false })
+    const messages = engineText(language === 'en')
+    if (error instanceof PiMembershipError) {
+      sink.onError(error.chat ? messages.memberChat : messages.memberNative, undefined, { recoverable: false })
+    } else {
+      sink.onError(messages.invalidProfile, 'switch-config', { recoverable: false })
+    }
     return null
   }
   if (cross && !currentRequest.agentEngine && currentRequest.provider !== 'claude') {
@@ -6185,40 +6209,82 @@ export const readCodexManagementPolicy = async (): Promise<CodexManagementPolicy
   }
 
   const runtime = await resolveProviderRuntime('codex')
+  let result: Record<string, unknown> | null
+  try {
+    result = await readCodexStartupValue(command, runtime, { method: 'configRequirements/read' })
+  } catch (error) {
+    return fallback(error instanceof Error ? error.message : String(error))
+  }
+  const requirements = result ? readRecord(result, 'requirements') : null
+  const allowedSandboxModes = readCodexAllowedSandboxModes(result, 'never')
+  if (!requirements || allowedSandboxModes === null) {
+    return fallback('This Codex CLI does not expose managed requirements.')
+  }
+  const allowedApprovalPolicies = Array.isArray(requirements.allowedApprovalPolicies)
+    ? requirements.allowedApprovalPolicies.filter(
+        (value): value is CodexApprovalPolicy => value === 'never' || value === 'on-request',
+      )
+    : (['never', 'on-request'] satisfies CodexApprovalPolicy[])
+  const requestedIndex = codexSandboxModesByAccess.indexOf(requestedMode)
+  const effectiveSandboxMode = codexSandboxModesByAccess
+    .slice(requestedIndex)
+    .find((mode) => allowedSandboxModes.includes(mode)) ?? requestedMode
+  return {
+    supported: true,
+    allowedSandboxModes,
+    allowedApprovalPolicies,
+    effectiveSandboxMode,
+  }
+}
+
+// Single-use stdio connection. Never send auth replies through the chat logger,
+// and never load a card workspace's project configuration for a login lookup.
+export const readCodexStartupValue = async (
+  command: string,
+  runtime: ProviderRuntime,
+  request: { method: 'configRequirements/read' } | { method: 'getAuthStatus'; params: { includeToken: true; refreshToken: boolean } },
+) => {
   const launch = await resolveProviderCommandLaunch({
     command,
     args: buildCodexAppServerArgs(runtime.args),
   })
 
-  return await new Promise<CodexManagementPolicy>((resolve) => {
+  return await new Promise<Record<string, unknown> | null>((resolve, reject) => {
     let settled = false
     let child: ChildProcess
-    const finish = (result: CodexManagementPolicy) => {
+    const finish = (result: Record<string, unknown> | null, error?: Error) => {
       if (settled) return
       settled = true
       clearTimeout(timer)
+      child?.stdin?.end()
       child?.kill()
-      resolve(result)
+      if (error) reject(error)
+      else resolve(result)
     }
-    const timer = setTimeout(() => finish(fallback('Codex management policy detection timed out.')), 6_000)
+    const timeout = request.method === 'getAuthStatus' ? 'Codex login timed out.' : 'Codex management policy detection timed out.'
+    const timer = setTimeout(() => finish(null, new Error(timeout)), 6_000)
 
     try {
       child = spawn(launch.command, launch.args, {
-        cwd: process.cwd(),
+        cwd: request.method === 'getAuthStatus' ? os.homedir() : process.cwd(),
         env: runtime.env,
         stdio: ['pipe', 'pipe', 'ignore'],
         windowsHide: true,
       })
     } catch (error) {
-      finish(fallback(error instanceof Error ? error.message : String(error)))
+      finish(null, error instanceof Error ? error : new Error(String(error)))
       return
     }
 
     if (!child.stdin || !child.stdout) {
-      finish(fallback('Codex app-server did not expose stdio.'))
+      finish(null, new Error('Codex app-server did not expose stdio.'))
       return
     }
 
+    child.stdin.on('error', () => finish(null))
+    const send = (payload: Record<string, unknown>) => {
+      void writeCodexJsonRpcMessage(child.stdin!, payload).catch(() => finish(null))
+    }
     const lines = readline.createInterface({ input: child.stdout })
     lines.on('line', (line) => {
       let payload: unknown
@@ -6227,40 +6293,22 @@ export const readCodexManagementPolicy = async (): Promise<CodexManagementPolicy
       } catch {
         return
       }
-      if (!isRecord(payload) || typeof payload.id !== 'string') return
-      if (payload.id === 'policy-initialize') {
-        void writeCodexJsonRpcMessage(child.stdin!, { method: 'initialized' })
-        void writeCodexJsonRpcMessage(child.stdin!, { id: 'policy-read', method: 'configRequirements/read' })
+      if (settled || !isRecord(payload) || typeof payload.id !== 'string' || payload.method) return
+      if (payload.error) return finish(null)
+      if (payload.id === 'startup-initialize') {
+        send({ method: 'initialized' })
+        send({ id: 'startup-read', ...request })
         return
       }
-      if (payload.id !== 'policy-read') return
+      if (payload.id !== 'startup-read') return
       const result = readRecord(payload, 'result')
-      const requirements = result ? readRecord(result, 'requirements') : null
-      const allowedSandboxModes = readCodexAllowedSandboxModes(result, 'never')
-      if (!requirements || allowedSandboxModes === null) {
-        finish(fallback('This Codex CLI does not expose managed requirements.'))
-        return
-      }
-      const allowedApprovalPolicies = Array.isArray(requirements.allowedApprovalPolicies)
-        ? requirements.allowedApprovalPolicies.filter(
-            (value): value is CodexApprovalPolicy => value === 'never' || value === 'on-request',
-          )
-        : (['never', 'on-request'] satisfies CodexApprovalPolicy[])
-      const requestedIndex = codexSandboxModesByAccess.indexOf(requestedMode)
-      const effectiveSandboxMode = codexSandboxModesByAccess
-        .slice(requestedIndex)
-        .find((mode) => allowedSandboxModes.includes(mode)) ?? requestedMode
-      finish({
-        supported: true,
-        allowedSandboxModes,
-        allowedApprovalPolicies,
-        effectiveSandboxMode,
-      })
+      finish(result)
     })
-    child.on('error', (error) => finish(fallback(error.message)))
-    child.on('exit', () => finish(fallback('Codex app-server closed before returning policy.')))
-    void writeCodexJsonRpcMessage(child.stdin, {
-      id: 'policy-initialize',
+    child.on('error', error => finish(null, error))
+    child.on('exit', () => finish(null, new Error(request.method === 'getAuthStatus'
+      ? 'Codex closed before returning login status.' : 'Codex app-server closed before returning policy.')))
+    send({
+      id: 'startup-initialize',
       method: 'initialize',
       params: { clientInfo: { name: 'chill-vibe', title: 'Chill Vibe', version: '0.1.0' }, capabilities: null },
     })

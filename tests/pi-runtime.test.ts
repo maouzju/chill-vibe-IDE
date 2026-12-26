@@ -7,6 +7,64 @@ import { resolveProviderRuntime, setProviderRuntimeSettingsOverride } from '../s
 import { createDefaultSettings } from '../shared/default-state.ts'
 import { chatRequestSchema, streamActivitySchema } from '../shared/schema.ts'
 
+test('Pi follows the selected Codex membership without using a stale URL, key or a different account', async () => {
+  const settings = createDefaultSettings()
+  const member = { id: 'member', name: 'member', authMode: 'cli-login' as const, apiKey: 'stale', baseUrl: 'https://invalid.test' }
+  const api = { id: 'api', name: 'api', apiKey: 'unrelated', baseUrl: 'http://localhost:3333' }
+  settings.cliRoutingEnabled = true
+  settings.providerProfiles.codex = { activeProfileId: member.id, profiles: [member, api] }
+  const options = { agentEngine: 'pi' as const, model: 'gpt-6.3-astra' }
+  const expected = { api: 'openai-codex-responses', baseUrl: 'https://chatgpt.com/backend-api' }
+  setProviderRuntimeSettingsOverride(settings)
+  try {
+    assert.deepEqual((await resolveProviderRuntime('codex', options)).piRoute, expected)
+    await assert.rejects(resolveProviderRuntime('codex', { ...options, profileId: 'missing' }), /Pi/)
+    await assert.rejects(resolveProviderRuntime('codex', { ...options, agentEngine: 'pi-chat' }), /Pi/)
+    assert.equal((await resolveProviderRuntime('codex', { ...options, profileId: api.id })).piRoute?.apiKey, 'unrelated')
+    settings.cliRoutingEnabled = false
+    await assert.rejects(resolveProviderRuntime('codex', options), /Pi/)
+    settings.providerProfiles.codex.activeProfileId = api.id
+    member.apiKey = ''
+    const pin = { ...options, profileId: member.id }
+    assert.deepEqual((await resolveProviderRuntime('codex', pin)).piRoute, expected)
+    settings.providerProfiles.claude = settings.providerProfiles.codex
+    await assert.rejects(resolveProviderRuntime('claude', pin), /Pi/)
+    settings.modelPickerCustomModels = [{ id: 'a', provider: 'codex', model: options.model, profileId: member.id, label: 'test' }]
+    assert.deepEqual((await resolveProviderRuntime('codex', options)).piRoute, expected)
+    settings.providerProfiles.codex.profiles.push({ ...member })
+    await assert.rejects(resolveProviderRuntime('codex', pin), /Pi/)
+  } finally {
+    setProviderRuntimeSettingsOverride(null)
+  }
+})
+
+test('Pi membership binds to the account and user, refreshes once and rejects non-member credentials', async () => {
+  const { resolvePiCodexLogin } = await import('../server/pi-codex-login.ts')
+  const status = (user = 'user', account = 'account', seconds = 3600) => {
+    const claims = { sub: user, exp: Math.floor(Date.now() / 1000) + seconds,
+      'https://api.openai.com/auth': { chatgpt_account_id: account } }
+    return { authMethod: 'chatgpt', authToken: 'test.' + Buffer.from(JSON.stringify(claims)).toString('base64url') + '.fixture' }
+  }
+  const first = await resolvePiCodexLogin(async () => status())
+  assert.ok(first)
+  const refreshes: boolean[] = []
+  const next = await resolvePiCodexLogin(async refresh => {
+    refreshes.push(refresh)
+    return refresh ? status('user', 'account', 7200) : status('user', 'account', -60)
+  })
+  assert.deepEqual(refreshes, [false, true])
+  assert.equal(next?.identity, first.identity)
+  assert.notEqual(next?.apiKey, first.apiKey)
+  for (const other of [status('other'), status('user', 'other')]) {
+    assert.notEqual((await resolvePiCodexLogin(async () => other))?.identity, first.identity)
+    assert.equal(await resolvePiCodexLogin(async refresh => refresh ? other : status('user', 'account', 1)), null)
+  }
+  for (const invalid of [null, status('', ''), status('user', 'account', 0),
+    { ...status(), authMethod: 'apikey' }, { ...status(), authToken: 'not.a.token' }]) {
+    assert.equal(await resolvePiCodexLogin(async () => invalid), null)
+  }
+})
+
 test('Pi uses only the explicitly resolved key and matching protocol, never host credentials or a fallback route', async () => {
   const settings = createDefaultSettings()
   settings.cliRoutingEnabled = true
@@ -172,7 +230,7 @@ test('Pi delegation does not claim native tools that are absent or send an unsan
   assert.equal(canDelegate({ ...req, agentOutsideWorkspaceWriteEnabled: false }), false)
 })
 
-test('only a missing Pi file requests one history replay before any upstream request, not a damaged file', async () => {
+test('only a missing API Pi file requests replay, never damaged or unverified membership history', async () => {
   const { launchPiRun } = await import('../server/pi-runtime.ts')
   const { piSessionFile } = await import('../server/pi-sessions.ts')
   const { mkdir, mkdtemp, writeFile, rm } = await import('node:fs/promises')
@@ -223,7 +281,22 @@ test('only a missing Pi file requests one history replay before any upstream req
     await mkdir(path.dirname(file), { recursive: true })
     await writeFile(file, '{"broken"')
     await run()
-    assert.deepEqual(results, [{ recoverable: true, recoveryMode: 'replay-history' }, { recoverable: false }])
+    assert.deepEqual([...results], [{ recoverable: true, recoveryMode: 'replay-history' }, { recoverable: false }])
+    // A missing membership file also loses the only proof of which user owns the history.
+    const errors: string[] = []
+    await launchPiRun(
+      { ...request, provider: 'codex', model: 'gpt-6.3-astra', sessionId: 'pi-codex-' + crypto.randomUUID() },
+      {
+        onSession() {}, onLog() {}, onActivity() {}, onDelta() {}, onAssistantMessage() {}, onDone() {},
+        onError(message, _hint, recovery) { errors.push(message); results.push(recovery) },
+      },
+      {
+        runtime: { args: [], env: {}, piRoute: { api: 'openai-codex-responses', baseUrl: 'https://chatgpt.com/backend-api' } },
+        command, attachmentPaths: [], mcpConfigs: [], instructions: '',
+      },
+    )
+    assert.equal(errors.length, 1)
+    assert.deepEqual(results.at(-1), { recoverable: false })
   } finally {
     if (original === undefined) delete process.env.CHILL_VIBE_DATA_DIR
     else process.env.CHILL_VIBE_DATA_DIR = original

@@ -772,3 +772,5 @@ A living list of traps that have wasted time before. **When you hit a new pitfal
 - **578 · 隐藏 Electron**：Windows 把 APPDATA 指向不存在的目录会在入口读取 userData 时失败。隔离数据用 --user-data-dir 和 CHILL_VIBE_DATA_DIR；截图用 offscreen 与 capturePage。见 probe-pi-desktop.mts。
 
 - **579 · 聊天上下文计量**：项目规则文件大小、宿主生成文字、上游实际输入及缓存计费是四个口径。先跑 Codex 会在沙箱用户目录写入内置技能，同目录再测其他 CLI 会多出交叉索引。用 scripts/probe-chat-context.mjs 逐家隔离测首轮和续聊，并统计内嵌在 input 的工具。
+
+- **580 · Pi 会员回环验证**：Windows 同时传 Path 和 PATH 可能绕过测试入口，Pi 启动也会替换全局 fetch。只传一条受限搜索路径，先断言 Pi 命令指向临时入口，再禁用外连并核对本机接收的凭据和请求数。守卫见 probe-pi-desktop.mts 的 CV_PI_MEMBER_CLI 模式。

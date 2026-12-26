@@ -19,3 +19,10 @@
 以下为当时版本的记录（后续普通卡、派发和技能开销见 [chat-context-overhead](../chat-context-overhead/tasks.md)）。`node --import tsx scripts/measure-harness-context.mjs`：中文默认提示、开启自信关闭，扣除用户基础提示和机器相关的技能清单后，Codex 6.3 Astra 4,850 → 2,759、Claude Opus 5.6 6,689 → 4,598、Gemini 4 Carbon 3,783 → 1,692 UTF-8 字节。仓库规则另计：约 504 → 24 KiB，历史条目单独归档。未改变其他项目的 AGENTS.md。
 
 同一模型、同一短提示、隔离目录下单次回环抓取的**首个请求体**：GPT-6.3 Astra 31,242 → 8,665 字节，Opus 5.6 59,208 → 8,749，Gemini 4 Carbon 49,476 → 8,859（原生 → Pi）。工具定义和协议封装不同，数值会随配置和版本变化；不等于 token 数、总费用、任务成功率或生产延迟。没有用付费账户发起模型请求。
+
+## Codex 会员登录
+- [x] 先复现跟随全局、卡片钉选和模型绑定的会员路由，验证失效接口不回退。
+- [x] 接入官方登录、账号绑定与登录错误提示，验证令牌轮换、换账号和无登录。
+- [x] 真实 CLI 隔离回环，复跑路由与质量检查，合并打包。
+
+Windows，2026-12-26。先复现普通 Pi 拒绝 Codex 官方会员，修复后用 Codex 0.177.3、Pi 1.12.0 和隐藏 Electron 跑 scripts/probe-pi-desktop.mts（CV_PI_MEMBER_CLI 指向 Pi 的 dist/bundle/cli.js）。模拟账号，模型响应来自本机。重启后换令牌续聊，改同工作区用户、换成 API 登录均无新增请求。早期测试误发模拟请求到官方端点，被拒绝，已加回环限制，见 #580。另验证会员会话文件丢失不重放，API 会话仍可恢复。scripts/probe-pi-harness.mts 四协议通过。

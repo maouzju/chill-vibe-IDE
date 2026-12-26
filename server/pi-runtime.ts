@@ -1,3 +1,4 @@
+import { engineText } from '../shared/i18n.js'
 import { spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { copyFile, mkdir, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises'
@@ -104,21 +105,19 @@ export async function launchPiRun(request: ChatRequest, sink: StreamSink, option
   const pinned = compatibleCliVersions.pi.version
   if (!command || (await readCachedCliVersion(command)) !== pinned) {
     return setupError(
-      en
-        ? 'Install Pi ' + pinned + ' in Settings → CLI compatibility (Node.js 22.19+).'
-        : '请在设置的「CLI 兼容版本」安装 Pi ' + pinned + '（需要 Node.js 22.19 以上）。',
+      engineText(en).missing(pinned),
     )
   }
   const model = request.model.trim()
   if (!route || !model || /^-|[\s*?\0]/.test(model)) {
-    return setupError(en ? 'Select an exact model and API profile for Pi.' : '请为 Pi 选择具体模型和 API 接口。')
+    return setupError(engineText(en).select)
   }
   if (
     request.approvalPolicy === 'on-request' ||
     request.networkAccessEnabled === false ||
     request.sandboxMode === 'workspace-write'
   ) {
-    return setupError(en ? 'This sandbox requires the native CLI.' : '当前沙箱策略需要原生引擎。')
+    return setupError(engineText(en).sandbox)
   }
 
   const compact = request.origin === 'auto-compact' || (!attachmentPaths.length && request.prompt.trim() === '/compact')
@@ -131,12 +130,12 @@ export async function launchPiRun(request: ChatRequest, sink: StreamSink, option
     id.includes('-chat-') !== (route.api === 'openai-completions') ||
     (compact && !request.sessionId)
   ) {
-    return setupError(en ? 'A matching Pi session is required.' : '没有可用的同一引擎 Pi 会话。')
+    return setupError(engineText(en).match)
   }
   const draining = writers.get(file)
   if (draining) await draining
   if (writers.has(file))
-    return setupError(en ? 'Pi session is busy. Try again shortly.' : 'Pi 会话尚未结束，请稍后再试。')
+    return setupError(engineText(en).busy)
   writers.set(file, null)
   let release: (() => void) | undefined
   const markDraining = () => {
@@ -164,7 +163,7 @@ export async function launchPiRun(request: ChatRequest, sink: StreamSink, option
       // Nothing reached the provider. Ask the existing single-replay path for
       // the visible history, never replay after authentication/transport errors.
       cleanup()
-      sink.onError(en ? 'The Pi session file is missing.' : '找不到 Pi 会话文件。', undefined, {
+      sink.onError(engineText(en).file, undefined, {
         recoverable: true,
         recoveryMode: 'replay-history',
       })
@@ -172,7 +171,7 @@ export async function launchPiRun(request: ChatRequest, sink: StreamSink, option
     }
     if (request.sessionId && (!header || path.resolve(header.cwd) !== path.resolve(request.workspacePath))) {
       cleanup()
-      return setupError(en ? 'Pi history is unavailable in this workspace.' : '此工作区无法读取原 Pi 会话。')
+      return setupError(engineText(en).history)
     }
     const images = await Promise.all(
       attachmentPaths.map(async (p, i) => ({
@@ -295,7 +294,7 @@ export async function launchPiRun(request: ChatRequest, sink: StreamSink, option
     // A command acknowledgement is not a completed turn. Bound the startup and
     // prompt handshake; Pi's own HTTP idle timeout covers long model calls.
     const deadline = setTimeout(
-      () => fail(en ? 'Pi did not answer the startup handshake.' : 'Pi 启动或接收消息超时。'),
+      () => fail(engineText(en).timeout),
       30000,
     )
     let writing = Promise.resolve()
@@ -303,15 +302,13 @@ export async function launchPiRun(request: ChatRequest, sink: StreamSink, option
       if (finish()) sink.onDone(payload, writing)
     }
     const invalid = () =>
-      fail(en ? 'Pi returned an invalid or incomplete RPC response.' : 'Pi 返回了无效或不完整的 RPC 响应。')
+      fail(engineText(en).rpc)
     const handle = (event: Record<string, unknown>) => {
       if (finished) return
       if (event.type === 'extension_ui_request') {
         if (event.method === 'notify' && event.message === 'chill-vibe-wrong-route') {
           return fail(
-            en
-              ? 'Pi session belongs to another endpoint or key. Restore the original profile or start a new card.'
-              : '这条 Pi 会话属于另一个接口或密钥，请恢复原接口或新建卡片。',
+            engineText(en).binding,
           )
         }
         if (event.method === 'notify' && event.message === 'chill-vibe-ready') ready = true
@@ -363,14 +360,14 @@ export async function launchPiRun(request: ChatRequest, sink: StreamSink, option
           )
           if (stopping) return fail('Pi stopped.')
           if (effort && data.thinkingLevel !== effort) {
-            sink.onLog((en ? 'Pi uses thinking level: ' : 'Pi 实际思考档位：') + data.thinkingLevel)
+            sink.onLog((engineText(en).thinking) + data.thinkingLevel)
           }
           send(
             compact
               ? { type: 'compact' }
               : {
                   type: 'prompt',
-                  message: request.prompt || (images.length ? ' ' : en ? 'Please continue.' : '请继续。'),
+                  message: request.prompt || (images.length ? ' ' : engineText(en).continuePrompt),
                   images,
                 },
           )
@@ -401,7 +398,7 @@ export async function launchPiRun(request: ChatRequest, sink: StreamSink, option
     child.once('close', (code) => {
       closed = true
       cleanup()
-      if (!finished) fail((en ? 'Pi exited before completion' : 'Pi 在回合结束前退出') + ' (' + code + '). ' + stderr)
+      if (!finished) fail((engineText(en).exited) + ' (' + code + '). ' + stderr)
     })
     const interruptible: InterruptibleChild = child
     interruptible.injectUserMessage = async ({ prompt, attachments }) => {

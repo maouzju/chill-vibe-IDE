@@ -1,3 +1,4 @@
+import { engineText } from '../shared/i18n.js'
 import { randomUUID } from 'node:crypto'
 import type { ChatRequest, ProviderTurnUsage } from '../shared/schema.js'
 import { buildClaudeEditedFiles, extractToolInput, summarizeClaudeToolUse } from './claude-structured-output.js'
@@ -208,9 +209,9 @@ export const createPiStream = (
       case 'agent_settled':
         finished = true
         if (event.aborted || reason === 'aborted') {
-          sink.onError(en ? 'Pi was interrupted.' : 'Pi 已中断。')
+          sink.onError(engineText(en).interrupted)
         } else if (error || (reason !== 'stop' && reason !== 'length') || !finalText.trim() || open.size) {
-          sink.onError(error || (en ? 'Pi returned no complete answer.' : 'Pi 未返回完整答复。'))
+          sink.onError(error || (engineText(en).empty))
         } else {
           sink.onDone({ usage, turnStopReason: reason === 'length' ? 'max_tokens' : 'end_turn' })
         }

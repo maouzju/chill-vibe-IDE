@@ -1,3 +1,4 @@
+import { engineText } from '../../shared/i18n'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import {
@@ -137,7 +138,7 @@ export function CliCompatSettings({
         return (
           <div key={entry.provider} className="cli-compat-row" data-provider={entry.provider}>
             <p className="settings-note">
-              <strong>{pi ? (language === 'en' ? 'Pi (optional)' : 'Pi（可选）') : providerLabels[entry.provider]}</strong>
+              <strong>{pi ? (engineText(language === 'en').optional) : providerLabels[entry.provider]}</strong>
               {` · ${text.compatible} ${minVersion === entry.compatibleVersion ? '' : `v${minVersion} ~ `}v${entry.compatibleVersion}`}
               {` · ${text.system} ${entry.systemVersion ? `v${entry.systemVersion}` : text.notFound}`}
               {(!pi || entry.activeVersion || entry.systemVersion) && ` · ${text.using}: ${inUse}`}
@@ -159,7 +160,7 @@ export function CliCompatSettings({
                     disabled={pending || running}
                     onClick={() => void run(() => installCliCompat(entry.provider))}
                   >
-                    {running ? text.downloading : pi ? (language === 'en' ? 'Install Pi' : '安装 Pi') : text.download}
+                    {running ? text.downloading : pi ? (engineText(language === 'en').install) : text.download}
                   </AppButton>
                 )
               ) : null}

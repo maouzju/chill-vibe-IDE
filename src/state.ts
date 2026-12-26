@@ -262,7 +262,11 @@ const cardRoutingSignature = (settings: AppSettings, card: ChatCard, provider: P
   model = card.provider === provider ? card.model : card.providerSessions[sessionModelKey(provider)]) => {
   const pin = card.provider === provider ? card.profileId : card.providerSessions[parkedProfileKey(provider)]
   const engine = card.agentEngine === 'pi-chat' && provider !== 'codex' ? 'pi' : card.agentEngine
-  if (engine && isLocalModelToken(model)) return engine + '\0' + model
+  if (engine && isLocalModelToken(model)) {
+    // A parked Pi session is bound to the endpoint, even after switching away from the local model.
+    const entry = settings.localModelEntries.find(item => buildLocalModelToken(item.id) === model)
+    return JSON.stringify([engine, model, entry?.baseUrl, entry?.apiKey, entry?.harness, entry?.model])
+  }
   const pinned = getCardPinnedProviderProfile(settings, provider, pin) ??
     (engine ? getModelBoundProviderProfile(settings, provider, model) : undefined)
   const signature = pinned

@@ -1,3 +1,4 @@
+import { engineText } from '../../shared/i18n'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { CLAUDE_PRICING_COPIED_ON } from '../../shared/claude-pricing'
@@ -535,7 +536,7 @@ export function ClaudeUsageView({
             </div>
             <div className="usage-note">
               {text.usagePriceNote(CLAUDE_PRICING_COPIED_ON)}
-              {data.hasPiUsage ? (language === 'en' ? ' Pi counts tokens separately, without pricing.' : ' Pi 单独统计 Token，不估算费用。') : ''}
+              {data.hasPiUsage ? (engineText(language === 'en').usage) : ''}
             </div>
           </div>
         </>

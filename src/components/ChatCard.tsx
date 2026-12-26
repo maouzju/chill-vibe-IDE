@@ -1,3 +1,4 @@
+import { engineText } from '../../shared/i18n'
 import { isMessageWindowTrimmed, type ContinueLoopRun } from './repeat-loop'
 import {
   buildPendingRouteSwitchNotice,
@@ -3508,7 +3509,7 @@ const ChatCardView = ({
   // 技能调用卡要能点开看 SKILL.md：slash 命令表里每条 skill 都带服务端发现的绝对路径。
   // 单独 memo 成稳定引用，免得流式 token 刷新把整批工具组卡重渲染拖下水。
   const skillPaths = useMemo<SkillFilePathLookup>(() => {
-    const lookup: Record<string, string> = {}
+    const lookup: Record<string, string> = Object.create(null)
     for (const command of slashCommands) {
       if (command.source !== 'skill' || !command.skillPath) continue
       const key = command.name.trim().toLowerCase()
@@ -4045,7 +4046,7 @@ const ChatCardView = ({
         routeSwitchProfile ? getProviderProfileLabel(routeSwitchProfile) : '',
         language,
         card.agentEngine ? 'Pi' : card.contextTransfer?.sourceSessionId?.startsWith('pi-')
-          ? (language === 'en' ? 'Native' : '原生') : undefined,
+          ? (engineText(language === 'en').native) : undefined,
       )
     : null
   const displayedModelOption =
@@ -5721,14 +5722,12 @@ const ChatCardView = ({
                           </ComposerSettingsRow>
                           <ComposerSettingsRow
                             as="div"
-                            label={language === 'en' ? 'Agent engine' : '执行引擎'}
-                            hint={language === 'en'
-                              ? 'Only this card changes. Install Pi in Settings → CLI compatibility. Use an API key or local model. Pi Chat uses Chat Completions. For subscriptions, keep the native CLI.'
-                              : '只改这张卡。在设置 → CLI 兼容版本安装 Pi，配合 API 密钥或本地模型使用。Pi Chat 走 Chat Completions。会员登录请用原生引擎。'}
+                            label={engineText(language === 'en').engine}
+                            hint={engineText(language === 'en').hint}
                           >
                             <select
                               className="reasoning-select composer-engine-select"
-                              aria-label={language === 'en' ? 'Agent engine' : '执行引擎'}
+                              aria-label={engineText(language === 'en').engine}
                               disabled={card.status === 'streaming' || hasRunningSubagents || card.backgroundWorkPending || isAgentDeclaredPending(card)}
                               value={!card.agentEngine ? 'native' : card.provider === 'codex' ? card.agentEngine : 'pi'}
                               onChange={event => {
@@ -5741,10 +5740,10 @@ const ChatCardView = ({
                                 onPatchCard({ agentEngine: value === 'pi' || value === 'pi-chat' ? value : undefined })
                               }}
                             >
-                              <option value="native">{language === 'en' ? 'Native' : '原生'}</option>
+                              <option value="native">{engineText(language === 'en').native}</option>
                               {!openPiSetup || card.agentEngine ? <option value="pi">Pi</option> : null}
                               {card.provider === 'codex' && (!openPiSetup || card.agentEngine) ? <option value="pi-chat">Pi Chat</option> : null}
-                              {openPiSetup ? <option value="setup">{language === 'en' ? 'Set up Pi…' : '安装 Pi…'}</option> : null}
+                              {openPiSetup ? <option value="setup">{engineText(language === 'en').setup}</option> : null}
                             </select>
                           </ComposerSettingsRow>
                           {!card.agentEngine && effectiveProvider === 'codex' && reasoningModel === 'gpt-6.3-astra' ? (

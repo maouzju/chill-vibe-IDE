@@ -1,3 +1,4 @@
+import { engineText } from '../shared/i18n.js'
 import type { ChildProcess } from 'node:child_process'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -3991,7 +3992,7 @@ export const launchProviderRun = async (
   },
 ): Promise<ChildProcess | null> => {
   if (!request.agentEngine && request.sessionId?.startsWith('pi-')) {
-    sink.onError(request.language === 'en' ? 'Switch back to Pi to continue this session.' : '请切回 Pi 继续此会话。')
+    sink.onError(engineText(request.language === 'en').switchBack)
     return null
   }
   let cross: CrossProviderRuntime | null = null
@@ -4082,7 +4083,7 @@ const launchProviderCore = async (
   }
 
   if (currentRequest.agentEngine && currentRequest.attachments.some(isWavAttachment)) {
-    sink.onError(language === 'en' ? 'Pi does not accept WAV. Use native GPT-6.3 Astra.' : 'Pi 不接收 WAV，请改用原生 GPT-6.3 Astra。')
+    sink.onError(engineText(language === 'en').wav)
     return null
   }
   if (!isAstra63(currentRequest) && currentRequest.attachments.some(isWavAttachment)) {
@@ -4123,9 +4124,7 @@ const launchProviderCore = async (
     })
   } catch (error) {
     if (!currentRequest.agentEngine) throw error
-    sink.onError(language === 'en'
-      ? 'Select a valid API key profile or a local model. Pi cannot use the native CLI login.'
-      : '请为 Pi 选择已填密钥的有效接口或本地模型。会员登录请用原生引擎。', 'switch-config', { recoverable: false })
+    sink.onError(engineText(language === 'en').invalidProfile, 'switch-config', { recoverable: false })
     return null
   }
   if (cross && !currentRequest.agentEngine && currentRequest.provider !== 'claude') {

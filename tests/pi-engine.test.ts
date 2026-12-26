@@ -1,3 +1,4 @@
+import { buildLocalModelToken } from '../shared/models.ts'
 import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
@@ -240,4 +241,27 @@ test('a non-recoverable Pi error cannot become a new billable request through th
   }
   assert.equal(retry({ ...refusal, agentEngine: 'pi' }), false)
   assert.equal(retry(refusal), true)
+})
+
+test('parked Pi sessions follow local routing, independent of the display label', () => {
+  for (const changed of [false, true]) {
+    let state = createDefaultState(process.cwd())
+    const column = state.columns[0]!
+    const cardId = getFirstPane(column.layout).activeTabId
+    const card = () => state.columns[0]!.cards[cardId]!
+    const entry = { id: 'loc', model: 'lm', harness: 'codex' as const, apiKey: '', baseUrl: 'http://localhost:1234', label: '' }
+    state.settings.localModelEntries = [entry]
+    const cloud = card().model
+    const local = buildLocalModelToken(entry.id)
+    Object.assign(card(), { agentEngine: 'pi', model: local, sessionModel: local, sessionId: 'pi-codex-old' })
+    const select = (model: string) => {
+      state = ideReducer(state, { type: 'selectCardModel', columnId: column.id, cardId, provider: 'codex', model })
+    }
+    select(cloud)
+    state = ideReducer(state, { type: 'upsertLocalModelEntry', entry: {
+      ...entry, label: 'renamed', baseUrl: changed ? 'http://localhost:5678' : entry.baseUrl,
+    } })
+    select(local)
+    assert.equal(card().sessionId === 'pi-codex-old', !changed)
+  }
 })

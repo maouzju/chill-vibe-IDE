@@ -95,3 +95,10 @@ test('Skill details without a known skill file still show the skill name but no 
   assert.ok(details.some((detail) => detail.value === 'unknown-skill'))
   assert.deepEqual(details.filter((detail) => detail.openPath), [])
 })
+
+test('skill names inherited from Object never open a phantom file', () => {
+  for (const skill of ['constructor', '__proto__']) {
+    assert.deepEqual(buildToolDetails('en', 'Skill', { skill }, WORKSPACE, {}),
+      buildToolDetails('en', 'Skill', { skill }, WORKSPACE))
+  }
+})

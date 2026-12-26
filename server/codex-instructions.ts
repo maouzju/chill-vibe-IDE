@@ -1,3 +1,4 @@
+import { engineText } from '../shared/i18n.js'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { open } from 'node:fs/promises'
@@ -78,9 +79,7 @@ export async function prepareCodexInstructions(
     if (cli && config) {
       baseInstructions = await bundledBase(cli, request, env, version).catch(() => undefined)
     }
-    if (!baseInstructions) log(request.language === 'en'
-      ? 'Unable to restore the original model instructions for this old thread. A new chat uses the CLI defaults.'
-      : '这条旧会话无法核实原生指令，已保留原记录。新会话会使用 CLI 默认指令。')
+    if (!baseInstructions) log(engineText(request.language === 'en').oldThread)
   }
   // Build after managed sandbox narrowing (including retries) removes forbidden delegation.
   return (host: string) => {

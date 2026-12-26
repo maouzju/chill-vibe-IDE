@@ -1,3 +1,4 @@
+import { engineText } from '../../shared/i18n'
 // Tool-card detail rows, split out of StructuredBlocks.tsx so they can be unit
 // tested and imported without tripping the react-refresh "components only" rule.
 
@@ -100,7 +101,7 @@ export const resolveSkillFilePath = (
   const key = skillName?.trim().toLowerCase()
   if (!key || !skillPaths) return undefined
   const direct = skillPaths[key]
-  if (direct) return direct
+  if (Object.hasOwn(skillPaths, key) && direct) return direct
   for (const [candidate, value] of Object.entries(skillPaths)) {
     if (candidate.trim().toLowerCase() === key && value) return value
   }
@@ -169,8 +170,8 @@ export const buildToolDetails = (
     }
     case 'Skill': {
       const details: ToolDetail[] = []
-      if (toolInput.skill) details.push({ label: en ? 'skill' : '技能', value: toolInput.skill })
-      if (toolInput.args) details.push({ label: en ? 'args' : '参数', value: toolInput.args })
+      if (toolInput.skill) details.push({ label: engineText(en).skill, value: toolInput.skill })
+      if (toolInput.args) details.push({ label: engineText(en).args, value: toolInput.args })
       const skillPath = resolveSkillFilePath(toolInput.skill, skillPaths)
       if (skillPath) details.push(buildFilePathDetail(language, skillPath, workspacePath))
       return details

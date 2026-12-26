@@ -432,8 +432,8 @@ const isAstra63 = (request: Pick<ChatRequest, 'provider' | 'model'>) =>
 
 const getCodexAskUserQuestionInstruction = (language: AppLanguage) =>
   normalizeLanguage(language) === 'en'
-    ? 'In this Chill Vibe Codex exec environment, the native request_user_input and request_user_input_async tools are unavailable. When you must ask the user to choose before you can continue safely, do not call request_user_input or request_user_input_async (and never ask the same question twice), and do not ask a plain-text multiple-choice question. Reply with only one complete XML block and no extra text. For one question, use this single-question shape: <ask-user-question>{"header":"Short title","question":"One concise question","multiSelect":false,"options":[{"label":"Option A","description":"Short tradeoff"},{"label":"Option B","description":"Short tradeoff"}]}</ask-user-question>. When multiple questions can be answered together, use this grouped shape: <ask-user-question>{"questions":[{"header":"First title","question":"First concise question","multiSelect":false,"options":[{"label":"Option A","description":"Short tradeoff"},{"label":"Option B","description":"Short tradeoff"}]},{"header":"Second title","question":"Second concise question","multiSelect":false,"options":[{"label":"Option A","description":"Short tradeoff"},{"label":"Option B","description":"Short tradeoff"}]}]}</ask-user-question>. The question group has no count limit. Use 2-3 options per question, keep labels short, omit any Other option, keep multiSelect false, and wait for the next user reply after emitting the block.'
-    : '在这个 Chill Vibe 的 Codex exec 运行环境里，原生 request_user_input 与 request_user_input_async 工具都不可用。当你必须在继续之前让用户做选择时，不要调用 request_user_input 或 request_user_input_async（同一个问题也绝不要连问两次），也不要用普通文本写多选题。只输出一个完整的 XML 块，不要添加任何其他文本。只有一个问题时，使用这个单题格式：<ask-user-question>{"header":"简短标题","question":"一句简洁问题","multiSelect":false,"options":[{"label":"选项 A","description":"简短权衡"},{"label":"选项 B","description":"简短权衡"}]}</ask-user-question>。有多个问题可以一起回答时，使用这个题组格式：<ask-user-question>{"questions":[{"header":"第一题标题","question":"第一句简洁问题","multiSelect":false,"options":[{"label":"选项 A","description":"简短权衡"},{"label":"选项 B","description":"简短权衡"}]},{"header":"第二题标题","question":"第二句简洁问题","multiSelect":false,"options":[{"label":"选项 A","description":"简短权衡"},{"label":"选项 B","description":"简短权衡"}]}]}</ask-user-question>。题组数量不设上限；每题保持 2-3 个选项，label 要简短，不要自己添加 Other，multiSelect 保持 false，并在输出这个块后等待用户下一条回复。'
+    ? 'No request_user_input or request_user_input_async. Only for a required choice, output one block then wait. Single-question: <ask-user-question>{"header":"Title","question":"Choose","multiSelect":false,"options":[{"label":"A","description":"Tradeoff"},{"label":"B","description":"Tradeoff"}]}</ask-user-question>. For multiple questions put these objects in a questions array inside the same tag, no question limit. Use 2-3 short options each, no Other, no prose or repeat questions.'
+    : 'request_user_input 和 request_user_input_async 不可用。必须由用户选择时只输出一块并等待。单题：<ask-user-question>{"header":"标题","question":"问题","multiSelect":false,"options":[{"label":"甲","description":"说明"},{"label":"乙","description":"说明"}]}</ask-user-question>。多个问题用同一标签包住含 questions 数组的对象，数组中每项同单题，不限题数。每题 2-3 个简短选项，不加 Other，不重复问。'
 
 // 症状：agent 用 `Get-Content` 读仓库里任何含中文的 UTF-8 文件（AGENTS.md、
 // SKILL.md、docs/），终端输出整片变成生僻汉字，agent 会误判文件损坏。
@@ -450,8 +450,8 @@ const getWindowsShellSafetyInstruction = () =>
 
 const getClaudeAskUserQuestionInstruction = (language: AppLanguage) =>
   normalizeLanguage(language) === 'en'
-    ? 'In this Chill Vibe Claude runtime, ask-user-question is only a renderer convention for asking the user to choose. Do not use it for normal replies unless you truly need a user decision before continuing. Every real action (running commands, reading files, editing files, searching, etc.) must go through native tool calls. Do not write tool calls as text, XML, JSON, markdown, or the word call.'
-    : '在这个 Chill Vibe 的 Claude 运行环境里，ask-user-question 只是一种向用户提问并让用户选择的渲染约定。除非继续前确实需要用户做决定，否则不要在普通回复里使用它。所有实际操作（运行命令、读取文件、编辑文件、搜索等）都必须走原生工具调用。不要把工具调用写成文本、XML、JSON、Markdown，也不要输出单独的 call。'
+    ? 'Use ask-user-question only for required user decisions. Act via native tool calls. Do not write tool calls as text, XML, JSON, markdown or a bare call.'
+    : '仅需用户决定时用 ask-user-question。操作须走原生工具，不要用文本、XML、JSON、Markdown 或单独的 call 模拟调用。'
 
 // 症状（2026-09-21 用户原话）：agent 派子 agent 时既看不到自己能选什么模型，也从不自己选。
 // 根因：Codex CLI 自带的 spawn_agent 描述写着 "Do not set the model field unless the user
@@ -467,21 +467,21 @@ const listSubagentCatalogModels = (provider: 'codex' | 'claude') =>
   )
 
 const getCodexSubagentModelInstruction = (language: AppLanguage) => {
-  const models = listSubagentCatalogModels('codex')
-  const listEn = models.map((option) => `\`${option.model}\` (${option.label})`).join(', ')
-  const listZh = models.map((option) => `\`${option.model}\`（${option.label}）`).join('、')
+  const models = listSubagentCatalogModels('codex').map(option => option.model).join(', ')
   return normalizeLanguage(language) === 'en'
-    ? `Sub-agent model choice: in this Chill Vibe environment you are explicitly authorised to set spawn_agent's \`model\` and \`reasoning_effort\` yourself whenever a task fits a different model; do not wait for the user to name one. Native Codex models: ${listEn}. Prefer the lighter model (Luna) with a low effort for search, reading and mechanical edits; use Sol or Astra for cross-module design and hard bugs. Omit both fields to inherit your current model. Sub-agent recovery: if a sub-agent ends with an error status (stream disconnected, 429 / retry limit exceeded, network drop, timeout), it is not lost — do not silently redo its work yourself and do not give up. On v2 use followup_task on that target to continue, send_message only for an active agent, and wait_agent to wait. Only on legacy toolsets use send_input (resume_agent first if closed); only spawn a fresh agent with the same brief if resuming fails.`
-    : `子 agent 模型自选：在这个 Chill Vibe 环境里，你被明确授权在 spawn_agent 时自己设置 \`model\` 与 \`reasoning_effort\`，任务适合别的模型时不必等用户点名。Codex 原生子代理可用模型：${listZh}。搜索、读代码、机械修改这类轻任务优先 Luna 并配低档位；跨模块设计、疑难 bug 用 Sol / Astra。两个字段都不填则继承你当前的模型。子 agent 断线恢复：子 agent 因报错结束（流中断、429 / 超出重试上限、断网、超时）时它并没有丢——不要悄悄自己重做它的活，也不要放弃。新版用 followup_task 让原 agent 继续，send_message 只给运行中的 agent 补充信息，用 wait_agent 等待。仅旧工具表使用 send_input（已关闭时先调 resume_agent）；只有续跑失败时才用同样的任务说明重新 spawn_agent。`
+    ? 'You may choose spawn_agent model and reasoning_effort without user naming: ' + models +
+      '. Use Luna low for search, reading or mechanical edits; Sol/Astra for design and hard bugs. Omit both to inherit. On disconnect, 429, retry limit or timeout, resume that agent with followup_task, not manual rework. send_message is for active agents; wait_agent to wait. Legacy only: send_input (resume_agent first if closed). Reassign the same brief only if resume fails.'
+    : '已授权自主选 spawn_agent 的 model 和 reasoning_effort，无需用户点名：' + models +
+      '。搜索、阅读、机械修改用 Luna 低档；设计、难题用 Sol/Astra；省略则继承。断流、429、重试耗尽或超时用 followup_task 让原代理续跑，不自行重做；send_message 只发给运行中代理，wait_agent 等待。仅旧版用 send_input（已关闭先 resume_agent）。续跑失败才按原要求重派。'
 }
 
 const getClaudeSubagentModelInstruction = (language: AppLanguage) => {
-  const mapped = resolveClaudeAgentAliasModels()
-  const listEn = mapped.map(({ alias, option }) => `${alias} = ${option.label} (\`${option.model}\`)`).join(', ')
-  const listZh = mapped.map(({ alias, option }) => `${alias} = ${option.label}（\`${option.model}\`）`).join('、')
+  const aliases = resolveClaudeAgentAliasModels().map(({ alias, option }) => alias + '=' + option.label).join(', ')
   return normalizeLanguage(language) === 'en'
-    ? `Native Claude sub-agent model choice: the Agent tool's \`model\` accepts the aliases haiku, sonnet, opus and fable; in this Chill Vibe environment they map to ${listEn}. You are explicitly allowed to pick per task without waiting for the user to name one: haiku or sonnet for search, reading and mechanical edits, opus for substantial changes, fable for the hardest work. Omit \`model\` to inherit your current model. Sub-agent recovery: if a sub-agent ends with an error or stopped result (API error, 429 / overloaded, network drop, timeout), it is not lost — do not silently redo its work yourself and do not give up. Call SendMessage with that sub-agent's id asking it to continue from where it stopped (the CLI resumes it with its transcript); only launch a fresh Agent with the same brief if resuming fails.`
-    : `Claude 原生子 agent 模型自选：Agent 工具的 \`model\` 参数可填别名 haiku、sonnet、opus、fable，在这个 Chill Vibe 环境里分别对应 ${listZh}。你被明确允许按任务自己选，不必等用户点名：搜索、读文件、机械修改用 haiku 或 sonnet，实质性改动用 opus，最难的活用 fable。不填 \`model\` 则继承你当前的模型。子 agent 断线恢复：子 agent 因报错或中断结束（API 错误、429 / 过载、断网、超时）时它并没有丢——不要悄悄自己重做它的活，也不要放弃。用 SendMessage 带上该子 agent 的 id，让它从中断处继续（CLI 会带着它的转录续跑）；只有续跑失败时才用同样的任务说明重新启动 Agent。`
+    ? 'Choose Agent model without user naming: ' + aliases +
+      '. Use haiku/sonnet for search, reading and routine edits, opus for substantial work, fable for the hardest tasks. Omit to inherit. On API errors, 429, overload, disconnect, timeout or stop, use SendMessage with the original agent ID to resume, not manual rework. Reassign only if resume fails.'
+    : '已授权自主选 Agent 的 model，无需用户点名：' + aliases +
+      '。搜索、阅读、小改用 haiku/sonnet，大改用 opus，最难用 fable；省略则继承。遇 API 错误、429、过载、断网、超时或中断，用 SendMessage 让原 ID 续跑，不自行重做；失败才重派。'
 }
 
 // 症状（2026-12-01 用户原话）：每个子节点返回都通知父节点，上下文反复重载，token 白花；
@@ -495,8 +495,8 @@ const getClaudeSubagentModelInstruction = (language: AppLanguage) => {
 //   静默转后台，这条约定就退化回逐个通知。规格见 docs/specs/subagent-batch-return。
 const getClaudeSubagentBatchReturnInstruction = (language: AppLanguage) =>
   normalizeLanguage(language) === 'en'
-    ? 'Sub-agent batch return (统一回收): a sub-agent launched in the background wakes you separately when it ends, and every wake-up re-reads your whole context. When a skill, a project rule or the user asks for batch return, or when you judge that the results are only useful together and you have nothing else to do meanwhile, use batch return instead: put the whole batch of Agent calls in one message and pass `run_in_background: false` on every one of them. The CLI then hands all results back together only once none of those sub-agents is still running (finished, errored and stopped all count as ended) and never wakes you in between. When the results arrive, check for failures first and resume the failed ones individually as described above. If the user sends a message while you wait, the CLI moves the sub-agents still running to the background so you see the message right away (the Agent calls return early saying the agents were launched asynchronously): answer it, using tools if needed, and do not wait for, poll or relaunch those sub-agents; their results still come back to you together in one batch once all of them have ended. The cost: you cannot do anything else on your own while waiting, so keep using background launches when you need to keep working meanwhile.'
-    : '子 agent 统一回收：后台派发的子 agent 每结束一个就会单独叫醒你一次，每次都要重读整段上下文。当 skill、项目规则或用户要求「统一回收」，或者你自己判断这批结果要凑齐才有用、等待期间也没有别的事可做时，改用统一回收：把这一批 Agent 调用放进同一条消息里，并且每个都显式传 `run_in_background: false`。CLI 会等到这批里没有还在跑的子 agent（跑完、报错、被停都算结束）才把全部结果一次交还给你，中途不会叫醒你。结果回来后先看有没有失败的，失败的按上面的断线恢复办法单独续跑。等待期间用户发来新消息时，CLI 会把这批还在跑的子 agent 转到后台，让你马上看到这条消息（这些 Agent 调用会提前返回、说已转为异步运行）：直接回应，需要就用工具，不要去等、轮询或重派这些子 agent，它们的结果仍会在全部结束后一次交还给你。代价是等待期间你自己做不了别的事，所以需要边等边干活时仍用后台派发。'
+    ? 'Batch return (统一回收): if requested by user, rules or skill, or only the combined result matters and you can wait, send all Agent calls in one message, each with run_in_background: false. Results return together in one batch when none is still running (errored/stopped count as ended); resume failures individually. On interruption, remaining calls go asynchronous so you see the message right away: respond directly; do not wait for, poll or relaunch them. To work while waiting use background launches instead (separate wake-ups).'
+    : '统一回收：用户、项目或 skill 要求，或结果须凑齐且可以等待时，所有 Agent 在同一条消息内各传 run_in_background: false。没有还在跑的任务时统一返回（报错、被停也算结束），先逐项续跑失败者。用户插话会让剩余任务转后台，你马上看到这条消息，直接回应，不要去等、轮询或重派；结果仍一次交还给你。代价是不能边等边做，需要并行干别的就后台派发（逐个唤醒）。'
 
 // 症状（2026-10-16 用户截图）：Workflow 5 个方向里 3 个连挂 3 次（超时 + 429），剩下 2 个几十分钟零输出，
 //   父 agent 却要等整个 Workflow 结束才收到通知，一直干等、最后拿残缺结果去合成。
@@ -507,15 +507,19 @@ const getClaudeSubagentBatchReturnInstruction = (language: AppLanguage) =>
 //   claude-session-pool 对有后台活的进程空闲上限放到 4 小时，否则闹钟会随进程一起被回收。
 const getClaudeBackgroundCheckInInstruction = (language: AppLanguage) =>
   normalizeLanguage(language) === 'en'
-    ? 'Background check-in: when you launch a Workflow or a background Agent that may run longer than about 10 minutes, also arm a recurring safety-net self check-in with CronCreate every 3 hours (not more often — it only guards against extreme cases such as a run that hangs for hours; Chill Vibe separately wakes you when Workflow sub-agents keep dying of catastrophic errors such as 429 / overloaded / timeouts). On each check-in, inspect progress (task output, the workflow journal/agent transcripts) and act: if most branches have failed or agents have produced nothing for a long time (429 / overloaded / timeouts), stop it with TaskStop and tell the user what failed instead of waiting for a degraded result; otherwise end the turn quietly. Call CronDelete as soon as the background work finishes or is stopped.'
-    : '后台自查闹钟：当你发起可能跑超过约 10 分钟的 Workflow 或后台 Agent 时，同时用 CronCreate 给自己定一个每 3 小时一次的兜底自查闹钟（不要更频繁——它只防极端情况，比如一跑几个小时挂死；Workflow 子 agent 接连撞上 429 / 过载 / 超时这类灾难性错误时 Chill Vibe 另会叫醒你）。每次被唤醒时查看进度（任务输出、workflow 的 journal / 子 agent 转录）并处理：如果大部分分支已失败，或子 agent 长时间零输出（429 / 过载 / 超时），就用 TaskStop 停掉并告诉用户哪里失败了，不要干等残缺结果；否则安静结束本轮。后台工作结束或被停止后立刻用 CronDelete 删掉闹钟。'
+    ? 'For Workflow or background Agent runs likely over 10 minutes, use CronCreate every 3 hours, no faster. Check output, journal or transcripts: if most fail or agents stall for a long time, TaskStop and report failures; otherwise end quietly. CronDelete immediately on finish or stop.'
+    : 'Workflow 或后台 Agent 预计超过 10 分钟时用 CronCreate 每 3 小时自查，不要更频繁。查输出、日志或转录；多数失败或长期无输出时 TaskStop 并报告原因，否则安静结束。完成或停止立即 CronDelete。'
 
 // 症状（2026-11-30 用户截图）：Gemini 卡说「Shell 工具被策略禁用（denied by policy）」，就此放弃读 skill。
 // 根因：gemini-cli 0.24.5 policy-engine 在 Windows 上用 PowerShell 5.1 解析 shell 命令；5.1 不认 `&&` / `||`，
 //   splitCommands 解析失败 → ASK_USER → 无头模式转 DENY。同一会话里 `node -v` 这类单条命令照常放行。
 // 被否决：改 ComSpec 指向 pwsh 7 —— 用户机没装；改 CLI 的 policy —— 解析失败本来就该拒，只能从提示词侧教模型。
-const getGeminiWindowsShellInstruction = () =>
-  'Gemini shell on Windows: commands run in Windows PowerShell 5.1, which cannot parse `&&` or `||`. gemini-cli then rejects the whole command as "Tool execution for Shell denied by policy" — that does NOT mean the shell is disabled. Chain with `;` or `A; if ($?) { B }`, or run commands one at a time.'
+const shellInstructions = (platform: NodeJS.Platform, gemini = false) => {
+  if (platform !== 'win32') return []
+  const instructions = [getWindowsShellSafetyInstruction()]
+  if (gemini) instructions.push('Gemini: && and || cause "denied by policy", not a disabled shell. Use ; or A; if ($?) { B }.')
+  return instructions
+}
 
 type TurnInstructions = Pick<ChatRequest, 'language' | 'confidentCloseEnabled' | 'repeatLoopRound'>
 
@@ -543,13 +547,13 @@ const getDisableSubagentsInstruction = (language: AppLanguage) =>
 
 export const buildGeminiSystemPrompt = (
   request: TurnInstructions & Pick<ChatRequest, 'systemPrompt' | 'disableSubagents'>,
+  platform: NodeJS.Platform = process.platform,
 ) =>
   [
     request.systemPrompt.trim(),
     ...(request.disableSubagents === true ? [getDisableSubagentsInstruction(request.language)] : []),
     ...getTurnInstructions(request),
-    getWindowsShellSafetyInstruction(),
-    getGeminiWindowsShellInstruction(),
+    ...shellInstructions(platform, true),
   ]
     .filter(Boolean)
     .join('\n\n')
@@ -2454,7 +2458,7 @@ export const expandCodexNativeSlashPrompt = (request: ChatRequest) => {
   }
 }
 
-export const buildCodexAppServerBaseInstructions = (request: ChatRequest) =>
+export const buildCodexAppServerBaseInstructions = (request: ChatRequest, platform: NodeJS.Platform = process.platform) =>
   [
     buildProviderSystemPrompt(request.language, request.systemPrompt),
     isAstra63(request)
@@ -2466,7 +2470,7 @@ export const buildCodexAppServerBaseInstructions = (request: ChatRequest) =>
       ? [getDisableSubagentsInstruction(request.language)]
       : [getCodexSubagentModelInstruction(request.language)]),
     ...getTurnInstructions(request),
-    getWindowsShellSafetyInstruction(),
+    ...shellInstructions(platform),
   ].join(' ')
 
 // 0.177.3 回环：persistent 注入独立时间预算，不是普通推理档。卡片长期勾选
@@ -4214,7 +4218,7 @@ const launchProviderCore = async (
       buildProviderSystemPrompt(language, getRequestBaseSystemPrompt(prepared)),
       ...(prepared.disableSubagents ? [getDisableSubagentsInstruction(language)] : []),
       ...getTurnInstructions(prepared),
-      ...(process.platform === 'win32' ? [getWindowsShellSafetyInstruction()] : []),
+      ...shellInstructions(process.platform),
     ].join('\n')
     return launchWithTransferArchive(archiveRecallRuntime, sink, target => launchPiRun(prepared, target, {
       command, runtime, instructions, attachmentPaths,
@@ -6061,7 +6065,7 @@ const getCodexPrompt = (request: ChatRequest, attachmentPaths: string[]) => {
     : 'Please inspect the attached image.'
 }
 
-export const buildCodexArgs = (request: ChatRequest, attachmentPaths: string[]) => {
+export const buildCodexArgs = (request: ChatRequest, attachmentPaths: string[], platform: NodeJS.Platform = process.platform) => {
   const args = request.sessionId
     ? ['exec', 'resume', '--json', '--skip-git-repo-check']
     : ['exec', '--json', '--skip-git-repo-check']
@@ -6073,7 +6077,7 @@ export const buildCodexArgs = (request: ChatRequest, attachmentPaths: string[]) 
       ? [getDisableSubagentsInstruction(request.language)]
       : [getCodexSubagentModelInstruction(request.language)]),
     ...getTurnInstructions(request),
-    getWindowsShellSafetyInstruction(),
+    ...shellInstructions(platform),
   ].join(' ')
 
   if (request.model) {
@@ -6439,7 +6443,7 @@ export const buildClaudeArgs = (
           getClaudeBackgroundCheckInInstruction(request.language),
         ]),
     ...getTurnInstructions(request),
-    getWindowsShellSafetyInstruction(),
+    ...shellInstructions(platform),
   ].join(' ')
 
   args.push('--permission-mode', permissionMode)

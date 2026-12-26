@@ -16,6 +16,6 @@
 
 ## 测量边界
 
-`node --import tsx scripts/measure-harness-context.mjs`：中文默认提示、开启自信关闭，扣除用户基础提示和机器相关的技能清单后，Codex 6.3 Astra 4,850 → 2,759、Claude Opus 5.6 6,689 → 4,598、Gemini 4 Carbon 3,783 → 1,692 UTF-8 字节。仓库规则另计：约 504 → 24 KiB，历史条目单独归档。未改变其他项目的 AGENTS.md。
+以下为当时版本的记录（后续普通卡、派发和技能开销见 [chat-context-overhead](../chat-context-overhead/tasks.md)）。`node --import tsx scripts/measure-harness-context.mjs`：中文默认提示、开启自信关闭，扣除用户基础提示和机器相关的技能清单后，Codex 6.3 Astra 4,850 → 2,759、Claude Opus 5.6 6,689 → 4,598、Gemini 4 Carbon 3,783 → 1,692 UTF-8 字节。仓库规则另计：约 504 → 24 KiB，历史条目单独归档。未改变其他项目的 AGENTS.md。
 
 同一模型、同一短提示、隔离目录下单次回环抓取的**首个请求体**：GPT-6.3 Astra 31,242 → 8,665 字节，Opus 5.6 59,208 → 8,749，Gemini 4 Carbon 49,476 → 8,859（原生 → Pi）。工具定义和协议封装不同，数值会随配置和版本变化；不等于 token 数、总费用、任务成功率或生产延迟。没有用付费账户发起模型请求。

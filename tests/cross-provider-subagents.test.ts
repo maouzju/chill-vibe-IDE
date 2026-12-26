@@ -352,8 +352,10 @@ test('Claude → Astra + Gemini: validate the whole batch, isolate child context
   assert.ok(r)
   t.after(r.dispose)
   assert.match(r.instruction, /chill_vibe_agents/)
-  assert.match(r.instruction, /gpt-6\.3-astra/)
   const listing = await (await rpc(r, 'tools/list')).json()
+  assert.match(listing.result.tools.find((tool: {name:string}) => tool.name === 'delegate').description, /gpt-6\.3-astra/)
+  assert.doesNotMatch(r.instruction, /gpt-6\.3-astra/)
+  assert.match(r.instruction, /ToolSearch/)
   assert.deepEqual(listing.result.tools.map((x: { name: string }) => x.name),
     ['delegate', 'wait', 'list_profiles', 'search_archived_chats', 'read_archived_chat'])
   for (const invalid of [{ model: 'fake' }, { model: 'opus' }, { model: '__git_tool__' }, { model: 'gpt-6.2-astra' },
@@ -393,7 +395,10 @@ test('Codex and Gemini can call Claude; bounded waits reuse jobs and reject fore
     }, { waitMs: 10 })
     assert.ok(r)
     t.after(r.dispose)
-    assert.match(r.instruction, /claude-haiku-5-5/)
+    const list = await (await rpc(r, 'tools/list')).json()
+    assert.match(list.result.tools.find((tool:{name:string}) => tool.name === 'delegate').description,/claude-haiku-5-5/)
+    assert.doesNotMatch(r.instruction, /claude-haiku-5-5/)
+    if (provider === 'codex') assert.match(r.instruction,/tool_search/)
     return r
   }
   const a = await start('codex')

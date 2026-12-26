@@ -5,6 +5,7 @@ import path from 'node:path'
 import test from 'node:test'
 
 import { buildCodexAppServerBaseInstructions, buildClaudeArgs, buildGeminiSystemPrompt } from '../server/providers.ts'
+import { delegationInstruction } from '../server/cross-provider-subagents.ts'
 import { prepareProviderSkillReuse } from '../server/provider-skills.ts'
 import { chatRequestSchema } from '../shared/schema.ts'
 
@@ -43,7 +44,11 @@ test('automatic IDE conventions stay lean without budgeting or clipping user ins
             ? buildCodexAppServerBaseInstructions(req)
             : buildGeminiSystemPrompt(req)
       assert.equal(result.split(systemPrompt).length, 2)
-      for (const tag of ['chill-vibe-pending', 'chill-vibe-confident-close', '-Encoding UTF8'])
+      for (const tag of [
+        'chill-vibe-pending',
+        'chill-vibe-confident-close',
+        ...(process.platform === 'win32' ? ['-Encoding UTF8'] : []),
+      ])
         assert.ok(result.includes(tag))
       const overhead = Buffer.byteLength(result) - Buffer.byteLength(systemPrompt)
       assert.ok(overhead < budget, provider + ' ' + language + ' ' + overhead)
@@ -108,5 +113,99 @@ test('skill discovery does not reread unchanged bodies, and sees edits without a
     spy.mock.restore()
     syncBuiltinESMExports()
     await rm(workspacePath, { recursive: true, force: true })
+  }
+})
+
+for (const [provider, model, limit] of [
+  ['codex', 'gpt-6.3-astra', 2500],
+  ['codex', 'gpt-6.2-sol', 2700],
+  ['claude', 'claude-opus-5-6', 3200],
+  ['gemini', 'gemini-4-carbon', 1800],
+] as const) {
+  test('normal chat includes cross-provider discovery within the fixed budget: ' + model, () => {
+    for (const language of ['zh-CN', 'en'] as const) {
+      const req = chatRequestSchema.parse({
+        provider,
+        model,
+        language,
+        cardId: 'ordinary',
+        workspacePath: '.',
+        prompt: 'hi',
+      })
+      const args = provider === 'claude' ? buildClaudeArgs(req) : []
+      const prompt =
+        provider === 'codex'
+          ? buildCodexAppServerBaseInstructions(req)
+          : provider === 'claude'
+            ? args[args.indexOf('--append-system-prompt') + 1]
+            : buildGeminiSystemPrompt(req)
+      const cross = delegationInstruction(req)
+      for (const token of ['chill_vibe_agents', 'delegate', 'list_profiles', 'profileId', 'wait', 'batchId'])
+        assert.ok(cross.includes(token), token)
+      assert.ok(prompt.includes(req.systemPrompt))
+      assert.match(prompt, /chill-vibe-pending/)
+      assert.doesNotMatch(prompt, /chill-vibe-confident-close/)
+      if (provider === 'codex') assert.equal(prompt.split('<ask-user-question>').length, 2)
+      const bytes = Buffer.byteLength(prompt + '\n\n' + cross)
+      assert.ok(bytes <= limit, language + ' ' + model + ': ' + bytes + ' bytes')
+    }
+  })
+}
+
+test('skill paths share a template only when folder and skill names agree, retaining even late trigger details', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'cv-context-template-'))
+  const skills = path.join(root, '.claude', 'skills')
+  try {
+    for (const [name, folder] of [
+      ['alpha-test', 'alpha-test'],
+      ['beta-test', 'beta-test'],
+      ['gamma-test', 'gamma-test'],
+      ['alias-test', 'real-dir'],
+    ]) {
+      const dir = path.join(skills, folder)
+      await mkdir(dir, { recursive: true })
+      await writeFile(
+        path.join(dir, 'SKILL.md'),
+        '---\nname: ' + name + '\ndescription: ' + '很长的描述'.repeat(100) + '触发条件在最后\n---\nDO_NOT_LOAD',
+      )
+    }
+    for (const language of ['zh-CN', 'en'] as const) {
+      const { systemInstructions: index } = await prepareProviderSkillReuse({
+        provider: 'codex',
+        workspacePath: root,
+        language,
+        prompt: 'hi',
+      })
+      assert.equal(index.split('alpha-test').length, 2)
+      assert.equal(index.split('触发条件在最后').length, 5)
+      assert.equal(index.split(skills).length, 2)
+      assert.ok(index.includes(path.join('<name>', 'SKILL.md')))
+      assert.ok(index.includes('alias-test') && index.includes(path.join('real-dir', 'SKILL.md')))
+      assert.ok(!index.includes('DO_NOT_LOAD'))
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('optional control cues keep consent, takeover and discovery; descriptions stay with the tools', async () => {
+  const { getComputerUseInstruction } = await import('../server/computer-use-runtime.ts')
+  const { getDesktopControlInstruction } = await import('../server/desktop-control-runtime.ts')
+  for (const lang of ['zh-CN', 'en'] as const) {
+    for (const provider of ['codex', 'claude', 'gemini'] as const) {
+      const browser = getComputerUseInstruction(lang, provider)
+      const desktop = getDesktopControlInstruction(lang, provider)
+      for (const text of [browser, desktop]) {
+        assert.match(text, lang === 'en' ? /confirm/i : /确认/)
+        assert.match(text, lang === 'en' ? /pay/i : /支付/)
+      }
+      assert.match(browser, /browser_snapshot/)
+      assert.match(desktop, /Snapshot/)
+      assert.match(desktop, lang === 'en' ? /mouse/i : /鼠标/)
+      assert.ok(Buffer.byteLength(browser + desktop) < 670)
+      if (provider === 'claude') assert.match(browser, /mcp__claude-in-chrome__/)
+    }
+    assert.match(getComputerUseInstruction(lang, 'pi'), /tool_search/)
+    assert.match(getDesktopControlInstruction(lang, 'pi'), /tool_search/)
   }
 })

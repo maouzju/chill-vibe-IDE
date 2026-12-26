@@ -222,6 +222,7 @@ test('codex instructions warn Windows PowerShell not to double-quote patterns wi
       systemPrompt: 'Base.',
     }),
     [],
+    'win32',
   )
   const instructionsArg = args.find((arg) => arg.startsWith('instructions='))
 
@@ -240,6 +241,7 @@ test('codex instructions tell PowerShell to read files as UTF-8 instead of the A
       systemPrompt: 'Base.',
     }),
     [],
+    'win32',
   )
   const instructionsArg = args.find((arg) => arg.startsWith('instructions=')) ?? ''
 
@@ -257,6 +259,7 @@ test('claude runs also receive the Windows PowerShell shell-safety and UTF-8 rea
       systemPrompt: 'Base.',
     }),
     [],
+    {platform:'win32'},
   )
   const promptIndex = args.indexOf('--append-system-prompt')
 
@@ -7390,10 +7393,10 @@ test('codex exec instructions authorise the agent to pick spawn_agent models fro
 
 test('codex app-server base instructions carry the same spawn_agent model choice', () => {
   const build = (providersModule as Record<string, unknown>).buildCodexAppServerBaseInstructions as
-    | ((request: ChatRequest) => string)
+    | ((request: ChatRequest, platform?: NodeJS.Platform) => string)
     | undefined
   assert.equal(typeof build, 'function', 'buildCodexAppServerBaseInstructions must be exported')
-  const instructions = build!(createRequest({ provider: 'codex', language: 'en', systemPrompt: 'Base.' }))
+  const instructions = build!(createRequest({ provider: 'codex', language: 'en', systemPrompt: 'Base.' }), 'win32')
 
   assert.match(instructions, /spawn_agent/)
   assert.match(instructions, /gpt-6-luna/)

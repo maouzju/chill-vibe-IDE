@@ -115,18 +115,14 @@ export const resolveDesktopMcpLaunch = async (
   return null
 }
 
-const instructionZh = (provider: Provider) =>
-  `你可以操控用户的 Windows 桌面（computer use）：名为 ${desktopControlMcpServerName} 的 MCP 提供 Screenshot / Snapshot / Click / Type / Scroll / Move / Shortcut / App / Clipboard / WaitFor 等工具，可以截屏、读窗口与控件、点击、输入、按快捷键、启动或切换应用。`
-  + (provider === 'codex' ? `这些工具不会预先列在工具表里，需要先用 tool_search 检索 ${desktopControlMcpServerName} 再调用。` : '')
-  + '操作前先 Screenshot 或 Snapshot 看清界面，优先按 Snapshot 给出的控件来点；这是用户正在使用的真实鼠标键盘，用户移动鼠标会抢回控制。涉及登录、支付、删除、发送等不可逆或敏感动作先向用户确认。运行命令、读写文件仍用你自带的工具。不要说自己没有电脑操控工具。'
-
-const instructionEn = (provider: Provider) =>
-  `You can operate the user's Windows desktop (computer use): the MCP server named ${desktopControlMcpServerName} exposes Screenshot / Snapshot / Click / Type / Scroll / Move / Shortcut / App / Clipboard / WaitFor and more, so you can capture the screen, read windows and controls, click, type, press shortcuts, and launch or switch apps. `
-  + (provider === 'codex' ? `These tools are deferred: call tool_search for ${desktopControlMcpServerName} before using them. ` : '')
-  + 'Take a Screenshot or Snapshot before acting and prefer the controls Snapshot reports; this is the user\'s real mouse and keyboard, and moving the mouse hands control back to them. Confirm with the user before sign-in, payment, deletion, sending, or other irreversible or sensitive actions. Keep using your built-in tools for commands and files. Never claim you lack computer-control tools.'
-
-export const getDesktopControlInstruction = (language: AppLanguage, provider: Provider) =>
-  language === 'zh-CN' ? instructionZh(provider) : instructionEn(provider)
+export const getDesktopControlInstruction = (language: AppLanguage, engine: Provider | 'pi') => {
+  const deferred = engine === 'codex' || engine === 'pi'
+  const source = (deferred ? 'tool_search ' : '') + desktopControlMcpServerName
+  const text = language === 'zh-CN'
+    ? 'Windows 桌面：先 Screenshot 或 Snapshot，优先按控件操作。鼠标键盘是真实的，用户移动鼠标可接管。登录、支付、删除、发送等敏感或不可逆操作先向用户确认。命令、文件用原生工具。'
+    : 'Windows desktop: inspect via Screenshot or Snapshot first; prefer controls. Real mouse and keyboard; user movement takes over. Confirm sign-in, payment, deletion, sending or other sensitive/irreversible actions first. Use native tools for commands/files.'
+  return source + ': ' + text
+}
 
 /**
  * 只对 `request.desktopControlEnabled === true` 的 Windows 回合生效；Windows-MCP 找不到时 fail-open：
@@ -173,6 +169,6 @@ export const createDesktopControlRuntime = async (
         [desktopControlMcpServerName]: { command: launch.command, args: [...launch.args], env: { ...launch.env } },
       },
     },
-    instruction: getDesktopControlInstruction(request.language, request.provider),
+    instruction: getDesktopControlInstruction(request.language, request.agentEngine ? 'pi' : request.provider),
   }
 }

@@ -42,6 +42,13 @@ const server = createServer(async (req, res) => {
   const body = JSON.parse(raw)
   const parent = raw.includes(turn.marker)
   const task = !parent && turn.tasks.find(t => raw.includes(t.prompt))
+  // The model must be able to read the directory on demand, not just
+  // successfully call an ID injected by this fixture.
+  if (parent && (claude || gemini)) {
+    const delegate = body.tools?.flatMap(t => t.functionDeclarations ?? t)
+      .find(t => t.name === (gemini ? geminiName : name))
+    if (delegate) turn.catalogued = turn.tasks.every(task => delegate.description?.includes(task.model))
+  }
   const model = gemini ? req.url.split('/models/')[1].split(':')[0] : body.model
   const args = { tasks: turn.tasks }
   const dispatch = parent && !turn.sent
@@ -75,7 +82,11 @@ const server = createServer(async (req, res) => {
   if (codex) {
     const message = dispatch ? {
       type: 'custom_tool_call', namespace: 'functions', name: 'exec', call_id: 'call_123', id: 'ctc_123',
-      input: '// @exec: {"yield_time_ms": 60000}\ntext(await tools.' + name + '(' + JSON.stringify(args) + '))',
+      input: '// @exec: {"yield_time_ms": 60000}\n' +
+        'const catalog = ALL_TOOLS.find(t => t.name === "' + name + '")?.description;\n' +
+        'const request = ' + JSON.stringify(args) + ';\n' +
+        'if (!request.tasks.every(task => catalog?.includes(task.model))) throw Error("Missing delegate catalog");\n' +
+        'text(await tools.' + name + '(request))',
     } : { type: 'message', role: 'assistant', id: 'msg_123', status: 'completed', content: [{ type: 'output_text', text }] }
     sse(res, 'response.created', { response: { id: 'resp_1', status: 'in_progress', output: [] } })
     sse(res, 'response.output_item.added', { output_index: 0, item: { ...message, content: [] } })
@@ -136,6 +147,7 @@ const run = async (provider, model, targets, options = {}) => {
     for (const id of options.profiles ?? []) assert.equal(turn.routes.get(id), true, id + ' endpoint and credential')
     assert.ok(!turn.recursive)
     assert.ok(turn.received)
+    if (provider !== 'codex') assert.ok(turn.catalogued, 'target models missing from delegate description')
     if (earlyStop) assert.ok(turn.blocked)
     assert.ok(updates.some(a => a.agents.filter(x => x.status === 'running').length === targets.length))
     assert.deepEqual(updates.at(-1).agents.filter(x => x.status === 'completed').map(x => x.model), targets)

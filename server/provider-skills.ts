@@ -459,26 +459,29 @@ const formatCrossProviderSkillInstructions = (
 
   const externalProviders = [...new Set(skills.map((skill) => skill.skillProvider))]
   const providerSummary = externalProviders.join(' / ')
-  // Repeated home paths consume context on every turn. Keep short lists absolute
-  // and derive the relative path from disk, never from the frontmatter alias.
-  const roots = new Map<string, number>()
-  const rootOf = (skill: DiscoveredProviderSkill) => path.dirname(path.dirname(skill.skillPath))
+  // Deduplication and precedence are already settled. Compact only the index:
+  // frontmatter names can differ from the folder name, including just its case.
+  const groups = new Map<string, DiscoveredProviderSkill[]>()
   for (const skill of skills) {
-    const root = rootOf(skill)
-    roots.set(root, (roots.get(root) ?? 0) + 1)
+    const root = path.dirname(path.dirname(skill.skillPath))
+    const group = groups.get(root) ?? []
+    group.push(skill)
+    groups.set(root, group)
   }
-  const aliases = new Map([...roots].filter(([, count]) => count >= 3)
-    .map(([root], i) => [root, 'cv' + i]))
-  const skillList = [
-    ...Array.from(aliases, ([root, id]) => id + ' = ' + root),
-    ...skills.map((skill) => {
-      const root = rootOf(skill)
-      const alias = aliases.get(root)
-      const location = alias ? path.join(alias, path.relative(root, skill.skillPath)) : skill.skillPath
-      return '- ' + skill.name + ' (' + skill.skillProvider + ') ' + location +
-        (skill.description ? ' — ' + skill.description : '')
-    }),
-  ].join('\n')
+  const lines: string[] = []
+  for (const [root, group] of groups) {
+    const shared = group.length >= 3
+    const provider = group[0]!.skillProvider
+    const pattern = path.join(root, '<name>', 'SKILL.md')
+    if (shared) lines.push('(' + provider + ') ' + pattern)
+    for (const skill of group) {
+      const location = !shared ? ' (' + skill.skillProvider + ') ' + skill.skillPath
+        : skill.skillProvider === provider && skill.skillPath === path.join(root, skill.name, 'SKILL.md')
+          ? '' : ' (' + skill.skillProvider + ') ' + path.relative(root, skill.skillPath)
+      lines.push('- ' + skill.name + location + (skill.description ? ': ' + skill.description : ''))
+    }
+  }
+  const skillList = lines.join('\n')
 
   if (request.agentEngine) {
     return (request.language === 'en'

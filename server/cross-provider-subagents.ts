@@ -39,21 +39,19 @@ const catalogFor = (provider: Provider) =>
   [...new Set(models.map(o => o.provider))]
     .map(p => p + (p === provider ? ' (profileId required)' : '') + ': ' + models.filter(o => o.provider === p).map(o => o.model).join(', ')).join('; ')
 
+// The delegate description already lists every validated target. Repeating that
+// catalog in the system prompt bills unrelated turns and can leave stale IDs on resume.
 export const delegationInstruction = (parent: ChatRequest) => {
-  const list = catalogFor(parent.provider)
   const en = parent.language === 'en'
-  if (parent.agentEngine) {
-    return (en
-      ? 'For requested delegation use tool_search to find chill_vibe_agents.delegate (tasks: [{model,prompt}]). Children run their native CLIs. Use list_profiles and profileId only for an explicit route; the same provider requires one. Do not guess. Share only essential context. If running, call wait with batchId until done; check each result. Targets: '
-      : '需要派发时用 tool_search 找 chill_vibe_agents.delegate（tasks: [{model,prompt}]），子任务走各自原生 CLI。仅点名接口时先查 list_profiles 再填 profileId；同服务商必须指定接口。不可猜测，只传必要内容。running 时用 batchId 调 wait 直到结束，逐项检查。目标：') + list
-  }
-  const search = { claude: 'ToolSearch', codex: 'ALL_TOOLS / tool_search', gemini: '' }[parent.provider]
-  const lookup = !search ? '' : en ? ' If deferred, find chill_vibe_agents with ' + search + '.'
-    : ' 工具未列出时，用 ' + search + ' 搜 chill_vibe_agents。'
-  return (en
-    ? 'Use native agents by default for this provider. For requested cross-provider tasks or explicit routes use chill_vibe_agents.delegate with tasks: [{model, prompt}]. Only for explicitly requested routes (even same provider), call list_profiles by target provider and set profileId per task. Never guess ambiguous names or substitute a model or route. Only send necessary context. If running, repeat wait with batchId until done. Check each result for errors. Targets: '
-    : '同类型默认用原生子代理。用户或项目要求跨类型或指定接口时，用 chill_vibe_agents 的 delegate，参数 tasks: [{model, prompt}]，可并行。仅在明确指定接口时（包括同类型）先用 list_profiles 查询目标服务商，再逐项填 profileId。重名不能猜，不可擅自换接口或型号。只传必要信息。返回 running 就用 batchId 调同一服务的 wait，等到结束再逐项核对错误。可选目标：'
-  ) + list + (en ? '.' : '。') + lookup
+  const search = parent.agentEngine ? 'tool_search'
+    : { claude: 'ToolSearch', codex: 'ALL_TOOLS / tool_search', gemini: '' }[parent.provider]
+  const scope = parent.agentEngine
+    ? (en ? 'Children use native CLIs. ' : '子任务走各自原生 CLI。')
+    : (en ? 'Default to native agents within this provider. ' : '同类型默认用原生子代理。')
+  const lookup = search ? (en ? 'If deferred, find chill_vibe_agents via ' : '工具未列出先搜 chill_vibe_agents：') + search + '. ' : ''
+  return scope + lookup + (en
+    ? 'For requested delegation across providers or routes use chill_vibe_agents.delegate; see its description for IDs. tasks: [{model,prompt}], minimal context. Only for explicit routes use list_profiles then profileId (required for same provider). Never guess or substitute. If running, repeat wait(batchId) until done; check each result.'
+    : '跨类型或指定接口用 chill_vibe_agents.delegate，型号见工具说明。tasks: [{model,prompt}] 只传必要信息。仅点名接口时按目标服务商查 list_profiles 再逐项填 profileId（同类型必填），不猜、不替换。running 时用 batchId 调 wait 至结束，逐项查错。')
 }
 
 // Imported settings can contain duplicate IDs. Never let array order pick

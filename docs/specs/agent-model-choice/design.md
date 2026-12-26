@@ -15,8 +15,8 @@ export const listSelectableModelCatalog = (
 
 新增两个纯函数（与 `getCodexAskUserQuestionInstruction` 同风格，中英文各一份）：
 
-- `getCodexSubagentModelInstruction(language)`：候选来自 `getModelOptions('codex')` 过滤 `isModelPickerOptionVisible && !usesConfiguredDefault`，格式 `` `id` (label) ``。文案要点：这是用户的明确授权，可以自己设 `model` / `reasoning_effort`；轻任务（搜索/读代码/机械修改）用 luna/terra 配低档位，跨模块设计、难 bug 用 sol/astra；不填继承当前模型。
-- `getClaudeSubagentModelInstruction(language)`：别名 → 目录 label/model 的映射固定为 `haiku→Haiku 4.5 / sonnet→Sonnet 5 / opus→Opus 5 / fable→Fable 5.1`，映射表由 `getModelOptions('claude')` 里 label 前缀匹配得出（目录升级时自动跟上，缺失别名不列）。文案要点同上。
+- `getCodexSubagentModelInstruction(language)`：候选来自 `getModelOptions('codex')` 过滤 `isModelPickerOptionVisible && !usesConfiguredDefault`，只列可直接调用的 id，不再逐项复述排版标签。文案要点：这是用户的明确授权，可以自己设 `model` / `reasoning_effort`；轻任务（搜索/读代码/机械修改）用 luna/terra 配低档位，跨模块设计、难 bug 用 sol/astra；不填继承当前模型。
+- `getClaudeSubagentModelInstruction(language)`：按 Agent 实际能填的别名列出对应的目录 label，不再重复底层 id。映射表由 `getModelOptions('claude')` 里 label 前缀匹配得出（目录升级时自动跟上，缺失别名不列）。文案要点同上。
 
 接入点：`buildCodexArgs` 的 `systemPrompt` 数组、`buildCodexAppServerBaseInstructions`、`buildClaudeArgs` 的 `systemPrompt` 数组，各追加一项，放在 ask-user 指令之后、shell 安全指令之前。`buildCodexAppServerBaseInstructions` 顺带 export 供测试直接断言（避免为一段文案跑整个 app-server 假进程）。
 

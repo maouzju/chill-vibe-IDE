@@ -9,10 +9,27 @@ import { buildGeminiSystemPrompt } from '../server/providers.ts'
 //   Claude / Codex 系统提示都带 Windows shell 安全提示，Gemini 这条从没带过。
 test('gemini system prompt warns that && is rejected as "denied by policy" on PowerShell 5.1', () => {
   for (const language of ['zh-CN', 'en'] as const) {
-    const prompt = buildGeminiSystemPrompt({ systemPrompt: 'be brief', language })
+    const prompt = buildGeminiSystemPrompt({ systemPrompt: 'be brief', language }, 'win32')
     assert.match(prompt, /be brief/)
     assert.match(prompt, /&&/)
     assert.match(prompt, /denied by policy/)
     assert.match(prompt, /Get-Content -Encoding UTF8|-Encoding UTF8/)
+  }
+})
+
+test('non-Windows sessions never get Windows-only shell instructions', async () => {
+  const { buildClaudeArgs, buildCodexAppServerBaseInstructions, buildCodexArgs } =
+    await import('../server/providers.ts')
+  const { chatRequestSchema } = await import('../shared/schema.ts')
+  const req = chatRequestSchema.parse({ prompt: 'hello', workspacePath: '/tmp/sample', provider: 'codex' })
+  const args = buildClaudeArgs({ ...req, provider: 'claude' }, [], { platform: 'linux' })
+  for (const value of [
+    buildGeminiSystemPrompt(req, 'linux'),
+    buildCodexAppServerBaseInstructions(req, 'darwin'),
+    buildCodexArgs(req, [], 'linux').find((a) => a.startsWith('instructions=')),
+    args[args.indexOf('--append-system-prompt') + 1],
+  ]) {
+    assert.ok(value)
+    assert.doesNotMatch(value, /Windows shell safety|PowerShell 5.1|denied by policy/)
   }
 })

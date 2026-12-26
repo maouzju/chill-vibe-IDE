@@ -158,22 +158,17 @@ export const buildComputerUseClaudeMcpConfig = (
   },
 })
 
-const instructionZh = (provider: Provider) =>
-  `你可以使用浏览器（computer use）：名为 ${computerUseMcpServerName} 的 MCP 提供 browser_navigate / browser_snapshot / browser_click / browser_type / browser_fill_form / browser_take_screenshot 等工具，可以替用户打开网页、点击、填表、读取页面状态。`
-  + (provider === 'codex'
-    ? `这些工具不会预先列在工具表里，需要先用 tool_search 检索 ${computerUseMcpServerName} 再调用。`
-    : `如果同时存在 mcp__claude-in-chrome__ 开头的工具，优先用它们（能操作用户已登录的 Chrome 标签页）。`)
-  + '操作前先 browser_snapshot 看清页面；涉及登录、支付、删除、发送等不可逆或敏感动作，先向用户确认。不要说自己没有浏览器控制工具。'
-
-const instructionEn = (provider: Provider) =>
-  `You can use a browser (computer use): the MCP server named ${computerUseMcpServerName} exposes browser_navigate / browser_snapshot / browser_click / browser_type / browser_fill_form / browser_take_screenshot and more, so you can open pages, click, fill forms, and read page state on the user's behalf. `
-  + (provider === 'codex'
-    ? `These tools are deferred: call tool_search for ${computerUseMcpServerName} before using them. `
-    : 'If tools prefixed mcp__claude-in-chrome__ are also present, prefer them (they drive the user\'s signed-in Chrome tabs). ')
-  + 'Take a browser_snapshot before acting; confirm with the user before sign-in, payment, deletion, sending, or other irreversible or sensitive actions. Never claim you lack browser-control tools.'
-
-export const getComputerUseInstruction = (language: AppLanguage, provider: Provider) =>
-  language === 'zh-CN' ? instructionZh(provider) : instructionEn(provider)
+export const getComputerUseInstruction = (language: AppLanguage, engine: Provider | 'pi') => {
+  const deferred = engine === 'codex' || engine === 'pi'
+  const source = (deferred ? 'tool_search ' : '') + computerUseMcpServerName
+  let text = language === 'zh-CN'
+    ? '浏览器：先 browser_snapshot 看页面，再导航、点击或填表。登录、支付、删除、发送等敏感或不可逆操作先向用户确认。'
+    : 'Browser: inspect via browser_snapshot before acting. Confirm sign-in, payment, deletion, sending or other sensitive/irreversible actions with the user first.'
+  if (engine === 'claude') text += language === 'zh-CN'
+    ? '有 mcp__claude-in-chrome__ 时优先用已登录的 Chrome。'
+    : ' Prefer mcp__claude-in-chrome__ when available (signed-in Chrome).'
+  return source + ': ' + text
+}
 
 /**
  * 只对 `request.computerUseEnabled === true` 的回合生效；Playwright MCP 找不到时 fail-open：
@@ -197,6 +192,6 @@ export const createComputerUseRuntime = async (
   return {
     codexRuntimeArgs: buildComputerUseCodexRuntimeArgs(launch),
     claudeMcpConfig: buildComputerUseClaudeMcpConfig(launch),
-    instruction: getComputerUseInstruction(request.language, request.provider),
+    instruction: getComputerUseInstruction(request.language, request.agentEngine ? 'pi' : request.provider),
   }
 }

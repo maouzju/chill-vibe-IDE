@@ -19,6 +19,7 @@ import {
   normalizeProviderExitCode,
   resolveCommand,
   setProviderRuntimeSettingsOverride,
+  tryInjectProviderTurnMessage,
   tryInterruptProviderTurn,
 } from '../server/providers.ts'
 import { ClaudeSessionPool } from '../server/claude-session-pool.ts'
@@ -2687,8 +2688,9 @@ const buildFakeCodexSubAgentStatusScript = (completionViaActivity = false, child
     "})",
   ].join('\n')
 
-const buildFakeCodexSilentSubAgentAfterRootCompletionScript = (afterCompletion = '') =>
+const buildFakeCodexSilentSubAgentAfterRootCompletionScript = (afterCompletion = '', onRequest = '') =>
   [
+    'let started = false',
     "const readline = require('node:readline')",
     "const reply = (message) => process.stdout.write(`${JSON.stringify(message)}\\n`)",
     "const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })",
@@ -2700,7 +2702,9 @@ const buildFakeCodexSilentSubAgentAfterRootCompletionScript = (afterCompletion =
     "    reply({ id: request.id, result: { thread: { id: 'thread-root', parentThreadId: null, status: { type: 'active' } } } })",
     "    return",
     "  }",
+    onRequest,
     "  if (request.method === 'turn/start' && request.id) {",
+    '    started = true',
     "    reply({ id: request.id, result: { turn: { id: 'turn-root', status: 'inProgress', items: [] } } })",
     "    reply({ method: 'thread/started', params: { thread: { id: 'thread-child', parentThreadId: 'thread-root', status: { type: 'active' } } } })",
     "    reply({ method: 'item/completed', params: { threadId: 'thread-root', item: { id: 'spawn-child', type: 'subAgentActivity', kind: 'started', agentThreadId: 'thread-child', agentPath: '/root/worker' } } })",
@@ -5352,6 +5356,66 @@ test('codex app-server finishes on completed sub-agent activities in either root
     assert.ok(lastStatus?.kind === 'activity' && lastStatus.activity.kind === 'agents')
     assert.deepEqual(lastStatus.activity.agents, [])
   }
+})
+
+test('Codex continues on the same root while agents work and survives the last child finishing', async () => {
+  const script = buildFakeCodexSilentSubAgentAfterRootCompletionScript(
+    "reply({ method: 'thread/tokenUsage/updated', params: { threadId: 'thread-root', tokenUsage: { last: { totalTokens: 583074 } } } })",
+    `if (started) {
+      const { method, params, id } = request
+      if (method === 'turn/start' && params.input[0].text === 'reject') {
+        reply({ id, error: { message: 'refused' } })
+      } else if (method === 'turn/start' && params.input[0].text === 'quick') {
+        reply({ method: 'turn/started', params: { threadId: 'thread-root', turn: { id: 'quick' } } })
+        reply({ method: 'turn/completed', params: { threadId: 'thread-root', turn: { id: 'quick', status: 'completed' } } })
+        reply({ id, result: { turn: { id: 'quick' } } })
+      } else if (method === 'turn/start' && params.threadId === 'thread-root' && params.input.length === 1 && params.input[0].text === 'first') {
+        reply({ method: 'turn/completed', params: { threadId: 'thread-child', turn: { id: 'child', status: 'completed' } } })
+        reply({ id, result: { turn: { id: 'next' } } })
+        reply({ method: 'turn/started', params: { threadId: 'thread-root', turn: { id: 'next' } } })
+      } else if (method === 'turn/steer' && params.expectedTurnId === 'next' && params.input[0].text === 'second') {
+        reply({ id, result: { turnId: 'next' } })
+        reply({ method: 'item/completed', params: { threadId: 'thread-root', turnId: 'next', item: { id: 'answer', type: 'agentMessage', text: 'Still here' } } })
+        reply({ method: 'turn/completed', params: { threadId: 'thread-root', turn: { id: 'next', status: 'completed' } } })
+      } else reply({ id, error: { message: 'unexpected request' } })
+      return
+    }`,
+  )
+  await withFakeProviderCommand('codex', script, async (workspacePath) => {
+    let ready!: () => void
+    let done!: () => void
+    const barrier = new Promise<void>((resolve) => { ready = resolve })
+    const completed = new Promise<void>((resolve) => { done = resolve })
+    const errors: string[] = []
+    const answers: string[] = []
+    const child = await launchProviderRun(createRequest({ provider: 'codex', workspacePath }), {
+      onSession: () => undefined,
+      onContextUsage: ({ used }) => { if (used === 583074) ready() },
+      onDelta: () => undefined,
+      onLog: () => undefined,
+      onAssistantMessage: ({ content }) => { answers.push(content) },
+      onActivity: () => undefined,
+      onDone: done,
+      onError: (message) => { errors.push(message); done() },
+    })
+    assert.ok(child)
+    const timeout = new Promise<never>((_, reject) => {
+      setTimeout(() => reject(new Error('timeout waiting for codex')), 5000).unref()
+    })
+    try {
+      await Promise.race([barrier, timeout])
+      const send = (prompt: string) => tryInjectProviderTurnMessage(child, { prompt, attachments: [] })
+      assert.equal(await Promise.race([send('reject'), timeout]), false)
+      // A delayed acknowledgement must not reactivate a turn that already ended.
+      assert.equal(await Promise.race([send('quick'), timeout]), true)
+      assert.deepEqual(await Promise.race([Promise.all([send('first'), send('second')]), timeout]), [true, true])
+      await Promise.race([completed, timeout])
+      assert.deepEqual(errors, [])
+      assert.deepEqual(answers, ['Still here'])
+    } finally {
+      if (!child.killed) child.kill()
+    }
+  })
 })
 
 test('codex stop preserves a completed root session while waiting for a silent sub-agent', async () => {

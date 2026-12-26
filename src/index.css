@@ -1236,9 +1236,15 @@ body.is-card-dragging .lane-drop-zone-top {
   gap: 0.55rem;
 }
 
+.app-view-stack:has(> .app-panel-shell:not([hidden])) {
+  flex: 1 1 0;
+  min-height: 0;
+}
+
 .app-panel-shell {
   width: 100%;
-  max-height: calc(100vh - 6.4rem);
+  flex: 1 1 0;
+  min-height: 0;
   overflow-y: auto;
   display: flex;
   justify-content: stretch;
@@ -3248,6 +3254,7 @@ button.idle-archive-row:focus-visible {
 
 /* -- Column Header ---------------------------------------*/
 .column-header {
+  container: workspace-header / inline-size;
   position: relative;
   display: flex;
   flex-direction: column;
@@ -4214,7 +4221,15 @@ button.idle-archive-row:focus-visible {
   .repeat-loop-report svg:last-child { grid-area: 1 / 2; }
 }
 
+@container (width < 8rem) {
+  .repeat-loop-heading,
+  .repeat-loop-row {
+    padding: 0.32rem;
+  }
+}
+
 .message-transcript-shell {
+  container: transcript / size;
   --message-list-pad-top: 0.45rem;
   --message-list-pad-right: 0.55rem;
   --message-list-pad-bottom: 0.45rem;
@@ -4247,7 +4262,7 @@ button.idle-archive-row:focus-visible {
 }
 
 .message-list.is-empty-state {
-  justify-content: center;
+  justify-content: safe center;
   container-type: inline-size;
   container-name: chat-empty-state;
 }
@@ -4296,7 +4311,14 @@ button.idle-archive-row:focus-visible {
 }
 
 .chat-empty-tool-grid {
+  /* The transcript follows its tail. Only the launcher should scroll when its rows exceed the pane. */
+  flex: none;
   display: grid;
+  max-height: 100%;
+  grid-auto-rows: max-content;
+  overflow-y: auto;
+  padding-block: 2px;
+  scroll-padding-block: 2px;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0.5rem 1rem;
   width: min(100%, 22rem);
@@ -4330,7 +4352,8 @@ button.idle-archive-row:focus-visible {
 }
 
 .chat-empty-tool-button:focus-visible {
-  outline: none;
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 .chat-empty-tool-icon {
@@ -4396,6 +4419,37 @@ button.idle-archive-row:focus-visible {
     font-size: 0.73rem;
   }
 
+}
+
+@container chat-empty-state (max-width: 10rem) {
+  .chat-empty-tool-grid {
+    gap: 0.16rem;
+  }
+
+  .chat-empty-tool-description {
+    display: none;
+  }
+
+  .chat-empty-tool-button {
+    align-items: center;
+    gap: 0.3rem;
+    padding: 0.14rem;
+  }
+
+  .chat-empty-tool-title {
+    overflow-wrap: anywhere;
+  }
+}
+
+@container chat-empty-state (width < 6rem) {
+  .chat-empty-tool-icon {
+    display: none;
+  }
+
+  .chat-empty-tool-button {
+    padding: 0.22rem 0;
+    justify-content: center;
+  }
 }
 
 /* -- Message Bubbles -------------------------------------*/
@@ -5100,26 +5154,58 @@ button.idle-archive-row:focus-visible {
 
 @container composer-footer (max-width: 26rem) {
   .composer .composer-input-row {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
+    flex-wrap: wrap;
     padding: 0.24rem;
   }
 
   .composer .composer-input-row > .textarea {
-    grid-column: 1 / -1;
-    grid-row: 1;
+    order: -1;
+    flex: 0 0 100%;
     width: 100%;
     padding-inline: 0.42rem;
   }
 
-  .composer-input-row > .composer-model-select {
-    justify-self: start;
-    width: fit-content;
+  .composer .composer-input-row > .composer-model-select {
+    min-height: 1.78rem;
   }
 
   .composer-input-row > .composer-actions {
-    grid-column: 2;
-    grid-row: 2;
+    margin-left: auto;
+    max-width: 100%;
+    min-width: 0;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+}
+
+@container composer-footer (max-width: 12rem) {
+  .composer-input-row > .composer-model-select .model-select {
+    padding-inline: 0.32rem;
+  }
+
+  .composer-input-row .model-select.has-card-profile .model-select-label {
+    flex-shrink: 1;
+  }
+
+  .composer-input-row > .composer-model-select .model-select .model-select-label {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    line-height: 1.25;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+  }
+
+  .composer-input-row .composer-context-usage {
+    margin-right: 0;
+    padding-inline: 0;
+  }
+}
+
+@container composer-footer (max-width: 8rem) {
+  .composer-input-row .has-agent-engine .model-option-icon,
+  .composer-input-row .composer-context-usage-ring {
+    display: none;
   }
 }
 
@@ -5957,7 +6043,6 @@ button.idle-archive-row:focus-visible {
   .app-tab { padding: 0.72rem 0.45rem 0.68rem; font-size: 0.9rem; }
   .settings-panel {
     width: min(22rem, 100%);
-    max-height: calc(100vh - 6.1rem);
   }
   .board { min-height: calc(100vh - 5.65rem); }
   .workspace-column {
@@ -6270,6 +6355,24 @@ button.idle-archive-row:focus-visible {
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 5;
   overflow: hidden;
+}
+
+@container transcript (height < 16rem) {
+  .message-sticky-preview-text {
+    -webkit-line-clamp: 2;
+  }
+}
+
+@container transcript (height < 10rem) {
+  .message-sticky-preview-text {
+    -webkit-line-clamp: 1;
+  }
+}
+
+@container transcript (height < 6rem) {
+  .message-sticky-overlay {
+    display: none;
+  }
 }
 
 .message-literal-text {
@@ -9011,8 +9114,7 @@ div.changes-summary-file[data-open-file-path]:hover {
 /* -- Column title button (click to edit path) -----------*/
 .column-title-btn {
   appearance: none;
-  display: flex;
-  align-items: center;
+  display: block;
   background: none;
   border: none;
   padding: 0;
@@ -9549,7 +9651,7 @@ div.changes-summary-file[data-open-file-path]:hover {
   box-sizing: border-box;
   border: 1px solid var(--line-strong);
   border-radius: var(--r-xs);
-  background: rgba(255, 255, 255, 0.98);
+  background: var(--menu-bg);
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.10);
   padding: 0.2rem;
   display: flex;
@@ -9591,6 +9693,12 @@ div.changes-summary-file[data-open-file-path]:hover {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.model-dropdown-option:not(.is-profile) {
+  flex: none;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .model-dropdown-option:hover {
@@ -9886,13 +9994,13 @@ div.changes-summary-file[data-open-file-path]:hover {
   top: 0;
   left: 0;
   z-index: 120;
-  min-width: 11rem;
+  min-width: min(12.5rem, calc(100vw - 16px));
   width: max-content;
   max-width: min(18rem, calc(100vw - 1rem));
   box-sizing: border-box;
   border: 1px solid var(--line-strong);
   border-radius: var(--r-sm);
-  background: rgba(255, 255, 255, 0.98);
+  background: var(--menu-bg);
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.10);
   padding: 0.35rem;
   display: flex;
@@ -10360,7 +10468,6 @@ body.is-col-resizing .column-resize-handle::after {
 
 :root[data-theme='dark'] .model-dropdown-menu {
   border-color: rgba(226, 234, 255, 0.12);
-  background: rgba(28, 34, 46, 0.98);
   box-shadow: 0 4px 20px rgba(0, 0, 0, 0.32);
 }
 
@@ -10403,7 +10510,6 @@ body.is-col-resizing .column-resize-handle::after {
 
 :root[data-theme='dark'] .composer-settings-menu {
   border-color: rgba(226, 234, 255, 0.12);
-  background: rgba(28, 34, 46, 0.98);
   box-shadow: 0 4px 20px rgba(0, 0, 0, 0.32);
 }
 
@@ -10615,8 +10721,7 @@ body.is-col-resizing .column-resize-handle::after {
   cursor: pointer;
   margin-bottom: 0;
   border-radius: 0;
-  border-bottom-width: 2px;
-  border-bottom-style: solid;
+  border-bottom: 2px solid transparent;
   background: var(--page-bg) !important;
   color: var(--ink-2);
   padding: 0.58rem 0;
@@ -10642,7 +10747,7 @@ body.is-col-resizing .column-resize-handle::after {
 
 .window-control-button:hover,
 .window-control-button:focus-visible {
-  background: rgba(255, 255, 255, 0.08);
+  background: color-mix(in srgb, var(--ink-1) 9%, transparent);
 }
 
 :root[data-theme='dark'] .window-control-button {
@@ -10672,6 +10777,19 @@ body.is-col-resizing .column-resize-handle::after {
   border-bottom-color: var(--accent);
 }
 
+.app-tab:focus-visible {
+  padding-inline: 0.2rem;
+  margin-inline: -0.2rem;
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  border-radius: 2px;
+}
+
+.routing-sub-tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
 :root[data-theme='dark'] .app-tab,
 :root[data-theme='dark'] .app-tab:hover,
 :root[data-theme='dark'] .app-tab:focus-visible,
@@ -10695,13 +10813,15 @@ body.is-col-resizing .column-resize-handle::after {
 
 .routing-sub-tabs {
   display: inline-flex;
+  flex-wrap: wrap;
+  max-width: 100%;
   align-items: center;
   gap: 0.35rem;
   width: fit-content;
   margin-bottom: 1rem;
   padding: 0.25rem;
   border: 1px solid var(--line);
-  border-radius: 999px;
+  border-radius: 1.2rem;
   background: color-mix(in srgb, var(--panel-soft) 82%, var(--panel));
 }
 
@@ -10712,13 +10832,14 @@ body.is-col-resizing .column-resize-handle::after {
   align-items: center;
   justify-content: center;
   cursor: pointer;
+  max-width: 100%;
   border-radius: 999px;
   color: var(--ink-2);
   padding: 0.38rem 0.78rem;
   font-size: 0.875rem;
   font-weight: 600;
   line-height: 1.05;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
   transition:
     color 140ms var(--ease),
     background-color 140ms var(--ease),
@@ -10806,6 +10927,21 @@ body.is-col-resizing .column-resize-handle::after {
 
 .column-actions-main {
   gap: 0.9rem;
+}
+
+@container workspace-header (width < 14rem) {
+  .column-title-row .column-actions,
+  .column-actions-main {
+    gap: 0.3rem;
+    margin-right: 0;
+  }
+}
+
+@container workspace-header (width < 9rem) {
+  .column-title-row .column-actions,
+  .column-actions-main {
+    gap: 0.1rem;
+  }
 }
 
 .column-actions .icon-button {
@@ -15798,6 +15934,7 @@ body.is-pane-resizing .split-resize-handle::before {
 }
 
 .pane-tab-bar {
+  container: pane-tabs / inline-size;
   --pane-tab-divider: color-mix(in srgb, var(--line) 82%, transparent);
   --pane-tab-rest-bg: color-mix(in srgb, var(--panel) 92%, var(--page-bg));
   --pane-tab-hover-bg: color-mix(in srgb, var(--panel-strong) 74%, var(--page-bg));
@@ -15922,17 +16059,17 @@ body.is-pane-resizing .split-resize-handle::before {
   align-items: center;
   gap: 0.42rem;
   width: fit-content;
-  min-width: 120px;
+  min-width: min(120px, 100%);
   max-width: 240px;
   height: 30px;
   padding: 0 0.5rem 0 0.625rem;
   font-size: 0.8125rem;
   font-weight: 400;
-  flex: 0 0 auto;
+  flex: 0 1 auto;
 }
 
 .pane-tab-strip[data-sizing='shrink'] .pane-tab {
-  min-width: 80px;
+  min-width: min(80px, 100%);
   max-width: 240px;
   flex: 1 1 0;
 }
@@ -16177,6 +16314,24 @@ body.is-pane-resizing .split-resize-handle::before {
   width: 1px;
   background: var(--pane-tab-divider);
   transition: opacity 140ms var(--ease);
+}
+
+@container pane-tabs (width < 12rem) {
+  .pane-tab:not(.is-pinned) {
+    gap: 0.2rem;
+    padding-inline: 0.3rem;
+  }
+
+  .pane-add-tab {
+    min-width: 1.5rem;
+    padding-inline: 0.25rem;
+  }
+}
+
+@container pane-tabs (width < 8rem) {
+  .pane-tab:not(.is-pinned) .pane-tab-icon:not(.pane-tab-icon--remote) {
+    display: none;
+  }
 }
 
 .pane-tab-strip:has(.pane-tab:last-child.is-active) + .pane-tab-actions .pane-add-tab::before {
@@ -19164,6 +19319,34 @@ body.is-col-resizing .automation-board-lane-resize-handle::after {
   .stats-heatmap-footer {
     align-items: flex-start;
     flex-direction: column;
+  }
+}
+
+@media (max-width: 420px) {
+  .app-topbar-frame,
+  .app-tab-list[data-density] {
+    column-gap: clamp(5px, 2vw, 0.7rem);
+  }
+
+  .window-control-button {
+    width: clamp(32px, 10vw, 42px);
+  }
+
+  .app-tab {
+    font-size: min(0.8rem, 5vw);
+  }
+
+  .routing-sub-tab {
+    flex: auto;
+    font-size: 0.78rem;
+    padding-inline: 0.35rem;
+  }
+}
+
+@media (max-width: 360px) {
+  .settings-panel,
+  .switch-panel {
+    padding: 0.6rem 0.4rem;
   }
 }
 

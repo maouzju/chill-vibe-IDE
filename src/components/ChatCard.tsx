@@ -2927,18 +2927,23 @@ const ChatCardView = ({
     const cardRect = anchor.closest('.card-shell')?.getBoundingClientRect()
     const edgeInset = 8
     const gap = 6
-    const minLeft = Math.max(edgeInset, cardRect?.left ?? edgeInset)
-    const maxRight = Math.min(window.innerWidth - edgeInset, cardRect?.right ?? window.innerWidth - edgeInset)
+    // In a narrow right pane the menu's CSS minimum wins over max-width, pushing
+    // controls off screen. Use the viewport only when the pane cannot fit that minimum.
+    const cardLeft = Math.max(edgeInset, cardRect?.left ?? edgeInset)
+    const cardRight = Math.min(window.innerWidth - edgeInset, cardRect?.right ?? window.innerWidth - edgeInset)
+    const fitsCard = cardRight - cardLeft >= Number.parseFloat(getComputedStyle(dropdown).minWidth)
+    const minLeft = fitsCard ? cardLeft : edgeInset
+    const maxRight = fitsCard ? cardRight : window.innerWidth - edgeInset
     const maxWidth = Math.max(0, maxRight - minLeft)
     const nextWidth = Math.min(dropdownRect.width, maxWidth)
     const rawLeft = anchorRect.right - nextWidth
     const nextLeft = Math.min(Math.max(rawLeft, minLeft), Math.max(minLeft, maxRight - nextWidth))
-    const minTop = Math.max(edgeInset, cardRect?.top ?? edgeInset)
-    const maxBottom = Math.min(window.innerHeight - edgeInset, cardRect?.bottom ?? window.innerHeight - edgeInset)
+    const maxBottom = Math.min(window.innerHeight - edgeInset, anchorRect.top - gap)
+    const cardTop = Math.max(edgeInset, cardRect?.top ?? edgeInset)
+    const minTop = maxBottom - cardTop >= anchorRect.height ? cardTop : edgeInset
     const maxHeight = Math.max(0, maxBottom - minTop)
     const nextHeight = Math.min(dropdownRect.height, maxHeight)
-    const rawTop = anchorRect.top - gap - nextHeight
-    const nextTop = Math.min(Math.max(rawTop, minTop), Math.max(minTop, maxBottom - nextHeight))
+    const nextTop = maxBottom - nextHeight
     const nextStyle = {
       top: nextTop,
       left: nextLeft,

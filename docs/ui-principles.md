@@ -93,6 +93,9 @@ Before asking for design feedback on any frontend change:
 
 - Check desktop and narrow viewport, **and** a narrow column inside a wide window (they are not the
   same test — see rule 6).
+- At maximum font scale, include a narrow rightmost pane. Check the tab close control, model name,
+  usage meter, settings trigger and send button together. A portaled menu must leave its trigger
+  reachable and fit the viewport even when the pane is smaller than the menu's minimum width.
 - Check both `light` and `dark`.
 - Check default, hover, focus, selected, drag/drop, empty, and disabled states where relevant.
 - Confirm seams are token-driven and not duplicated.

@@ -4159,7 +4159,8 @@ test('settings panel lands on the basics view with a left nav and a single colum
   expect(groupRects.every((rect) => rect.width > 600)).toBe(true)
   expect(groupRects.every((rect, index) => index === 0 || rect.top > groupRects[index - 1]!.top + 1)).toBe(true)
 
-  await expect(settingsPanel).toHaveScreenshot('settings-panel-basics-dark.png', {
+  // Capture the scrollport. The inner panel extends below the viewport and captures blank pixels there.
+  await expect(page.locator('#app-panel-settings')).toHaveScreenshot('settings-panel-basics-dark.png', {
     animations: 'disabled',
   })
 
@@ -4184,7 +4185,7 @@ test('settings panel lands on the basics view with a left nav and a single colum
   await expect(visibleGroups).toHaveCount(5)
   // 刚从自动化切回时容器还留有上一分类的滚动量，不能把顶栏截进基础页快照。
   await page.locator('#app-panel-settings').evaluate(node => { node.scrollTop = 0 })
-  await expect(settingsPanel).toHaveScreenshot('settings-panel-basics-light.png', {
+  await expect(page.locator('#app-panel-settings')).toHaveScreenshot('settings-panel-basics-light.png', {
     animations: 'disabled',
   })
 })
@@ -4398,13 +4399,13 @@ test('settings panel stacks nav chips above a single column on a narrow viewport
   expect(Math.abs(firstGroupRect.left - secondGroupRect.left)).toBeLessThan(2)
   expect(secondGroupRect.top).toBeGreaterThan(firstGroupRect.bottom - 1)
 
-  await expect(settingsPanel).toHaveScreenshot('settings-panel-narrow-dark.png', {
+  await expect(page.locator('#app-panel-settings')).toHaveScreenshot('settings-panel-narrow-dark.png', {
     animations: 'disabled',
   })
 
   await switchSettingsTheme(page, 'light')
   await settingsPanel.locator('#settings-nav-basics').click()
-  await expect(settingsPanel).toHaveScreenshot('settings-panel-narrow-light.png', {
+  await expect(page.locator('#app-panel-settings')).toHaveScreenshot('settings-panel-narrow-light.png', {
     animations: 'disabled',
   })
 })
@@ -7084,6 +7085,107 @@ for (const theme of ['dark', 'light'] as const) {
     const picker = await readRect(model)
     expect(controls.right).toBeLessThanOrEqual((await readRect(row)).right + 1)
     expect(picker.right <= controls.left + 1 || picker.bottom <= controls.top + 1).toBe(true)
+  })
+
+  test(`compact workspace controls stay reachable at large type in ${theme}`, async ({ page }) => {
+    const state = createContextUsageState(theme, 168000)
+    state.settings.fontScale = 1.35
+    const column = state.columns[0]!
+    const card = column.cards[0]!
+    state.columns = [135, 165, 260, 540].map((width, index) => ({
+      ...column,
+      id: 'column-' + index,
+      width,
+      cards: [{
+        ...card,
+        id: 'chat-' + index,
+        title: '检查长会话标题下的编辑与关闭操作',
+        ...(index === 0 ? { messages: [], sessionId: undefined } : {}),
+      }],
+    }))
+    await page.setViewportSize({ width: 1150, height: 520 })
+    await mockAppApis(page, { state })
+    await page.goto(appUrl)
+    const columns = page.locator('.workspace-column')
+    await expect(columns).toHaveCount(4)
+    const grid = columns.first().locator('.chat-empty-tool-grid')
+    await expect(grid).toBeVisible()
+    const tools = grid.locator('button')
+    await expect.soft(tools.first()).toBeInViewport({ ratio: 1, timeout: 800 })
+    await tools.last().focus()
+    await expect.soft(tools.last()).toBeInViewport({ ratio: 1, timeout: 800 })
+    await tools.first().focus()
+    await tools.first().blur()
+    for (const col of await columns.all()) {
+      const strip = await readRect(col.locator('.pane-tab-strip'))
+      const close = await readRect(col.locator('.pane-tab-close'))
+      expect.soft(close.right).toBeLessThanOrEqual(strip.right + 1)
+      expect.soft((await readRect(col.locator('.column-title-btn'))).width).toBeGreaterThan(24)
+      const row = col.locator('.composer-input-row')
+      const model = await readRect(row.locator('.model-select'))
+      const actions = await readRect(row.locator('.composer-actions'))
+      expect.soft(model.right <= actions.left + 1 || model.bottom <= actions.top + 1).toBe(true)
+      expect.soft(actions.right).toBeLessThanOrEqual((await readRect(row)).right + 1)
+    }
+    await expect(columns.first()).toHaveScreenshot(`compact-workspace-${theme}.png`, { caret: 'hide' })
+  })
+
+  test(`composer menu fits the rightmost narrow column in ${theme}`, async ({ page }) => {
+    const state = createMockState()
+    state.settings.theme = theme
+    state.settings.fontScale = 1.35
+    const column = state.columns[0]!
+    state.columns = [820, 140].map((width, index) => ({
+      ...column, id: 'col-' + index, width,
+      cards: [{ ...column.cards[0]!, id: 'card-' + index, agentEngine: 'pi-chat', model: 'gpt-6.3-astra' }],
+    }))
+    await page.setViewportSize({ width: 1000, height: 545 })
+    await mockAppApis(page, { state })
+    await page.goto(appUrl)
+    const trigger = page.locator('.composer-settings-trigger').last()
+    await trigger.click()
+    const menu = page.locator('.composer-settings-menu')
+    await expect(menu).toBeVisible()
+    await expect.soft(menu).toBeInViewport({ ratio: 1, timeout: 800 })
+    expect.soft((await readRect(menu)).bottom).toBeLessThanOrEqual((await readRect(trigger)).top)
+    await trigger.click({ timeout: 1200 })
+    await expect(menu).toBeHidden()
+    const picker = page.locator('.composer .model-select').last()
+    const label = picker.locator('.model-select-label')
+    await expect(label).toContainText('Astra')
+    expect.soft(await label.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1)
+    expect.soft(await label.evaluate(node => node.scrollHeight - node.clientHeight)).toBeLessThanOrEqual(1)
+    await picker.click()
+    const models = page.locator('.model-dropdown-menu')
+    await expect(models).toBeVisible()
+    const options = models.locator('.model-dropdown-option:not(.is-profile) span')
+    expect(await options.evaluateAll(labels =>
+      labels.filter(label => label.scrollWidth > label.clientWidth + 1).map(label => label.textContent),
+    )).toEqual([])
+  })
+
+  test(`navigation fits a short zoomed window in ${theme}`, async ({ page }) => {
+    const state = createMockState()
+    state.settings.theme = theme
+    state.settings.fontScale = 1.35
+    await page.setViewportSize({ width: 320, height: 455 })
+    await mockAppApis(page, { state })
+    await page.goto(appUrl)
+    const routing = page.locator('#app-tab-routing')
+    await expect(routing).toBeVisible()
+    expect.soft((await readRect(page.locator('.app-topbar-add-column'))).top).toBeLessThan((await readRect(routing)).bottom)
+    await expect.soft(routing).toHaveCSS('border-bottom-color', 'rgba(0, 0, 0, 0)', { timeout: 500 })
+    await routing.focus()
+    await page.keyboard.press('Enter')
+    const panel = page.locator('#app-panel-routing')
+    await expect(panel).toBeVisible()
+    expect.soft(await panel.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1)
+    await expect.soft(panel.locator('.routing-sub-tab').last()).toBeInViewport({ ratio: 1, timeout: 500 })
+    await expect(page.locator('.app-topbar')).toHaveScreenshot(`compact-navigation-${theme}.png`)
+    await page.locator('#app-tab-settings').click()
+    const settings = page.locator('#app-panel-settings')
+    await expect(settings).toBeVisible()
+    expect((await readRect(settings)).bottom).toBeGreaterThan(430)
   })
 
   test(`narrow composer controls do not overlap the context meter in ${theme}`, async ({page}) => {

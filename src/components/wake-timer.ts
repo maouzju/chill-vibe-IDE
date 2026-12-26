@@ -242,7 +242,7 @@ export type WakeTimerArmResult =
  *   泄漏成普通卡永远算不出名单的默认值（见 schema 上 wakeTimerExplicitTargets 的注释）。
  *   名单作为独立字段附加，UI 下拉里的「指定会话」只是它的投影。
  */
-const hasWakeTimerTargetList = (targetCardIds: readonly string[] | undefined): targetCardIds is readonly string[] =>
+export const hasWakeTimerTargetList = (targetCardIds: readonly string[] | undefined): targetCardIds is readonly string[] =>
   Array.isArray(targetCardIds) && targetCardIds.length > 0
 
 /**

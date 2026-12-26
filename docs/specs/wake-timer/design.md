@@ -140,3 +140,6 @@ composer 设置菜单使用 portal 固定定位，并在计时器开关、模式
 - `pnpm test:quality`。
 - `pnpm test:theme`；若仓库已知 Playwright runner 噪声阻断，则记录真实失败并使用可运行的定向 UI harness/截图检查 light、dark、桌面、窄屏。
 - 功能完成后 `pnpm electron:build`，并按当前开发面重启运行时。
+
+### 首条消息发送前
+输入区与入队共用指定名单判定。无批次时展示条件和关闭按钮，关闭复用手动开关的 patch 并将焦点还给输入框。已有批次仍使用原状态行。

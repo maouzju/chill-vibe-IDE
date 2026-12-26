@@ -6815,6 +6815,28 @@ for (const theme of ['dark', 'light'] as const) {
     )
   })
 
+  test(`wake timer missing neighbour stays actionable in ${theme} theme`, async ({ page }) => {
+    const state = createMockState()
+    state.settings.theme = theme
+    state.settings.language = 'zh-CN'
+    state.settings.wakeTimerEnabled = true
+    Object.assign(state.columns[0]!.cards[0]!, { wakeTimerActive: true, wakeTimerMode: 'left-tab' })
+    await mockAppApis(page, { state })
+    await page.goto(appUrl)
+    const notice = page.locator('.composer-wake-notice')
+    await expect(notice).toBeVisible()
+    await page.setViewportSize({ width: 460, height: 560 })
+    await expect(notice).toHaveScreenshot(`composer-wake-notice-${theme}.png`)
+    const turnOff = notice.getByRole('button', { name: '关闭计划唤醒' })
+    await page.locator('.composer textarea').first().fill('继续检查这次的改动')
+    await turnOff.hover()
+    await turnOff.focus()
+    await expect(turnOff).toBeInViewport({ ratio: 1 })
+    await turnOff.press('Enter')
+    await expect(page.locator('.composer textarea').first()).toHaveValue('继续检查这次的改动')
+    await expect(notice).toHaveCount(0)
+  })
+
   test(`wake timer module and pending batch stay readable in ${theme} theme`, async ({ page }) => {
     const state = createMockState()
     state.settings.theme = theme

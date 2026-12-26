@@ -18,6 +18,7 @@ type MockCardState = {
   wakeTimerDurationMinutes?: number
   wakeTimerArmedAt?: string
   wakeTimerWakeAt?: string
+  wakeTimerTargetCardIds?: string[]
   wakeTimerPendingTargetIds?: string[]
   queuedSends?: QueuedSendRequest[]
   wakeTimerQueuedSends?: Array<{
@@ -522,6 +523,7 @@ const installMockApis = async (
             sessionId: initialCard.sessionId,
             sessionModel: initialCard.sessionModel ?? (initialCard.sessionId ? initialModel : undefined),
             wakeTimerActive: initialCard.wakeTimerActive,
+            wakeTimerTargetCardIds: initialCard.wakeTimerTargetCardIds,
             persistentMode: initialCard.persistentMode,
             wakeTimerMode: initialCard.wakeTimerMode,
             wakeTimerDurationMinutes: initialCard.wakeTimerDurationMinutes,
@@ -950,6 +952,74 @@ test('a completed agent run appends one persisted duration summary', async ({ pa
         }
       : null
   }).toEqual({ role: 'system', count: 1, hasFiniteDuration: true })
+})
+
+test('wake timer exposes a missing left agent and lets the user resume sending without losing the draft', async ({ page }) => {
+  const mock = await installMockApis(page, {
+    wakeTimerEnabled: true,
+    initialCard: { status: 'idle', model: '__git_tool__', messages: [] },
+    peerCard: {
+      id: 'card-2', title: 'Follow-up', status: 'idle', messages: [],
+      wakeTimerActive: true, wakeTimerMode: 'left-tab',
+    },
+  })
+  await page.goto(appUrl)
+  await page.locator('.pane-tab', { hasText: 'Follow-up' }).click()
+  const textarea = getActiveComposerTextarea(page)
+  await textarea.fill('Keep this draft')
+  const send = page.getByRole('button', { name: 'Send message' })
+  await expect(send).toBeDisabled()
+  const notice = page.locator('.composer-wake-notice')
+  await expect(notice).toContainText('No agent')
+  await notice.getByRole('button').click()
+  await expect(notice).toHaveCount(0)
+  await expect(textarea).toBeFocused()
+  await expect(textarea).toHaveValue('Keep this draft')
+  expect(mock.readChatRequests()).toEqual([])
+  await expect(send).toBeEnabled()
+  await textarea.press('Enter')
+  await expect.poll(() => mock.readChatRequests()).toHaveLength(1)
+})
+
+test('wake timer rechecks the left neighbour while a draft is open', async ({ page }) => {
+  await installMockApis(page, {
+    wakeTimerEnabled: true,
+    initialCard: { status: 'idle', messages: [] },
+    peerCard: {
+      id: 'card-2', title: 'Follow-up', status: 'idle', messages: [],
+      wakeTimerActive: true, wakeTimerMode: 'left-tab',
+    },
+  })
+  await page.goto(appUrl)
+  await page.locator('.pane-tab', { hasText: 'Follow-up' }).click()
+  const textarea = getActiveComposerTextarea(page)
+  await textarea.fill('Still editing')
+  const send = page.getByRole('button', { name: 'Send message' })
+  await expect(send).toBeEnabled()
+  const left = page.locator('.pane-tab', { hasText: 'Feature Chat' })
+  await left.hover()
+  await left.locator('.pane-tab-close').click()
+  await expect(page.locator('.composer-wake-notice')).toContainText('No agent')
+  await expect(send).toBeDisabled()
+  await expect(textarea).toHaveValue('Still editing')
+})
+
+test('wake timer chosen sessions override a missing left tab in the composer', async ({ page }) => {
+  const mock = await installMockApis(page, {
+    wakeTimerEnabled: true,
+    initialCard: {
+      status: 'idle', messages: [], wakeTimerActive: true, wakeTimerMode: 'left-tab',
+      wakeTimerTargetCardIds: ['card-2'],
+    },
+    peerCard: { id: 'card-2', title: 'Watch me', status: 'idle', messages: [] },
+  })
+  await page.goto(appUrl)
+  await getActiveComposerTextarea(page).fill('Wait for the chosen session')
+  const send = page.getByRole('button', { name: 'Send message' })
+  await expect(send).toBeEnabled()
+  await send.click()
+  await expect.poll(() => mock.readState().columns[0]?.cards['card-1']?.wakeTimerPendingTargetIds).toEqual(['card-2'])
+  expect(mock.readChatRequests()).toEqual([])
 })
 
 test('wake timer holds multiple messages and releases them as one batch when requested', async ({ page }) => {

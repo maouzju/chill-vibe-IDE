@@ -68,7 +68,7 @@ export const WakeTimerSettingsPanel = ({
   const neighbourUnavailable = isBoard
     ? text.automationBoardWakeAboveUnavailable
     : text.wakeTimerLeftUnavailable
-  const neighbourMissing = mode === 'left-tab' && !neighbourTarget
+  const neighbourMissing = uiMode === 'left-tab' && !neighbourTarget
 
   return (
     <div className={['composer-wake-timer-module', className].filter(Boolean).join(' ')}>

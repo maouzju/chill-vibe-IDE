@@ -227,3 +227,7 @@
 - 绿测：`npx tsx --test tests/wake-timer.test.ts`：61/61 通过。
 - 绿测：`npx tsx --test tests/wake-timer.test.ts tests/app-helpers.test.ts tests/chat-interrupt-session-reset.test.ts tests/interrupted-session-recovery.test.ts tests/state.test.ts`：187/187 通过。
 - `npx tsc --noEmit`、`npx eslint src/App.tsx src/app-helpers.ts tests/wake-timer.test.ts`：均通过。
+
+### 2026-12-27 发送被拦截
+- [x] 用 Git 工具页紧邻会话、首位会话指定名单两条浏览器测试复现隐藏拦截。
+- [x] 修复条件优先级，验证关闭后保留草稿和焦点、明暗主题及窄屏。编辑中关闭左邻，发送状态随之刷新。

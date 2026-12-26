@@ -6400,6 +6400,25 @@ button.idle-archive-row:focus-visible {
   overflow-wrap: anywhere;
 }
 
+.composer-wake-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.38rem;
+  margin-bottom: 0.34rem;
+  padding: 0.24rem 0.42rem;
+  border-radius: var(--r-sm);
+  background: var(--accent-soft);
+  color: var(--ink);
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.composer-wake-notice.is-warning {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
 .composer-wake-timer-status {
   display: flex;
   align-items: center;

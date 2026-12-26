@@ -125,7 +125,7 @@ import { PiSetupContext } from './pi-setup-context'
 import { ComposerSettingsRow } from './ComposerSettingsRow'
 import { WakeTimerSettingsPanel } from './WakeTimerSettingsPanel'
 import { WakeTimerStatus } from './WakeTimerStatus'
-import { summarizeWakeTimerBatch } from './wake-timer'
+import { hasWakeTimerTargetList, summarizeWakeTimerBatch } from './wake-timer'
 import {
   collectPastedFilePaths,
   partitionDroppedFiles,
@@ -520,6 +520,7 @@ type ChatCardProps = {
         | 'repeatLoopRemaining'
         | 'draftAttachments'
         | 'wakeTimerActive'
+        | 'wakeTimerAutoActivated'
         | 'wakeTimerMode'
         | 'wakeTimerDurationMinutes'
         | 'wakeTimerTargetCardIds'
@@ -1831,7 +1832,21 @@ const ChatCardView = ({
   const wakeTimerQueue = card.wakeTimerQueuedSends ?? []
   const hasWakeTimerBatch = wakeTimerQueue.length > 0
   const wakeTimerMode = card.wakeTimerMode ?? 'workspace-agents'
-  const wakeTimerLeftUnavailable = wakeTimerMode === 'left-tab' && !leftWakeTimerTarget
+  // 指定会话优先于保存的模式，与 armWakeTimerBatch 一致。否则从左侧 Tab 改为
+  // 点名后，左邻一旦变成工具页，发送按钮仍会被旧模式禁用。
+  const nextWakeMode = hasWakeTimerTargetList(card.wakeTimerTargetCardIds) ? 'sessions' : wakeTimerMode
+  const wakeTimerLeftUnavailable = nextWakeMode === 'left-tab' && !leftWakeTimerTarget
+  const showWakeNotice = wakeTimerEnabled && card.wakeTimerActive === true && !hasWakeTimerBatch && !isToolCard
+  const nextWakeCondition = (() => {
+    if (!showWakeNotice) return ''
+    if (nextWakeMode === 'sessions') return text.wakeTimerModeSessions
+    if (nextWakeMode === 'left-tab') return wakeTimerLeftUnavailable ? text.wakeTimerLeftUnavailable : text.wakeTimerModeLeftTab
+    if (nextWakeMode === 'duration') {
+      const minutes = card.wakeTimerDurationMinutes ?? 30
+      return language === 'en' ? `Send after ${minutes} min` : `${minutes} 分钟后发送`
+    }
+    return text.wakeTimerModeWorkspace
+  })()
   const [wakeTimerNow, setWakeTimerNow] = useState(() => Date.now())
   useEffect(() => {
     if (!isActive || !hasWakeTimerBatch || wakeTimerMode !== 'duration') {
@@ -3572,13 +3587,7 @@ const ChatCardView = ({
     (!draftHasText && !hasPendingAttachments && !canContinueEmpty) ||
     (hasPendingAttachments && !providerCanSendImages) ||
     (!localSlashDraft && !workspacePath.trim()) ||
-    (
-      !localSlashDraft &&
-      wakeTimerEnabled &&
-      card.wakeTimerActive === true &&
-      !hasWakeTimerBatch &&
-      wakeTimerLeftUnavailable
-    )
+    (!localSlashDraft && showWakeNotice && wakeTimerLeftUnavailable)
 
   // Mirror the uploaded subset of pending attachments into the persisted card
   // draft so pasted images survive a ChatCard unmount (pane tab switch, restart).
@@ -4795,8 +4804,9 @@ const ChatCardView = ({
           ? ' is-complete-unread'
           : ''
   const sendButtonLabel = text.sendMessage
-  const sendButtonTooltip =
-    card.status === 'streaming'
+  const sendButtonTooltip = showWakeNotice && !localSlashDraft
+    ? `${text.wakeTimerLabel} · ${nextWakeCondition}`
+    : card.status === 'streaming'
       ? `${text.sendMessage} \u00b7 ${language === 'en' ? 'Left-click sends now and stops the current answer. Right-click sends later.' : '\u5de6\u952e\u7acb\u5373\u53d1\u9001\u5e76\u505c\u6b62\u5f53\u524d\u56de\u7b54\uff1b\u53f3\u952e\u5ef6\u540e\u53d1\u9001\u3002'}`
       : wakeTimerEnabled
         ? `${text.sendMessage} \u00b7 ${language === 'en' ? 'Right-click holds the message for a scheduled wake instead of sending now.' : '\u53f3\u952e\u6539\u4e3a\u8ba1\u5212\u5524\u9192\uff1a\u5148\u6512\u7740\uff0c\u6ee1\u8db3\u5524\u9192\u6761\u4ef6\u518d\u53d1\u3002'}`
@@ -5428,6 +5438,22 @@ const ChatCardView = ({
                   preview={composerAttachmentPreview}
                   onClose={() => setComposerAttachmentPreview(null)}
                 />
+              ) : null}
+
+              {showWakeNotice ? (
+                <div className={`composer-wake-notice${wakeTimerLeftUnavailable ? ' is-warning' : ''}`}>
+                  <span role="status">{text.wakeTimerLabel} · {nextWakeCondition}</span>
+                  <button
+                    type="button"
+                    className="composer-queued-send-action"
+                    onClick={() => {
+                      onPatchCard({ wakeTimerActive: false, wakeTimerAutoActivated: false })
+                      textareaRef.current?.focus()
+                    }}
+                  >
+                    {language === 'en' ? 'Turn off' : '关闭计划唤醒'}
+                  </button>
+                </div>
               ) : null}
 
               {hasWakeTimerBatch && !showsWakeTimerEmptyState ? (

@@ -4223,6 +4223,8 @@ button.idle-archive-row:focus-visible {
   display: flex;
   flex: 1 1 0;
   min-height: 0;
+  /* Keep pinned prompt shadows inside the transcript, clear of the report above. */
+  overflow: clip;
 }
 
 .message-list {
@@ -4250,13 +4252,6 @@ button.idle-archive-row:focus-visible {
   container-name: chat-empty-state;
 }
 
-.message-transcript-shell {
-  position: relative;
-  display: flex;
-  flex: 1 1 0;
-  min-height: 0;
-}
-
 .message-transcript-shell > .message-list {
   flex: 1 1 auto;
 }
@@ -4264,14 +4259,14 @@ button.idle-archive-row:focus-visible {
 .message-sticky-overlay {
   position: absolute;
   top: 0;
-  right: 0;
-  left: 0;
-  z-index: 4;
-  padding:
-    10px
-    var(--message-list-pad-right)
-    0
-    var(--message-list-pad-left);
+  right: var(--message-list-pad-right);
+  left: var(--message-list-pad-left);
+  z-index: 3;
+  display: flex;
+  justify-content: flex-end;
+  container-type: inline-size;
+  padding: 10px var(--message-list-pad-right) 0 var(--message-list-pad-left);
+  background: var(--panel-strong);
   pointer-events: none;
 }
 
@@ -6138,18 +6133,6 @@ button.idle-archive-row:focus-visible {
   text-align: center;
 }
 
-.message-sticky-overlay {
-  position: absolute;
-  top: 0;
-  right: var(--message-list-pad-right);
-  left: var(--message-list-pad-left);
-  z-index: 3;
-  display: flex;
-  justify-content: flex-end;
-  container-type: inline-size;
-  pointer-events: none;
-}
-
 .message-sticky-jump-target {
   position: relative;
   z-index: 1;
@@ -6176,14 +6159,9 @@ button.idle-archive-row:focus-visible {
 .message-sticky-overlay::before {
   content: '';
   position: absolute;
-  inset: -10px 0 -14px;
-  background:
-    linear-gradient(
-      180deg,
-      color-mix(in srgb, var(--panel-strong) 98%, transparent) 0%,
-      color-mix(in srgb, var(--panel-strong) 90%, transparent) 72%,
-      transparent 100%
-    );
+  inset: 100% 0 auto;
+  height: 1rem;
+  background: linear-gradient(var(--panel-strong) 0.3rem, transparent);
 }
 
 .message-sticky-shell {
@@ -10298,16 +10276,6 @@ body.is-col-resizing .column-resize-handle::after {
   border-color: rgba(226, 234, 255, 0.08);
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16);
   color: var(--ink-1);
-}
-
-:root[data-theme='dark'] .message-sticky-overlay::before {
-  background:
-    linear-gradient(
-      180deg,
-      color-mix(in srgb, var(--panel-strong) 96%, transparent) 0%,
-      color-mix(in srgb, var(--panel-strong) 84%, transparent) 72%,
-      transparent 100%
-    );
 }
 
 :root[data-theme='dark'] .message-user.is-sticky-anchor {

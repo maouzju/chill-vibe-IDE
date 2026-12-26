@@ -6609,6 +6609,49 @@ for (const theme of ['dark', 'light'] as const) {
     })
   })
 
+  test(`sticky prompt leaves the repeat loop panel intact in ${theme} theme`, async ({ page }) => {
+    const state = createMockState()
+    state.settings.theme = theme
+    state.settings.repeatLoopEnabled = true
+    state.columns[0]!.cards[0] = {
+      ...state.columns[0]!.cards[0]!,
+      title: '检查关卡设计',
+      repeatLoopActive: true,
+      repeatLoopRemaining: 7,
+      repeatLoopBatch: {
+        historyKey: 'fourth', completed: 3, finished: false,
+        results: ['检查了路线。', '调整了金币位置。', '验证了传送门。'].map(reply => ({ reply })),
+      },
+      messages: [
+        { id: 'ask', role: 'user', content: '接着按前面说的思路迭代关卡，多试几轮。', createdAt: '2026-12-15T12:00:00.000Z' },
+        { id: 'reply', role: 'assistant', content: '沿着河岸走到桥头，检查能否拿到对岸的金币。\n\n'.repeat(60), createdAt: '2026-12-15T12:01:00.000Z' },
+      ],
+    }
+    await page.setViewportSize({ width: 640, height: 720 })
+    await mockAppApis(page, { state })
+    await page.goto(appUrl)
+    const panel = page.locator('.repeat-loop-report')
+    const list = page.locator('.message-list').first()
+    const pinned = page.locator('.message-sticky-jump-target')
+    await expect(panel).toBeVisible()
+    await list.evaluate(node => { node.scrollTop = 0 })
+    await expect(pinned).toHaveCount(0)
+    // Only compare whole pixels inside the panel. Rounding outwards includes the scrolling text below.
+    const box = (await panel.boundingBox())!
+    const panelClip = { ...box, height: Math.floor(box.y + box.height) - box.y }
+    const before = await page.screenshot({ clip: panelClip, animations: 'disabled' })
+    await list.evaluate(node => { node.scrollTop = 240 })
+    await expect(pinned).toBeVisible()
+    const after = await page.screenshot({ clip: panelClip, animations: 'disabled' })
+    expect(after.equals(before)).toBe(true)
+    const clip = { ...box, height: box.height + 70 }
+    await expect(page).toHaveScreenshot(`repeat-loop-pinned-${theme}.png`, { clip })
+    await panel.locator('.repeat-loop-heading').click()
+    await expect(panel.locator('.repeat-loop-row')).toHaveCount(3)
+    await pinned.click()
+    await expect(pinned).toHaveCount(0)
+  })
+
   test(`repeat loop results stay in one panel in ${theme} theme`, async ({ page }) => {
     const state = createMockState()
     state.settings.theme = theme

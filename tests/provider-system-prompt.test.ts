@@ -5369,6 +5369,19 @@ test('Codex continues on the same root while agents work and survives the last c
         reply({ method: 'turn/started', params: { threadId: 'thread-root', turn: { id: 'quick' } } })
         reply({ method: 'turn/completed', params: { threadId: 'thread-root', turn: { id: 'quick', status: 'completed' } } })
         reply({ id, result: { turn: { id: 'quick' } } })
+      } else if (method === 'turn/start' && params.input[0].text === 'before') {
+        reply({ id, result: { turn: { id: 'before' } } })
+      } else if (method === 'turn/steer' && params.expectedTurnId === 'before' && params.input[0].text === 'race') {
+        reply({ method: 'turn/completed', params: { threadId: 'thread-root', turn: { id: 'before', status: 'completed' } } })
+        reply({ id, error: { message: 'no active turn' } })
+      } else if (method === 'turn/start' && params.input[0].text === 'invalid') {
+        reply({ id, result: { turn: { id: 'must-not-start' } } })
+      } else if (method === 'turn/start' && params.input[0].text === 'race') {
+        reply({ id, result: { turn: { id: 'ending' } } })
+        reply({ method: 'turn/started', params: { threadId: 'thread-root', turn: { id: 'ending' } } })
+      } else if (method === 'turn/steer' && params.expectedTurnId === 'ending' && params.input[0].text === 'first') {
+        reply({ id, error: { message: 'no active turn' } })
+        setTimeout(() => reply({ method: 'turn/completed', params: { threadId: 'thread-root', turn: { id: 'ending', status: 'completed' } } }), 20)
       } else if (method === 'turn/start' && params.threadId === 'thread-root' && params.input.length === 1 && params.input[0].text === 'first') {
         reply({ method: 'turn/completed', params: { threadId: 'thread-child', turn: { id: 'child', status: 'completed' } } })
         reply({ id, result: { turn: { id: 'next' } } })
@@ -5408,6 +5421,11 @@ test('Codex continues on the same root while agents work and survives the last c
       assert.equal(await Promise.race([send('reject'), timeout]), false)
       // A delayed acknowledgement must not reactivate a turn that already ended.
       assert.equal(await Promise.race([send('quick'), timeout]), true)
+      // The turn can finish after we write steer but before Codex accepts the input.
+      assert.equal(await Promise.race([send('before'), timeout]), true)
+      // Rejection alone cannot authorize a second delivery while the turn is still running.
+      assert.equal(await Promise.race([send('invalid'), timeout]), false)
+      assert.equal(await Promise.race([send('race'), timeout]), true)
       assert.deepEqual(await Promise.race([Promise.all([send('first'), send('second')]), timeout]), [true, true])
       await Promise.race([completed, timeout])
       assert.deepEqual(errors, [])

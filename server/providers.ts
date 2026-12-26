@@ -2791,6 +2791,8 @@ const buildCodexTurnStartParams = (
       }),
 })
 
+class CodexRpcRejection extends Error {}
+
 const launchCodexAppServerRun = async (
   request: ChatRequest,
   sink: StreamSink,
@@ -3208,7 +3210,7 @@ const launchCodexAppServerRun = async (
   // 被否决：只改 reducer 保留 sessionId 但仍硬杀——硬杀不写 turn_aborted、悬空 function_call 能否
   //   resume 本地零样本，没实证不赌。
   let activeTurnId: string | null = null
-  let completedRoot: { sessionId: string } | undefined
+  let completedRoot: { sessionId: string; turnId: string | null } | undefined
   let interruptFallbackKillTimer: ReturnType<typeof setTimeout> | undefined
   let codexInterruptRequested = false
   // 回合中插话：Codex app-server 的 turn/steer（expectedTurnId 是服务端前置校验，回合对不上直接拒）。
@@ -3231,6 +3233,7 @@ const launchCodexAppServerRun = async (
     }
   }
 
+  let notifyRootCompletion: (() => void) | undefined
   const injectMessage = async (message: MidTurnMessage) => {
     if (finished || codexInterruptRequested || manualCompactRequest || !emittedSessionId ||
         (!activeTurnId && completedRoot?.sessionId !== emittedSessionId)) {
@@ -3243,35 +3246,44 @@ const launchCodexAppServerRun = async (
       paths,
     )
     if (!input.length || finished || codexInterruptRequested || !emittedSessionId) return false
-    if (!activeTurnId) {
-      if (completedRoot?.sessionId !== emittedSessionId || !agentStatusTracker.hasRunningAgents()) return false
-      // 2026-12-27：根回合 01:22:42 已完成，仍等子任务时两次追发都无法 steer。
-      // 同进程沿用原线程设置，只交新输入。写入前撤销旧收尾，避免最后一个子任务
-      // 在 turn/started 之前返回时关掉整个进程。拒收才恢复原来的完成判定。
-      const previousCompletion = completedRoot
-      agentStatusTracker.markRootTurnStarted()
+    if (activeTurnId) {
+      const expectedTurnId = activeTurnId
       try {
-        const result = await sendRequest('turn/start', { threadId: emittedSessionId, input })
-        const turnId = isRecord(result) ? readString(readRecord(result, 'turn') ?? {}, 'id') : undefined
-        // 通知可能先于 RPC 回执到达，不能复活已经结束的回合。
-        if (turnId && completedRoot === previousCompletion && !finished) beginRootTurn(turnId)
+        // 不设确认超时。回执慢不代表被拒，重发会重复投递。
+        await sendRequest('turn/steer', { threadId: emittedSessionId, expectedTurnId, input })
         return true
-      } catch {
-        if (!finished && !activeTurnId && agentStatusTracker.markRootTurnCompleted() === 'finish') finishWithDone()
-        return false
+      } catch (error) {
+        // 2026-12-27 复现：steer 写入和 CLI 拒收之间根回合已结束。
+        // 仅对确认拒收且原回合正常完成的输入接续，断管或停止时不重发。
+        if (!(error instanceof CodexRpcRejection) || finished || codexInterruptRequested) return false
+        // 拒收也可能先于完成通知。插话已串行化，最多一个等待者，超时仍按拒收处理。
+        if (activeTurnId === expectedTurnId && agentStatusTracker.hasRunningAgents()) {
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, 250)
+            notifyRootCompletion = () => {
+              clearTimeout(timer)
+              resolve()
+            }
+          })
+          notifyRootCompletion = undefined
+        }
+        if (finished || codexInterruptRequested || activeTurnId || completedRoot?.turnId !== expectedTurnId) return false
       }
     }
+    if (completedRoot?.sessionId !== emittedSessionId || !agentStatusTracker.hasRunningAgents()) return false
+    // 2026-12-27：根回合 01:22:42 已完成，仍等子任务时两次追发都无法 steer。
+    // 同进程沿用原线程设置，只交新输入。写入前撤销旧收尾，避免最后一个子任务
+    // 在 turn/started 之前返回时关掉整个进程。拒收才恢复原来的完成判定。
+    const previousCompletion = completedRoot
+    agentStatusTracker.markRootTurnStarted()
     try {
-      // 不设确认超时（2026-11-21 审计）：请求已写进 stdin，超时不等于被拒；按失败退回
-      // 「排队+打断」会让同一条消息到达两次并打断子 agent。服务端拒收或进程结束
-      // （rejectPendingRequests）仍会如实返回 false。
-      await sendRequest('turn/steer', {
-        threadId: emittedSessionId,
-        expectedTurnId: activeTurnId,
-        input,
-      })
+      const result = await sendRequest('turn/start', { threadId: emittedSessionId, input })
+      const turnId = isRecord(result) ? readString(readRecord(result, 'turn') ?? {}, 'id') : undefined
+      // 通知可能先于 RPC 回执到达，不能复活已经结束的回合。
+      if (turnId && completedRoot === previousCompletion && !finished) beginRootTurn(turnId)
       return true
     } catch {
+      if (!finished && !activeTurnId && agentStatusTracker.markRootTurnCompleted() === 'finish') finishWithDone()
       return false
     }
   }
@@ -3652,7 +3664,7 @@ const launchCodexAppServerRun = async (
 
         if (pending) {
           pendingRequests.delete(id)
-          pending.reject(new Error(errorMessage))
+          pending.reject(new CodexRpcRejection(errorMessage))
           return
         }
 
@@ -3784,6 +3796,8 @@ const launchCodexAppServerRun = async (
 
       if (method === 'turn/completed' && !manualCompactRequest) {
         stopObserving?.()
+        notifyRootCompletion?.()
+        const turnId = sourceTurn ?? activeTurnId
         activeTurnId = null
         if (agentStatusTracker.markRootTurnCompleted() === 'finish') {
           finishWithDone()
@@ -3795,7 +3809,7 @@ const launchCodexAppServerRun = async (
           const turnStatus = completedTurn ? readString(completedTurn, 'status') : undefined
           const sessionId = readString(params, 'threadId') ?? emittedSessionId
           completedRoot = sessionId && (turnStatus === 'completed' || turnStatus === undefined)
-            ? { sessionId }
+            ? { sessionId, turnId }
             : undefined
           syncAgentWorkState()
         }

@@ -58,7 +58,7 @@ export const delegationInstruction = (parent: ChatRequest) => {
 // which account pays for an explicitly routed task.
 export const getDelegationProfile = (settings: AppSettings, provider: Provider, id?: string) => {
   const profile = getCardPinnedProviderProfile(settings, provider, id)
-  if (!profile || settings.providerProfiles[provider].profiles.filter(p => p.id === id).length !== 1) return undefined
+  if (!profile || profile.id !== id || settings.providerProfiles[provider].profiles.filter(p => p.id === id).length !== 1) return undefined
   return profile
 }
 

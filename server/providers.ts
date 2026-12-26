@@ -989,7 +989,7 @@ const resolveProviderRuntimeCore = async (
     // account. A membership uses Codex's official endpoint, never saved API fields.
     if (options.agentEngine && !localEntry) {
       const binding = settings.modelPickerCustomModels.find(e => e.provider === provider && e.model === options.model?.trim() && e.profileId)
-      const explicit = options.profileId?.trim() || binding?.profileId
+      const explicit = options.profileId || binding?.profileId
       const id = explicit || settings.providerProfiles[provider].activeProfileId
       const profile = getDelegationProfile(settings, provider, id)
       if (!profile || (!explicit && !isCliRoutingEnabledFor(settings, provider))) throw new Error('Invalid Pi profile')

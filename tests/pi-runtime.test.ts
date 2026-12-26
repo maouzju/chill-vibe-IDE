@@ -85,7 +85,9 @@ test('Pi uses only the explicitly resolved key and matching protocol, never host
       apiKey: 'chosen',
       api: 'openai-completions',
     })
-    for (const profileId of ['stale', 'member']) {
+    await assert.rejects(resolveProviderRuntime('codex', { ...route, profileId: ' selected ' }), /Pi/)
+    settings.providerProfiles.codex.profiles.push({ id: ' selected ', name: 'collision', apiKey: 'different', baseUrl: 'http://localhost:4444/v1' })
+    for (const profileId of ['stale', 'member', ' selected ', '   ']) {
       await assert.rejects(resolveProviderRuntime('codex', { ...route, profileId }), /Pi/)
     }
     await assert.rejects(resolveProviderRuntime('codex', { ...route, localModelId: 'missing' }), /Pi/)

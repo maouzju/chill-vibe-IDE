@@ -41,6 +41,7 @@ import {
   registerArchive,
   unregisterArchive,
   readArchiveRegister,
+  readHiddenHistoryIds,
   revealInternalSessionHistorySession,
 } from './session-history-catalog.js'
 import {
@@ -3056,6 +3057,11 @@ const saveStateToDataDir = async (
     console.warn('[state-store] Failed to persist compacted card history:', error)
   })
   const sanitizedState = sanitizeStateResult(state, { writingHistoryFiles: true }).state
+  // 删除前排队的完整快照也可能迟到。必须在写正文前过滤，否则会重建文件并解除搜索隐藏。
+  if (sanitizedState.sessionHistory.length) {
+    const hidden = await readHiddenHistoryIds(dataDir)
+    sanitizedState.sessionHistory = sanitizedState.sessionHistory.filter(row => !hidden.has(row.id))
+  }
   // 旧窗口保存的整份状态可能缺少刚登记的分区。漏项不代表取消归档；
   // 只有显式恢复、重置或快照失效时才移除，不能仅凭活动列 ID 推断恢复成功。
   if (!options.allowEmptyOverwrite) {
@@ -3221,9 +3227,14 @@ export const loadStateForRenderer = async (): Promise<AppStateLoadResponse> => {
   // sending it to the renderer so packaged startup does not clone extra data.
   const manual = new Set((await readArchiveRegister(dataDir).catch(() => []))
     .filter(row => row.entry.archiveKind === 'manual').map(row => row.entry.id))
+  // 2026-12 冷启动复现：删除正文后若最后一次保存中断，旧 state.json 仍有预览。
+  // 只按记录 ID 过滤，不能连同一原生会话之后新关闭的记录一起隐藏。
+  const hidden = await readHiddenHistoryIds(dataDir)
   const trimmedRendererState = {
     ...rendererState,
-    sessionHistory: renderSessionHistoryForRenderer(rendererState.sessionHistory.filter(row => !manual.has(row.id))),
+    sessionHistory: renderSessionHistoryForRenderer(
+      rendererState.sessionHistory.filter(row => !manual.has(row.id) && !hidden.has(row.id)),
+    ),
   }
 
   return {
@@ -3384,7 +3395,7 @@ export const finishArchiveRestore = (receipt: ArchiveRestoreReceipt, dataDir = g
       const prefix = await loadCompactedCardHistorySnapshot(dataDir, cardId)
       await verifyRestoredMessages(source.messages.slice(0,-tail.length), prefix?.messages ?? [], dataDir)
     }
-    await deleteSessionHistoryEntry({ entryId, provider:source.provider, sessionId:source.sessionId },dataDir)
+    await deleteHistoryUnderLock({ entryId, provider:source.provider, sessionId:source.sessionId },dataDir)
   })
 
 const dockHash = (text: string) => createHash('sha256').update(text).digest('hex')
@@ -3598,6 +3609,10 @@ export const prepareIdleArchive = async (request: IdleArchiveRequest, dataDir = 
 export const loadSessionHistoryEntry = async (request: InternalSessionHistoryLoadRequest) => {
   const dataDir = getAppDataDir()
   const sidecarEntry = await readSessionHistorySidecarEntry(request.entryId, dataDir)
+  // 最后一条删掉后内存索引为空，旧盘面可能还留着它的预览。禁止用预览恢复已删记录。
+  if (!sidecarEntry && (await readHiddenHistoryIds(dataDir)).has(request.entryId)) {
+    throw new Error(`Session history entry not found: ${request.entryId}`)
+  }
   // A missing sidecar is a legacy/corruption case, not permission to read all
   // archived transcripts. The state index still carries the entry metadata and
   // preview; returning that bounded fallback keeps recovery usable without
@@ -3653,12 +3668,13 @@ export const loadSessionHistoryEntry = async (request: InternalSessionHistoryLoa
 export const deleteSessionHistoryEntry = async (
   request: InternalSessionHistoryDeleteRequest,
   dataDir = getAppDataDir(),
+) => withWriteLock(() => deleteHistoryUnderLock(request, dataDir))
+
+const deleteHistoryUnderLock = async (
+  request: InternalSessionHistoryDeleteRequest,
+  dataDir: string,
 ) => {
   const parsed = internalSessionHistoryDeleteRequestSchema.parse(request)
-  if (/^idle-[a-zA-Z0-9-]+$/.test(parsed.entryId)) {
-    await rm(path.join(idleBackupDir(dataDir), parsed.entryId + '.json'), {force:true})
-  }
-  await unregisterArchive(parsed.entryId, dataDir)
   const candidates = [getSessionHistoryEntryFilePath(parsed.entryId, dataDir)]
   if (path.basename(parsed.entryId) === parsed.entryId) {
     // Builds before the base64url naming scheme wrote `<entryId>.json`. Only a
@@ -3666,9 +3682,20 @@ export const deleteSessionHistoryEntry = async (
     candidates.push(path.join(getSessionHistoryDirPath(dataDir), `${parsed.entryId}.json`))
   }
 
+  // 旧版裸 ID 可能恰好是另一条记录的编码文件名。两种命名都核对正文归属再删除。
   for (const filePath of candidates) {
-    await rm(filePath, { force: true })
+    const content = await readFile(filePath, 'utf8').catch(error => {
+      if (error.code !== 'ENOENT') throw error
+      return null
+    })
+    if (content !== null && JSON.parse(content)?.id === parsed.entryId) {
+      await rm(filePath, { force: true })
+    }
   }
+  if (/^idle-[a-zA-Z0-9-]+$/.test(parsed.entryId)) {
+    await rm(path.join(idleBackupDir(dataDir), parsed.entryId + '.json'), {force:true})
+  }
+  await unregisterArchive(parsed.entryId, dataDir)
 
   await hideInternalSessionHistoryEntries({
     entryId: parsed.entryId,

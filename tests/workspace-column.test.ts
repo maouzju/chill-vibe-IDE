@@ -543,7 +543,7 @@ describe('session history entry context menu wiring', () => {
       'internal history rows should open the archive context menu on right click',
     )
     assert.match(source, /onClick=\{confirmArchiveHistoryEntry\}/)
-    assert.doesNotMatch(source, /onClick=\{confirmDeleteHistoryEntry\}/)
+    assert.match(source, /onClick=\{confirmDeleteHistoryEntry\}/)
     assert.match(
       source,
       /historyEntryMenuRef\.current\?\.contains\(event\.target as Node\)\s*\)\s*\{\s*return/,

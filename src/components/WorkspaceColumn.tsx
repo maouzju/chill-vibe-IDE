@@ -261,6 +261,7 @@ type WorkspaceColumnProps = {
   onRemoveRecentWorkspaces: (paths: string[]) => void
   sessionHistory: SessionHistoryEntry[]
   onRestoreSession: (entryId: string, hit?: SessionHistoryHit, archived?: boolean) => void
+  onDeleteHistoryEntry?: (entry: SessionHistoryEntry) => Promise<void>
   onArchiveHistoryEntry?: (entry: SessionHistoryEntry) => Promise<void>
   onImportExternalSession: (entry: SessionHistoryEntry) => void
   cardRecoveryStatuses?: ReadonlyMap<string, CardRecoveryStatus>
@@ -349,6 +350,7 @@ const WorkspaceColumnView = ({
   onRemoveRecentWorkspaces,
   sessionHistory,
   onRestoreSession,
+  onDeleteHistoryEntry,
   onArchiveHistoryEntry,
   onImportExternalSession,
   cardRecoveryStatuses,
@@ -455,9 +457,12 @@ const WorkspaceColumnView = ({
     setHistoryEntryMenuPosition(null)
   }, [])
 
+  const [historyBusy, setHistoryBusy] = useState(false)
+  const canArchive = (entry: SessionHistoryEntry) => !entry.archiveKind && !entry.id.startsWith('idle-')
+
   const handleHistoryEntryContextMenu = useCallback(
     (event: MouseEvent<HTMLElement>, entry: SessionHistoryEntry) => {
-      if (!onArchiveHistoryEntry || entry.archiveKind || entry.id.startsWith('idle-')) {
+      if (historyBusy || (!onDeleteHistoryEntry && !(onArchiveHistoryEntry && canArchive(entry)))) {
         event.preventDefault()
         return
       }
@@ -467,31 +472,33 @@ const WorkspaceColumnView = ({
       setHistoryEntryMenu({ entry, x: event.clientX, y: event.clientY })
       setHistoryEntryMenuPosition({ left: event.clientX, top: event.clientY })
     },
-    [onArchiveHistoryEntry],
+    [historyBusy, onDeleteHistoryEntry, onArchiveHistoryEntry],
   )
 
-  const confirmArchiveHistoryEntry = useCallback(async () => {
+  const confirmHistoryAction = async (action: 'archive' | 'delete') => {
     const entry = historyEntryMenu?.entry
     closeHistoryEntryMenu()
+    const deleting = action === 'delete'
+    const run = deleting ? onDeleteHistoryEntry : onArchiveHistoryEntry
+    if (!entry || !run || historyBusy) return
+    const confirm = deleting ? archiveText.confirmDelete : text.archiveSessionHistoryEntryConfirm
+    if (!window.confirm(confirm(entry.title))) return
 
-    if (!entry || !onArchiveHistoryEntry) {
-      return
-    }
-
-    if (!window.confirm(text.archiveSessionHistoryEntryConfirm(entry.title))) {
-      return
-    }
-
-    setArchiveNote(archiveText.archiving)
+    setHistoryBusy(true)
+    setArchiveNote(deleting ? archiveText.deleting : archiveText.archiving)
     try {
-      await onArchiveHistoryEntry(entry)
+      await run(entry)
       setCatalogSessions(current => removeSessionHistoryEntryById(current, entry.id))
       setArchiveRevision(n => n + 1)
-      setArchiveNote(archiveText.success)
+      setArchiveNote(deleting ? archiveText.deleted : archiveText.success)
     } catch {
-      setArchiveNote(archiveText.failure)
+      setArchiveNote(deleting ? archiveText.deleteFailed : archiveText.failure)
+    } finally {
+      setHistoryBusy(false)
     }
-  }, [closeHistoryEntryMenu, historyEntryMenu, onArchiveHistoryEntry, text, archiveText])
+  }
+  const confirmArchiveHistoryEntry = () => confirmHistoryAction('archive')
+  const confirmDeleteHistoryEntry = () => confirmHistoryAction('delete')
 
   useEffect(() => {
     if (!historyEntryMenu) {
@@ -1291,6 +1298,7 @@ const WorkspaceColumnView = ({
                       key={entry.id}
                       type="button"
                       className={`session-history-item is-${getSessionHistoryLifecycle(entry)}`}
+                      disabled={historyBusy}
                       title={entry.title}
                       onMouseDown={(event) => handleRestoreSessionHistoryPress(event, entry.id)}
                       onClick={() => handleRestoreSessionHistoryClick(entry.id)}
@@ -1319,6 +1327,7 @@ const WorkspaceColumnView = ({
                         <button
                           type="button"
                           className="session-history-hit"
+                          disabled={historyBusy}
                           title={text.historyJumpToMessage}
                           onMouseDown={(event) => handleRestoreSessionHistoryPress(event, entry.id, hit)}
                           onClick={() => handleRestoreSessionHistoryClick(entry.id, hit)}
@@ -1381,13 +1390,16 @@ const WorkspaceColumnView = ({
                 className="pane-tab-context-menu session-history-context-menu"
                 style={{ left: historyEntryMenuPosition.left, top: historyEntryMenuPosition.top }}
               >
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={confirmArchiveHistoryEntry}
-                >
-                  {text.archiveSessionHistoryEntry}
-                </button>
+                {onArchiveHistoryEntry && canArchive(historyEntryMenu.entry) && (
+                  <button type="button" role="menuitem" onClick={confirmArchiveHistoryEntry}>
+                    {text.archiveSessionHistoryEntry}
+                  </button>
+                )}
+                {onDeleteHistoryEntry && (
+                  <button type="button" role="menuitem" className="is-danger" onClick={confirmDeleteHistoryEntry}>
+                    {archiveText.deleteEntry}
+                  </button>
+                )}
               </div>,
               document.body,
             )

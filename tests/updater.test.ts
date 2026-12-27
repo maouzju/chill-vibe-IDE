@@ -37,6 +37,25 @@ test('download gate rejects same and older release URLs even when the check clai
   assert.equal(updaterCore.isAllowedUpdateDownloadUrl(url('v1.2.10'), '1.2.3'), true)
 })
 
+test('asset filename versions agree with the release even when the tag is newer', () => {
+  const base = 'https://github.com/' + updaterCore.GITHUB_REPO + '/releases/download/v1.2.4/'
+  for (const [file, allowed] of [
+    ['Chill.Vibe-1.2.3-win.zip', false],
+    ['App-v1%2E2%2E3.dmg', false],
+    ['App-1.2.5-win.zip', false],
+    ['App-1.2.4-win-stable.zip', true],
+    ['App%20Setup%201.2.4.exe', true],
+    ['update.zip', true],
+  ] as const) {
+    const url = base + file
+    assert.equal(updaterCore.isAllowedUpdateDownloadUrl(url, '1.2.3'), allowed, file)
+    const result = parseReleaseResponse({
+      tag_name: 'v1.2.4', assets: [{ name: file, browser_download_url: url }],
+    }, '1.2.3', file.endsWith('.dmg') ? 'darwin' : 'win32')
+    assert.equal(Boolean(result.assetUrl), allowed, file)
+  }
+})
+
 test('reuse a completed update only when the official digest matches', async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'cv-reuse-'))
   try {

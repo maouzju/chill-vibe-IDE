@@ -225,13 +225,22 @@ export function isAllowedUpdateDownloadUrl(assetUrl: string, currentVersion: str
   // ['', owner, repo, 'releases', 'download', tag, file]
   if (segments.length !== 7 || segments[0] !== '') return false
   const [, owner, repo, releases, download, tag, file] = segments
+  let filename: string
+  try {
+    filename = decodeURIComponent(file)
+  } catch {
+    return false
+  }
+  // A newer release can accidentally carry a previous build. Unversioned names rely on the tag.
+  const versions = filename.match(/\d+\.\d+\.\d+/g) ?? []
   return (
     `${owner}/${repo}`.toLowerCase() === GITHUB_REPO.toLowerCase() &&
     releases === 'releases' &&
     download === 'download' &&
     isNewerVersion(tag, currentVersion) &&
     (!expectedVersion || parseVersionTag(tag) === expectedVersion) &&
-    Boolean(file)
+    Boolean(filename) && !/[\\/]/.test(filename) &&
+    versions.every(version => version === parseVersionTag(tag))
   )
 }
 

@@ -775,3 +775,5 @@ A living list of traps that have wasted time before. **When you hit a new pitfal
 - **579 · 聊天上下文计量**：项目规则文件大小、宿主生成文字、上游实际输入及缓存计费是四个口径。先跑 Codex 会在沙箱用户目录写入内置技能，同目录再测其他 CLI 会多出交叉索引。用 scripts/probe-chat-context.mjs 逐家隔离测首轮和续聊，并统计内嵌在 input 的工具。
 
 - **580 · Pi 会员回环验证**：Windows 同时传 Path 和 PATH 可能绕过测试入口，Pi 启动也会替换全局 fetch。只传一条受限搜索路径，先断言 Pi 命令指向临时入口，再禁用外连并核对本机接收的凭据和请求数。守卫见 probe-pi-desktop.mts 的 CV_PI_MEMBER_CLI 模式。
+
+- **581 · Pi 上下文**：Pi 1.12.0 的内置模型窗口可能只是基础值。仅改百分比会让引擎提前压缩，交接还可能被旧卡窗口截断。用同一个有效窗口注册模型和计算交接预算，旧卡只扣已用量，以真实 get_state 和重启回环验证。

@@ -7,7 +7,7 @@ import { chatRequestSchema, type ChatMessage } from '../shared/schema.ts'
 import { resolveChatRequestPayloadForCard } from '../src/chat-request-seeding.ts'
 import { createArchiveRecallRuntimeOverrides, launchWithTransferArchive } from '../server/archive-recall.ts'
 import { callArchiveRecallTool } from '../server/archive-recall-mcp.js'
-import { prepareModelTransfer } from '../server/model-transfer.ts'
+import { prepareModelTransfer, readCodexWindow } from '../server/model-transfer.ts'
 import { persistCompactedCardHistories } from '../server/compacted-card-history.ts'
 
 const createdAt = '2026-12-17T06:37:24.512Z'
@@ -185,6 +185,8 @@ test('window config is capped by the model; large and small windows preserve the
   await setLimit(872_000)
   const large = await prepareModelTransfer(req, env)
   assert.ok(large?.prompt.includes('TAIL') && !large.overflow.length)
+  const pi = await prepareModelTransfer({ ...req, agentEngine: 'pi' }, env, 828400)
+  assert.ok(pi?.prompt.includes('TAIL') && !pi.overflow.length)
   await setLimit(100_000)
   const small = await prepareModelTransfer(req, env)
   assert.ok(small && !small.prompt.includes('TAIL') && small.overflow[0]?.content.includes('TAIL'))
@@ -235,6 +237,9 @@ test('catch-up trusts the renderer suffix even for equal timestamps, and budgets
   assert.ok(!prepared.prompt.includes('START-ONLY') && !prepared.prompt.includes('OPENING-GOAL'))
   assert.ok(prepared.overflow.some(m=>m.content.includes('BIG-LOG')))
   assert.ok(prepared.prompt.includes('DECIDED-TO-KEEP') || prepared.overflow.some(m=>m.content.includes('DECIDED-TO-KEEP')))
+  const pi = { ...req, provider: 'codex' as const, agentEngine: 'pi' as const, model: models.codex }
+  assert.ok((await prepareModelTransfer(pi, env, 828400))?.prompt.includes('BIG-LOG'))
+  assert.ok(!(await prepareModelTransfer(pi, env, 200000))?.prompt.includes('BIG-LOG'))
   const resumed = {...req, model:'claude-opus-6', modelTransfer:{
     ...req.modelTransfer!, priorUsage:{size:1000000,used:190000},
   }}
@@ -468,3 +473,23 @@ for (const source of providers) for (const target of providers) {
     assert.equal(await createArchiveRecallRuntimeOverrides({...resumed,provider:source}),null)
   })
 }
+
+test('Pi window resolution ignores lookalikes, scoped settings and malformed catalogs', async () => {
+  const home = await mkdtemp(path.join(tmp, 'window-'))
+  const read = () => readCodexWindow('example', { CODEX_HOME: home })
+  const cache = path.join(home, 'models_cache.json')
+  const config = path.join(home, 'config.toml')
+  assert.equal(await read(), undefined)
+  await writeFile(cache, '{')
+  assert.equal(await read(), undefined)
+  const model = { context_window: 200000, max_context_window: 500000, effective_context_window_percent: 90 }
+  await writeFile(cache, JSON.stringify({ models: [{ ...model, slug: 'example-alt' }] }))
+  assert.equal(await read(), undefined)
+  await writeFile(cache, JSON.stringify({ models: [{ ...model, slug: 'example' }] }))
+  await writeFile(config, '[profiles.other]\nmodel_context_window = 500000\n')
+  assert.equal(await read(), 180000)
+  await writeFile(config, 'model_context_window = 100_000 # reduced\n')
+  assert.equal(await read(), 90000)
+  await writeFile(config, 'model_context_window = 999999\n')
+  assert.equal(await read(), 450000)
+})

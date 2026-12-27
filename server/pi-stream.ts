@@ -1,3 +1,4 @@
+import { piAnswerEnded } from './pi-sessions.js'
 import { engineText } from '../shared/i18n.js'
 import { randomUUID } from 'node:crypto'
 import type { ChatRequest, ProviderTurnUsage } from '../shared/schema.js'
@@ -81,7 +82,7 @@ export const createPiStream = (
   let finished = false
   let usage: ProviderTurnUsage | undefined
 
-  const addUsage = (raw: RecordValue) => {
+  const addUsage = (raw: RecordValue, source: 'assistant' | 'summary') => {
     const input = count(raw.input),
       output = count(raw.output)
     const read = count(raw.cacheRead),
@@ -98,7 +99,7 @@ export const createPiStream = (
       cacheReadTokens: (usage?.cacheReadTokens ?? 0) + read,
       cacheCreationTokens: (usage?.cacheCreationTokens ?? 0) + write,
     }
-    sink.onContextUsage?.({ used, size })
+    if (source === 'assistant') sink.onContextUsage?.({ used, size })
   }
 
   const tool = (event: RecordValue) => {
@@ -140,8 +141,9 @@ export const createPiStream = (
       })
       return
     }
-    const toolName = name === 'read' ? 'Read' : name === 'edit' ? 'Edit' : name === 'write' ? 'Write' : name || 'Pi'
-    const input = { ...args, file_path: args.path, old_string: args.oldText, new_string: args.newText }
+    const edits = name === 'edit' ? parts(args.edits).map(e => ({ old_string: e.oldText, new_string: e.newText })) : []
+    const toolName = edits.length ? 'MultiEdit' : name === 'read' ? 'Read' : name === 'edit' ? 'Edit' : name === 'write' ? 'Write' : name || 'Pi'
+    const input = { ...args, edits, file_path: args.path, old_string: args.oldText, new_string: args.newText }
     const files = buildClaudeEditedFiles(toolName, input)
     if (files.length) {
       sink.onActivity({ itemId, kind: 'edits', status: 'completed', files })
@@ -176,7 +178,7 @@ export const createPiStream = (
         if (message.role !== 'assistant') break
         reason = str(message.stopReason)
         error = str(message.errorMessage)
-        addUsage(piRecord(message.usage))
+        addUsage(piRecord(message.usage), 'assistant')
         finalText = parts(message.content)
           .filter((p) => p.type === 'text')
           .map((p) => str(p.text))
@@ -191,7 +193,7 @@ export const createPiStream = (
         break
       case 'compaction_end':
         if (event.result) {
-          addUsage(piRecord(piRecord(event.result).usage))
+          addUsage(piRecord(piRecord(event.result).usage), 'summary')
           sink.onActivity({
             itemId: prefix + 'compact:' + ++sequence,
             kind: 'compaction',
@@ -210,7 +212,7 @@ export const createPiStream = (
         finished = true
         if (event.aborted || reason === 'aborted') {
           sink.onError(engineText(en).interrupted)
-        } else if (error || (reason !== 'stop' && reason !== 'length') || !finalText.trim() || open.size) {
+        } else if (error || !piAnswerEnded(reason, finalText) || open.size) {
           sink.onError(error || (engineText(en).empty))
         } else {
           sink.onDone({ usage, turnStopReason: reason === 'length' ? 'max_tokens' : 'end_turn' })

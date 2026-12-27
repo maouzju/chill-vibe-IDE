@@ -190,7 +190,7 @@ import {
   createArchiveRecallRuntimeOverrides, getArchiveRecallInstruction, launchWithTransferArchive,
   type ArchiveRecallRuntimeOverrides,
 } from './archive-recall.js'
-import { prepareModelTransfer } from './model-transfer.js'
+import { prepareModelTransfer, readCodexWindow } from './model-transfer.js'
 import { applyClaudeWindowEnv, claudeCliModel, claudeLaunchModel, inferClaudeWindow } from './claude-context-window.js'
 import { createWorkspaceAdminRuntime } from './automation-board-session.js'
 import { createComputerUseRuntime } from './computer-use-runtime.js'
@@ -4250,7 +4250,11 @@ const launchProviderCore = async (
   }
 
   let archiveRecallRuntime: ArchiveRecallRuntimeOverrides | null = null
-  const transfer = await prepareModelTransfer(currentRequest, runtime.env)
+  // Pi 1.12.0 defaults to the catalog base (272k even with an 828.4k effective window).
+  // Resolve once for handoff and CLI compaction. Local names and Chat routes can alias unrelated models.
+  const piWindow = currentRequest.agentEngine === 'pi' && currentRequest.provider === 'codex' && !requestedLocalModelId
+    ? await readCodexWindow(currentRequest.model.trim(), runtime.env) : undefined
+  const transfer = await prepareModelTransfer(currentRequest, runtime.env, piWindow)
   try {
     archiveRecallRuntime = await createArchiveRecallRuntimeOverrides(currentRequest, transfer?.overflow)
   } catch (error) {
@@ -4286,7 +4290,7 @@ const launchProviderCore = async (
       ...shellInstructions(process.platform),
     ].join('\n')
     return launchWithTransferArchive(archiveRecallRuntime, sink, target => launchPiRun(prepared, target, {
-      command, runtime, instructions, attachmentPaths,
+      command, runtime, instructions, attachmentPaths, piWindow,
       mcpConfigs: [
         adminRuntime?.claudeMcpConfig, computerUseRuntime?.claudeMcpConfig,
         desktopControlRuntime?.claudeMcpConfig, jevRuntime?.claudeMcpConfig, archiveRecallRuntime?.claudeMcpConfig,

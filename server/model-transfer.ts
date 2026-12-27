@@ -229,32 +229,37 @@ const readEvidence = async (transfer: Transfer, messages: ChatMessage[], request
 // UTF-8 bytes bound text tokens conservatively. This is a send budget, never a usage reading.
 const inputCharacterLimit = 1_048_576
 const imageReserve = 4096
-const readBudget = async (request: ChatRequest, env: NodeJS.ProcessEnv) => {
+export const readCodexWindow = async (id: string, env: NodeJS.ProcessEnv) => {
+  const home = codexHome(env)
+  const [cache, config] = await Promise.all(['models_cache.json', 'config.toml'].map(name =>
+    readFile(path.join(home, name), 'utf8').catch(() => '')))
+  const models = parseRecord(cache)?.models
+  const model: unknown = Array.isArray(models) && models.find(m => record(m) && m.slug === id)
+  const positive = (n: unknown) => typeof n === 'number' && Number.isSafeInteger(n) && n > 0 ? n : undefined
+  const top = config.split(/^\s*\[/m, 1)[0]
+  const configured = positive(Number(/^\s*model_context_window\s*=\s*([\d_]+)\s*(?:#.*)?$/m.exec(top)?.[1]?.replaceAll('_', '')))
+  if (!record(model)) return
+  const base = positive(model.context_window)
+  if (!base) return
+  const max = positive(model.max_context_window) ?? base
+  const percent = Math.min(positive(model.effective_context_window_percent) ?? 95, 100)
+  return positive(Math.floor(Math.min(configured ?? base, max) * percent / 100))
+}
+
+const readBudget = async (request: ChatRequest, env: NodeJS.ProcessEnv, piWindow?: number) => {
   const reserve = Buffer.byteLength(request.systemPrompt) + request.attachments.length * imageReserve
   const prior = request.sessionId ? request.modelTransfer?.priorUsage : undefined
-  const remaining = (size: number) => Math.floor(Math.min(prior?.size ?? size, size) * 0.8) - reserve - (prior?.used ?? 0)
-  // Pi uses its own catalog and storage, not the machine's native model limits.
-  if (request.agentEngine) return remaining(128_000)
+  const available = (size: number) => Math.floor(size * 0.8) - reserve - (prior?.used ?? 0)
+  const remaining = (size: number) => available(Math.min(prior?.size ?? size, size))
+  // A parked Pi session may predate a window change. Its usage is still relevant,
+  // but the old capacity cannot override the window registered for this turn.
+  if (request.agentEngine) return piWindow ? available(piWindow) : remaining(128_000)
   if (request.provider === 'gemini') return remaining(GEMINI_CLI_TOKEN_LIMIT)
   if (request.provider === 'claude') {
     // 200k 只作为完全未知时的保守发送预算，不能封顶已知的大窗口或写回占用读数。
     return remaining(inferClaudeWindow(request.model ?? '', env) ?? prior?.size ?? 200_000)
   }
-  const home = codexHome(env)
-  const [cache, config] = await Promise.all(['models_cache.json', 'config.toml'].map(name =>
-    readFile(path.join(home, name), 'utf8').catch(() => '')))
-  const models = parseRecord(cache)?.models
-  const model: unknown = Array.isArray(models) && models.find(m => record(m) && m.slug === request.model)
-  const positive = (n: unknown) => typeof n === 'number' && Number.isSafeInteger(n) && n > 0 ? n : undefined
-  const top = config.split(/^\s*\[/m, 1)[0]
-  const configured = positive(Number(/^\s*model_context_window\s*=\s*([\d_]+)\s*(?:#.*)?$/m.exec(top)?.[1]?.replaceAll('_', '')))
-  let budget = 128_000
-  if (record(model)) {
-    const base = positive(model.context_window) ?? budget
-    const max = positive(model.max_context_window) ?? base
-    const percent = Math.min(positive(model.effective_context_window_percent) ?? 95, 100)
-    budget = Math.floor(Math.min(configured ?? base, max) * percent / 100)
-  }
+  const budget = await readCodexWindow(request.model, env) ?? 128_000
   return Math.min(inputCharacterLimit, remaining(budget))
 }
 
@@ -349,7 +354,7 @@ const pack = (entries: Entry[], budget: number, request: ChatRequest) => {
   return { transcript: parts.join('\n\n'), images, overflow }
 }
 
-export const prepareModelTransfer = async (request: ChatRequest, env: NodeJS.ProcessEnv = process.env) => {
+export const prepareModelTransfer = async (request: ChatRequest, env: NodeJS.ProcessEnv = process.env, piWindow?: number) => {
   const transfer = request.modelTransfer
   if (!transfer || Boolean(request.sessionId) !== Boolean(transfer.after)) return
   const earlier = await loadCompactedCardHistorySnapshot(getAppDataDir(), request.archiveRecallCardId ?? request.cardId)
@@ -363,7 +368,7 @@ export const prepareModelTransfer = async (request: ChatRequest, env: NodeJS.Pro
   if (!messages.length) return
   const [evidence, budget] = await Promise.all([
     readEvidence(transfer, messages, request, env),
-    readBudget(request, env),
+    readBudget(request, env, piWindow),
   ])
   const entries = messages.map(m => formatEntry(m, evidence.get(m.meta?.provider + ':' + toolId(m))))
   const wrap = (text: string) => (request.prompt.startsWith('/persistent ') ? '/persistent ' : '') +

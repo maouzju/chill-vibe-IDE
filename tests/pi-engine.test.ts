@@ -163,6 +163,8 @@ test('a completed Pi session must not auto-continue after a lost final event', a
     })
     await writeFile(file, end + '\n' + JSON.stringify({ type: 'model_change' }))
     assert.equal(await getNativeTurnCompletion('gemini', id), 'completed')
+    await writeFile(file, end.replace('"stop"', '"length"'))
+    assert.equal(await getNativeTurnCompletion('gemini', id), 'completed')
     await writeFile(file, end + '\n' + JSON.stringify({ type: 'message', message: { role: 'user', content: [] } }))
     assert.equal(await getNativeTurnCompletion('gemini', id), 'incomplete')
     await writeFile(file, end + '\n{"type":"mes')

@@ -29,6 +29,10 @@ Object.assign(process.env, {
 })
 await mkdir(process.env.CODEX_HOME!)
 await mkdir(process.env.CLAUDE_CONFIG_DIR!)
+await writeFile(path.join(process.env.CODEX_HOME!, 'config.toml'), 'model_context_window = 1_000_000\n')
+await writeFile(path.join(process.env.CODEX_HOME!, 'models_cache.json'), JSON.stringify({ models: [{
+  slug: 'gpt-6.3-astra', context_window: 272000, max_context_window: 872000, effective_context_window_percent: 95,
+}] }))
 await writeFile(path.join(workspacePath, 'AGENTS.md'), 'PROJECT_MARKER')
 await mkdir(path.join(workspacePath, '.pi', 'extensions'), { recursive: true })
 await writeFile(
@@ -93,6 +97,10 @@ const server = createServer(async (req, res) => {
           tasks:[{model:'claude-opus-5-6',profileId:'claude',prompt:'child-probe-marker'}]
         })}
         : { name: 'mcp__chill_vibe_agents__list_profiles', arguments: JSON.stringify({ provider: 'claude' }) }
+      : failure === 'edit-many'
+        ? { name: 'edit', arguments: JSON.stringify({ path: 'example.txt', edits: [
+          { oldText: '文件', newText: '编辑' }, { oldText: '正常', newText: '成功' },
+        ] }) }
       : failure === 'write-valid'
         ? { name: 'write', arguments: JSON.stringify({ path: 'example.txt', content: '文件正常' }) }
         : failure === 'write-outside'
@@ -269,6 +277,7 @@ try {
     assert.equal(first.deltas, first.text)
     assert.ok(first.sessionId?.startsWith('pi-'))
     assert.ok(first.usage?.used)
+    if (agentEngine === 'pi' && provider === 'codex') assert.equal(first.usage.size, 828400)
     const wire = seen.at(-1)!
     assert.ok(wire.url.includes(endpoint), wire.url.replaceAll(secret, 'REDACTED'))
     assert.ok(wire.key && !wire.body.includes(secret))
@@ -318,6 +327,11 @@ try {
   const edits = await run({ prompt: 'TOOL_PROBE' })
   assert.ok(edits.activities.some((a) => a.kind === 'edits' && a.files.some((f) => f.path === 'example.txt')))
   assert.equal(await readFile(path.join(workspacePath, 'example.txt'), 'utf8'), '文件正常')
+  failure = 'edit-many'
+  const multi = await run({ prompt: 'TOOL_PROBE' })
+  assert.equal(multi.error, '')
+  assert.equal(await readFile(path.join(workspacePath, 'example.txt'), 'utf8'), '编辑成功')
+  assert.ok(multi.activities.some(a => a.kind === 'edits' && /文件.*编辑.*正常.*成功/.test(JSON.stringify(a.files))))
   failure = 'write-outside'
   const denied = await run({ agentOutsideWorkspaceWriteEnabled: false, prompt: 'TOOL_PROBE' })
   assert.ok(denied.activities.some((a) => a.kind === 'command' && a.status === 'failed'))

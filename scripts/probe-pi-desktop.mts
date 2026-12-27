@@ -58,7 +58,7 @@ const server = createServer(async (req, res) => {
       id,
       status: 'completed',
       output: [item],
-      usage: { input_tokens: 500, output_tokens: 6, total_tokens: 506 },
+      usage: { input_tokens: 108857, output_tokens: 6, total_tokens: 108863 },
     },
   })
   res.end()
@@ -73,6 +73,12 @@ try {
   column.title = '本地测试'
   const card = Object.values(column.cards)[0]!
   const model = 'gpt-6.3-astra'
+  const home = path.join(root, '.codex')
+  await mkdir(home)
+  await writeFile(path.join(home, 'models_cache.json'), JSON.stringify({ models: [{
+    slug: model, context_window: 272000, max_context_window: 872000, effective_context_window_percent: 95,
+  }] }))
+  await writeFile(path.join(home, 'config.toml'), 'model_context_window = 1000000\n')
   card.provider = 'codex'
   card.model = model
   card.title = 'Pi 连通测试'
@@ -101,7 +107,6 @@ try {
   if (memberCli) {
     // Redirect only inside the disposable Pi process. Production cannot override
     // the membership host. Disable web sockets so the fixture always observes SSE.
-    await mkdir(path.join(root, '.codex'))
     const loop = 'http://127.0.0.1:' + (server.address() as { port: number }).port
     const wrapper = [
       '#!/usr/bin/env node',
@@ -228,6 +233,14 @@ try {
       }
       await page.getByText(replies[round]!, { exact: true }).first().waitFor({ timeout: 30000 })
       await page.waitForFunction(() => !document.querySelector('.card-shell.is-streaming'))
+      const meter = page.locator('.composer-context-usage').first()
+      await meter.waitFor()
+      assert.match(await meter.getAttribute('aria-label') ?? '', /108.9k.*828.4k.*13%/)
+      if (capture) {
+        await meter.hover()
+        await page.waitForTimeout(750)
+        await page.screenshot({ path: path.join(capture, 'pi-context.png') })
+      }
       await shot(round ? '5-restored' : '4-reply')
       assert.equal(requests.length, round + 1)
       assert.equal(JSON.parse(requests.at(-1)!).model, model)

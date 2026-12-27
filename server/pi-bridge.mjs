@@ -3,7 +3,7 @@
 import { getBuiltinModel } from '@earendil-works/pi-ai/providers/all'
 
 export default function bridge(pi) {
-  const { route, model, catalog, servers, binding, resume } = JSON.parse(process.env.CHILL_VIBE_PI_BOOTSTRAP)
+  const { route, model, contextWindow, catalog, servers, binding, resume } = JSON.parse(process.env.CHILL_VIBE_PI_BOOTSTRAP)
   delete process.env.CHILL_VIBE_PI_BOOTSTRAP
   const builtin = getBuiltinModel(catalog, model)
   const known = builtin?.api === route.api ? builtin : undefined
@@ -17,7 +17,7 @@ export default function bridge(pi) {
         input: known?.input ?? ['text', 'image'],
         reasoning: known?.reasoning ?? false,
         thinkingLevelMap: known?.thinkingLevelMap,
-        contextWindow: known?.contextWindow ?? 128000,
+        contextWindow: contextWindow ?? known?.contextWindow ?? 128000,
         maxTokens: known?.maxTokens ?? 8192,
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       },

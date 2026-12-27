@@ -334,3 +334,27 @@ test('Pi drops oversized duplicate tool and image frames before buffering, but f
   invalid('{malformed}\n')
   assert.equal(seen.at(-1), 'bad')
 })
+
+test('Pi multi-edit keeps every replacement and compaction summaries never become live context', async () => {
+  const { createPiStream } = await import('../server/pi-stream.ts')
+  const activities: unknown[] = []
+  const readings: unknown[] = []
+  const ledger: number[] = []
+  const stream = createPiStream(
+    chatRequestSchema.parse({ provider: 'codex', agentEngine: 'pi', workspacePath: process.cwd(), prompt: 'x' }),
+    {
+      onAssistantMessage() {}, onDelta() {}, onSession() {}, onLog() {}, onDone() {}, onError() {},
+      onContextUsage: u => readings.push(u),
+      onActivity: a => activities.push(streamActivitySchema.parse(a)),
+    }, 828400, u => ledger.push(u.used),
+  )
+  const edit = { toolCallId: 'one', toolName: 'edit' }
+  stream({ ...edit, type: 'tool_execution_start', args: { path: 'demo.txt', edits: [
+    { oldText: 'before1', newText: 'after1' }, { oldText: 'before2', newText: 'after2' },
+  ] } })
+  stream({ ...edit, type: 'tool_execution_end', result: {} })
+  stream({ type: 'compaction_end', reason: 'manual', result: { usage: { input: 97, output: 3 } } })
+  assert.deepEqual(ledger, [100])
+  assert.deepEqual(readings, [{ reset: true, compaction: 'manual' }])
+  assert.match(JSON.stringify(activities), /"kind":"edits".*before1.*after1.*before2.*after2/)
+})

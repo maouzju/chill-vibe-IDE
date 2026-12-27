@@ -19,6 +19,7 @@ import { resolvePiCodexLogin } from './pi-codex-login.js'
 import { readCodexStartupValue, resolveCommand, type InterruptibleChild, type ProviderRuntime, type StreamSink } from './providers.js'
 
 type PiOptions = {
+  piWindow?: number
   command?: string | null
   runtime: ProviderRuntime
   instructions: string
@@ -231,6 +232,7 @@ export async function launchPiRun(request: ChatRequest, sink: StreamSink, option
       route,
       model,
       servers,
+      contextWindow: options.piWindow,
       catalog: member ? 'openai-codex' : catalog[request.provider],
       binding,
       resume: Boolean(header),

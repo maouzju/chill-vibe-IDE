@@ -1,5 +1,5 @@
 import fs from 'fs'
-import { piSessionFile } from './pi-sessions.js'
+import { piAnswerEnded, piSessionFile } from './pi-sessions.js'
 
 import { findClaudeSessionFile, findCodexRolloutFile } from './session-fork.js'
 
@@ -270,8 +270,8 @@ const classifyPiTail = (text: string): NativeTurnCompletion => {
     if (!isRecord(message)) return 'unknown'
     if (message.role === 'user' || message.role === 'toolResult') return 'incomplete'
     if (message.role !== 'assistant') continue
-    return message.stopReason === 'stop' && Array.isArray(message.content) &&
-      message.content.some(p => p?.type === 'text' && typeof p.text === 'string' && p.text.trim())
+    return Array.isArray(message.content) &&
+      message.content.some(p => p?.type === 'text' && typeof p.text === 'string' && piAnswerEnded(message.stopReason, p.text))
       ? 'completed' : 'incomplete'
   }
   return 'unknown'

@@ -851,6 +851,57 @@ test('session history search filters external entries by summary metadata and sh
   await expect(page.locator('.session-history-empty')).toContainText('没有匹配的外部会话')
 })
 
+test('permanent deletion supports cancel, retry and archived rows', async ({ page }) => {
+  await mockMultiTabHistoryApis(page)
+  await page.goto(appUrl)
+  await page.evaluate(() => {
+    const api = window.electronAPI!
+    const deleted = new Set<string>()
+    let failed = false
+    api.deleteInternalSessionHistory = async ({ entryId }) => {
+      if (!failed) {
+        failed = true
+        throw new Error('busy')
+      }
+      deleted.add(entryId)
+      document.body.dataset.deleted = [...deleted].join(',')
+    }
+    api.listInternalSessionHistory = async req => ({
+      maintenance: { phase: 'complete', processed: 2, skipped: 0 }, total: 2,
+      entries: req.includeArchived ? ['manual-chat', 'idle-old'].filter(id => !deleted.has(id)).map(id => ({
+        id, title: id, provider: 'codex' as const, model: 'gpt-5.5', workspacePath: req.workspacePath,
+        ...(id === 'manual-chat' ? { archiveKind: 'manual' as const } : {}),
+        messages: [], messagesPreview: true, archivedAt: new Date().toISOString(),
+      })) : [],
+    })
+  })
+  await openSessionHistoryMenu(page)
+  const remove = async (title: string, accept = true, archived = false) => {
+    const row = page.locator('.session-history-item', { hasText: title })
+    await row.click({ button: 'right' })
+    const menu = page.locator('.session-history-context-menu')
+    await expect(menu.getByRole('menuitem')).toHaveCount(archived ? 1 : 2)
+    const dialog = page.waitForEvent('dialog')
+    const click = menu.getByRole('menuitem', { name: '永久删除' }).click()
+    const prompt = await dialog
+    const message = prompt.message()
+    await (accept ? prompt.accept() : prompt.dismiss())
+    await click
+    expect(message).toContain(title)
+    return row
+  }
+  const title = 'History Should Open New Tab'
+  await expect(await remove(title, false)).toBeVisible()
+  await expect(await remove(title)).toBeVisible()
+  await expect(page.locator('.session-history-menu')).toContainText('删除失败')
+  await expect(await remove(title)).toHaveCount(0)
+  await page.getByRole('checkbox', { name: '包含归档对话' }).check()
+  for (const id of ['manual-chat', 'idle-old']) {
+    await expect(await remove(id, true, true)).toHaveCount(0)
+  }
+  await expect(page.locator('body')).toHaveAttribute('data-deleted', 'hist-new-tab,manual-chat,idle-old')
+})
+
 test('right-click archives without deleting, opt-in search finds it and restores it', async ({ page }) => {
   await mockMultiTabHistoryApis(page)
   await page.goto(appUrl)

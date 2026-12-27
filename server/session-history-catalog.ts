@@ -240,6 +240,23 @@ const readHiddenCatalog = async (directory: string, strict = false): Promise<Hid
   }
 }
 
+// Provider 读取设置也会走启动路径。沿用归档登记的文件戳，避免每次调用都解析隐藏名单。
+let hiddenIdCache: { file: string; stamp: string; ids: ReadonlySet<string> } | undefined
+export const readHiddenHistoryIds = async (dataDir: string): Promise<ReadonlySet<string>> => {
+  const directory = getHistoryDirectory(dataDir)
+  const file = path.join(directory, hiddenFileName)
+  const info = await stat(file).catch(error => {
+    if (error.code !== 'ENOENT') throw error
+    return null
+  })
+  if (!info) return new Set()
+  const stamp = info.size + ':' + info.mtimeMs + ':' + info.ino
+  if (hiddenIdCache?.file === file && hiddenIdCache.stamp === stamp) return hiddenIdCache.ids
+  const ids = new Set((await readHiddenCatalog(directory)).entryIds)
+  hiddenIdCache = { file, stamp, ids }
+  return ids
+}
+
 const writeHiddenCatalog = async (directory: string, catalog: HiddenCatalog) => {
   await mkdir(directory, { recursive: true })
   const target = path.join(directory, hiddenFileName)
@@ -248,6 +265,7 @@ const writeHiddenCatalog = async (directory: string, catalog: HiddenCatalog) => 
     await writeFile(temporary, `${JSON.stringify(catalog, null, 2)}\n`, 'utf8')
     JSON.parse(await readFile(temporary, 'utf8'))
     await rename(temporary, target)
+    hiddenIdCache = undefined
   } catch (error) {
     await unlink(temporary).catch(() => undefined)
     throw error
@@ -883,9 +901,13 @@ export const listInternalSessionHistory = async ({
 
   return {
     ...(normalizedQuery && !candidateOffset ? {
-      archivedSessionKeys: [...new Set(catalogEntries.flatMap(({entry}) =>
-        (explicitIds.has(entry.id) || entry.id.startsWith('idle-')) && entry.sessionId &&
-        sameArchiveProject(entry.workspacePath, workspacePath) ? [sessionKey(entry.provider,entry.sessionId)] : []))],
+      // 内部搜索会补充原生历史。目录清理后仍须排除已隐藏的会话，外部标签页不受影响。
+      archivedSessionKeys: [...new Set([
+        ...hiddenSessions,
+        ...catalogEntries.flatMap(({entry}) =>
+          (explicitIds.has(entry.id) || entry.id.startsWith('idle-')) && entry.sessionId &&
+          sameArchiveProject(entry.workspacePath, workspacePath) ? [sessionKey(entry.provider,entry.sessionId)] : []),
+      ])],
     } : {}),
     total: unique.length,
     entries: unique.slice(0, maxResults),

@@ -140,6 +140,17 @@ test('lossless restore: first manual close preserves a command before state comp
   assert.ok(JSON.parse(text).messages[0].meta.structuredData === structuredData)
 })
 
+test('explicit deletion clears the idle backup, body and archive registration', async t => {
+  const { dir, card, workspacePath } = await temporaryRestore(t)
+  const row = (await prepareIdleArchive({ card, workspacePath, language: 'en' }, dir))!
+  await store.deleteSessionHistoryEntry({ entryId: row.id, provider: row.provider }, dir)
+  assert.deepEqual(await readdir(path.join(dir, 'auto-archive-backups')), [])
+  assert.equal(await store.readSessionHistorySidecarEntry(row.id, dir), null)
+  assert.ok(!(await readFile(path.join(dir, 'history-archive-index.json'), 'utf8')).includes(row.id))
+  const result = await listInternalSessionHistory({ workspacePath, query: '', includeArchived: true, dataDir: dir })
+  assert.deepEqual(result.entries, [])
+})
+
 test('lossless restore: mismatched data with the right message ID cannot consume either copy', async t => {
   const {dir,card,workspacePath,restore} = await temporaryRestore(t)
   const row = (await prepareIdleArchive({card,workspacePath,language:'en'},dir))!

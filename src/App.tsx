@@ -201,6 +201,7 @@ import {
   recordProxyStatsEvent,
   recordTurnWaste,
   fetchSetupStatus,
+  deleteInternalSessionHistory,
   hideInternalSessionHistory,
   loadClosedWorkspaceSnapshot,
   loadSessionHistoryEntry,
@@ -10808,6 +10809,20 @@ function App() {
     )
   }
 
+  const handleDeleteHistoryEntry = useCallback(
+    async (entry: SessionHistoryEntry) => {
+      // 先排空刚关闭标签的保存，避免删除后旧快照又写回正文。
+      if (!await persistImmediately(appStateRef.current)) throw new Error('Save failed')
+      await deleteInternalSessionHistory({
+        entryId: entry.id, provider: entry.provider, sessionId: entry.sessionId,
+      })
+      const nextState = applyAction({ type: 'removeSessionHistory', entryIds: [entry.id] })
+      updateLatestKnownAppState(nextState)
+      await persistImmediately(nextState)
+    },
+    [applyAction, persistImmediately],
+  )
+
   const handleArchiveHistoryEntry = useCallback(
     async (entry: SessionHistoryEntry) => {
       const archive = window.electronAPI?.archiveHistoryEntry
@@ -15351,6 +15366,7 @@ function App() {
             cardRecoveryStatuses={displayedStreamStatuses}
             queuedSendSummaries={queuedSendSummaries}
             onRestoreSession={(entryId, hit, archived) => handleRestoreSession(column.id, entryId, hit, archived)}
+            onDeleteHistoryEntry={handleDeleteHistoryEntry}
             onArchiveHistoryEntry={handleArchiveHistoryEntry}
             onImportExternalSession={(entry) =>
               applyAction({

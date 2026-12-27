@@ -777,3 +777,5 @@ A living list of traps that have wasted time before. **When you hit a new pitfal
 - **580 · Pi 会员回环验证**：Windows 同时传 Path 和 PATH 可能绕过测试入口，Pi 启动也会替换全局 fetch。只传一条受限搜索路径，先断言 Pi 命令指向临时入口，再禁用外连并核对本机接收的凭据和请求数。守卫见 probe-pi-desktop.mts 的 CV_PI_MEMBER_CLI 模式。
 
 - **581 · Pi 上下文**：Pi 1.12.0 的内置模型窗口可能只是基础值。仅改百分比会让引擎提前压缩，交接还可能被旧卡窗口截断。用同一个有效窗口注册模型和计算交接预算，旧卡只扣已用量，以真实 get_state 和重启回环验证。
+
+- **历史记录永久删除**：删正文后若最后一次保存被打断，冷启动和空列表读档会从旧索引取回预览，迟到的完整保存还会重建正文。删除与保存共用写锁，读写都按记录 ID 排除已隐藏项。旧版裸 ID 和新版编码文件名可能碰撞，清理前核对文件里的 ID。见 session-history-search.test.ts。

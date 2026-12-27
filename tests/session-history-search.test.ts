@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test'
 
 import { createDefaultState } from '../shared/default-state.ts'
 import type { SessionHistoryEntry } from '../shared/schema.ts'
-import { deleteSessionHistoryEntry, loadSessionHistoryEntry } from '../server/state-store.ts'
+import { deleteSessionHistoryEntry, loadSessionHistoryEntry, loadStateForRenderer, saveState } from '../server/state-store.ts'
 import { internalSessionHistoryListResponseSchema, sessionHistoryEntrySchema } from '../shared/schema.ts'
 import {
   hideInternalSessionHistoryEntries,
@@ -41,6 +41,51 @@ describe('internal session history catalog search', () => {
     const fileName = `${Buffer.from(entry.id, 'utf8').toString('base64url')}.json`
     await writeFile(path.join(sidecarDir, fileName), `${JSON.stringify(entry, null, 2)}\n`, 'utf8')
   }
+
+  it('does not restore a deleted row if shutdown interrupts the renderer save', async () => {
+    const state = createDefaultState()
+    const archivedAt = new Date().toISOString()
+    state.sessionHistory = ['keep', 'remove'].map(id => createHistoryEntry({
+      id, archivedAt, messages: [{ id, role: 'user', content: id, createdAt: archivedAt }],
+    }))
+    await saveState(state)
+    await deleteSessionHistoryEntry({ entryId: 'remove', provider: 'codex' })
+    // Force a cold disk read instead of the process cache updated by delete.
+    const file = path.join(dataDir, 'state.json')
+    await writeFile(file, (await readFile(file, 'utf8')) + ' ')
+    resetSessionHistoryCatalogCacheForTests()
+    assert.deepEqual((await loadStateForRenderer()).state.sessionHistory.map(row => row.id), ['keep'])
+    await assert.rejects(loadSessionHistoryEntry({ entryId: 'remove' }), /not found/)
+    await saveState(state)
+    const deletedFile = Buffer.from('remove').toString('base64url') + '.json'
+    assert.ok(!(await readdir(sidecarDir)).includes(deletedFile),
+      'a delayed save of the full transcript must not recreate the deleted file')
+  })
+
+  it('cannot open the last deleted chat from a stale index before the next save', async () => {
+    const state = createDefaultState()
+    const archivedAt = new Date().toISOString()
+    state.sessionHistory = [createHistoryEntry({
+      id: 'last', archivedAt, messages: [{ id: 'msg', role: 'user', content: 'last', createdAt: archivedAt }],
+    })]
+    await saveState(state)
+    await deleteSessionHistoryEntry({ entryId: 'last', provider: 'codex', sessionId: 'same-thread' })
+    await assert.rejects(loadSessionHistoryEntry({ entryId: 'last' }), /not found/)
+    state.sessionHistory = [{ ...state.sessionHistory[0]!, id: 'new-record', sessionId: 'same-thread' }]
+    await saveState(state)
+    assert.equal((await loadSessionHistoryEntry({ entryId: 'new-record' })).entry.id, 'new-record')
+    await assert.rejects(loadSessionHistoryEntry({ entryId: 'last' }), /not found/)
+  })
+
+  it('does not delete a neighbour whose encoded filename matches the legacy basename', async () => {
+    const archivedAt = new Date().toISOString()
+    const neighbour = createHistoryEntry({ id: 'chat', archivedAt })
+    const id = Buffer.from(neighbour.id).toString('base64url')
+    await writeSidecar(neighbour)
+    await writeSidecar(createHistoryEntry({ id, archivedAt }))
+    await deleteSessionHistoryEntry({ entryId: id, provider: 'codex' })
+    assert.ok((await readdir(sidecarDir)).includes(id + '.json'))
+  })
 
   it('keeps catalog entries whose Windows workspace path only differs by slash style or a trailing separator', () => {
     const entry = createHistoryEntry({
@@ -451,6 +496,9 @@ describe('internal session history catalog search', () => {
     })
     assert.deepEqual(after.entries.map((entry) => entry.id), ['survivor-entry'])
 
+    const search = await listInternalSessionHistory({ workspacePath: currentWorkspace, query: 'delete-me-needle' })
+    assert.ok(search.archivedSessionKeys?.includes('codex:doomed-session'),
+      'external fallback must not reinsert a deleted chat into internal search')
     const hiddenRaw = await readFile(path.join(sidecarDir, 'catalog-hidden.json'), 'utf8')
     assert.match(
       hiddenRaw,

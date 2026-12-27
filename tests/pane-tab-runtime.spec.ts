@@ -584,6 +584,10 @@ test('switching a tab and focusing a composer keep paint damage local on a multi
   await page.goto(appUrl)
   const panes = page.locator('.pane-view')
   await expect(panes).toHaveCount(5)
+  // Chromium can composite a full transparent overlay even at opacity zero.
+  // Only a card with a visible status should generate the border.
+  const idleCard = panes.first().locator('.card-shell')
+  await expect.poll(() => idleCard.evaluate(node => getComputedStyle(node, '::after').content)).toBe('none')
   const board = await page.locator('.board').boundingBox()
   if (!board) throw new Error('Expected a visible board')
   const tabs = panes.first().locator('.pane-tab')

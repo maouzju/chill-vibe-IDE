@@ -3616,13 +3616,14 @@ button.idle-archive-row:focus-visible {
   transform: translateZ(0);
 }
 
+/* 2026-12-27: even at opacity 0, the status border above a scrolling chat
+   kept a second pane-sized layer alive (six extra 621 × 1985 layers at 4K).
+   Generate each decoration only while its status is visible. */
 .card-shell::before,
 .card-shell::after {
-  content: '';
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  opacity: 0;
   pointer-events: none;
 }
 
@@ -3656,7 +3657,7 @@ button.idle-archive-row:focus-visible {
    definition. Signal "streaming" through the static --stream-border token
    instead; tests/idle-animation-budget.test.ts fails if an animation returns. */
 .card-shell.is-streaming::after {
-  opacity: 1;
+  content: '';
   border-color: var(--stream-border);
 }
 
@@ -3673,7 +3674,7 @@ button.idle-archive-row:focus-visible {
    streaming (yellow) look, just fainter, and never show the blue "done" halo.
    Static border only — no animation (pitfall 216). */
 .card-shell.is-subagents-running::after {
-  opacity: 1;
+  content: '';
   border-color: color-mix(in srgb, var(--stream-border) 55%, transparent);
 }
 
@@ -3687,6 +3688,7 @@ button.idle-archive-row:focus-visible {
 }
 
 .card-shell.is-complete-unread::before {
+  content: '';
   opacity: 1;
   /* Bounded breathe budget (F7, investigation §2.2): these pseudo-elements
      cover the whole card (inset: 0), so an infinite idle loop is a permanent
@@ -3704,10 +3706,20 @@ button.idle-archive-row:focus-visible {
 }
 
 .card-shell.is-complete-unread::after {
+  content: '';
   opacity: 1;
   border-color: var(--completion-glow-border);
   box-shadow: inset 0 0 10px rgba(10, 132, 255, 0.06);
   animation: card-complete-border-breathe 2800ms ease-in-out 8;
+}
+
+@starting-style {
+  .card-shell.is-complete-unread::before,
+  .card-shell.is-complete-unread::after,
+  .card-shell.is-streaming::after,
+  .card-shell.is-subagents-running::after {
+    opacity: 0;
+  }
 }
 
 @keyframes card-complete-halo-breathe {

@@ -229,7 +229,8 @@ const readEvidence = async (transfer: Transfer, messages: ChatMessage[], request
 // UTF-8 bytes bound text tokens conservatively. This is a send budget, never a usage reading.
 const inputCharacterLimit = 1_048_576
 const imageReserve = 4096
-export const readCodexWindow = async (id: string, env: NodeJS.ProcessEnv) => {
+const defaultNativeCodexWindow = 128_000
+export const readCodexWindow = async (id: string, env: NodeJS.ProcessEnv, fallbackBase?: number) => {
   const home = codexHome(env)
   const [cache, config] = await Promise.all(['models_cache.json', 'config.toml'].map(name =>
     readFile(path.join(home, name), 'utf8').catch(() => '')))
@@ -239,11 +240,12 @@ export const readCodexWindow = async (id: string, env: NodeJS.ProcessEnv) => {
   const top = config.split(/^\s*\[/m, 1)[0]
   const configured = positive(Number(/^\s*model_context_window\s*=\s*([\d_]+)\s*(?:#.*)?$/m.exec(top)?.[1]?.replaceAll('_', '')))
   if (!record(model)) return
-  const base = positive(model.context_window)
+  const base = positive(model.context_window) ?? fallbackBase
   if (!base) return
   const max = positive(model.max_context_window) ?? base
   const percent = Math.min(positive(model.effective_context_window_percent) ?? 95, 100)
-  return positive(Math.floor(Math.min(configured ?? base, max) * percent / 100))
+  const effective = Math.floor(Math.min(configured ?? base, max) * percent / 100)
+  return fallbackBase === undefined ? positive(effective) : effective
 }
 
 const readBudget = async (request: ChatRequest, env: NodeJS.ProcessEnv, piWindow?: number) => {
@@ -259,7 +261,8 @@ const readBudget = async (request: ChatRequest, env: NodeJS.ProcessEnv, piWindow
     // 200k 只作为完全未知时的保守发送预算，不能封顶已知的大窗口或写回占用读数。
     return remaining(inferClaudeWindow(request.model ?? '', env) ?? prior?.size ?? 200_000)
   }
-  const budget = await readCodexWindow(request.model, env) ?? 128_000
+  // A partial cache can still constrain native handoff. Pi requires an evidenced base to set its window.
+  const budget = await readCodexWindow(request.model, env, defaultNativeCodexWindow) ?? defaultNativeCodexWindow
   return Math.min(inputCharacterLimit, remaining(budget))
 }
 

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, test } from 'node:test'
@@ -279,10 +279,13 @@ test('opens the card review webpage directly and preserves its section', async (
   assert.equal(handled, true)
   assert.equal(prevented, 1)
   assert.deepEqual(opened, [[href, workspacePath, true]])
-  assert.equal(
-    resolveMessageLocalLinkTarget(href, workspacePath),
-    path.win32.resolve(workspacePath, 'TestResults/CaptainReview/index.html'),
-  )
+  await handleMessageLinkClick({ preventDefault: () => undefined, altKey: true }, href, workspacePath)
+  assert.deepEqual(opened[1], ['./TestResults/CaptainReview/index.html', workspacePath, undefined])
+})
+
+test('reveal preserves an already-resolved HTML filename containing a hash', () => {
+  const file = path.resolve('index.html#draft.html')
+  assert.equal(resolveMessageLocalLinkTarget(file), file)
 })
 
 test('opens a real HTML file with encoded separators and rejects non-pages before handing off', async (t) => {
@@ -298,15 +301,36 @@ test('opens a real HTML file with encoded separators and rejects non-pages befor
 
   await openMessageLocalHtmlLink('draft%20%232.HTM?mode=grid#icons', directory, shell)
   await openMessageLocalHtmlLink(`${pathToFileURL(file).href}#L9`, undefined, shell)
-  assert.deepEqual(opened, [
-    `${pathToFileURL(file).href}?mode=grid#icons`,
-    `${pathToFileURL(file).href}#L9`,
-  ])
+  const fileUrl = pathToFileURL(await realpath(file)).href
+  assert.deepEqual(opened, [`${fileUrl}?mode=grid#icons`, `${fileUrl}#L9`])
 
   for (const href of ['launch.cmd#preview.html', 'directory.html', 'missing.html', 'https://example.com/index.html']) {
     await assert.rejects(openMessageLocalHtmlLink(href, directory, shell))
   }
   assert.equal(opened.length, 2)
+})
+
+test('relative browser links stay within the workspace and explicit local file URLs remain supported', async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'chill-vibe-html-workspace-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const workspace = path.join(root, 'project')
+  await mkdir(workspace)
+  const local = path.join(workspace, 'report.html')
+  const neighboring = path.join(root, 'other-report.html')
+  await writeFile(local, '')
+  await writeFile(neighboring, '')
+  const opened: string[] = []
+  const shell = { openExternal: async (url: string) => { opened.push(url) } }
+
+  await assert.rejects(openMessageLocalHtmlLink(path.relative(workspace, neighboring), workspace, shell))
+  await assert.rejects(openMessageLocalHtmlLink('report.html', undefined, shell))
+  assert.deepEqual(opened, [])
+  await openMessageLocalHtmlLink('report.html#summary', workspace, shell)
+  await openMessageLocalHtmlLink(`${pathToFileURL(neighboring).href}#summary`, workspace, shell)
+  assert.deepEqual(opened, [
+    `${pathToFileURL(await realpath(local)).href}#summary`,
+    `${pathToFileURL(await realpath(neighboring)).href}#summary`,
+  ])
 })
 
 test('leaves normal web links to the default anchor behavior', async () => {

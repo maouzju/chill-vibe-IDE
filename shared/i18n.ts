@@ -129,6 +129,8 @@ type LocaleText = {
   wakeTimerModeWorkspace: string
   wakeTimerModeLeftTab: string
   wakeTimerModeDuration: string
+  wakeTimerSendAfterMinutes: (minutes: number) => string
+  wakeTimerTurnOff: string
   wakeTimerModeSessions: string
   wakeTimerSessionsHint: string
   wakeTimerSessionsEmpty: string
@@ -852,6 +854,8 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
     wakeTimerModeWorkspace: '其他 Agent 完成',
     wakeTimerModeLeftTab: '左侧 Tab 完成',
     wakeTimerModeDuration: '指定时长',
+    wakeTimerSendAfterMinutes: (minutes) => `${minutes} 分钟后发送`,
+    wakeTimerTurnOff: '关闭计划唤醒',
     wakeTimerModeSessions: '指定会话完成',
     wakeTimerSessionsHint: '只等勾选的这几个会话结束，其他会话（包括你自己正在聊的窗口）在跑也不影响。',
     wakeTimerSessionsEmpty: '本工作区没有别的会话可以等',
@@ -1652,6 +1656,8 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
     wakeTimerModeWorkspace: 'Other agents finish',
     wakeTimerModeLeftTab: 'Left tab finishes',
     wakeTimerModeDuration: 'After a duration',
+    wakeTimerSendAfterMinutes: (minutes) => `Send after ${minutes} min`,
+    wakeTimerTurnOff: 'Turn off',
     wakeTimerModeSessions: 'Chosen sessions finish',
     wakeTimerSessionsHint: 'Wait only for the sessions ticked below; anything else running (including your own chat windows) does not hold it back.',
     wakeTimerSessionsEmpty: 'No other session in this workspace to wait for',

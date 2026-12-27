@@ -288,10 +288,7 @@ const writeSessionHistorySidecars = async (entries: SessionHistoryEntry[], dataD
   }
 }
 
-export const readSessionHistorySidecarEntry = async (
-  entryId: string,
-  dataDir = getAppDataDir(),
-): Promise<SessionHistoryEntry | null> => {
+const sessionHistorySidecarCandidates = (entryId: string, dataDir: string) => {
   // Builds before the base64url sidecar naming scheme used `<entryId>.json`.
   // Try that exact legacy path directly (only for a single safe basename) so
   // compatibility does not fall back to reading the whole archive directory.
@@ -299,15 +296,36 @@ export const readSessionHistorySidecarEntry = async (
   if (path.basename(entryId) === entryId) {
     candidates.push(path.join(getSessionHistoryDirPath(dataDir), `${entryId}.json`))
   }
+  return candidates
+}
 
-  for (const filePath of candidates) {
+const parseOwnedSessionHistorySidecar = (content: string, entryId: string) => {
+  try {
+    const record: unknown = JSON.parse(content)
+    return isRecord(record) && record.id === entryId ? record : null
+  } catch (error) {
+    if (error instanceof SyntaxError) return null
+    throw error
+  }
+}
+
+const findSessionHistorySidecar = async (
+  entryId: string,
+  dataDir: string,
+) => {
+  if ((await readHiddenHistoryIds(dataDir)).has(entryId)) return null
+
+  for (const filePath of sessionHistorySidecarCandidates(entryId, dataDir)) {
     try {
       const content = await readFile(filePath, 'utf8')
+      const entry = parseOwnedSessionHistorySidecar(content, entryId)
+      if (!entry) continue
       // No Zod parse on the raw sidecar here: legacy archives can be tens of
       // megabytes and Zod's deep-clone amplification OOMs on large inputs (see
       // sanitizeStateResult). The normalizer plus the schema check that
       // loadSessionHistoryEntry runs on the compacted payload cover validation.
-      return normalizePersistedSessionHistoryEntry(JSON.parse(content))
+      const normalized = normalizePersistedSessionHistoryEntry(entry)
+      if (normalized) return { entry: normalized, filePath }
     } catch {
       // Try the next naming convention, if any.
     }
@@ -315,6 +333,11 @@ export const readSessionHistorySidecarEntry = async (
 
   return null
 }
+
+export const readSessionHistorySidecarEntry = async (
+  entryId: string,
+  dataDir = getAppDataDir(),
+): Promise<SessionHistoryEntry | null> => (await findSessionHistorySidecar(entryId, dataDir))?.entry ?? null
 
 const loadSessionHistorySidecars = async (dataDir = getAppDataDir()) => {
   try {
@@ -3328,11 +3351,9 @@ const verifyRestoredMessages = async (
 export const archiveHistoryEntry = (entryId: string, dataDir = getAppDataDir()) =>
   withWriteLock(async () => {
     if (typeof entryId !== 'string' || !entryId || entryId.startsWith('idle-')) throw new Error('Invalid archive ID')
-    const entry = await readSessionHistorySidecarEntry(entryId, dataDir)
-    if (!entry || entry.id !== entryId || !isFullSessionHistoryEntry(entry)) throw new Error('Incomplete session')
-    const name = encodeSessionHistoryFileName(entryId)
-    const source = await stat(path.join(getSessionHistoryDirPath(dataDir), name)).then(() => name, () => entryId + '.json')
-    await registerArchive(entry, dataDir, source)
+    const source = await findSessionHistorySidecar(entryId, dataDir)
+    if (!source || !isFullSessionHistoryEntry(source.entry)) throw new Error('Incomplete session')
+    await registerArchive(source.entry, dataDir, path.basename(source.filePath))
   })
 
 // 与前端工作区匹配规则一致，不修改旧版关闭工作区文件的哈希规则。
@@ -3675,28 +3696,17 @@ const deleteHistoryUnderLock = async (
   dataDir: string,
 ) => {
   const parsed = internalSessionHistoryDeleteRequestSchema.parse(request)
-  const candidates = [getSessionHistoryEntryFilePath(parsed.entryId, dataDir)]
-  if (path.basename(parsed.entryId) === parsed.entryId) {
-    // Builds before the base64url naming scheme wrote `<entryId>.json`. Only a
-    // single safe basename is tried, never a directory scan (pitfall 253).
-    candidates.push(path.join(getSessionHistoryDirPath(dataDir), `${parsed.entryId}.json`))
-  }
-
-  // 旧版裸 ID 可能恰好是另一条记录的编码文件名。两种命名都核对正文归属再删除。
-  for (const filePath of candidates) {
+  const ownedFiles: string[] = []
+  // 旧版裸 ID 可能与另一条记录的编码文件名重合。只清理可确认归属的文件。
+  for (const filePath of sessionHistorySidecarCandidates(parsed.entryId, dataDir)) {
     const content = await readFile(filePath, 'utf8').catch(error => {
       if (error.code !== 'ENOENT') throw error
       return null
     })
-    if (content !== null && JSON.parse(content)?.id === parsed.entryId) {
-      await rm(filePath, { force: true })
-    }
+    if (content !== null && parseOwnedSessionHistorySidecar(content, parsed.entryId)) ownedFiles.push(filePath)
   }
-  if (/^idle-[a-zA-Z0-9-]+$/.test(parsed.entryId)) {
-    await rm(path.join(idleBackupDir(dataDir), parsed.entryId + '.json'), {force:true})
-  }
-  await unregisterArchive(parsed.entryId, dataDir)
 
+  // 先持久化删除标记。写入失败时正文仍可打开，后续清理失败也不能恢复旧预览。
   await hideInternalSessionHistoryEntries({
     entryId: parsed.entryId,
     provider: parsed.provider,
@@ -3704,6 +3714,11 @@ const deleteHistoryUnderLock = async (
     dataDir,
   })
   invalidateSessionHistoryCatalogCache(dataDir)
+  for (const filePath of ownedFiles) await rm(filePath, { force: true })
+  if (/^idle-[a-zA-Z0-9-]+$/.test(parsed.entryId)) {
+    await rm(path.join(idleBackupDir(dataDir), parsed.entryId + '.json'), {force:true})
+  }
+  await unregisterArchive(parsed.entryId, dataDir)
 
   // 缓存里留着已删条目，会让崩溃保存路径 (mergeMissingPersistedHistoryEntries) 把它
   // 并回 state.json 索引，变成一条打得开菜单却读不到正文的坏历史。

@@ -937,25 +937,34 @@ export const searchInternalSessionHistory = async (options: {
   return {total:entries.size, entries:[...entries.values()].slice(0,maxResults)}
 }
 
-export const hideInternalSessionHistoryEntries = async (options: {
+// Hide and reveal both read then replace the same file. Serialize the full
+// update so a concurrent close cannot overwrite a committed deletion record.
+let hiddenCatalogWrite = Promise.resolve()
+const updateHiddenCatalog = (update: () => Promise<void>) => {
+  const result = hiddenCatalogWrite.then(update)
+  hiddenCatalogWrite = result.catch(() => undefined)
+  return result
+}
+
+export const hideInternalSessionHistoryEntries = (options: {
   entryId: string
   provider: Provider
   sessionId?: string
   dataDir?: string
-}) => {
+}) => updateHiddenCatalog(async () => {
   const directory = getHistoryDirectory(options.dataDir)
-  const hidden = await readHiddenCatalog(directory)
+  const hidden = await readHiddenCatalog(directory, true)
   hidden.entryIds = [...new Set([...hidden.entryIds, options.entryId])]
   const key = sessionKey(options.provider, options.sessionId)
   if (key) hidden.sessionKeys = [...new Set([...hidden.sessionKeys, key])]
   await writeHiddenCatalog(directory, hidden)
-}
+})
 
-export const revealInternalSessionHistorySession = async (options: {
+export const revealInternalSessionHistorySession = (options: {
   provider: Provider
   sessionId?: string
   dataDir?: string
-}) => {
+}) => updateHiddenCatalog(async () => {
   const key = sessionKey(options.provider, options.sessionId)
   if (!key) return
   const directory = getHistoryDirectory(options.dataDir)
@@ -963,4 +972,4 @@ export const revealInternalSessionHistorySession = async (options: {
   if (!hidden.sessionKeys.includes(key)) return
   hidden.sessionKeys = hidden.sessionKeys.filter((current) => current !== key)
   await writeHiddenCatalog(directory, hidden)
-}
+})

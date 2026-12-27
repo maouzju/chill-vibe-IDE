@@ -193,6 +193,29 @@ test('window config is capped by the model; large and small windows preserve the
   assert.ok(small.prompt.includes('OPENING-GOAL') && small.prompt.includes('LATEST-REQUEST'))
 })
 
+test('native Codex transfer respects a known maximum when the base window is absent', async () => {
+  const home = await mkdtemp(path.join(tmp, 'partial-window-'))
+  const request = requestFor([goal, command('large', 'x'.repeat(32_000) + 'TAIL'), answer])
+  const runtimeEnv = { ...env, CODEX_HOME: home }
+  await writeFile(path.join(home, 'models_cache.json'), JSON.stringify({
+    models: [{ slug: request.model, max_context_window: 16_000 }],
+  }))
+
+  assert.equal(await readCodexWindow(request.model, runtimeEnv), undefined)
+  const prepared = await prepareModelTransfer(request, runtimeEnv)
+  assert.ok(prepared)
+  assert.ok(!prepared.prompt.includes('TAIL'))
+  assert.ok(prepared.overflow.some(entry => entry.content.includes('TAIL')))
+
+  const medium = requestFor([goal, command('medium', 'x'.repeat(9_000) + 'MEDIUM-END'), answer])
+  assert.ok((await prepareModelTransfer(medium, runtimeEnv))?.prompt.includes('MEDIUM-END'))
+  await writeFile(path.join(home, 'config.toml'), 'model_context_window = 8_000\n')
+  const configured = await prepareModelTransfer(medium, runtimeEnv)
+  assert.ok(configured)
+  assert.ok(!configured.prompt.includes('MEDIUM-END'))
+  assert.ok(configured.overflow.some(entry => entry.content.includes('MEDIUM-END')))
+})
+
 test('tool screenshots stay discoverable next to uploaded pictures when the original result overflows', async () => {
   const data = 'iVBORw0KGgo='
   await writeFile(path.join(projects, session + '.jsonl'), JSON.stringify({

@@ -86,6 +86,8 @@ Electron 主窗口同时兜底拦截 renderer 的 `window.open` / `target=_blank
 
 顺序很重要：Alt 逃生口在最前，保证 R4 永远可用。
 
+相对 HTML 路径走文件编辑器同一套工作区和代理目录边界。主进程确认真实目标后，从同一个目标构造浏览器 URL。锚点只从 Markdown 链接中拆分，文件定位使用已经解析出的路径。
+
 ## M4 — `code` 组件（行内代码可点）
 
 react-markdown v10 不再给 `code` 传 `inline`，因此用一个局部 Context 判断是否在 `<pre>` 内：

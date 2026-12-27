@@ -235,7 +235,8 @@ export const resolveMessageLinkAction = ({
 
   if (isLocalMessageLinkHref(value)) {
     const html = splitLocalHtmlLink(value)
-    if (html && !altKey) {
+    if (html) {
+      if (altKey) return { kind: 'reveal', href: html.fileHref }
       return {
         kind: 'open-html',
         href: value,

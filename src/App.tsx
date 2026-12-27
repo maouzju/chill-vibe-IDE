@@ -388,7 +388,7 @@ import {
   type QueuedSendSummary,
   type SendMessageOptions,
 } from './components/deferred-send-queue'
-import { shouldExitPlanModeForAskUserAnswer } from './components/ask-user-answer-state'
+import { hasPendingAskUserMessage, shouldExitPlanModeForAskUserAnswer } from './components/ask-user-answer-state'
 import {
   armWakeTimerBatch,
   buildWakeTimerTopologySignature,
@@ -872,10 +872,6 @@ type RecoverLiveStreamOptions = {
   freshSessionOnly?: boolean
   missingSessionReplay?: NonNullable<ReturnType<typeof resolveMissingSessionReplay>>
 }
-
-const hasPendingAskUserMessage = (messages: ChatMessage[]) =>
-  messages.findLastIndex((message) => message.meta?.kind === 'ask-user') >
-  messages.findLastIndex((message) => message.role === 'user')
 
 const hasLatestPendingAskUserMessage = (
   messages: ChatMessage[],

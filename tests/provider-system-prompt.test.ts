@@ -5481,6 +5481,81 @@ test('codex stop preserves a completed root session while waiting for a silent s
   })
 })
 
+for (const startReply of ['ack', 'notification', 'rejection'] as const) {
+  test(`codex stop waits for the ID of a continuation already sent (${startReply})`, async () => {
+    const usage = (used: number) => JSON.stringify({
+      method: 'thread/tokenUsage/updated',
+      params: { threadId: 'thread-root', tokenUsage: { last: { totalTokens: used } } },
+    })
+    const script = 'let continuationRequestId\n' + buildFakeCodexSilentSubAgentAfterRootCompletionScript(
+      `reply(${usage(583074)})`,
+      `if (started) {
+        const { method, params, id } = request
+        if (method === 'turn/start') {
+          continuationRequestId = id
+          reply(${usage(583075)})
+          setTimeout(() => {
+            if (${JSON.stringify(startReply)} === 'rejection') {
+              reply({ id, error: { message: 'refused' } })
+              return
+            }
+            if (${JSON.stringify(startReply)} === 'notification') {
+              reply({ method: 'turn/started', params: { threadId: 'thread-root', turn: { id: 'next' } } })
+            } else {
+              reply({ id, result: { turn: { id: 'next' } } })
+            }
+          }, 500)
+        } else if (method === 'turn/interrupt' && params.turnId === 'next') {
+          if (${JSON.stringify(startReply)} === 'notification') {
+            reply({ id: continuationRequestId, result: { turn: { id: 'next' } } })
+          }
+          reply({ id, result: {} })
+          reply({ method: 'turn/completed', params: { threadId: 'thread-root', turn: { id: 'next', status: 'interrupted' } } })
+          reply({ method: 'turn/completed', params: { threadId: 'thread-child', turn: { id: 'child', status: 'completed' } } })
+        } else reply({ id, error: { message: 'unexpected request' } })
+        return
+      }`,
+    )
+    await withFakeProviderCommand('codex', script, async (workspacePath) => {
+      let ready!: () => void
+      let startReceived!: () => void
+      let done!: () => void
+      const idle = new Promise<void>((resolve) => { ready = resolve })
+      const awaitingAck = new Promise<void>((resolve) => { startReceived = resolve })
+      const completed = new Promise<void>((resolve) => { done = resolve })
+      const errors: string[] = []
+      const child = await launchProviderRun(createRequest({ provider: 'codex', workspacePath }), {
+        onSession: () => undefined,
+        onContextUsage: ({ used }) => {
+          if (used === 583074) ready()
+          if (used === 583075) startReceived()
+        },
+        onDelta: () => undefined,
+        onLog: () => undefined,
+        onAssistantMessage: () => undefined,
+        onActivity: () => undefined,
+        onDone: done,
+        onError: (message) => { errors.push(message); done() },
+      })
+      assert.ok(child)
+      const timeout = new Promise<never>((_, reject) => {
+        setTimeout(() => reject(new Error('timeout waiting for codex')), 5000).unref()
+      })
+      try {
+        await Promise.race([idle, timeout])
+        const injected = tryInjectProviderTurnMessage(child, { prompt: 'continue', attachments: [] })
+        await Promise.race([awaitingAck, timeout])
+        assert.equal(tryInterruptProviderTurn(child), true)
+        assert.equal(await Promise.race([injected, timeout]), startReply !== 'rejection')
+        await Promise.race([completed, timeout])
+        assert.deepEqual(errors, [])
+      } finally {
+        if (!child.killed) child.kill()
+      }
+    })
+  })
+}
+
 // 2026-12-13 审查：provider 层用例断言的是 onDone，但生产 stop 路径会被 stopRequested 吞掉这个回调，
 // 真正决定 sessionId 去留的是终态信封里的 interrupted 标志。这里从 ChatManager.stop() 进入钉住这条契约。
 test('chat-manager stop keeps a completed codex root session resumable', async (t) => {

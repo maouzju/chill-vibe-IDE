@@ -42,20 +42,14 @@ const runGit = async (cwd: string, args: string[]) => {
   })
 }
 
-// 真实应用会读本机 CLI 版本：不在兼容区间时弹出的 CLI 提醒横幅盖在卡片操作按钮上，
-// 点击会被拦截。先把它关掉（明天再提醒），让用例不依赖本机安装的 CLI 版本。
-const dismissCliReminder = async (page: Page) => {
-  const notice = page.getByTestId('cli-reminder')
-  try {
-    await notice.waitFor({ state: 'visible', timeout: 5_000 })
-  } catch {
-    return
-  }
-  const remindLater = notice.getByRole('button', { name: /Remind me tomorrow|明天再提醒/ })
-  if (await remindLater.count()) {
-    await remindLater.click()
-  }
-  await notice.waitFor({ state: 'detached', timeout: 5_000 }).catch(() => undefined)
+// 2026-12-27 发布验证：本机 CLI 检查超过 5 秒，提醒在 Git 点击期间才弹出。
+// 关闭提醒是测试准备。Git 对话框已经打开时，提醒按钮可能在对话框后面。
+const handleCliReminderDuringActions = async (page: Page) => {
+  const remindLater = page.getByTestId('cli-reminder')
+    .getByRole('button', { name: /Remind me tomorrow|明天再提醒/ })
+  await page.addLocatorHandler(remindLater, (button) =>
+    button.evaluate((element) => (element as HTMLButtonElement).click()),
+  )
 }
 
 const readRect = async (locator: Locator) =>
@@ -248,7 +242,7 @@ test('Electron runtime honors explicit data dir overrides for a persisted Git to
   try {
     const page = await app.firstWindow()
     await page.waitForSelector('.git-tool-card', { timeout: 20000 })
-    await dismissCliReminder(page)
+    await handleCliReminderDuringActions(page)
     await page.getByRole('button', { name: /\u53e4\u6cd5 Git/ }).click()
 
     const fullDialog = page.locator('.structured-preview-dialog.is-git-full')
@@ -289,7 +283,7 @@ test('Electron runtime keeps Git discard confirmation beside the right-click act
   try {
     const page = await app.firstWindow()
     await page.waitForSelector('.git-tool-card', { timeout: 20000 })
-    await dismissCliReminder(page)
+    await handleCliReminderDuringActions(page)
     await page.getByRole('button', { name: /\u53e4\u6cd5 Git/ }).click()
 
     const fullDialog = page.locator('.structured-preview-dialog.is-git-full')

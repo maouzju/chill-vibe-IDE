@@ -1,6 +1,10 @@
 import type { ChatMessage } from '../../shared/schema'
 import { getAskUserAnswerKey, parseStructuredAskUserMessage } from './chat-card-parsing'
 
+export const hasPendingAskUserMessage = (messages: ChatMessage[]) =>
+  messages.findLastIndex((message) => message.meta?.kind === 'ask-user') >
+  messages.findLastIndex((message) => message.role === 'user')
+
 // User replies sent by clicking an option are wrapped by formatAskUserFollowUpPrompt
 // when the label starts with `-` or `/`. Strip those wrappers before matching.
 const askUserChoicePrefixes = ['我选择：', 'My choice: ']

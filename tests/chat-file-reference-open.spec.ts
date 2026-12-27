@@ -436,7 +436,7 @@ for (const theme of ['light', 'dark'] as const) {
       [href, workspace, true],
       [href, workspace, true],
       [href, workspace, true],
-      [href, workspace, undefined],
+      ['trash/card-viewer.html', workspace, undefined],
     ])
     await expect(page.locator('.text-editor-card, .file-path-context-menu')).toHaveCount(0)
 

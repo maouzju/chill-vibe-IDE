@@ -205,7 +205,7 @@ import {
 import { StatsCard } from './StatsCard'
 import { BrainstormCard } from './BrainstormCard'
 import { resolveBrainstormRequestTarget } from './brainstorm-card-utils'
-import { getLatestUserAnswerAfterAskUserMessage } from './ask-user-answer-state'
+import { getLatestUserAnswerAfterAskUserMessage, hasPendingAskUserMessage } from './ask-user-answer-state'
 import { formatAskUserFollowUpPrompt } from './ask-user-follow-up'
 import { ContextUsageIndicator } from './ContextUsageIndicator'
 import { HoverTooltip } from './HoverTooltip'
@@ -1836,14 +1836,15 @@ const ChatCardView = ({
   // 点名后，左邻一旦变成工具页，发送按钮仍会被旧模式禁用。
   const nextWakeMode = hasWakeTimerTargetList(card.wakeTimerTargetCardIds) ? 'sessions' : wakeTimerMode
   const wakeTimerLeftUnavailable = nextWakeMode === 'left-tab' && !leftWakeTimerTarget
-  const showWakeNotice = wakeTimerEnabled && card.wakeTimerActive === true && !hasWakeTimerBatch && !isToolCard
+  const answeringPendingQuestion = card.status === 'streaming' && hasPendingAskUserMessage(card.messages)
+  const showWakeNotice = wakeTimerEnabled && card.wakeTimerActive === true && !hasWakeTimerBatch && !isToolCard && !answeringPendingQuestion
   const nextWakeCondition = (() => {
     if (!showWakeNotice) return ''
     if (nextWakeMode === 'sessions') return text.wakeTimerModeSessions
     if (nextWakeMode === 'left-tab') return wakeTimerLeftUnavailable ? text.wakeTimerLeftUnavailable : text.wakeTimerModeLeftTab
     if (nextWakeMode === 'duration') {
       const minutes = card.wakeTimerDurationMinutes ?? 30
-      return language === 'en' ? `Send after ${minutes} min` : `${minutes} 分钟后发送`
+      return text.wakeTimerSendAfterMinutes(minutes)
     }
     return text.wakeTimerModeWorkspace
   })()
@@ -4804,7 +4805,9 @@ const ChatCardView = ({
           ? ' is-complete-unread'
           : ''
   const sendButtonLabel = text.sendMessage
-  const sendButtonTooltip = showWakeNotice && !localSlashDraft
+  const sendButtonTooltip = answeringPendingQuestion
+    ? sendButtonLabel
+    : showWakeNotice && !localSlashDraft
     ? `${text.wakeTimerLabel} · ${nextWakeCondition}`
     : card.status === 'streaming'
       ? `${text.sendMessage} \u00b7 ${language === 'en' ? 'Left-click sends now and stops the current answer. Right-click sends later.' : '\u5de6\u952e\u7acb\u5373\u53d1\u9001\u5e76\u505c\u6b62\u5f53\u524d\u56de\u7b54\uff1b\u53f3\u952e\u5ef6\u540e\u53d1\u9001\u3002'}`
@@ -5451,7 +5454,7 @@ const ChatCardView = ({
                       textareaRef.current?.focus()
                     }}
                   >
-                    {language === 'en' ? 'Turn off' : '关闭计划唤醒'}
+                    {text.wakeTimerTurnOff}
                   </button>
                 </div>
               ) : null}

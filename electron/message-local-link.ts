@@ -2,6 +2,7 @@ import path from 'node:path'
 import { fileURLToPath, pathToFileURL, URL } from 'node:url'
 import type { shell } from 'electron'
 import { realpath, stat } from 'node:fs/promises'
+import { resolveExistingWorkspacePath } from '../server/file-system.js'
 import { splitLocalHtmlLink } from '../shared/local-html-link.js'
 
 const explicitSchemePattern = /^[a-z][a-z\d+.-]*:/i
@@ -75,8 +76,7 @@ export const resolveMessageLocalLinkTarget = (
   href: string,
   workspacePath?: string,
 ) => {
-  const value = href.trim()
-  const trimmedHref = normalizeMessageLocalHref(splitLocalHtmlLink(value)?.fileHref ?? value)
+  const trimmedHref = normalizeMessageLocalHref(href.trim())
 
   if (!isLocalMessageLinkHref(trimmedHref)) {
     return null
@@ -113,11 +113,14 @@ export const openMessageLocalHtmlLink = async (
   ) {
     throw new Error('Only local HTML pages can be opened in the browser.')
   }
-  const url = pathToFileURL(targetPath)
-  const resolvedPath = await realpath(targetPath)
+  const explicitFile = isFileUrl(link.fileHref) || windowsDrivePathPattern.test(link.fileHref) || path.isAbsolute(link.fileHref)
+  const workspace = workspacePath?.trim() ?? ''
+  if (!explicitFile && !workspace) throw new Error('A relative HTML link requires a workspace.')
+  const resolvedPath = explicitFile ? await realpath(targetPath) : await resolveExistingWorkspacePath(workspace, targetPath)
   if (/^[\\/]{2}/.test(resolvedPath) || !/\.html?$/i.test(resolvedPath) || !(await stat(resolvedPath)).isFile()) {
     throw new Error('Only local HTML pages can be opened in the browser.')
   }
+  const url = pathToFileURL(resolvedPath)
   const fragmentStart = link.suffix.indexOf('#')
   url.search = fragmentStart === -1 ? link.suffix : link.suffix.slice(0, fragmentStart)
   if (fragmentStart !== -1) url.hash = link.suffix.slice(fragmentStart)

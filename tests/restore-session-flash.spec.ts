@@ -1073,7 +1073,9 @@ test('cancelling the archive confirmation keeps the history session', async ({ p
   page.once('dialog', (dialog) => {
     void dialog.dismiss()
   })
-  await page.locator('.session-history-context-menu').getByRole('menuitem').click()
+  const menu = page.locator('.session-history-context-menu')
+  await expect(menu.getByRole('menuitem', { name: '永久删除', exact: true })).toBeVisible()
+  await menu.getByRole('menuitem', { name: '归档此条会话', exact: true }).click()
 
   await expect(entry).toHaveCount(1)
 })

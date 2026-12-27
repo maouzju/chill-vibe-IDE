@@ -3213,6 +3213,7 @@ const launchCodexAppServerRun = async (
   let completedRoot: { sessionId: string; turnId: string | null } | undefined
   let interruptFallbackKillTimer: ReturnType<typeof setTimeout> | undefined
   let codexInterruptRequested = false
+  let continuationStarting = false
   // 回合中插话：Codex app-server 的 turn/steer（expectedTurnId 是服务端前置校验，回合对不上直接拒）。
   // 真探针 scripts/probe-codex-midturn-steer.mjs（0.156.1）：主线程在跑命令时 steer，同一回合的
   // final_answer 就带上了新消息，不 interrupt，因此子 agent 不会被掐。见 pitfall #488。
@@ -3224,11 +3225,20 @@ const launchCodexAppServerRun = async (
     const result = await sendRequest('turn/settings/update', { threadId: emittedSessionId, turnId, effort }, 5000)
     return !finished && !codexInterruptRequested && activeTurnId === turnId && isRecord(result) && result.status === 'applied'
   }
+  const interruptRootTurn = (threadId: string, turnId: string) => {
+    void sendRequest('turn/interrupt', { threadId, turnId }, codexTurnInterruptAckTimeoutMs)
+      .catch(() => { if (!finished) child.kill() })
+  }
+
   const beginRootTurn = (turnId: string) => {
+    const interruptContinuation = continuationStarting && codexInterruptRequested
+    continuationStarting = false
     completedRoot = undefined
     agentStatusTracker.markRootTurnStarted()
     activeTurnId = turnId
-    if (emittedSessionId && !codexInterruptRequested) {
+    if (emittedSessionId && interruptContinuation) {
+      interruptRootTurn(emittedSessionId, turnId)
+    } else if (emittedSessionId && !codexInterruptRequested) {
       stopObserving = observeCodexTurn(emittedSessionId, turnId, noteGeneration)
     }
   }
@@ -3275,6 +3285,7 @@ const launchCodexAppServerRun = async (
     // 同进程沿用原线程设置，只交新输入。写入前撤销旧收尾，避免最后一个子任务
     // 在 turn/started 之前返回时关掉整个进程。拒收才恢复原来的完成判定。
     const previousCompletion = completedRoot
+    continuationStarting = true
     agentStatusTracker.markRootTurnStarted()
     try {
       const result = await sendRequest('turn/start', { threadId: emittedSessionId, input })
@@ -3283,8 +3294,17 @@ const launchCodexAppServerRun = async (
       if (turnId && completedRoot === previousCompletion && !finished) beginRootTurn(turnId)
       return true
     } catch {
-      if (!finished && !activeTurnId && agentStatusTracker.markRootTurnCompleted() === 'finish') finishWithDone()
+      if (!finished && !activeTurnId) {
+        if (codexInterruptRequested) {
+          settleAgentPanelForRunEnd('interrupted')
+          finishWithDone()
+        } else if (agentStatusTracker.markRootTurnCompleted() === 'finish') {
+          finishWithDone()
+        }
+      }
       return false
+    } finally {
+      continuationStarting = false
     }
   }
   // 连发按提交顺序处理，后续消息使用上一次 start 确认的回合号。
@@ -3307,25 +3327,19 @@ const launchCodexAppServerRun = async (
     }
     // 2026-12-13：主回合已完成、仍等子代理时追发，按硬杀清会话丢了 467 条历史。
     // 此时只需结束等待；不能向已完成的回合发 interrupt，也不能把启动空窗当成可续接。
-    if (!activeTurnId && completedRoot?.sessionId === emittedSessionId) {
+    if (!activeTurnId && !continuationStarting && completedRoot?.sessionId === emittedSessionId) {
       settleAgentPanelForRunEnd('interrupted')
       finishWithDone()
       return true
     }
-    if (!activeTurnId) return false
+    if (!activeTurnId && !continuationStarting) return false
+    if (codexInterruptRequested) return true
     codexInterruptRequested = true
     clearLocalStreamStallTimer()
     clearTransientPlaceholderStallTimer()
 
-    void sendRequest(
-      'turn/interrupt',
-      { threadId: emittedSessionId, turnId: activeTurnId },
-      codexTurnInterruptAckTimeoutMs,
-    ).catch(() => {
-      if (!finished) {
-        child.kill()
-      }
-    })
+    // 追发已写入时须等新回合编号。旧回合已完成，直接收尾会切断新回合。
+    if (activeTurnId) interruptRootTurn(emittedSessionId, activeTurnId)
     interruptFallbackKillTimer ??= setTimeout(() => {
       if (!finished) {
         child.kill()

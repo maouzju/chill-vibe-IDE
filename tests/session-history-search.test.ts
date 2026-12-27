@@ -82,9 +82,43 @@ describe('internal session history catalog search', () => {
     const neighbour = createHistoryEntry({ id: 'chat', archivedAt })
     const id = Buffer.from(neighbour.id).toString('base64url')
     await writeSidecar(neighbour)
+    await assert.rejects(loadSessionHistoryEntry({ entryId: id }), /not found/)
     await writeSidecar(createHistoryEntry({ id, archivedAt }))
+    assert.equal((await loadSessionHistoryEntry({ entryId: id })).entry.id, id)
     await deleteSessionHistoryEntry({ entryId: id, provider: 'codex' })
     assert.ok((await readdir(sidecarDir)).includes(id + '.json'))
+    await assert.rejects(loadSessionHistoryEntry({ entryId: id }), /not found/)
+    assert.equal((await loadSessionHistoryEntry({ entryId: neighbour.id })).entry.id, neighbour.id)
+  })
+
+  it('removes the stale preview of a history entry with an unreadable sidecar', async () => {
+    const state = createDefaultState()
+    const archivedAt = new Date().toISOString()
+    state.sessionHistory = [createHistoryEntry({ id: 'broken', archivedAt })]
+    await saveState(state)
+    const file = path.join(sidecarDir, Buffer.from('broken').toString('base64url') + '.json')
+    await writeFile(file, '{')
+
+    await deleteSessionHistoryEntry({ entryId: 'broken', provider: 'codex' })
+    assert.equal((await loadStateForRenderer()).state.sessionHistory.length, 0)
+    await assert.rejects(loadSessionHistoryEntry({ entryId: 'broken' }), /not found/)
+    assert.equal(await readFile(file, 'utf8'), '{', 'corrupt data cannot prove file ownership')
+  })
+
+  it('keeps the original transcript if the deletion record cannot be saved', async () => {
+    const entry = createHistoryEntry({ id: 'keep-transcript', archivedAt: new Date().toISOString() })
+    await writeSidecar(entry)
+    await mkdir(path.join(sidecarDir, 'catalog-hidden.json'))
+
+    await assert.rejects(deleteSessionHistoryEntry({ entryId: entry.id, provider: entry.provider }))
+    assert.equal((await loadSessionHistoryEntry({ entryId: entry.id })).entry.id, entry.id)
+  })
+
+  it('keeps every deletion record when history visibility changes overlap', async () => {
+    const ids = ['first-change', 'second-change', 'third-change']
+    await Promise.all(ids.map(entryId => hideInternalSessionHistoryEntries({ entryId, provider: 'codex', dataDir })))
+    const content = await readFile(path.join(sidecarDir, 'catalog-hidden.json'), 'utf8')
+    assert.deepEqual(new Set(JSON.parse(content).entryIds), new Set(ids))
   })
 
   it('keeps catalog entries whose Windows workspace path only differs by slash style or a trailing separator', () => {

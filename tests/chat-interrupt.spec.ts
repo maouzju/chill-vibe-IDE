@@ -1489,6 +1489,8 @@ test('confident close exit is cancelled when the user starts typing mid-animatio
 // 2026-12-02：通知停留 4 秒自动消失，随后收进顶栏数字徽标；点开能查看、恢复、清空。
 for (const theme of ['dark', 'light'] as const) {
   test(`confident close notice fades after 4s into a top-bar badge that lists, restores and clears (${theme})`, async ({ page }) => {
+    // A cold renderer can take most of the default test budget before the notice even appears.
+    test.setTimeout(60_000)
     // Masking the clock still leaves the AM/PM width in the layout. Let timers run from a stable local time.
     await page.clock.install({ time: new Date(2026, 5, 15, 9, 30) })
     const mock = await installMockApis(page, {
@@ -2394,14 +2396,26 @@ test('answering a live ask-user activity preserves the prior prose and then send
 })
 
 test('answering a live ask-user activity stops the waiting stream and immediately sends the answer', async ({ page }) => {
-  const mock = await installMockApis(page, { autoEmitDoneOnStop: true })
+  const mock = await installMockApis(page, {
+    autoEmitDoneOnStop: true,
+    wakeTimerEnabled: true,
+    initialCard: {
+      status: 'streaming', streamId: 'stream-1', sessionId: 'session-1',
+      messages: [{ id: 'assistant-1', role: 'assistant', content: 'Still answering', createdAt: new Date().toISOString() }],
+      wakeTimerActive: true, wakeTimerMode: 'duration', wakeTimerDurationMinutes: 30,
+    },
+  })
   await page.goto(appUrl)
 
   await expect(getActiveComposerTextarea(page)).toBeVisible()
 
+  const send = page.getByRole('button', { name: 'Send message' })
+  await expect(send).toHaveAttribute('title', /Send after 30 min/)
   await emitStreamEvent(page, 'stream-1', 'activity', askUserActivity)
 
   await expect(page.locator('.ask-user-card')).toBeVisible()
+  await expect(send).toHaveAttribute('title', 'Send message')
+  await expect(page.locator('.composer-wake-notice')).toHaveCount(0)
   await page.locator('.ask-user-option').filter({ hasText: 'Fast' }).click()
   await page.locator('.ask-user-submit').click()
 

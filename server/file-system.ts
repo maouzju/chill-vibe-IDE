@@ -270,6 +270,28 @@ const resolveCanonicalPath = async (targetPath: string): Promise<string> => {
   }
 }
 
+const ensureCanonicalPathWithinWorkspace = async (workspacePath: string, canonicalTarget: string) => {
+  const allowedRoots = [
+    workspacePath,
+    path.join(os.homedir(), '.claude'),
+    path.join(os.homedir(), '.codex'),
+  ]
+
+  for (const allowedRoot of allowedRoots) {
+    const canonicalRoot = await resolveCanonicalPath(allowedRoot)
+    if (isPathInsideRoot(canonicalTarget, canonicalRoot)) return
+  }
+
+  throw new Error('Path traversal is not allowed.')
+}
+
+export const resolveExistingWorkspacePath = async (workspacePath: string, targetPath: string) => {
+  const lexicalTarget = ensureWithinWorkspace(workspacePath, targetPath)
+  const canonicalTarget = await realpath(lexicalTarget)
+  await ensureCanonicalPathWithinWorkspace(workspacePath, canonicalTarget)
+  return canonicalTarget
+}
+
 const ensureWithinWorkspaceCanonical = async (
   workspacePath: string,
   relativePath: string,
@@ -285,20 +307,8 @@ const ensureWithinWorkspaceCanonical = async (
   }
 
   const canonicalTarget = await resolveCanonicalPath(lexicalTarget)
-  const allowedRoots = [
-    workspacePath,
-    path.join(os.homedir(), '.claude'),
-    path.join(os.homedir(), '.codex'),
-  ]
-
-  for (const allowedRoot of allowedRoots) {
-    const canonicalRoot = await resolveCanonicalPath(allowedRoot)
-    if (isPathInsideRoot(canonicalTarget, canonicalRoot)) {
-      return lexicalTarget
-    }
-  }
-
-  throw new Error('Path traversal is not allowed.')
+  await ensureCanonicalPathWithinWorkspace(workspacePath, canonicalTarget)
+  return lexicalTarget
 }
 
 export const listFiles = async (request: FileListRequest): Promise<{ entries: FileEntry[] }> => {

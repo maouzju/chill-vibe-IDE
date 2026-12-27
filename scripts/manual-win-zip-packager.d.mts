@@ -12,12 +12,8 @@ export function writeZipFromDirectory(
   rootEntryName?: string,
 ): void
 
-export function packageManualWindowsZip(input: {
+export function stageManualWindowsApp(input: {
   projectRoot: string
   outputDirAbsolute: string
-  version: string
   runtimeNodeModulesDir?: string
-}): {
-  zipPath: string
-  winUnpackedDir: string
-}
+}): Promise<void>

@@ -302,3 +302,9 @@ transform/opacity 无限点动画。inactive pane panel 为保留状态持续挂
 验证：同一条现场消息渲染 106s → 68ms；`tests/markdown-oversized-line.test.tsx`（修复前 20 万字符单行 110s 未完成）、`tests/stream-error-text.test.ts`、真实页面 `tests/oversized-message-render.spec.ts`。
 
 已知未覆盖：由许多中等长度的行组成、且不含空行的超大段落（没有按段落封顶，为了不误伤大表格和长列表）。
+
+## 2026-12-27 直接启动稳定版
+
+前一版普通 EXE 在人为限制 80 MB 图形预算时，切换区间的 147 个采样帧中有 76 帧至少一个图文采样区缺失。同样场景使用 --disable-gpu-rasterization 后，切换与切回的 173 帧无缺失。全局关闭硬件加速会重现多流 CPU 压力，改用稳定版独立交付。
+
+用 `pnpm electron:build --stable-rendering` 生成带 stable 标识的 Windows ZIP 和可运行目录。稳定版在 resources 下附带 stable-rendering 标记文件，主进程在 Chromium 初始化前据此禁用 GPU 光栅化。标记只作用于所在安装目录，不改用户数据。显式开启 GPU 光栅化时仍可对照验证。默认 ZIP 不带标记，已封装的安装器与便携包不接受该选项。

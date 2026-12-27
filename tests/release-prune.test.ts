@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 
@@ -9,6 +10,24 @@ import {
   shouldUseProductionDependencyStaging,
   selectReleaseDirsToPrune,
 } from '../scripts/build-timestamped-release.mjs'
+
+test('stable rendering is an explicit ZIP variant and cannot silently affect other targets', () => {
+  const run = (...args: string[]) => spawnSync(process.execPath, [
+    'scripts/build-timestamped-release.mjs', '--dry-run', ...args,
+  ], { encoding: 'utf8' })
+  const stable = run('--stable-rendering')
+  assert.equal(stable.status, 0, stable.stderr)
+  assert.match(stable.stdout, /release-\d{8}-\d{6}-stable\b/)
+  assert.match(stable.stdout, /-win-stable\.zip/)
+  const normal = run()
+  assert.equal(normal.status, 0, normal.stderr)
+  assert.doesNotMatch(normal.stdout, /-stable\b/)
+  for (const target of ['nsis', 'portable']) {
+    const other = run('--stable-rendering', '--target', target)
+    assert.notEqual(other.status, 0)
+    assert.match(other.stderr, /ZIP/)
+  }
+})
 
 // dist/ accumulated 49 release-* dirs / 31GB (2026-07-07) because each ~636MB
 // build was never cleaned up. These pin the pruning decision: keep the newest N,

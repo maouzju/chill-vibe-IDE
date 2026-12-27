@@ -353,26 +353,17 @@ export function writeZipFromDirectory(sourceDir, zipPath, rootEntryName = path.b
   }
 }
 
-export async function packageManualWindowsZip({
+export async function stageManualWindowsApp({
   projectRoot,
   outputDirAbsolute,
-  version,
   runtimeNodeModulesDir,
 }) {
   const rootPackageJson = readJson(path.join(projectRoot, 'package.json'))
   const winUnpackedDir = path.join(outputDirAbsolute, 'win-unpacked')
   const appDir = path.join(winUnpackedDir, 'resources', 'app')
-  const zipFileName = `Chill Vibe-${version}-win.zip`
-  const zipPath = path.join(outputDirAbsolute, zipFileName)
 
   ensureCleanDirectory(outputDirAbsolute)
   await stageElectronShell(winUnpackedDir)
   stageAppPayload(projectRoot, appDir, rootPackageJson, runtimeNodeModulesDir)
   stageLegalFiles(projectRoot, winUnpackedDir)
-  writeZipFromDirectory(winUnpackedDir, zipPath, WINDOWS_ZIP_ROOT_FOLDER_NAME)
-
-  return {
-    zipPath,
-    winUnpackedDir,
-  }
 }

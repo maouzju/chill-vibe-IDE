@@ -141,3 +141,8 @@
 - [x] 新增真实 Electron 运行时测试，主动触发 unresponsive，证明 renderer PID 变化且 UI/desktop bridge 恢复。
 - [x] 定向 Electron/Node 测试与 `tsconfig.node` 通过；30 秒 20-stream / 84-tab 聊天压力门禁零 unresponsive、frame max 266.7ms。全量 `test:quality` 仅被并行的 all-agents-done-sound WIP 测试字段名不一致阻断。
 - [x] 构建新的 Windows ZIP 与可直接运行目录：`dist/release-20260726-192017/Chill Vibe-0.18.18-win.zip`、`dist/release-20260726-192017/win-unpacked/Chill Vibe.exe`。
+
+## 2026-12-27 稳定版直接启动
+
+- [x] 先验证普通包、稳定包和不支持的目标，再接入 ZIP 标记及主进程启动策略。
+- [ ] 直接启动稳定版 EXE，检查 GPU 状态，复测 4K 图文切换、切回和并发输出，校验压缩包。

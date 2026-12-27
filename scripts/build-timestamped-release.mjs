@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
-  packageManualWindowsZip,
+  stageManualWindowsApp,
   WINDOWS_ZIP_ROOT_FOLDER_NAME,
   writeZipFromDirectory,
 } from './manual-win-zip-packager.mjs'
@@ -18,6 +18,7 @@ const distDir = path.join(projectRoot, 'dist')
 const HELP_TEXT = `
 Usage:
   node scripts/build-timestamped-release.mjs [zip|installer|portable] [--dry-run]
+  node scripts/build-timestamped-release.mjs zip --stable-rendering
   node scripts/build-timestamped-release.mjs --target <zip|nsis|portable> [--suffix custom] [--dry-run]
 
 Defaults:
@@ -114,6 +115,7 @@ function parseArgs(argv) {
   const options = {
     target: 'zip',
     suffix: '',
+    stableRendering: false,
     dryRun: false,
     timestamp: formatTimestamp(),
   }
@@ -128,6 +130,11 @@ function parseArgs(argv) {
 
     if (arg === '--dry-run') {
       options.dryRun = true
+      continue
+    }
+
+    if (arg === '--stable-rendering') {
+      options.stableRendering = true
       continue
     }
 
@@ -168,6 +175,9 @@ function parseArgs(argv) {
 
   if (!['zip', 'nsis', 'portable'].includes(options.target)) {
     throw new Error(`Unsupported target: ${options.target}`)
+  }
+  if (options.stableRendering && options.target !== 'zip') {
+    throw new Error('--stable-rendering is only available for Windows ZIP builds')
   }
 
   options.suffix = sanitizeSegment(options.suffix)
@@ -431,7 +441,8 @@ async function main() {
   fs.mkdirSync(distDir, { recursive: true })
 
   const suffixPart = options.suffix ? `-${options.suffix}` : ''
-  const outputDirName = `release-${options.timestamp}${suffixPart}`
+  const variant = options.stableRendering ? '-stable' : ''
+  const outputDirName = `release-${options.timestamp}${variant}${suffixPart}`
   const outputDirRelative = path.posix.join('dist', outputDirName)
   const outputDirAbsolute = path.join(projectRoot, 'dist', outputDirName)
   const rootPackageJson = JSON.parse(fs.readFileSync(path.join(projectRoot, 'package.json'), 'utf8'))
@@ -440,13 +451,16 @@ async function main() {
     : readInstalledElectronVersion(rootPackageJson)
   const winUnpackedDir = path.join(outputDirAbsolute, 'win-unpacked')
   const exePath = path.join(winUnpackedDir, 'Chill Vibe.exe')
-  const zipPath = path.join(outputDirAbsolute, `Chill Vibe-${rootPackageJson.version}-win.zip`)
+  const zipPath = path.join(outputDirAbsolute, `Chill Vibe-${rootPackageJson.version}-win${variant}.zip`)
 
   const nodeCommand = process.execPath
   const legalCommand = [nodeCommand, ['scripts/generate-third-party-licenses.mjs']]
 
   writePackagingLog(`[packaging] target: ${options.target}\n`)
   writePackagingLog(`[packaging] output: ${outputDirAbsolute}\n`)
+  if (options.stableRendering) {
+    writePackagingLog(`[packaging] stable rendering: ${path.basename(zipPath)}\n`)
+  }
 
   try {
     await runCommand(legalCommand[0], legalCommand[1], { dryRun: options.dryRun })
@@ -506,15 +520,13 @@ async function main() {
         `[packaging] warning: electron-builder failed for zip packaging, falling back to manual zip assembly`,
       )
 
-      const manualResult = await packageManualWindowsZip({
+      // Both paths must produce exactly one ZIP, after the icon and rendering
+      // mode have been applied. An intermediate archive would ship the wrong mode.
+      await stageManualWindowsApp({
         projectRoot,
         outputDirAbsolute,
-        version: rootPackageJson.version,
         runtimeNodeModulesDir: productionStaging?.nodeModulesDir,
       })
-
-      logPackaging(`[packaging] manual zip: ${manualResult.zipPath}`)
-      logPackaging(`[packaging] manual unpacked dir: ${manualResult.winUnpackedDir}`)
     }
   } finally {
     cleanupProductionStaging(productionStaging)
@@ -530,6 +542,9 @@ async function main() {
       throw new Error(`Expected unpacked app directory at ${winUnpackedDir}`)
     }
 
+    if (options.stableRendering) {
+      fs.writeFileSync(path.join(winUnpackedDir, 'resources', 'stable-rendering'), 'disable-gpu-rasterization\n')
+    }
     writeZipFromDirectory(winUnpackedDir, zipPath, WINDOWS_ZIP_ROOT_FOLDER_NAME)
     logPackaging(`[packaging] zip artifact: ${zipPath}`)
     logPackaging(`[packaging] zip root folder: ${WINDOWS_ZIP_ROOT_FOLDER_NAME}`)

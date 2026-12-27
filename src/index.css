@@ -15980,15 +15980,19 @@ body.is-pane-resizing .split-resize-handle::before {
   overflow: hidden;
 }
 
-/* 4K Electron (2026-12-27): Chromium merged content across panes, so a tab
-   change repainted 3786 × 2032 pixels. Keep a stable layer per visible pane.
-   A transform would also change the containing block for fixed menus. */
-:where(.board:has(> .workspace-column ~ .workspace-column, .split-container)) .pane-view {
-  will-change: opacity;
+/* 4K Electron (2026-12-27): sharing these controls across panes repainted
+   3786 × 2032 pixels per switch. Isolating the whole pane instead duplicated
+   the transcript area and left images blank under GPU memory pressure. */
+:where(.board:has(> .workspace-column ~ .workspace-column, .split-container)) {
+  & .pane-tab-bar,
+  & .card-footer,
+  & .card-shell::before,
+  & .card-shell::after {
+    will-change: opacity;
+  }
 }
 
 .pane-view:has(.has-floating-ui) {
-  z-index: 4;
   overflow: visible;
 }
 

@@ -566,9 +566,13 @@ test('long pane tab switching stays interactive while hidden streams and fresh r
 test('switching a tab and focusing a composer keep paint damage local on a multi-pane board', async ({ page }) => {
   const mock = await installMockApis(page)
   mock.setState((state) => {
-    state.columns = Array.from({ length: 5 }, (_, index) => {
+    state.columns = Array.from({ length: 6 }, (_, index) => {
+      const streaming = index >= 2 && index <= 4
       const cards = [
-        createChatCard(`history-${index}`, 'History', { messageCount: index % 2 ? 0 : 32 }),
+        createChatCard(`history-${index}`, 'History', {
+          messageCount: index === 1 ? 0 : 32,
+          ...(streaming ? { status: 'streaming', streamId: `stream-${index}` } : {}),
+        }),
         createChatCard(`empty-${index}`, 'Empty'),
       ]
       return {
@@ -583,7 +587,8 @@ test('switching a tab and focusing a composer keep paint damage local on a multi
   await page.setViewportSize({ width: 1920, height: 1080 })
   await page.goto(appUrl)
   const panes = page.locator('.pane-view')
-  await expect(panes).toHaveCount(5)
+  await expect(panes).toHaveCount(6)
+  await expect(page.locator('.card-shell.is-streaming')).toHaveCount(3)
   // Chromium can composite a full transparent overlay even at opacity zero.
   // Only a card with a visible status should generate the border.
   const idleCard = panes.first().locator('.card-shell')
@@ -596,6 +601,10 @@ test('switching a tab and focusing a composer keep paint damage local on a multi
   // the interaction, excluding the initial layer tree and hover transition.
   const session = await page.context().newCDPSession(page)
   const paints: Array<{ width: number; height: number }> = []
+  let surfaces: Array<{ width: number; height: number }> = []
+  session.on('LayerTree.layerTreeDidChange', ({ layers }) => {
+    surfaces = layers?.filter(layer => layer.drawsContent) ?? []
+  })
   session.on('LayerTree.layerPainted', ({ clip }) => paints.push(clip))
   await session.send('LayerTree.enable')
   await page.waitForTimeout(500)
@@ -611,4 +620,15 @@ test('switching a tab and focusing a composer keep paint damage local on a multi
   await session.detach()
   expect(paints.length).toBeGreaterThan(0)
   expect(paints.filter(({ width, height }) => width > board.width / 2 && height > board.height / 2)).toEqual([])
+  // A second texture spanning each entire pane competes with the scrolling
+  // transcripts for the same GPU budget. Allow the root and taller scroll layers.
+  const pane = await panes.first().boundingBox()
+  if (!pane) throw new Error('Expected a visible pane')
+  expect(surfaces.length).toBeGreaterThan(0)
+  expect(surfaces.filter(({ width, height }) =>
+    Math.abs(width - pane.width) <= 1 && Math.abs(height - pane.height) <= 1,
+  )).toHaveLength(0)
+  expect(surfaces.filter(({ width, height }) =>
+    width > pane.width * 1.5 && width < board.width && height > pane.height / 2,
+  )).toHaveLength(0)
 })

@@ -76,7 +76,7 @@ const installChatWithFileReference = async (
                 role: 'assistant',
                 content: options.generatedImages
                   ? '[已生成图片](C:/Users/demo/attachments/codex-image-final.png)'
-                  : '网页查阅器已生成：[trash/card-viewer.html](trash/card-viewer.html)，产物都在 [导出目录](trash/feishu-card-export) 下。',
+                  : '网页查阅器已生成：[trash/card-viewer.html](trash/card-viewer.html#icons)，产物都在 [导出目录](trash/feishu-card-export) 下。',
                 createdAt: new Date().toISOString(),
               },
             ],
@@ -409,6 +409,51 @@ test('right-clicking a markdown file link offers showing its location', async ({
     maxDiffPixels: 100,
   })
 })
+
+for (const theme of ['light', 'dark'] as const) {
+  test(`activates a local HTML link with its anchor in ${theme} theme`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 820 })
+    await installChatWithFileReference(page, theme)
+    await page.goto(appUrl)
+    const opened: unknown[][] = []
+    await page.exposeFunction('recordLocalLink', (...args: unknown[]) => { opened.push(args) })
+    await page.evaluate(() => {
+      const recorder = window as Window & {
+        recordLocalLink?: (...args: unknown[]) => Promise<void>
+      }
+      window.electronAPI!.openMessageLocalLink = async (...args) => recorder.recordLocalLink?.(...args)
+    })
+
+    const link = page.getByRole('link', { name: 'trash/card-viewer.html' })
+    const href = 'trash/card-viewer.html#icons'
+    const workspace = 'd:\\Git\\demo-workspace'
+    await link.click()
+    await link.focus()
+    await page.keyboard.press('Enter')
+    await link.click({ button: 'middle' })
+    await link.click({ modifiers: ['Alt'] })
+    await expect.poll(() => opened).toEqual([
+      [href, workspace, true],
+      [href, workspace, true],
+      [href, workspace, true],
+      [href, workspace, undefined],
+    ])
+    await expect(page.locator('.text-editor-card, .file-path-context-menu')).toHaveCount(0)
+
+    await page.evaluate(() => {
+      window.electronAPI!.openMessageLocalLink = async () => { throw new Error('ENOENT') }
+    })
+    const [message] = await Promise.all([
+      page.waitForEvent('dialog').then(async (dialog) => {
+        const message = dialog.message()
+        await dialog.accept()
+        return message
+      }),
+      link.click(),
+    ])
+    expect(message).toContain('The file or folder no longer exists')
+  })
+}
 
 // A link pointing at a directory has no editor route, and it used to fall out of
 // the menu entirely — which removed the only action it could ever support.

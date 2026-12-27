@@ -78,6 +78,7 @@ resolveMessageFileTarget(workspacePath, raw): { openPath: string; line?: number 
 | 本地非图片 href + `resolveMessageFileTarget` 命中 + 有 openFile | `openFile(openPath, { line })` |
 | 本地 href 其他情况 | 原 `openMessageLocalLink` |
 | 外链 | 原 `openExternalLink` |
+| 显式本地 HTML 链接 | 左键通过本地链接 IPC 请求系统浏览器打开。先拆开文件路径和查询参数、锚点，主进程确认目标是本地 HTML 文件并构造 `file:` URL。定位与右键菜单使用实际文件路径。 |
 
 Electron 主窗口同时兜底拦截 renderer 的 `window.open` / `target=_blank`：允许的
 `http`、`https`、`mailto` 链接统一交给系统浏览器，并拒绝创建应用内子窗口，避免部分站点（如微信文章）

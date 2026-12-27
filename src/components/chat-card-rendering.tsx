@@ -1,4 +1,4 @@
-import type { ComponentProps, CSSProperties, ReactNode } from 'react'
+import type { ComponentProps, CSSProperties, MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 import { createContext, useContext } from 'react'
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown'
 import { stripAgentPendingMarkers } from '../../shared/agent-pending-marker'
@@ -13,6 +13,7 @@ import { MessageImageSnapshotContext } from './message-image-snapshot-context'
 import { MarkdownZoomableImage } from './ImageLightbox'
 import { collectSiblingLightboxImageReferences } from './image-lightbox-math'
 import { openExternalLink, openMessageLocalLink } from '../api'
+import { describeFileActionError } from './file-action-errors'
 import { previewLinkLabels } from '../markdown-preview'
 import { parseStructuredAgentsMessage, readStructuredData, stripLeakedClaudeToolXml } from './chat-card-parsing'
 import type { StructuredToolGroupItem } from './chat-card-parsing'
@@ -1116,6 +1117,12 @@ export const handleMessageLinkClick = async (
     return true
   }
 
+  if (action.kind === 'open-html') {
+    event.preventDefault()
+    await openMessageLocalLink(action.href, workspacePath, true)
+    return true
+  }
+
   if (action.kind === 'reveal') {
     event.preventDefault()
     await openMessageLocalLink(action.href, workspacePath)
@@ -1258,7 +1265,7 @@ const createMarkdownComponents = (workspacePath?: string) => {
       canPreviewImage: Boolean(fileOpener?.previewImage),
     })
     const openableTarget =
-      editorAction.kind === 'file-reference' || editorAction.kind === 'preview-image'
+      editorAction.kind === 'file-reference' || editorAction.kind === 'preview-image' || editorAction.kind === 'open-html'
         ? editorAction
         : null
     const openableLine = editorAction.kind === 'file-reference' ? editorAction.line : undefined
@@ -1266,11 +1273,29 @@ const createMarkdownComponents = (workspacePath?: string) => {
     // file-open host) still gets tagged so the transcript's right-click menu can
     // find it — otherwise "show file location" is unreachable for exactly the
     // links whose only useful action is showing the file location.
-    const revealTarget = !openableTarget && isLocalLink ? href?.trim() : undefined
+    const htmlAction = editorAction.kind === 'open-html' ? editorAction : null
+    const revealTarget = !openableTarget?.openPath && isLocalLink ? htmlAction?.fileHref ?? href?.trim() : undefined
 
     // 文本文件引用去掉 href：左键、Ctrl+中键、拖拽都不会把窗口导航到本地路径，
     // 鼠标也不会显示成可点的链接。要打开就在右键菜单里点「打开文件」。
     const textFileReference = openableTarget?.kind === 'file-reference'
+    const activate = (event: ReactMouseEvent<HTMLAnchorElement>) => {
+      const anchorEl = event.currentTarget
+      const previewImage = fileOpener?.previewImage
+      void handleMessageLinkClick(
+        event,
+        href,
+        workspacePath,
+        fileOpener?.open,
+        previewImage
+          ? (openPath) => openImageReferenceInLightbox(anchorEl, openPath, previewImage, snapshotKey)
+          : undefined,
+      ).catch((error) => {
+        if (htmlAction) {
+          window.alert(describeFileActionError(error, fileOpener?.language ?? 'en'))
+        }
+      })
+    }
 
     return (
       <a
@@ -1288,19 +1313,11 @@ const createMarkdownComponents = (workspacePath?: string) => {
         data-open-file-reveal-only={revealTarget ? 'true' : undefined}
         target={isLocalLink ? undefined : '_blank'}
         rel={isLocalLink ? undefined : 'noreferrer'}
-        onClick={(event) => {
-          const anchorEl = event.currentTarget
-          const previewImage = fileOpener?.previewImage
-          void handleMessageLinkClick(
-            event,
-            href,
-            workspacePath,
-            fileOpener?.open,
-            previewImage
-              ? (openPath) => openImageReferenceInLightbox(anchorEl, openPath, previewImage, snapshotKey)
-              : undefined,
-          ).catch(() => undefined)
-        }}
+        draggable={htmlAction ? false : rest.draggable}
+        onClick={activate}
+        onAuxClick={htmlAction ? (event) => {
+          if (event.button === 1) activate(event)
+        } : rest.onAuxClick}
       />
     )
   }

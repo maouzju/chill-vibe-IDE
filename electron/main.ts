@@ -39,6 +39,7 @@ import { backendRpcChannels } from './backend-rpc-protocol.js'
 import { runBackendSideEffect, toAmbientAudioBuffer } from './backend-call-guards.js'
 import { routeFileWatchEvent } from './file-watch-routing.js'
 import {
+  openMessageLocalHtmlLink,
   resolveMessageLocalLinkTarget,
   revealMessageLocalLinkTarget,
 } from './message-local-link.js'
@@ -1690,7 +1691,11 @@ function registerDesktopHandlers() {
   )
   ipcMain.handle(
     'desktop:open-message-local-link',
-    async (_event, request: { href: string; workspacePath?: string }) => {
+    async (_event, request: { href: string; workspacePath?: string; openInBrowser?: boolean }) => {
+      if (request.openInBrowser === true) {
+        await openMessageLocalHtmlLink(request.href, request.workspacePath, shell)
+        return
+      }
       const targetPath = resolveMessageLocalLinkTarget(request.href, request.workspacePath)
 
       if (!targetPath) {

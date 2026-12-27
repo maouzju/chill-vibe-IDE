@@ -97,8 +97,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   openFolderDialog: (): Promise<string | null> =>
     ipcRenderer.invoke('dialog:openFolder') as Promise<string | null>,
-  openMessageLocalLink: (href: string, workspacePath?: string) =>
-    ipcRenderer.invoke('desktop:open-message-local-link', { href, workspacePath }) as Promise<void>,
+  openMessageLocalLink: (href: string, workspacePath?: string, openInBrowser?: boolean) =>
+    ipcRenderer.invoke('desktop:open-message-local-link', { href, workspacePath, openInBrowser }) as Promise<void>,
   runLocalFile: (href: string, workspacePath?: string) =>
     ipcRenderer.invoke('desktop:run-local-file', { href, workspacePath }) as Promise<void>,
   openExternalLink: (href: string) =>

@@ -762,6 +762,7 @@ A living list of traps that have wasted time before. **When you hit a new pitfal
 | 573 | Windows 临时目录有时返回 8.3 短路径，`where.exe` 返回长路径，导致测试误选已安装的真实 CLI。 | 把测试 shim 目录用 `realpath` 展开后放进 PATH，启动前核对命令实际落在该目录。 |
 | 574 | Claude 2.1.322 的 API 错误既发合成 assistant 又发 result，重复续传还会把每次「继续」拼入下次请求。普通回滚可能丢掉压缩后的工具进度。 | 以协议标志分流报错；只在原生父链证实连续拒绝时裁剪副本。重启 CLI 会重发环境和 MCP 提示；用真实 CLI 加本地模拟端点验证常驻与重新启动两条路径，见 stream-recovery-feedback。 |
 | 575 | Codex 查看、生成、主动贴图是三件事。2026-12-25 实测多轮改图会把每版中间稿都铺满聊天。 | imageGeneration 只发可点击的普通 Markdown 链接消息（优先 savedPath，缺失时保存内联数据），imageView 走可展开的 Read 工具记录。只有正文主动贴图才内嵌。测试用 method: item/completed 或 type: item.completed，混写会让负例假绿。守卫：codex-structured-output、provider-system-prompt、chat-file-reference-open。 |
+| 575A | 2026-12-27 用户点击卡牌审查页 `index.html#icons` 没反应。文件存在，但定位流程把 `#icons` 当作文件名，失败又被静默吞掉。 | 显式本地 HTML 链接交给系统浏览器，主进程验证文件类型并保留页面锚点；资源管理器只收到文件路径。分隔符须在 URL 解码前处理，保留文件名里的 `%23`。守卫：message-local-link、chat-file-reference-open。 |
 | 576 | Codex app-server 0.177.3：baseInstructions 替换模型原生规则；直接换 developerInstructions 又覆盖个人配置，续聊还会重放旧说明。旧线程仅首次恢复基础说明，第三轮会退回旧值。 | 新建用 config/read 按 cwd 合并，宿主变化时按指纹补发。确认旧宿主头才在每次 resume 带同版、同模型原生基础说明。用 scripts/probe-chat-context.mjs codex --instructions 对照三轮，检查最后生效的说明，不能只搜历史。 |
 
 - 2026-12-23：自动反思是用户回合的附加检查。鞭策和循环取原回答、控制指令取最新回复；重启时检查可恢复流的字段白名单。见 auto-reflection。

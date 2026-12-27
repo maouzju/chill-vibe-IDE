@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, test } from 'node:test'
+import { pathToFileURL } from 'node:url'
 import * as React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
@@ -13,13 +16,14 @@ import {
   renderMarkdown,
 } from '../src/components/chat-card-rendering.tsx'
 import {
+  openMessageLocalHtmlLink,
   resolveMessageLocalLinkTarget,
   revealMessageLocalLinkTarget,
 } from '../electron/message-local-link.ts'
 
 type ElectronBridgeWindow = Window & typeof globalThis & {
   electronAPI?: {
-    openMessageLocalLink?: (href: string, workspacePath?: string) => Promise<void>
+    openMessageLocalLink?: (href: string, workspacePath?: string, openInBrowser?: boolean) => Promise<void>
     openExternalLink?: (href: string) => Promise<void>
   }
 }
@@ -253,6 +257,56 @@ test('routes local message link clicks through the Electron bridge', async () =>
       workspacePath: 'D:/Git/chill-vibe',
     },
   ])
+})
+
+test('opens the card review webpage directly and preserves its section', async () => {
+  const workspacePath = 'D:/Git/game'
+  const href = './TestResults/CaptainReview/index.html#icons'
+  const opened: unknown[][] = []
+  let prevented = 0
+  setWindow({
+    electronAPI: {
+      openMessageLocalLink: async (...args) => { opened.push(args) },
+    },
+  } as ElectronBridgeWindow)
+
+  const handled = await handleMessageLinkClick(
+    { preventDefault: () => { prevented += 1 } },
+    href,
+    workspacePath,
+    () => assert.fail('A webpage should not open an editor tab'),
+  )
+  assert.equal(handled, true)
+  assert.equal(prevented, 1)
+  assert.deepEqual(opened, [[href, workspacePath, true]])
+  assert.equal(
+    resolveMessageLocalLinkTarget(href, workspacePath),
+    path.win32.resolve(workspacePath, 'TestResults/CaptainReview/index.html'),
+  )
+})
+
+test('opens a real HTML file with encoded separators and rejects non-pages before handing off', async (t) => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'chill-vibe-html-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const filename = 'draft #2.HTM'
+  const file = path.join(directory, filename)
+  await writeFile(file, '<h1 id="icons">Card review</h1>')
+  await writeFile(path.join(directory, 'launch.cmd'), '')
+  await mkdir(path.join(directory, 'directory.html'))
+  const opened: string[] = []
+  const shell = { openExternal: async (url: string) => { opened.push(url) } }
+
+  await openMessageLocalHtmlLink('draft%20%232.HTM?mode=grid#icons', directory, shell)
+  await openMessageLocalHtmlLink(`${pathToFileURL(file).href}#L9`, undefined, shell)
+  assert.deepEqual(opened, [
+    `${pathToFileURL(file).href}?mode=grid#icons`,
+    `${pathToFileURL(file).href}#L9`,
+  ])
+
+  for (const href of ['launch.cmd#preview.html', 'directory.html', 'missing.html', 'https://example.com/index.html']) {
+    await assert.rejects(openMessageLocalHtmlLink(href, directory, shell))
+  }
+  assert.equal(opened.length, 2)
 })
 
 test('leaves normal web links to the default anchor behavior', async () => {

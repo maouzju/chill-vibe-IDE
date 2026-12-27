@@ -507,9 +507,9 @@ export const onWindowMaximizedChanged = (listener: (maximized: boolean) => void)
   return fn(listener) as () => void
 }
 
-export const openMessageLocalLink = async (href: string, workspacePath?: string) => {
+export const openMessageLocalLink = async (href: string, workspacePath?: string, openInBrowser?: boolean) => {
   const fn = requireDesktopAction(getDesktopApi()?.openMessageLocalLink)
-  await fn(href, workspacePath)
+  await fn(href, workspacePath, openInBrowser)
 }
 
 export const runLocalFile = async (href: string, workspacePath?: string) => {

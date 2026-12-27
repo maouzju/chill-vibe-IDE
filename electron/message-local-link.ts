@@ -1,7 +1,8 @@
 import path from 'node:path'
-import { fileURLToPath, URL } from 'node:url'
+import { fileURLToPath, pathToFileURL, URL } from 'node:url'
 import type { shell } from 'electron'
-import { stat } from 'node:fs/promises'
+import { realpath, stat } from 'node:fs/promises'
+import { splitLocalHtmlLink } from '../shared/local-html-link.js'
 
 const explicitSchemePattern = /^[a-z][a-z\d+.-]*:/i
 const windowsDrivePathPattern = /^[a-z]:[\\/]/i
@@ -74,7 +75,8 @@ export const resolveMessageLocalLinkTarget = (
   href: string,
   workspacePath?: string,
 ) => {
-  const trimmedHref = normalizeMessageLocalHref(href.trim())
+  const value = href.trim()
+  const trimmedHref = normalizeMessageLocalHref(splitLocalHtmlLink(value)?.fileHref ?? value)
 
   if (!isLocalMessageLinkHref(trimmedHref)) {
     return null
@@ -94,6 +96,32 @@ export const resolveMessageLocalLinkTarget = (
 
   const basePath = workspacePath?.trim() ? workspacePath : process.cwd()
   return resolvePortablePath(basePath, trimmedHref)
+}
+
+// 2026-12-27：聊天里的 HTML 产物需要交给系统浏览器，并把 #section 带过去。
+// 只从已验证的本地 HTML 路径构造 file URL，避免把聊天原文或脚本交给系统打开。
+export const openMessageLocalHtmlLink = async (
+  href: string,
+  workspacePath: string | undefined,
+  shellAdapter: Pick<typeof shell, 'openExternal'>,
+) => {
+  const link = splitLocalHtmlLink(href.trim())
+  const targetPath = link && resolveMessageLocalLinkTarget(link.fileHref, workspacePath)
+  if (
+    !link || !targetPath || /^[\\/]{2}/.test(targetPath)
+    || (isFileUrl(link.fileHref) && new URL(link.fileHref).host)
+  ) {
+    throw new Error('Only local HTML pages can be opened in the browser.')
+  }
+  const url = pathToFileURL(targetPath)
+  const resolvedPath = await realpath(targetPath)
+  if (/^[\\/]{2}/.test(resolvedPath) || !/\.html?$/i.test(resolvedPath) || !(await stat(resolvedPath)).isFile()) {
+    throw new Error('Only local HTML pages can be opened in the browser.')
+  }
+  const fragmentStart = link.suffix.indexOf('#')
+  url.search = fragmentStart === -1 ? link.suffix : link.suffix.slice(0, fragmentStart)
+  if (fragmentStart !== -1) url.hash = link.suffix.slice(fragmentStart)
+  await shellAdapter.openExternal(url.href)
 }
 
 type RevealMessageLocalLinkShellAdapter = Pick<typeof shell, 'openPath' | 'showItemInFolder'>

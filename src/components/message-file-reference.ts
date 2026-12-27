@@ -1,4 +1,5 @@
 import { hasImageFileExtension } from '../../shared/local-image-protocol'
+import { splitLocalHtmlLink } from '../../shared/local-html-link'
 import { resolveOpenableFilePath } from './structured-file-paths'
 
 export type MessageFileTarget = {
@@ -153,7 +154,8 @@ const resolveMessageLinkFileTargetInternal = (
   workspacePath: string | undefined,
   raw: string,
 ): MessageFileTarget | null => {
-  const trimmed = decodeHrefPath(raw.trim())
+  const href = raw.trim()
+  const trimmed = decodeHrefPath(splitLocalHtmlLink(href)?.fileHref ?? href)
 
   if (!trimmed || trimmed.length > 1024 || trimmed.endsWith('/') || trimmed.endsWith('\\')) {
     return null
@@ -204,6 +206,7 @@ export type MessageLinkAction =
   | { kind: 'none' }
   | { kind: 'reveal'; href: string }
   | { kind: 'external'; href: string }
+  | { kind: 'open-html'; href: string; fileHref: string; openPath?: string }
   | { kind: 'preview-image'; openPath: string }
   // 文本文件引用：左键只认作普通文字（2026-12-08 起不再开编辑器 tab，ADE 不是 IDE）。
   // 目标路径仍带出去，供右键菜单「打开文件」和「打开文件位置」使用。
@@ -231,6 +234,16 @@ export const resolveMessageLinkAction = ({
   }
 
   if (isLocalMessageLinkHref(value)) {
+    const html = splitLocalHtmlLink(value)
+    if (html && !altKey) {
+      return {
+        kind: 'open-html',
+        href: value,
+        fileHref: html.fileHref,
+        openPath: canOpenInEditor ? resolveMessageLinkFileTargetInternal(workspacePath, value)?.openPath : undefined,
+      }
+    }
+
     if (!altKey && (canOpenInEditor || canPreviewImage)) {
       const target = resolveMessageLinkFileTargetInternal(workspacePath, value)
 

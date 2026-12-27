@@ -211,6 +211,8 @@ export function resolveDownloadedAssetStrategy(
 // 跳转由 github.com 自己发（objects./release-assets.githubusercontent.com，域名 GitHub 改过），
 // 卡死 CDN 域名只会让将来的更新失效；Electron 36 的 Response.url 实测也常为空。
 // owner/repo 大小写不敏感：GitHub 路径本身如此，API 返回的大小写不由我们决定。
+const normalizeVersionDigits = (version: string) => version.split('.').map(Number).join('.')
+
 export function isAllowedUpdateDownloadUrl(assetUrl: string, currentVersion: string, expectedVersion?: string): boolean {
   let url: URL
   try {
@@ -232,15 +234,19 @@ export function isAllowedUpdateDownloadUrl(assetUrl: string, currentVersion: str
     return false
   }
   // A newer release can accidentally carry a previous build. Unversioned names rely on the tag.
-  const versions = filename.match(/\d+\.\d+\.\d+/g) ?? []
+  // 整段点分数字（含四段）都算版本标记；按数值比较，避免前导零把同一版本判成不一致。
+  const versions = filename.match(/\d+(?:\.\d+){2,}/g) ?? []
+  const tagVersion = parseVersionTag(tag)
+  const normalizedTag = tagVersion === null ? null : normalizeVersionDigits(tagVersion)
   return (
     `${owner}/${repo}`.toLowerCase() === GITHUB_REPO.toLowerCase() &&
     releases === 'releases' &&
     download === 'download' &&
     isNewerVersion(tag, currentVersion) &&
-    (!expectedVersion || parseVersionTag(tag) === expectedVersion) &&
+    normalizedTag !== null &&
+    (!expectedVersion || normalizedTag === normalizeVersionDigits(expectedVersion)) &&
     Boolean(filename) && !/[\\/]/.test(filename) &&
-    versions.every(version => version === parseVersionTag(tag))
+    versions.every(version => normalizeVersionDigits(version) === normalizedTag)
   )
 }
 

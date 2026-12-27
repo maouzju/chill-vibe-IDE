@@ -45,6 +45,8 @@ test('asset filename versions agree with the release even when the tag is newer'
     ['App-1.2.5-win.zip', false],
     ['App-1.2.4-win-stable.zip', true],
     ['App%20Setup%201.2.4.exe', true],
+    ['App-1.2.4.1-win.zip', false],
+    ['App-1.2.4.0-win.zip', false],
     ['update.zip', true],
   ] as const) {
     const url = base + file
@@ -54,6 +56,15 @@ test('asset filename versions agree with the release even when the tag is newer'
     }, '1.2.3', file.endsWith('.dmg') ? 'darwin' : 'win32')
     assert.equal(Boolean(result.assetUrl), allowed, file)
   }
+})
+
+test('release tag and asset filename compare versions numerically', () => {
+  const url = `https://github.com/${updaterCore.GITHUB_REPO}/releases/download/v1.2.04/App-1.2.4-win.zip`
+  assert.equal(updaterCore.isAllowedUpdateDownloadUrl(url, '1.2.3', '1.2.04'), true)
+  const result = parseReleaseResponse({
+    tag_name: 'v1.2.04', assets: [{ name: 'App-1.2.4-win.zip', browser_download_url: url }],
+  }, '1.2.3', 'win32')
+  assert.equal(result.assetUrl, url)
 })
 
 test('reuse a completed update only when the official digest matches', async () => {

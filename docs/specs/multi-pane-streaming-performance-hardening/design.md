@@ -307,7 +307,7 @@ transform/opacity 无限点动画。inactive pane panel 为保留状态持续挂
 
 前一版普通 EXE 在人为限制 80 MB 图形预算时，切换区间的 147 个采样帧中有 76 帧至少一个图文采样区缺失。同样场景使用 --disable-gpu-rasterization 后，切换与切回的 173 帧无缺失。全局关闭硬件加速会重现多流 CPU 压力，改用稳定版独立交付。
 
-用 `pnpm electron:build --stable-rendering` 生成带 stable 标识的 Windows ZIP 和可运行目录。稳定版在 resources 下附带 stable-rendering 标记文件，主进程在 Chromium 初始化前据此禁用 GPU 光栅化。标记只作用于所在安装目录，不改用户数据。显式开启 GPU 光栅化时仍可对照验证。默认 ZIP 不带标记，已封装的安装器与便携包不接受该选项。
+用 `pnpm electron:build --stable-rendering` 生成带 stable 标识的 Windows ZIP 和可运行目录。稳定版在 resources 下附带 stable-rendering 标记文件；2026-12-27 起主进程不再读取该标记，Windows 正式包默认禁用 GPU 光栅化（见下节「普通版绘制策略」）。显式开启 GPU 光栅化时仍可对照验证。默认 ZIP 不带标记，已封装的安装器与便携包不接受该选项。
 
 从普通版切换到稳定版时，先退出正在运行的 Chill Vibe，再启动稳定版目录中的程序。单实例机制会把第二次启动转交给已运行的进程。
 

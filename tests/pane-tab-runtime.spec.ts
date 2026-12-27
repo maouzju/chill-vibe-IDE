@@ -562,3 +562,49 @@ test('long pane tab switching stays interactive while hidden streams and fresh r
   await expect(page.locator('.pane-view')).toBeVisible()
   await expect(activePane.locator('.message-list')).toBeVisible()
 })
+
+test('switching a tab and focusing a composer keep paint damage local on a multi-pane board', async ({ page }) => {
+  const mock = await installMockApis(page)
+  mock.setState((state) => {
+    state.columns = Array.from({ length: 5 }, (_, index) => {
+      const cards = [
+        createChatCard(`history-${index}`, 'History', { messageCount: index % 2 ? 0 : 32 }),
+        createChatCard(`empty-${index}`, 'Empty'),
+      ]
+      return {
+        ...state.columns[0],
+        id: `col-${index}`,
+        layout: createPane(cards.map(card => card.id), cards[0].id, `pane-${index}`),
+        cards: Object.fromEntries(cards.map(card => [card.id, card])),
+      }
+    })
+    return state
+  })
+  await page.setViewportSize({ width: 1920, height: 1080 })
+  await page.goto(appUrl)
+  const panes = page.locator('.pane-view')
+  await expect(panes).toHaveCount(5)
+  const board = await page.locator('.board').boundingBox()
+  if (!board) throw new Error('Expected a visible board')
+  const tabs = panes.first().locator('.pane-tab')
+  await tabs.nth(1).hover()
+  // A settled screenshot misses transient repaints. Count actual damage during
+  // the interaction, excluding the initial layer tree and hover transition.
+  const session = await page.context().newCDPSession(page)
+  const paints: Array<{ width: number; height: number }> = []
+  session.on('LayerTree.layerPainted', ({ clip }) => paints.push(clip))
+  await session.send('LayerTree.enable')
+  await page.waitForTimeout(500)
+  paints.length = 0
+  await tabs.nth(1).click()
+  await expect(tabs.nth(1)).toHaveClass(/is-active/)
+  await tabs.first().click()
+  await expect(tabs.first()).toHaveClass(/is-active/)
+  const input = panes.nth(1).locator('textarea.control.textarea')
+  await input.click()
+  await expect(input).toBeFocused()
+  await page.waitForTimeout(250)
+  await session.detach()
+  expect(paints.length).toBeGreaterThan(0)
+  expect(paints.filter(({ width, height }) => width > board.width / 2 && height > board.height / 2)).toEqual([])
+})

@@ -574,6 +574,7 @@ test('switching a tab and focusing a composer keep paint damage local on a multi
           ...(streaming ? { status: 'streaming', streamId: `stream-${index}` } : {}),
         }),
         createChatCard(`empty-${index}`, 'Empty'),
+        createChatCard(`other-${index}`, 'Other'),
       ]
       return {
         ...state.columns[0],
@@ -616,6 +617,11 @@ test('switching a tab and focusing a composer keep paint damage local on a multi
   const input = panes.nth(1).locator('textarea.control.textarea')
   await input.click()
   await expect(input).toBeFocused()
+  await panes.first().locator('.pane-add-tab').click()
+  await expect(tabs).toHaveCount(4)
+  await expect(panes.first().locator('textarea.control.textarea')).toBeFocused()
+  await tabs.first().click()
+  await expect(tabs.first()).toHaveClass(/is-active/)
   await page.waitForTimeout(250)
   await session.detach()
   expect(paints.length).toBeGreaterThan(0)

@@ -15998,6 +15998,9 @@ body.is-pane-resizing .split-resize-handle::before {
 
 .pane-tab-bar {
   container: pane-tabs / inline-size;
+  /* Keep an overflowing tab strip above the content. Otherwise adding a tab
+     promotes all pane backgrounds to one overlapping, board-wide layer. */
+  z-index: 1;
   --pane-tab-divider: color-mix(in srgb, var(--line) 82%, transparent);
   --pane-tab-rest-bg: color-mix(in srgb, var(--panel) 92%, var(--page-bg));
   --pane-tab-hover-bg: color-mix(in srgb, var(--panel-strong) 74%, var(--page-bg));

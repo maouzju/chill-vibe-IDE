@@ -1321,3 +1321,20 @@ test('reads the latest turn cache hit rate and flags a sudden drop from a warm c
   assert.match(display.tooltip, /缓存命中 5%/)
   assert.match(display.tooltip, /90%/)
 })
+
+test('a legacy Pi catalog window cannot force compaction before the first upgraded reply', () => {
+  const sessionId = 'pi-codex-' + crypto.randomUUID()
+  const legacy = (id: string) => ({ ...durationMessage('old'), meta: {
+    contextUsageSessionId: id, contextUsageProvider: 'codex', contextUsageSize: '272000', contextUsageUsed: '230000',
+  } })
+  const read = (message: ChatMessage) => readPersistedContextUsage([message], 'codex', message.meta?.contextUsageSessionId)
+  const compact = (message: ChatMessage) => shouldAutoCompactBeforeSend(decision({ provider: 'codex', usage: read(message) }))
+  const old = legacy(sessionId)
+  assert.equal(compact(old), false)
+  assert.equal(read(old)?.used, 230000)
+  assert.equal(read(old)?.size, undefined)
+  for (const id of [crypto.randomUUID(), 'pi-codex-chat-' + crypto.randomUUID()]) assert.equal(compact(legacy(id)), true)
+  const fresh = attachContextUsageMeta(old, { sessionId, used: 230000, size: 272000 }, 'codex')
+  assert.equal(compact(fresh), true)
+  assert.equal(compact(attachContextUsageMeta(fresh, { sessionId, used: 230000, size: 828400 }, 'codex')), false)
+})

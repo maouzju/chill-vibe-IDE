@@ -366,6 +366,8 @@ export const describeContextUsage = ({
 
 const usedMetaKey = 'contextUsageUsed'
 const sizeMetaKey = 'contextUsageSize'
+const piWindowSourceKey = 'contextUsagePiWindowSource'
+const usesPiCodexWindow = (id?: string) => id?.startsWith('pi-codex-') && !id.startsWith('pi-codex-chat-')
 const baselineMetaKey = 'contextUsageBaseline'
 const awaitingBaselineMetaKey = 'contextUsageAwaitingBaseline'
 const providerMetaKey = 'contextUsageProvider'
@@ -394,6 +396,7 @@ const hasContextUsageMeta = (meta: Record<string, string> | undefined): meta is 
 const contextUsageMetaKeys = [
   usedMetaKey,
   sizeMetaKey,
+  piWindowSourceKey,
   baselineMetaKey,
   awaitingBaselineMetaKey,
   providerMetaKey,
@@ -431,6 +434,7 @@ export const attachContextUsageMeta = (
 
   if (snapshot.size !== undefined) {
     additions[sizeMetaKey] = String(snapshot.size)
+    if (usesPiCodexWindow(snapshot.sessionId)) additions[piWindowSourceKey] = 'runtime'
   }
 
   if (snapshot.baselineUsed !== undefined) {
@@ -512,7 +516,10 @@ export const readPersistedContextUsage = (
         return undefined
       }
 
-      const size = readTokenMeta(meta, sizeMetaKey)
+      // Old Pi catalog sizes can trigger /compact before the upgraded CLI even starts.
+      // Keep the measured tokens, but wait for a fresh window (pi-harness, pitfall 581).
+      const staleWindow = usesPiCodexWindow(recordedSession) && meta[piWindowSourceKey] !== 'runtime'
+      const size = staleWindow ? undefined : readTokenMeta(meta, sizeMetaKey)
 
       if (compacted) {
         return { ...(size !== undefined ? { size } : {}), awaitingBaseline: true }
@@ -524,7 +531,7 @@ export const readPersistedContextUsage = (
       const before = contextUsageReading(readTokenMeta(meta, comparisonBeforeKey), readTokenMeta(meta, comparisonBeforeSizeKey))
       const after = contextUsageReading(readTokenMeta(meta, comparisonAfterKey), readTokenMeta(meta, comparisonAfterSizeKey))
       const reason = meta[comparisonReasonKey]
-      const comparison: ContextUsageComparison | undefined = before && (after || awaitingBaseline)
+      const comparison: ContextUsageComparison | undefined = !staleWindow && before && (after || awaitingBaseline)
         ? { before, ...(after ? { after } : {}), ...(reason === 'before-send' || reason === 'manual' || reason === 'cli-auto' ? { reason } : {}) }
         : undefined
 

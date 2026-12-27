@@ -254,7 +254,17 @@ try {
     } finally {
       await app.close()
     }
-    const saved = JSON.parse(await readFile(file, 'utf8')).columns[0].cards[card.id]
+    const snapshot = JSON.parse(await readFile(file, 'utf8'))
+    const saved = snapshot.columns[0].cards[card.id]
+    const reading = saved.messages.findLast((m: { meta?: Record<string, string> }) => m.meta?.contextUsageSize)?.meta
+    assert.equal(reading?.contextUsagePiWindowSource, 'runtime')
+    if (!round && !memberCli) {
+      // Upgrade a real parked session above the old threshold. No extra /compact may precede the next request.
+      delete reading.contextUsagePiWindowSource
+      reading.contextUsageUsed = '230000'
+      reading.contextUsageSize = '272000'
+      await writeFile(file, JSON.stringify(snapshot))
+    }
     if (memberCli) {
       assert.ok(!JSON.stringify(saved).includes(key))
       const history = await readFile(path.join(dataDir, 'pi-sessions', saved.sessionId + '.jsonl'), 'utf8')

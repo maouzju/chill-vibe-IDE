@@ -310,3 +310,7 @@ transform/opacity 无限点动画。inactive pane panel 为保留状态持续挂
 用 `pnpm electron:build --stable-rendering` 生成带 stable 标识的 Windows ZIP 和可运行目录。稳定版在 resources 下附带 stable-rendering 标记文件，主进程在 Chromium 初始化前据此禁用 GPU 光栅化。标记只作用于所在安装目录，不改用户数据。显式开启 GPU 光栅化时仍可对照验证。默认 ZIP 不带标记，已封装的安装器与便携包不接受该选项。
 
 从普通版切换到稳定版时，先退出正在运行的 Chill Vibe，再启动稳定版目录中的程序。单实例机制会把第二次启动转交给已运行的进程。
+
+## 2026-12-27 普通版绘制策略
+
+普通版缺少稳定版标记，升级后会重新启用 GPU 光栅化。将选择条件收敛为 Windows 已打包程序，在 Chromium 初始化前设置。保留显式 --enable-gpu-rasterization 对照开关和全局硬件加速禁用优先级。旧版 ZIP 命名参数继续兼容。

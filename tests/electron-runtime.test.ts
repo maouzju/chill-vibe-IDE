@@ -517,6 +517,11 @@ test('chat performance validation enables offscreen painting instead of testing 
   assert.match(performanceBody, /CHILL_VIBE_OFFSCREEN_RUNTIME_TESTS:\s*'1'/)
 })
 
+test('packaged Windows builds use CPU rasterization without a special ZIP marker', async () => {
+  const main = await readFile(path.join(process.cwd(), 'electron', 'main.ts'), 'utf8')
+  assert.match(main, /else if \(\s*!isDev && process\.platform === 'win32' &&\s*!app\.commandLine\.hasSwitch\('enable-gpu-rasterization'\)\s*\)\s*{[^}]*app\.commandLine\.appendSwitch\('disable-gpu-rasterization'\)/)
+})
+
 test('Electron can opt into hardware acceleration for raster performance validation', async () => {
   const projectRoot = process.cwd()
   const mainBody = await readFile(path.join(projectRoot, 'electron', 'main.ts'), 'utf8')

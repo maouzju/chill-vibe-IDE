@@ -15,7 +15,7 @@ import {
 } from 'electron'
 import { spawn } from 'node:child_process'
 import { createServer as createPipeServer } from 'node:net'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { readdir } from 'node:fs/promises'
 import { mkdir, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'path'
@@ -136,12 +136,10 @@ if (!shouldEnableHardwareAcceleration) {
   app.disableHardwareAcceleration()
 } else if (
   !isDev && process.platform === 'win32' &&
-  !app.commandLine.hasSwitch('enable-gpu-rasterization') &&
-  existsSync(path.join(process.resourcesPath, 'stable-rendering'))
+  !app.commandLine.hasSwitch('enable-gpu-rasterization')
 ) {
-  // 4K tab switches could lose text and images under GPU tile pressure.
-  // Keep GPU compositing for concurrent streams (pitfall 189). The stable ZIP
-  // selects CPU rasterization before Chromium starts, including direct launches.
+  // 2026-12-27: 4K tab switches lost text under GPU tile pressure. Normal
+  // updates lack the stable ZIP marker. Keep GPU compositing for streams (#189).
   app.commandLine.appendSwitch('disable-gpu-rasterization')
 }
 const devClientUrl = process.env.VITE_DEV_SERVER_URL ?? 'http://localhost:5173'

@@ -1836,6 +1836,8 @@ export type UpdateCheckResult = {
   currentVersion: string
   latestVersion?: string
   assetUrl?: string
+  assetDigest?: string
+  downloadedPath?: string
   releaseNotes?: string
   htmlUrl?: string
   error?: string

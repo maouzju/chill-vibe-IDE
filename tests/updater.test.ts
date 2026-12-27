@@ -29,6 +29,31 @@ import {
 } from '../electron/updater-launch.ts'
 import * as updaterCore from '../electron/updater-core.ts'
 
+test('download gate rejects same and older release URLs even when the check claims an update', () => {
+  const url = (tag: string) => `https://github.com/${updaterCore.GITHUB_REPO}/releases/download/${tag}/app.zip`
+  for (const tag of ['v1.2.3', '1.2.03', 'v1.2.2', 'beta']) {
+    assert.equal(updaterCore.isAllowedUpdateDownloadUrl(url(tag), '1.2.3'), false)
+  }
+  assert.equal(updaterCore.isAllowedUpdateDownloadUrl(url('v1.2.10'), '1.2.3'), true)
+})
+
+test('reuse a completed update only when the official digest matches', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'cv-reuse-'))
+  try {
+    const file = path.join(dir, 'app.zip')
+    const digest = 'sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'
+    await writeFile(file, 'abc')
+    assert.equal(await updaterCore.matchesReleaseDigest(file, digest), true)
+    assert.equal(await updaterCore.matchesReleaseDigest(file, undefined), false)
+    await writeFile(file, 'abd')
+    assert.equal(await updaterCore.matchesReleaseDigest(file, digest), false)
+    await rm(file)
+    assert.equal(await updaterCore.matchesReleaseDigest(file, digest), false)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
 test('update installation only accepts an explicitly downloaded asset path', () => {
   const allowed = new Set(['/tmp/update.zip'])
   assert.equal(isDownloadedAssetPathAllowed('/tmp/update.zip', allowed), true)
@@ -46,7 +71,7 @@ test('update downloads only accept release assets of the official repository', (
     'https://github.com/MAOUZJU/Chill-Vibe-IDE/releases/download/v0.21.30/Chill.Vibe-0.21.30-win.zip',
     'https://GITHUB.com/maouzju/chill-vibe-IDE/releases/download/v0.21.30/Chill.Vibe-0.21.30-win.zip',
   ]) {
-    assert.equal(updaterCore.isAllowedUpdateDownloadUrl(url), true, url)
+    assert.equal(updaterCore.isAllowedUpdateDownloadUrl(url, '0.21.29'), true, url)
   }
 
   for (const url of [
@@ -66,7 +91,7 @@ test('update downloads only accept release assets of the official repository', (
     'not a url',
     '',
   ]) {
-    assert.equal(updaterCore.isAllowedUpdateDownloadUrl(url), false, url)
+    assert.equal(updaterCore.isAllowedUpdateDownloadUrl(url, '0.21.29'), false, url)
   }
 })
 
@@ -77,7 +102,7 @@ test('downloadUpdate rejects a non-release URL before touching the network or th
   const start = source.indexOf('export async function downloadUpdate(')
   assert.notEqual(start, -1, 'downloadUpdate moved or was renamed.')
   const body = source.slice(start, source.indexOf('\n}', start))
-  const gateAt = body.search(/if \(!isAllowedUpdateDownloadUrl\(assetUrl\)\) \{\s*throw /)
+  const gateAt = body.search(/if \(!isAllowedUpdateDownloadUrl\(assetUrl, app\.getVersion\(\)\)\) \{\s*throw /)
   assert.ok(gateAt >= 0, 'downloadUpdate must refuse URLs that are not official release assets.')
   assert.ok(gateAt < body.indexOf('inFlightDownloads'), 'the URL gate must run before the in-flight dedup lookup.')
 })
@@ -175,7 +200,7 @@ describe('parseReleaseResponse', () => {
     html_url: 'https://github.com/maouzju/chill-vibe-IDE/releases/tag/' + tag,
     assets: assetNames.map((name) => ({
       name,
-      browser_download_url: `https://github.com/download/${name}`,
+      browser_download_url: `https://github.com/${updaterCore.GITHUB_REPO}/releases/download/${tag}/${name}`,
     })),
   })
 
@@ -193,6 +218,25 @@ describe('parseReleaseResponse', () => {
     assert.ok(result.assetUrl?.endsWith('.zip'))
     assert.equal(result.releaseNotes, 'Release notes here')
     assert.equal(result.error, undefined)
+  })
+
+  test('skips stale assets and uses the digest of the matching release only', () => {
+    const stale = makeRelease('v1.2.3', ['old.zip'])
+    const next = makeRelease('v1.2.4', ['new.zip'])
+    const digest = 'sha256:' + 'b'.repeat(64)
+    const result = parseReleaseResponse({
+      ...next, assets: [...stale.assets, { ...next.assets[0], digest }],
+    }, '1.2.3', 'win32')
+    assert.equal(result.assetUrl, next.assets[0].browser_download_url)
+    assert.equal(result.assetDigest, digest)
+  })
+
+  test('a newer release must not offer an asset pointing at the installed version', () => {
+    const release = makeRelease('v1.0.0', ['app.zip'])
+    release.tag_name = 'v1.0.1'
+    const result = parseReleaseResponse(release, '1.0.0', 'win32')
+    assert.equal(result.assetUrl, undefined)
+    assert.ok(result.error)
   })
 
   test('detects no update for same version', () => {
@@ -319,7 +363,7 @@ describe('更新检查的官方页面回退', () => {
     assert.deepEqual(calls, [updaterCore.GITHUB_API_URL, `${base}/releases/latest`, `${base}/releases/expanded_assets/v0.20.19`])
     assert.equal(result.latestVersion, '0.20.19')
     assert.equal(result.assetUrl, `https://github.com${zipPath}`)
-    assert.equal(updaterCore.isAllowedUpdateDownloadUrl(result.assetUrl!), true)
+    assert.equal(updaterCore.isAllowedUpdateDownloadUrl(result.assetUrl!, result.currentVersion), true)
     assert.equal(result.htmlUrl, pageUrl)
     assert.equal(result.error, undefined)
   })

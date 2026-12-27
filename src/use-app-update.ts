@@ -1,3 +1,4 @@
+import { isNewerVersion } from '../shared/update-version'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   checkForUpdate, downloadUpdate, getAppVersion, installUpdate, onUpdateDownloadProgress,
@@ -39,6 +40,7 @@ export function useAppUpdate() {
   const ready = useRef<{ url: string; path: string } | null>(null)
   const operation = useRef<symbol | null>(null)
   const nextCheck = useRef(0)
+  const installedVersion = useRef<Promise<string> | null>(null)
 
   const check = useCallback(async (automatic: boolean) => {
     if (operation.current || (automatic && Date.now() < nextCheck.current)) return
@@ -48,17 +50,24 @@ export function useAppUpdate() {
     if (!automatic || !ready.current) setUpdateStatus('checking')
     setUpdateDownloadError(null)
     try {
-      const result = await checkForUpdate()
+      const [result, installed] = await Promise.all([
+        checkForUpdate(), installedVersion.current,
+      ])
       if (operation.current !== token) return
       // A failed background probe must not discard an already downloaded installer.
       if (automatic && ready.current && result.error) return
-      setUpdateResult(result)
-      if (result.error || !result.hasUpdate || !result.assetUrl) {
+      const current = installed || result.currentVersion
+      const newer = result.latestVersion && current && isNewerVersion(result.latestVersion, current)
+      setUpdateResult(newer ? result : { ...result, hasUpdate: false })
+      if (result.error || !newer || !result.hasUpdate || !result.assetUrl) {
         ready.current = null
         setUpdateStatus(result.error ? 'error' : 'no-update')
         return
       }
-      if (ready.current?.url !== result.assetUrl) {
+      if (result.downloadedPath) {
+        ready.current = { url: result.assetUrl, path: result.downloadedPath }
+      } else if (result.assetDigest || ready.current?.url !== result.assetUrl) {
+        // A digest without a verified path invalidates a stale in-memory ready entry.
         ready.current = null
         setDownloadProgress(0)
         setUpdateStatus('downloading')
@@ -78,7 +87,8 @@ export function useAppUpdate() {
   const canCheckForUpdates = typeof window !== 'undefined' && typeof window.electronAPI?.checkForUpdate === 'function'
   useEffect(() => {
     if (!canCheckForUpdates) return
-    void getAppVersion().then(setAppVersion).catch(() => undefined)
+    installedVersion.current ??= getAppVersion().catch(() => '')
+    void installedVersion.current.then(setAppVersion)
     const unsubscribe = onUpdateDownloadProgress(setDownloadProgress)
     let timer: number
     const refresh = () => {

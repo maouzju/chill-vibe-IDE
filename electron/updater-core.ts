@@ -1,12 +1,19 @@
 // Pure updater logic — no Electron dependencies so this module is importable from tests.
 
-import { open, rename, rm, stat } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { createReadStream } from 'node:fs'
+import { lstat, open, rename, rm, stat } from 'node:fs/promises'
+import { isNewerVersion, parseVersionTag } from '../shared/update-version.ts'
+
+export { isNewerVersion, parseVersionTag }
 
 export type UpdateCheckResult = {
   hasUpdate: boolean
   currentVersion: string
   latestVersion?: string
   assetUrl?: string
+  assetDigest?: string
+  downloadedPath?: string
   releaseNotes?: string
   htmlUrl?: string
   error?: string
@@ -15,6 +22,7 @@ export type UpdateCheckResult = {
 export type GitHubAsset = {
   name: string
   browser_download_url: string
+  digest?: string | null
 }
 
 export type GitHubRelease = {
@@ -166,19 +174,6 @@ export async function checkForUpdateWithFallback({
   }
 }
 
-export function parseVersionTag(tag: string): string | null {
-  const stripped = tag.startsWith('v') ? tag.slice(1) : tag
-  return /^\d+\.\d+\.\d+$/.test(stripped) ? stripped : null
-}
-
-export function isNewerVersion(latest: string, current: string): boolean {
-  const [a1, a2, a3] = latest.split('.').map(Number)
-  const [b1, b2, b3] = current.split('.').map(Number)
-  if (a1 !== b1) return a1 > b1
-  if (a2 !== b2) return a2 > b2
-  return a3 > b3
-}
-
 export function classifyDownloadedAsset(assetPath: string): DownloadedAssetKind {
   const normalized = assetPath.trim().toLowerCase()
 
@@ -216,7 +211,7 @@ export function resolveDownloadedAssetStrategy(
 // 跳转由 github.com 自己发（objects./release-assets.githubusercontent.com，域名 GitHub 改过），
 // 卡死 CDN 域名只会让将来的更新失效；Electron 36 的 Response.url 实测也常为空。
 // owner/repo 大小写不敏感：GitHub 路径本身如此，API 返回的大小写不由我们决定。
-export function isAllowedUpdateDownloadUrl(assetUrl: string): boolean {
+export function isAllowedUpdateDownloadUrl(assetUrl: string, currentVersion: string, expectedVersion?: string): boolean {
   let url: URL
   try {
     url = new URL(assetUrl)
@@ -234,9 +229,26 @@ export function isAllowedUpdateDownloadUrl(assetUrl: string): boolean {
     `${owner}/${repo}`.toLowerCase() === GITHUB_REPO.toLowerCase() &&
     releases === 'releases' &&
     download === 'download' &&
-    Boolean(tag) &&
+    isNewerVersion(tag, currentVersion) &&
+    (!expectedVersion || parseVersionTag(tag) === expectedVersion) &&
     Boolean(file)
   )
+}
+
+const isReleaseDigest = (value: unknown): value is string =>
+  typeof value === 'string' && /^sha256:[a-f0-9]{64}$/.test(value)
+
+// 重启后不能凭临时文件名恢复安装权限。只复用与官方发布摘要匹配的包。
+export async function matchesReleaseDigest(file: string, digest?: string): Promise<boolean> {
+  if (!isReleaseDigest(digest)) return false
+  try {
+    if (!(await lstat(file)).isFile()) return false
+    const hash = createHash('sha256')
+    for await (const chunk of createReadStream(file)) hash.update(chunk)
+    return digest === 'sha256:' + hash.digest('hex')
+  } catch {
+    return false
+  }
 }
 
 export function isDownloadedAssetPathAllowed(
@@ -1004,7 +1016,9 @@ export function parseReleaseResponse(
     return { hasUpdate: false, currentVersion, latestVersion }
   }
 
-  const asset = selectPlatformAsset(release.assets, platform)
+  const asset = selectPlatformAsset(release.assets.filter(item =>
+    isAllowedUpdateDownloadUrl(item.browser_download_url, currentVersion, latestVersion),
+  ), platform)
 
   if (!asset) {
     return {
@@ -1022,6 +1036,7 @@ export function parseReleaseResponse(
     currentVersion,
     latestVersion,
     assetUrl: asset.browser_download_url,
+    assetDigest: isReleaseDigest(asset.digest) ? asset.digest : undefined,
     htmlUrl: release.html_url,
     releaseNotes: release.body,
   }

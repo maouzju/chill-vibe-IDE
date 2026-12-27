@@ -11928,6 +11928,47 @@ test.describe('desktop application updates', () => {
     })
   }
 
+  test('app update ignores same and older versions and reuses a verified newer package', async ({ page }) => {
+    await mockAppApis(page)
+    await page.clock.install()
+    await page.addInitScript(() => {
+      const api = window.electronAPI!
+      api.getAppVersion = async () => '1.2.3'
+      api.onUpdateDownloadProgress = () => () => {}
+      api.checkForUpdate = async () => {
+        const latestVersion = localStorage.getItem('mock-release') ?? '1.2.3'
+        sessionStorage.setItem('checked', latestVersion)
+        return { currentVersion: '1.2.3', hasUpdate: true, latestVersion, assetUrl: latestVersion,
+          assetDigest: 'sha256:' + 'a'.repeat(64),
+          downloadedPath: latestVersion === '1.2.4' && !localStorage.getItem('missing') ? 'cached.zip' : undefined }
+      }
+      api.downloadUpdate = async url => {
+        sessionStorage.setItem('download', url)
+        return 'refetched.zip'
+      }
+      api.installUpdate = async path => { sessionStorage.setItem('installed', path) }
+    })
+    await page.goto(appUrl)
+    const notice = page.locator('.app-update-notice')
+    await expect.poll(() => page.evaluate(() => sessionStorage.getItem('checked'))).toBe('1.2.3')
+    for (const version of ['1.2.2', '1.2.4']) {
+      expect(await page.evaluate(() => sessionStorage.getItem('download'))).toBeNull()
+      await expect(notice).toHaveCount(0)
+      await page.evaluate(v => localStorage.setItem('mock-release', v), version)
+      await page.clock.fastForward('04:00:02')
+      await expect.poll(() => page.evaluate(() => sessionStorage.getItem('checked'))).toBe(version)
+    }
+    await expect(notice).toContainText('1.2.4')
+    expect(await page.evaluate(() => sessionStorage.getItem('download'))).toBeNull()
+    await notice.getByRole('button').first().click()
+    const settings = page.locator('#settings-item-update')
+    await page.evaluate(() => localStorage.setItem('missing', '1'))
+    await settings.getByRole('button', { name: /检查更新|Check for Updates/i }).click()
+    await expect.poll(() => page.evaluate(() => sessionStorage.getItem('download'))).toBe('1.2.4')
+    await settings.locator('.is-ready button').click()
+    await expect.poll(() => page.evaluate(() => sessionStorage.getItem('installed'))).toBe('refetched.zip')
+  })
+
   test('app update after sleep keeps the ready installer usable during a slow recheck', async ({ page }) => {
     await mockAppApis(page)
     await page.clock.install()

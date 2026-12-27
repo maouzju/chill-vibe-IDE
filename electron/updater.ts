@@ -11,6 +11,7 @@ import {
   resolveDownloadedAssetStrategy,
   runUpdateExitSequence,
   isAllowedUpdateDownloadUrl,
+  matchesReleaseDigest,
   isDownloadedAssetPathAllowed,
   createUpdateInstallGate,
   type UpdateCheckResult,
@@ -83,11 +84,20 @@ const openDownloadedAsset = async (assetPath: string) => {
 }
 
 export async function checkForUpdate(): Promise<UpdateCheckResult> {
-  return checkForUpdateWithFallback({
+  const result = await checkForUpdateWithFallback({
     currentVersion: app.getVersion(),
     platform: process.platform,
     fetch: (url, options) => net.fetch(url, options),
   })
+  if (result.assetUrl && result.assetDigest) {
+    const file = updateFilePath(result.assetUrl)
+    if (await matchesReleaseDigest(file, result.assetDigest)) {
+      downloadedAssetPaths.add(file)
+      return { ...result, downloadedPath: file }
+    }
+    downloadedAssetPaths.delete(file)
+  }
+  return result
 }
 
 // One in-flight download per asset URL. Re-checking for updates while a download is
@@ -129,9 +139,11 @@ const iterateResponseBody = (body: ReadableStream<Uint8Array>) => {
   })()
 }
 
+const updateFilePath = (assetUrl: string) =>
+  path.join(app.getPath('temp'), path.basename(new URL(assetUrl).pathname))
+
 const runDownload = async (assetUrl: string, onProgress: (percent: number) => void) => {
-  const fileName = path.basename(new URL(assetUrl).pathname)
-  const destPath = path.join(app.getPath('temp'), fileName)
+  const destPath = updateFilePath(assetUrl)
 
   return downloadWithResume({
     destPath,
@@ -174,8 +186,8 @@ export async function downloadUpdate(
   onProgress: (percent: number) => void,
 ): Promise<string> {
   // 下载出来的路径会进 installUpdate 的白名单，所以来源必须在这里卡死。
-  if (!isAllowedUpdateDownloadUrl(assetUrl)) {
-    throw new Error('Update download URL is not an official release asset.')
+  if (!isAllowedUpdateDownloadUrl(assetUrl, app.getVersion())) {
+    throw new Error('Expected an official asset for a newer release.')
   }
 
   const existing = inFlightDownloads.get(assetUrl)

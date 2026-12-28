@@ -590,8 +590,9 @@ test('switching a tab and focusing a composer keep paint damage local on a multi
   const panes = page.locator('.pane-view')
   await expect(panes).toHaveCount(6)
   await expect(page.locator('.card-shell.is-streaming')).toHaveCount(3)
-  // Chromium can composite a full transparent overlay even at opacity zero.
-  // Only a card with a visible status should generate the border.
+  const running = page.locator('.card-shell.is-streaming').first()
+  await expect(running).toHaveCSS('box-shadow', /inset/)
+  expect(await running.evaluate(node => getComputedStyle(node, '::after').content)).toBe('none')
   const idleCard = panes.first().locator('.card-shell')
   await expect.poll(() => idleCard.evaluate(node => getComputedStyle(node, '::after').content)).toBe('none')
   const board = await page.locator('.board').boundingBox()
@@ -631,6 +632,14 @@ test('switching a tab and focusing a composer keep paint damage local on a multi
   const pane = await panes.first().boundingBox()
   if (!pane) throw new Error('Expected a visible pane')
   expect(surfaces.length).toBeGreaterThan(0)
+  // A pinned prompt and bottom controls can be merged into a texture
+  // shorter than the pane by exactly the tab bar height.
+  const card = await running.boundingBox()
+  if (!card) throw new Error('Expected a running card')
+  await expect(page.locator('.message-sticky-overlay').first()).toHaveCSS('will-change', 'opacity')
+  expect(surfaces.filter(({ width, height }) =>
+    Math.abs(width - card.width) <= 1 && Math.abs(height - card.height) <= 1,
+  )).toHaveLength(0)
   expect(surfaces.filter(({ width, height }) =>
     Math.abs(width - pane.width) <= 1 && Math.abs(height - pane.height) <= 1,
   )).toHaveLength(0)

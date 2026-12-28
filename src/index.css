@@ -670,19 +670,12 @@ body.is-card-dragging .lane-drop-zone-top {
   outline-offset: 1px;
 }
 
-/* 收起的列仍在跑 / 有新结果时的状态提示。
-   症状: 列被收进顶栏后就"失联"了 —— 跑完只能靠把列拖回看板才能发现。
-   根因: 停靠列不在 DOM 里，卡片自身的 is-streaming / is-complete-unread 光效
-         一个都渲染不到，顶栏 chip 是它唯一的可见代表。
-   被否决的替代: 照抄 `.card-shell.is-complete-unread` 那套 inset:0 全卡呼吸光晕 ——
-         那是 pitfall 216/218 的原始事故面（每个后台 pane 都在给合成器记账）。
-         这里能用无限动画的唯一理由是**基数**：顶栏只有一个，chip 数 = 收起的列数，
-         且只在真的在跑时才附着，与 pane 数无关，不随会话时长增长。
-         见 tests/idle-animation-budget.test.ts 的 allowlist 条目。 */
+/* Three running chips sustained ~76% of a CPU core in the GPU process at
+   4K (2026-12-28). Pulse on entry, then keep the running color at rest. */
 .app-topbar-docked-column.is-running {
-  border-color: color-mix(in srgb, var(--warn) 46%, var(--line));
+  border-color: color-mix(in srgb, var(--warn) 70%, var(--line));
   color: color-mix(in srgb, var(--ink-2) 84%, var(--warn));
-  animation: docked-column-running-breathe 2200ms ease-in-out infinite;
+  animation: docked-column-running-breathe 2200ms ease-in-out 2;
 }
 
 .app-topbar-docked-column.is-running:hover,
@@ -694,7 +687,7 @@ body.is-card-dragging .lane-drop-zone-top {
 @keyframes docked-column-running-breathe {
   0%,
   100% {
-    border-color: color-mix(in srgb, var(--warn) 40%, var(--line));
+    border-color: color-mix(in srgb, var(--warn) 70%, var(--line));
     box-shadow: 0 0 0 0 transparent;
   }
 
@@ -3658,28 +3651,6 @@ button.idle-archive-row:focus-visible {
   transform: translateZ(0);
 }
 
-/* 2026-12-27: even at opacity 0, the status border above a scrolling chat
-   kept a second pane-sized layer alive (six extra 621 × 1985 layers at 4K).
-   Generate each decoration only while its status is visible. */
-.card-shell::before,
-.card-shell::after {
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  pointer-events: none;
-}
-
-.card-shell::before {
-  z-index: 0;
-  transition: opacity 220ms var(--ease);
-}
-
-.card-shell::after {
-  z-index: 3;
-  border: 1px solid transparent;
-  transition: opacity 180ms var(--ease);
-}
-
 .card-shell.card-stack-middle,
 .card-shell.card-stack-last {
   margin-top: -1px;
@@ -3689,125 +3660,38 @@ button.idle-archive-row:focus-visible {
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.86);
 }
 
-/* Streaming: the surface AND the border are static — the border does not
-   breathe any more. It used to run an infinite box-shadow/border animation;
-   with several cards streaming at once the renderer/GPU never left paint/raster
-   work and the window reached Electron's `BrowserWindow unresponsive` threshold
-   with an empty JS stack (2026-07-21 recurrence, pitfall 216). A bounded
-   iteration count is not an option here either: the streaming state lasts as
-   long as the provider run, so every looping variant is long-lived by
-   definition. Signal "streaming" through the static --stream-border token
-   instead; tests/idle-animation-budget.test.ts fails if an animation returns. */
-.card-shell.is-streaming::after {
-  content: '';
-  border-color: var(--stream-border);
+/* 4K streaming panes lost adjacent text under tile pressure (2026-12-28).
+   A positioned border above each scroller allocated a pane-sized texture.
+   An inset shadow leaves the pane's zero-width layout border untouched. */
+.card-shell.is-streaming {
+  --card-status-shadow: inset 0 0 0 1px var(--stream-border);
 }
 
-/* Never animate a full-card box shadow while streaming. Even one focused card
-   plus several animated tab outlines kept renderer/GPU work near half a core
-   each in the 2026-07-21 recurrence and eventually reached Electron's
-   unresponsive threshold without a JS stack. Keep the focused state visible
-   through a stronger static border instead. */
-.card-shell.is-streaming:focus-within::after {
-  border-color: var(--stream-border-active);
+.card-shell.is-streaming:focus-within {
+  --card-status-shadow: inset 0 0 0 1px var(--stream-border-active);
 }
 
-/* Main turn finished but sub-agents / background workflows still run: keep the
-   streaming (yellow) look, just fainter, and never show the blue "done" halo.
-   Static border only — no animation (pitfall 216). */
-.card-shell.is-subagents-running::after {
-  content: '';
-  border-color: color-mix(in srgb, var(--stream-border) 55%, transparent);
+.card-shell.is-subagents-running {
+  --card-status-shadow: inset 0 0 0 1px color-mix(in srgb, var(--stream-border) 55%, transparent);
 }
 
-.card-shell.is-subagents-running:focus-within::after {
-  border-color: color-mix(in srgb, var(--stream-border-active) 55%, transparent);
+.card-shell.is-subagents-running:focus-within {
+  --card-status-shadow: inset 0 0 0 1px color-mix(in srgb, var(--stream-border-active) 55%, transparent);
 }
 
-/* Completed: a persistent blue breathing halo until the user interacts with the card */
 .card-shell.is-complete-unread {
   z-index: 1;
-}
-
-.card-shell.is-complete-unread::before {
-  content: '';
-  opacity: 1;
-  /* Bounded breathe budget (F7, investigation §2.2): these pseudo-elements
-     cover the whole card (inset: 0), so an infinite idle loop is a permanent
-     compositor-layer stimulus — the main "used for hours" aging vector behind
-     stale hit-test surfaces. 8 cycles ≈ 22s of breathing, then the animation
-     stops (fill-mode none) and these static declarations — deliberately equal
-     to the keyframes' 0% frame — keep the resting glow visible without a
-     jump. The unread glow itself still only clears on real user interaction
-     (docs/specs/chat-completion-glow/design.md). */
-  box-shadow:
-    inset 0 0 0 1px var(--completion-glow-border),
-    0 0 0 0 rgba(0, 0, 0, 0),
-    0 0 18px var(--completion-glow-soft);
-  animation: card-complete-halo-breathe 2800ms ease-in-out 8;
-}
-
-.card-shell.is-complete-unread::after {
-  content: '';
-  opacity: 1;
-  border-color: var(--completion-glow-border);
-  box-shadow: inset 0 0 10px rgba(10, 132, 255, 0.06);
-  animation: card-complete-border-breathe 2800ms ease-in-out 8;
-}
-
-@starting-style {
-  .card-shell.is-complete-unread::before,
-  .card-shell.is-complete-unread::after,
-  .card-shell.is-streaming::after,
-  .card-shell.is-subagents-running::after {
-    opacity: 0;
-  }
-}
-
-@keyframes card-complete-halo-breathe {
-  0%, 100% {
-    box-shadow:
-      inset 0 0 0 1px var(--completion-glow-border),
-      0 0 0 0 rgba(0, 0, 0, 0),
-      0 0 18px var(--completion-glow-soft);
-  }
-
-  50% {
-    box-shadow:
-      inset 0 0 0 1px var(--completion-glow-border-active),
-      0 0 0 4px var(--completion-glow-soft),
-      0 0 28px var(--completion-glow-strong);
-  }
+  --card-status-shadow: inset 0 0 0 1px var(--completion-glow-border);
+  animation: card-complete-border-breathe 2800ms ease-in-out 2;
 }
 
 @keyframes card-complete-border-breathe {
-  0%, 100% {
-    border-color: var(--completion-glow-border);
-    box-shadow: inset 0 0 10px rgba(10, 132, 255, 0.06);
-  }
-
-  50% {
-    border-color: var(--completion-glow-border-active);
-    box-shadow: inset 0 0 14px var(--completion-glow-soft);
-  }
+  50% { box-shadow: inset 0 0 0 1px var(--completion-glow-border-active), inset 0 0 10px var(--completion-glow-soft); }
 }
 
-
 @media (prefers-reduced-motion: reduce) {
-  .card-shell.is-complete-unread::before,
-  .card-shell.is-complete-unread::after {
+  .card-shell.is-complete-unread {
     animation: none;
-  }
-
-  .card-shell.is-complete-unread::before {
-    box-shadow:
-      inset 0 0 0 1px var(--completion-glow-border),
-      0 0 0 3px var(--completion-glow-soft),
-      0 0 22px var(--completion-glow-soft);
-  }
-
-  .card-shell.is-complete-unread::after {
-    border-color: var(--completion-glow-border);
   }
 }
 
@@ -3845,7 +3729,7 @@ button.idle-archive-row:focus-visible {
 
 .card-shell.is-pane-embedded {
   background: transparent;
-  box-shadow: none;
+  box-shadow: var(--card-status-shadow, none);
   border-color: transparent;
 }
 
@@ -11252,7 +11136,7 @@ body.is-col-resizing .column-resize-handle::after {
   border: 1px solid var(--line);
   border-radius: 6px;
   background: color-mix(in srgb, var(--panel-strong) 98%, var(--page-bg));
-  box-shadow: none;
+  box-shadow: var(--card-status-shadow, none);
 }
 
 .card-shell.drop-before { box-shadow: inset 0 3px 0 var(--accent); }
@@ -16031,10 +15915,11 @@ body.is-pane-resizing .split-resize-handle::before {
    3786 × 2032 pixels per switch. Isolating the whole pane instead duplicated
    the transcript area and left images blank under GPU memory pressure. */
 :where(.board:has(> .workspace-column ~ .workspace-column, .split-container)) {
+  /* Without its own layer the pinned prompt merged with bottom controls
+     into a 621 × 1935 texture per pane instead of 651 × 239 at 4K. */
+  & .message-sticky-overlay,
   & .pane-tab-bar,
-  & .card-footer,
-  & .card-shell::before,
-  & .card-shell::after {
+  & .card-footer {
     will-change: opacity;
   }
 }
@@ -16527,14 +16412,7 @@ body.is-pane-resizing .split-resize-handle::before {
   border: none;
   border-radius: 0;
   background: transparent;
-  box-shadow: none;
-}
-
-.pane-content > .card-shell::before,
-.pane-content > .card-shell::after,
-.pane-content > .pane-tab-panel > .card-shell::before,
-.pane-content > .pane-tab-panel > .card-shell::after {
-  border-radius: 0;
+  box-shadow: var(--card-status-shadow, none);
 }
 
 .pane-content > .card-shell.is-pane-embedded,

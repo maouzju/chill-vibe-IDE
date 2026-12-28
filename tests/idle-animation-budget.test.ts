@@ -4,7 +4,7 @@ import path from 'node:path'
 import test from 'node:test'
 
 // Idle cards must not run unbounded compositor-layer animations: the
-// completion "breathe" glow paints on inset:0 pseudo-element layers covering
+// original completion glow painted on inset:0 pseudo-element layers covering
 // the whole card (composer included), and an infinite loop on idle cards is
 // the main long-session aging stimulus behind stale hit-test surfaces
 // (docs/specs/composer-focus-loss/investigation.md §2.2, fix F7). Finite
@@ -71,21 +71,6 @@ const INFINITE_ANIMATION_ALLOWLIST: readonly InfiniteAnimationException[] = [
     selector: '.pane-content > .card-shell .automation-board-lane-running-dot',
     reason:
       'Untabbed pane layout counterpart: a direct `.pane-content` child card is the pane, so it is always on screen.',
-  },
-
-  // ── Docked workspace column chip (top bar) ──
-  // The one place an infinite loop is defensible on *status* chrome, and only
-  // because of multiplicity: there is exactly one top bar, the selector matches
-  // one element per docked column (typically 0-3), and it only attaches while
-  // that column actually has a streaming card. Unlike `.pane-tab.is-streaming`
-  // — the pitfall 218 surface — it does not multiply across mounted-but-hidden
-  // panes and does not grow with session length. A docked column is invisible on
-  // the board, so this chip is the only affordance that can report the run at
-  // all; a bounded count would stop breathing while the run was still going.
-  {
-    selector: '.app-topbar-docked-column.is-running',
-    reason:
-      'Top-bar chip for a docked (off-board) column: one element per docked column, attached only while that column has a streaming card. Bounded to the top bar, so it cannot multiply across background panes the way pitfall 218 did.',
   },
 
   // ── Weather card ambience ──
@@ -331,91 +316,24 @@ test('every infinite CSS animation is on the reviewed allowlist', async () => {
   )
 })
 
-const completeUnreadAnimationDeclarations = (css: string) => {
-  const declarations: string[] = []
-  // Comments must be stripped first: the selector text also appears in prose
-  // inside decision comments elsewhere in the sheet, and `[^{]*` then runs past
-  // the commented mention into the *next* real rule's body — reporting an
-  // unrelated rule's `animation` as if it were the completion glow's.
-  const blockPattern = /\.card-shell\.is-complete-unread[^{]*\{([^}]*)\}/g
-  for (const match of stripCssComments(css).matchAll(blockPattern)) {
-    const body = match[1] ?? ''
-    for (const line of body.split(';')) {
-      if (/^\s*animation\s*:/.test(line)) {
-        declarations.push(line.trim())
-      }
-    }
-  }
-  return declarations
-}
-
-test('the complete-unread breathe glow animates a bounded number of times, never infinitely', async () => {
-  const css = await indexCssPromise
-  const declarations = completeUnreadAnimationDeclarations(css)
-
-  assert.ok(
-    declarations.length >= 2,
-    `expected the ::before halo and ::after border breathe declarations, found: ${JSON.stringify(declarations)}`,
-  )
-
-  for (const declaration of declarations) {
-    assert.ok(
-      !/\binfinite\b/.test(declaration),
-      `idle completion glow must not loop forever (investigation §2.2/F7): ${declaration}`,
-    )
-    assert.ok(
-      /\b\d+\b/.test(declaration) || /animation:\s*none/.test(declaration),
-      `expected an explicit finite iteration count (or none): ${declaration}`,
-    )
-  }
+test('status edges do not allocate full-card overlay textures', async () => {
+  const css = stripCssComments(await indexCssPromise)
+  assert.equal(css.match(/\.card-shell(?:\.is-[\w-]+)?::(?:before|after)\s*[{,]/)?.[0], undefined)
+  assert.match(css, /\.card-shell\.is-streaming\s*\{[^}]*--card-status-shadow: inset 0 0 0 1px\s*var\(--stream-border\)/)
+  assert.match(css, /\.card-shell\.is-streaming:focus-within\s*\{[^}]*--card-status-shadow: inset 0 0 0 1px\s*var\(--stream-border-active\)/)
+  assert.match(css, /\.card-shell\.is-subagents-running\s*\{[^}]*--card-status-shadow: inset 0 0 0 1px[^;]*var\(--stream-border\)/)
 })
 
-test('the static unread affordance survives after the animation budget runs out', async () => {
-  const css = await indexCssPromise
-  // With fill-mode none the keyframe values stop applying entirely once the
-  // bounded cycles end, so the visible glow MUST exist as static declarations
-  // (matching the 0% frame): a bare opacity: 1 on pseudo-elements that only
-  // paint via keyframes would leave the card with no unread affordance at all
-  // (adversarial review finding on F7).
-  const beforeBlock = css.match(/\.card-shell\.is-complete-unread::before\s*\{[^}]*\}/)?.[0] ?? ''
-  const afterBlock = css.match(/\.card-shell\.is-complete-unread::after\s*\{[^}]*\}/)?.[0] ?? ''
-
-  assert.match(beforeBlock, /opacity:\s*1/)
-  assert.match(
-    beforeBlock,
-    /box-shadow:[^;]*var\(--completion-glow-border\)/,
-    'the halo needs a static resting box-shadow equal to the 0% keyframe',
-  )
-  assert.match(afterBlock, /opacity:\s*1/)
-  assert.match(
-    afterBlock,
-    /border-color:\s*var\(--completion-glow-border\)/,
-    'the border needs a static resting border-color equal to the 0% keyframe',
-  )
-})
-
-test('streaming cards keep a static border without an unbounded paint animation', async () => {
-  const css = await indexCssPromise
-  const backgroundStreamingBlock =
-    css.match(/\.card-shell\.is-streaming::after\s*\{[^}]*\}/)?.[0] ?? ''
-  const focusedStreamingBlock =
-    css.match(/\.card-shell\.is-streaming:focus-within::after\s*\{[^}]*\}/)?.[0] ?? ''
-
-  assert.match(
-    backgroundStreamingBlock,
-    /border-color:\s*var\(--stream-border\)/,
-    'background streaming cards still need a visible static border',
-  )
-  assert.doesNotMatch(
-    backgroundStreamingBlock,
-    /\binfinite\b/,
-    'multiple background streaming panes must not repaint full-card box shadows forever',
-  )
-  assert.doesNotMatch(
-    focusedStreamingBlock,
-    /\binfinite\b/,
-    'even the focused streaming card must not repaint a full-card box shadow forever',
-  )
+test('completion and dock activity stay visible after bounded animation', async () => {
+  const css = stripCssComments(await indexCssPromise)
+  const done = css.match(/\.card-shell\.is-complete-unread\s*\{[^}]*\}/)?.[0] ?? ''
+  const running = css.match(/\.app-topbar-docked-column\.is-running\s*\{[^}]*\}/)?.[0] ?? ''
+  assert.match(done, /--card-status-shadow: inset 0 0 0 1px\s*var\(--completion-glow-border\)/)
+  assert.match(running, /border-color:[^;]*var\(--warn\)/)
+  for (const block of [done, running]) {
+    assert.match(block, /animation:[^;]+\s[1-9]\d*;/)
+    assert.doesNotMatch(block, /infinite/)
+  }
 })
 
 test('streaming pane tabs do not run an infinite box-shadow animation', async () => {

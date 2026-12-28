@@ -301,6 +301,10 @@ test('a docked chip reports running and new-result state', async ({ page }) => {
   // 呼吸动画必须真的挂上（而不是只加了个 class）。
   const animation = await running.evaluate((element) => getComputedStyle(element).animationName)
   expect(animation).toBe('docked-column-running-breathe')
+  await expect(running).toHaveCSS('animation-iteration-count', '2')
+  await running.evaluate(node => node.getAnimations().forEach(animation => animation.finish()))
+  const border = (node: Element) => getComputedStyle(node).borderColor
+  expect(await running.evaluate(border)).not.toBe(await quiet.evaluate(border))
 })
 
 // 症状（2026-10-14 用户报）: 主回合答完、子 agent 还在后台跑，收起后 chip 不呼吸，

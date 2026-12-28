@@ -8,7 +8,7 @@ The completion glow is its own runtime-only state, `completionGlow`, decoupled f
 - `card.completionGlow` (with `card.status === 'idle'`) renders the completion glow class. The unread dot still keys off `card.unread` and is unchanged.
 - Clicking, pointer interaction, keyboard focus, or input inside the card clears both `unread` and `completionGlow` (the mark-read path now patches both), removing the glow.
 - Visible-pane auto-read still clears only `unread` (the dot), not `completionGlow`. Being on-screen no longer silently dismisses the glow; only a real interaction does.
-- Streaming cards keep the streaming border animation and never show the completion glow at the same time (status-class precedence: streaming > error > completion glow).
+- Streaming cards keep the static streaming border and never show the completion glow at the same time (status-class precedence: streaming > error > completion glow).
 - When the root card is idle but the latest dock snapshot still contains running children, the card uses `is-subagents-running` instead of `is-complete-unread`. This keeps a quiet yellow running affordance without animation and prevents a completion glow from claiming the whole turn is finished.
 - Stopped/errored streams never show the success glow: `finishStoppedStream` explicitly clears `completionGlow`, and the error path keeps the error treatment.
 
@@ -16,15 +16,7 @@ The completion glow is its own runtime-only state, `completionGlow`, decoupled f
 
 ## Visual treatment
 
-A `::before` halo layer plus the `::after` border line, unchanged from the first implementation. Only the trigger condition moved from `unread` to `completionGlow`; the `is-complete-unread` class name and all CSS stay the same:
-
-- soft cyan/blue outer halo (`--completion-glow-*` tokens)
-- thin bright-blue border line
-- slow 2.8s ease-in-out breathing opacity/spread
-- pane-embedded cards get the same effect even though their normal background/border is transparent
-- `prefers-reduced-motion: reduce` disables animation and leaves a stable low-intensity glow
-
-The effect is intentionally separate from the streaming border so finished work reads as ready to review, not still running.
+The card draws a one-pixel inset blue edge and briefly pulses the inset glow twice (2.8 seconds per cycle). The static edge remains until interaction. Reduced motion skips both pulses. Pane and standalone cards share the same shadow, without a positioned full-card overlay above the scrollable transcript. See multi-pane-streaming-performance-hardening for 4K tile pressure.
 
 ## Testing
 

@@ -21,6 +21,9 @@ import { createPlaywrightState } from './playwright-state.ts'
 import { revealSettingsItem, switchSettingsTheme } from './settings-panel-helpers.ts'
 import { appUrl } from './playwright-app-url.ts'
 
+// Each case owns its page and mocks. Share the longest file across the explicitly bounded worker pool.
+if (process.env.PW_WORKERS) test.describe.configure({ mode: 'parallel' })
+
 for (const theme of ['dark', 'light'] as const) {
   test(`official account connections in ${theme}`, async ({ page }) => {
     const state = createMockState()
@@ -11054,7 +11057,7 @@ for (const theme of ['dark', 'light'] as const) {
     await expect(chips).toHaveCount(3)
 
     // 呼吸动画在快照里必须冻结，否则每次采样的边框亮度都不同 —— 这正是
-    // `animations: 'disabled'` 的用途；它把动画停在第一帧。
+    // `animations: 'disabled'` 的用途；有限次数的动画会直接跳到结束状态。
     await expect(chips.first()).toHaveClass(/is-running/)
     await expect(page.locator('.app-topbar-docked-column-dot')).toHaveCount(1)
 

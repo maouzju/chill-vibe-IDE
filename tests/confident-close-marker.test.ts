@@ -188,7 +188,10 @@ describe('system prompts carry the convention only when the setting is on', () =
   it('requests reply suggestions only for opted-in Codex turns', () => {
     const base = request('codex')
     assert.doesNotMatch(buildCodexAppServerBaseInstructions(base), /chill-vibe-reply/)
-    assert.match(buildCodexAppServerBaseInstructions({ ...base, replySuggestions: true }), /chill-vibe-reply/)
+    const enabled = buildCodexAppServerBaseInstructions({ ...base, replySuggestions: true })
+    assert.match(enabled, /chill-vibe-reply/)
+    assert.doesNotMatch(enabled, /this turn only.*chill-vibe-reply/i)
+    assert.doesNotMatch(buildGeminiSystemPrompt({ ...request('gemini'), replySuggestions: true }), /chill-vibe-reply/)
   })
 
   const builders: Array<[string, (enabled?: boolean) => string]> = [
@@ -224,10 +227,16 @@ describe('system prompts carry the convention only when the setting is on', () =
 })
 import { splitReplySuggestion } from '../shared/assistant-control-markers.ts'
 
+it('keeps inline explanations after a reply example', () => {
+  const text = '<chill-vibe-reply>Example</chill-vibe-reply> is a marker.'
+  assert.equal(splitReplySuggestion(text).visible, text)
+})
+
 it('ignores reply examples and command-like suggestions', () => {
   const tag = '<chill-vibe-reply>Show more</chill-vibe-reply>'
   const code = ['~~~', tag, '~~~'].join('\n')
   assert.deepEqual(splitReplySuggestion(code), { visible: code, suggestion: '' })
+  assert.equal(splitReplySuggestion(tag + '\n~~~\n' + tag).suggestion, '')
   assert.equal(splitReplySuggestion(tag.replace('Show more', '/clear')).suggestion, '')
   assert.equal(splitReplySuggestion(tag + '\nNext turn').suggestion, '')
 })

@@ -1,5 +1,9 @@
 # Release Pipeline Optimization — Design
 
+## 主题测试调度
+
+上轮 3 个进程跑浏览器测试耗时 21 分钟，其中主题文件串行占 13.2 分钟。显式指定 PW_WORKERS 时仅在该文件启用用例并行，沿用原有独立页面和模拟接口，避免影响依赖顺序的其他文件。没有指定并发时保持原有调度。
+
 ## Current Bottlenecks
 
 1. `tests/release-prune.test.ts` imports `build-timestamped-release.mjs`, whose unconditional `main()` call starts a full package build. A successful release therefore packages once during Node tests and again in the explicit build/release stages.

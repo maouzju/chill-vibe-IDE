@@ -35,7 +35,7 @@ export const readAssistantMarkers = (text: string, kind: keyof typeof patterns) 
     return ranges[range] !== undefined && ranges[range]![0] <= offset
   }
   let opening: RegExpMatchArray | undefined
-  let last: { attributes: string; body: string } | undefined
+  let last: { attributes: string; body: string; end: number } | undefined
   let visible = ''
   let cursor = 0
   for (const match of text.matchAll(token)) {
@@ -49,7 +49,7 @@ export const readAssistantMarkers = (text: string, kind: keyof typeof patterns) 
         opening = undefined
         continue
       }
-      last = { attributes: opening[1]!, body }
+      last = { attributes: opening[1]!, body, end: match.index + match[0].length }
       visible += text.slice(cursor, start)
       cursor = match.index + match[0].length
       opening = undefined
@@ -59,6 +59,7 @@ export const readAssistantMarkers = (text: string, kind: keyof typeof patterns) 
   const line = Math.max(text.lastIndexOf('\n'), text.lastIndexOf('\r')) + 1
   const incomplete = line >= cursor && tail.test(text.slice(line)) &&
     !(kind === 'close' && /<\/chill-vibe-confident-close\s*>/i.test(text.slice(line))) &&
+    !(kind === 'reply' && /<\/chill-vibe-reply>/i.test(text.slice(line))) &&
     !ranges.some(([start, end]) => start <= line && line < end)
   if (!last && !incomplete) return { last, visible: text }
   visible += text.slice(cursor, incomplete ? line : text.length)
@@ -72,7 +73,10 @@ export const splitReplySuggestion = (content: string) => {
   if (!content.includes('<chill-vibe-reply>')) return { visible: content, suggestion: '' }
   const { visible, last } = readAssistantMarkers(content, 'reply')
   const body = last?.body.trim() ?? ''
-  const valid = content.trimEnd().endsWith('</chill-vibe-reply>') &&
+  const valid = last && !content.slice(last.end).trim() &&
     body.length <= 100 && !/^[!/]|[<>\p{Cc}\p{Bidi_Control}]/u.test(body)
   return { visible, suggestion: valid ? body : '' }
 }
+
+export const assistantBody = (message: Pick<ChatMessage, 'content' | 'meta'>) =>
+  canInterpretAssistantMarkers(message) ? splitReplySuggestion(message.content).visible : message.content

@@ -535,7 +535,7 @@ const shellInstructions = (platform: NodeJS.Platform, gemini = false) => {
   return instructions
 }
 
-type TurnInstructions = Pick<ChatRequest, 'language' | 'confidentCloseEnabled' | 'replySuggestions' | 'repeatLoopRound'>
+type TurnInstructions = Pick<ChatRequest, 'language' | 'confidentCloseEnabled' | 'replySuggestions' | 'repeatLoopRound' | 'agentEngine'> & Partial<Pick<ChatRequest, 'provider'>>
 
 const getRepeatLoopInstruction = ({ language, repeatLoopRound }: TurnInstructions) => {
   if (!repeatLoopRound) return ''
@@ -551,8 +551,9 @@ const getRepeatLoopInstruction = ({ language, repeatLoopRound }: TurnInstruction
 const getTurnInstructions = (request: TurnInstructions) => [
   buildAgentPendingInstruction(normalizeLanguage(request.language)),
   ...(request.confidentCloseEnabled === true ? [buildConfidentCloseInstruction(normalizeLanguage(request.language))] : []),
-  ...(request.replySuggestions && !request.repeatLoopRound
-    ? ['For this turn only, append one standalone final line <chill-vibe-reply>...</chill-vibe-reply> with a likely short follow-up written as the user in their language (under 60 characters). Omit if unclear, asking for authorization, or closing the session. Never suggest consent, commands or destructive actions.']
+  // Codex 续聊只在约定变化时重新注入，单轮限定会让第二轮起失去补全。
+  ...(request.provider === 'codex' && !request.agentEngine && request.replySuggestions && !request.repeatLoopRound
+    ? ['For each reply while this instruction is active, append one standalone final line <chill-vibe-reply>...</chill-vibe-reply> with a likely short follow-up written as the user in their language (under 60 characters). Omit if unclear, asking for authorization, or closing the session. Never suggest consent, commands or destructive actions.']
     : []),
   getRepeatLoopInstruction(request),
 ].filter(Boolean)

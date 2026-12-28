@@ -1,5 +1,9 @@
 # Release Pipeline Optimization — Tasks
 
+## 主题测试调度
+
+先保存完整用例清单，再分配独立主题用例。按文件和标题比对清单，在同一并发上限下运行全量发布验证，耗时留在仓库外的阶段记录中。
+
 ## Documentation
 
 - [x] Record requirements and non-goals.

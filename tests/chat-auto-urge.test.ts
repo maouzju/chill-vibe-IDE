@@ -7,6 +7,7 @@ import type { ChatMessage } from '../shared/schema.ts'
 import { GIT_TOOL_MODEL } from '../shared/models.ts'
 import {
   evaluateAutoUrge,
+  getLatestAssistantReply,
   getLatestAssistantTurnText,
   getNextAutoUrgeToggleState,
   planAutoUrgeForCompletedCard,
@@ -39,6 +40,21 @@ const createAskUserMessage = (content: string): ChatMessage => ({
       options: [{ label: '继续', description: '继续验证。' }],
     }),
   },
+})
+
+test('hidden follow-ups do not stop auto urge or reach its judge', () => {
+  const messages = [createAssistantMessage('Checking\n<chill-vibe-reply>YES?</chill-vibe-reply>')]
+  const result = evaluateAutoUrge(
+    { type: 'stream-finished', previousStatus: 'streaming', status: 'idle' },
+    { active: true, enabled: true, message: 'continue', successKeyword: 'YES', messages },
+  )
+  assert.equal(result.kind, 'send')
+  assert.equal(getLatestAssistantTurnText(messages), 'Checking')
+})
+
+test('hidden follow-ups cannot trigger pending work', () => {
+  const text = 'Checking\n<chill-vibe-reply><chill-vibe-pending>Check</chill-vibe-pending></chill-vibe-reply>'
+  assert.equal(getLatestAssistantReply([createAssistantMessage(text)]), 'Checking')
 })
 
 test('reflection does not hide the original success keyword from auto urge', () => {

@@ -130,6 +130,12 @@ test('MessageBubble keeps very long live assistant output on the cheap plain-tex
   const streamingMarkup = renderToStaticMarkup(
     <MessageBubble {...baseProps} isStreamingTail />,
   )
+  const withReply = renderToStaticMarkup(
+    <MessageBubble {...baseProps} isStreamingTail message={{
+      ...baseProps.message, content: longStreamingContent + '\n<chill-vibe-reply>Follow up</chill-vibe-reply>',
+    }} />,
+  )
+  assert.doesNotMatch(withReply, /chill-vibe-reply|Follow up/)
   const completedMarkup = renderToStaticMarkup(<MessageBubble {...baseProps} />)
   const shortStreamingMarkup = renderToStaticMarkup(
     <MessageBubble

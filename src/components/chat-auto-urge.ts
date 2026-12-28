@@ -2,7 +2,7 @@ import { getMatchingModelPromptRules } from '../../shared/system-prompt'
 import type { AppSettings, ChatCard } from '../../shared/schema'
 import { isToolCardModel } from '../../shared/models'
 import { beforeReflection, isAgentSession } from '../../shared/reflection'
-import { canInterpretAssistantMarkers } from '../../shared/assistant-control-markers'
+import { assistantBody, canInterpretAssistantMarkers } from '../../shared/assistant-control-markers'
 import type {
   AutoUrgeJudgeMode,
   AutoUrgeProfile,
@@ -77,7 +77,7 @@ const latestAssistantTurnContainsSuccessKeyword = (
         entry.role === 'assistant' &&
         entry.meta?.kind !== 'ask-user' &&
         typeof entry.content === 'string' &&
-        entry.content.includes(successKeyword),
+        assistantBody(entry).includes(successKeyword),
     )
 }
 
@@ -123,11 +123,13 @@ const getLatestAssistantMessage = (messages: ChatMessage[]) => {
 
 export const getLatestAssistantReply = (messages: ChatMessage[]) => {
   const latest = getLatestAssistantMessage(messages)
-  return latest && canInterpretAssistantMarkers(latest) ? latest.content : ''
+  return latest && canInterpretAssistantMarkers(latest) ? assistantBody(latest) : ''
 }
 
-export const getLatestAssistantTurnText = (messages: ChatMessage[]) =>
-  getLatestAssistantMessage(beforeReflection(messages))?.content.trim().slice(-judgeTextTailLimit) ?? ''
+export const getLatestAssistantTurnText = (messages: ChatMessage[]) => {
+  const latest = getLatestAssistantMessage(beforeReflection(messages))
+  return latest ? assistantBody(latest).trim().slice(-judgeTextTailLimit) : ''
+}
 
 // 资格跟随请求而非提示词文本；即使提示完全相同，下一次手动提问也应重新反思。
 export const planReflection = (card: ChatCard | undefined, settings: AppSettings, isSessionTab: boolean) => {

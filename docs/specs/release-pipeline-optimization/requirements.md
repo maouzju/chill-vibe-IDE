@@ -6,6 +6,10 @@ Recent releases spend roughly 36–56 minutes from local verification start to a
 
 The v0.18.12 and v0.18.13 releases also exposed a branch-integrity gap: an isolated release worktree pushed `HEAD:main` directly, while the checked-out local `main` was never advanced to the published commit. The release succeeded, but the normal workspace immediately appeared behind `origin/main` and required a conflict-prone merge to recover.
 
+## Playwright 调度
+
+指定并发数时，独立的主题用例可分配给多个工作进程。保留完整测试清单、超时、截图名称和容差，不增加同时启动的浏览器数。
+
 ## Goals
 
 1. Reduce release verification wall-clock time without removing any existing release gate.

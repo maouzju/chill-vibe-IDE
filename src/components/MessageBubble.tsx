@@ -1,4 +1,5 @@
 import { memo, useState } from 'react'
+import { assistantBody } from '../../shared/assistant-control-markers'
 
 import {
   getChatMessageAttachments,
@@ -344,7 +345,7 @@ const MessageContent = ({
         ) : message.role === 'user' ? (
           <p className="message-literal-text">{message.content}</p>
         ) : shouldUsePlainStreamingAssistantRender(message, isStreamingTail) ? (
-          <p className="message-streaming-plain">{message.content}</p>
+          <p className="message-streaming-plain">{assistantBody(message)}</p>
         ) : (
           <MessageImageSnapshotContext.Provider value={message.id}>
             {renderMessageMarkdown(message, workspacePath, language)}

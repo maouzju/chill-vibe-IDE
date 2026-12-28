@@ -82,3 +82,15 @@ test(
     assert.notEqual(result.status, 0, 'a real npm failure must propagate a non-zero exit')
   },
 )
+
+test('retries a temporary npm connection failure once, never retries a permanent error', { skip: process.platform !== 'win32' }, () => {
+  const stub = (code: string) => [
+    '@echo off',
+    'if exist "%~dp0attempt" exit /b 0',
+    'echo 1 > "%~dp0attempt"',
+    '>&2 echo npm error code ' + code,
+    'exit /b 1',
+  ].join('\r\n')
+  assert.equal(runUpdateClaude(stub('ECONNRESET')).status, 0)
+  assert.notEqual(runUpdateClaude(stub('EACCES')).status, 0)
+})

@@ -1,6 +1,7 @@
 import { useAppUpdate } from './use-app-update'
 import { archiveCopy, reflectionCopy } from '../shared/i18n'
 import { applyClaudeAgentStatusPush } from '../shared/claude-agent-push'
+import { SetupHelp } from './components/SetupHelp'
 import { CLI_MISSING_EVENT, dispatchCliMissing, getCliMissingCopy, shouldPromptCliMissing, type CliMissingEventDetail } from './cli-missing-prompt'
 import {
   OPEN_SETTINGS_EVENT,
@@ -943,6 +944,7 @@ function App() {
   const [rulesEditor, setRulesEditor] = useState<'modelPromptRules' | 'reflectionRules' | null>(null)
   const [modelPromptRulesDraft, setModelPromptRulesDraft] = useState<ModelPromptRule[]>([])
   const [setupStatus, setSetupStatus] = useState<SetupStatus | null>(null)
+  const [setupReadFailed, setSetupReadFailed] = useState(false)
   const [setupStatusPending, setSetupStatusPending] = useState(false)
   const [ollamaStatus, setOllamaStatus] = useState<OllamaStatus | null>(null)
   const [ollamaActionPending, setOllamaActionPending] = useState(false)
@@ -1631,7 +1633,6 @@ function App() {
   const applyProviderFailoverRef = useRef<((columnId: string, cardId: string) => boolean) | null>(null)
   const routingImportInputRef = useRef<HTMLInputElement | null>(null)
   const onboardingAutoSetupStartedRef = useRef(false)
-  const setupRunStatusRef = useRef<SetupStatus | null>(null)
   const hydrateRequestIdRef = useRef(0)
   const hydrateRef = useRef<(() => Promise<void>) | null>(null)
   // Streaming delta buffer: coalesces per-token SSE deltas into a single
@@ -3257,17 +3258,16 @@ function App() {
   const loadSetup = useCallback(async () => {
     setSetupStatusPending(true)
     try {
-      setSetupStatus(await fetchSetupStatus())
-    } catch (error) {
-      setSetupStatus({
-        state: 'error',
-        message: errorMessage(error, text.unexpectedError),
-        logs: [],
-      })
+      const [status, environment] = await Promise.all([fetchSetupStatus(), fetchOnboardingStatus()])
+      setSetupStatus(status)
+      setOnboardingStatus(environment)
+      setSetupReadFailed(false)
+    } catch {
+      setSetupReadFailed(true)
     } finally {
       setSetupStatusPending(false)
     }
-  }, [text.unexpectedError])
+  }, [])
 
   const loadOnboarding = useCallback(async () => {
     setOnboardingStatusPending(true)
@@ -8281,11 +8281,12 @@ function App() {
 
         setOnboardingStatus(nextStatus)
         setSetupStatus(nextSetupStatus)
+        setSetupReadFailed(false)
         setOnboardingOpen(true)
       } catch {
         if (!cancelled) {
-          setOnboardingCandidate(false)
-          setOnboardingOpen(false)
+          setSetupReadFailed(true)
+          setOnboardingOpen(true)
         }
       } finally {
         if (!cancelled) {
@@ -8302,67 +8303,49 @@ function App() {
     }
   }, [loadStatus, onboardingCandidate, onboardingInitialized])
 
+  // Keep the install button busy through the provider probe. The script can succeed
+  // even if an optional tool was skipped, or fail after the requested tool was installed.
+  const checkSetupResult = useCallback(async (status: SetupStatus) => {
+    if (status.state !== 'success' && status.state !== 'error') return
+    await Promise.all([syncProviderStatuses(), loadOnboarding().catch(() => undefined)])
+  }, [loadOnboarding, syncProviderStatuses])
+
+  // Starting setup returns immediately. Keep watching even when the dialog closes.
+  // Serialize reads so a slow running response cannot overwrite a terminal result.
   useEffect(() => {
-    if (
-      !settingsOpen &&
-      !(
-        onboardingOpen &&
-        !(Boolean(onboardingStatus?.environment.ready) || setupStatus?.state === 'success') &&
-        !onboardingSetupSkipped
-      )
-    ) {
-      return
-    }
-
+    if (setupStatus?.state !== 'running' || setupReadFailed) return
     let cancelled = false
-
-    const sync = async () => {
-      setSetupStatusPending(true)
+    let timer: number
+    let failures = 0
+    const poll = async () => {
       try {
-        const nextStatus = await fetchSetupStatus()
-        if (!cancelled) {
-          setSetupStatus(nextStatus)
-        }
-      } catch (error) {
-        if (!cancelled) {
-          setSetupStatus({
-            state: 'error',
-            message: errorMessage(error, text.unexpectedError),
-            logs: [],
-          })
-        }
-      } finally {
-        if (!cancelled) {
-          setSetupStatusPending(false)
+        const next = await fetchSetupStatus()
+        if (!cancelled) await checkSetupResult(next)
+        if (cancelled) return
+        setSetupStatus(next)
+        setSetupReadFailed(false)
+        failures = 0
+        if (next.state !== 'running') return
+      } catch {
+        if (cancelled) return
+        if (++failures >= 3) {
+          setSetupReadFailed(true)
+          return
         }
       }
+      timer = window.setTimeout(poll, 1500)
     }
-
-    void sync()
-
-    if (setupStatus?.state !== 'running') {
-      return () => {
-        cancelled = true
-      }
-    }
-
-    const timer = window.setInterval(() => {
-      void sync()
-    }, 1500)
-
+    void poll()
     return () => {
       cancelled = true
-      window.clearInterval(timer)
+      window.clearTimeout(timer)
     }
-  }, [onboardingOpen, onboardingSetupSkipped, onboardingStatus?.environment.ready, settingsOpen, setupStatus?.state, text.unexpectedError])
+  }, [checkSetupResult, setupStatus?.state, setupReadFailed])
 
   useEffect(() => {
-    if (!settingsOpen) {
-      return
-    }
-
-    void loadOnboarding().catch(() => undefined)
-  }, [loadOnboarding, settingsOpen])
+    if (!settingsOpen) return
+    void loadSetup()
+  }, [loadSetup, settingsOpen])
 
   const detectCodexManagementPolicy = useCallback(async () => {
     setCodexManagementPolicyPending(true)
@@ -8391,18 +8374,13 @@ function App() {
 
   useEffect(() => {
     if (setupStatus?.state === 'success') {
-      void syncProviderStatuses()
-      void loadOnboarding().catch(() => undefined)
       void fetchCliCompatStatus()
         .then((status) => setCliCompatStatus(status))
         .catch(() => undefined)
       setCliCompatRefreshSignal((current) => current + 1)
     }
-  }, [loadOnboarding, setupStatus?.state, syncProviderStatuses])
+  }, [setupStatus?.state])
 
-  useEffect(() => {
-    setupRunStatusRef.current = setupStatus
-  }, [setupStatus])
 
   const handleLocalSlashCommand = useCallback(
     async (columnId: string, card: ChatCard, parsed: ParsedSlashCommand) => {
@@ -10930,38 +10908,30 @@ function App() {
     setSetupStatusPending(true)
 
     try {
-      const nextStatus = await runEnvironmentSetup()
-      setupRunStatusRef.current = nextStatus
-      setSetupStatus(nextStatus)
+      const next = await runEnvironmentSetup()
+      await checkSetupResult(next)
+      setSetupStatus(next)
+      setSetupReadFailed(false)
     } catch (error) {
-      const nextStatus = {
-        state: 'error',
-        message: errorMessage(error, text.unexpectedError),
-        logs: [],
-      } satisfies SetupStatus
-      setupRunStatusRef.current = nextStatus
-      setSetupStatus(nextStatus)
+      setSetupStatus({ state: 'error', message: errorMessage(error, text.unexpectedError), logs: [] })
     } finally {
       setSetupStatusPending(false)
-      if (setupRunStatusRef.current?.state === 'success') {
-        void loadOnboarding().catch(() => undefined)
-      }
-      void syncProviderStatuses()
     }
-  }, [loadOnboarding, syncProviderStatuses, text.unexpectedError])
+  }, [checkSetupResult, text.unexpectedError])
 
   const handleUpdateCli = useCallback(async (overrideVersion?: string) => {
     setSettingsNotice(null)
     setSetupStatusPending(true)
 
     try {
-      setSetupStatus(
-        await runEnvironmentSetup({
-          mode: 'update-cli',
-          cli: cliUpdateTarget,
-          version: (overrideVersion ?? cliUpdateVersion).trim() || 'latest',
-        }),
-      )
+      const next = await runEnvironmentSetup({
+        mode: 'update-cli',
+        cli: cliUpdateTarget,
+        version: (overrideVersion ?? cliUpdateVersion).trim() || 'latest',
+      })
+      await checkSetupResult(next)
+      setSetupStatus(next)
+      setSetupReadFailed(false)
     } catch (error) {
       setSetupStatus({
         state: 'error',
@@ -10970,9 +10940,8 @@ function App() {
       })
     } finally {
       setSetupStatusPending(false)
-      void syncProviderStatuses()
     }
-  }, [cliUpdateTarget, cliUpdateVersion, syncProviderStatuses, text.unexpectedError])
+  }, [checkSetupResult, cliUpdateTarget, cliUpdateVersion, text.unexpectedError])
 
   const setGuideLanguage = useCallback(
     (language: AppState['settings']['language']) => {
@@ -11071,7 +11040,12 @@ function App() {
 
   // 新手引导：输入框聚焦或发送时发现没装 CLI，弹「需要先安装」对话框（见 src/cli-missing-prompt.ts）。
   const [cliMissingProvider, setCliMissingProvider] = useState<Provider | null>(null)
-  const [cliMissingInstallState, setCliMissingInstallState] = useState<'idle' | 'running' | 'success' | 'error'>('idle')
+  const [cliInstallRequested, setCliInstallRequested] = useState(false)
+  const cliMissingInstallState = cliMissingProvider && providerByName[cliMissingProvider]?.available
+    ? 'success'
+    : setupReadFailed || setupStatus?.state === 'unsupported' ? 'error'
+    : setupStatus?.state === 'running' || (cliInstallRequested && setupStatusPending) ? 'running'
+    : cliInstallRequested ? 'error' : 'idle'
   const cliMissingPromptedRef = useRef(new Set<Provider>())
   const cliMissingProvidersRef = useRef(providerByName)
   cliMissingProvidersRef.current = providerByName
@@ -11083,7 +11057,7 @@ function App() {
       const alreadyPrompted = cliMissingPromptedRef.current.has(provider)
       if (!shouldPromptCliMissing({ status, trigger, alreadyPrompted })) return
       cliMissingPromptedRef.current.add(provider)
-      setCliMissingInstallState('idle')
+      setCliInstallRequested(false)
       setCliMissingProvider(provider)
     }
     window.addEventListener(CLI_MISSING_EVENT, handler)
@@ -11152,17 +11126,10 @@ function App() {
     }
   }, [applyAction, focusSettingsItem, openWorkspacePath, setActiveTopTab])
 
-  useEffect(() => {
-    if (cliMissingProvider && providerByName[cliMissingProvider]?.available && cliMissingInstallState !== 'success') {
-      setCliMissingInstallState('success')
-    }
-  }, [cliMissingInstallState, cliMissingProvider, providerByName])
-
-  const handleCliMissingInstall = useCallback(async () => {
-    setCliMissingInstallState('running')
-    await handleRunSetup()
-    setCliMissingInstallState(setupRunStatusRef.current?.state === 'success' ? 'success' : 'error')
-  }, [handleRunSetup])
+  const recheckSetup = () => {
+    void loadSetup()
+    void syncProviderStatuses()
+  }
 
   const handleHealthFix = useCallback(
     async (fix: HealthFix) => {
@@ -11247,16 +11214,21 @@ function App() {
     () => missingEnvironmentChecks.map((check) => check.label).join(', '),
     [missingEnvironmentChecks],
   )
-  const onboardingEnvironmentReady = Boolean(onboardingStatus?.environment.ready) || setupStatus?.state === 'success'
+  const onboardingEnvironmentReady = Boolean(onboardingStatus?.environment.ready)
+  const failedSetup = setupStatus?.state === 'error' || setupStatus?.state === 'unsupported' ? setupStatus : null
+  const guideZh = onboardingLanguage === 'zh-CN'
+  const recheckLabel = appState.settings.language === 'zh-CN' ? '重新检测' : 'Check again'
+  const detectionMessage = (zh: boolean) => zh
+    ? '暂时读不到安装状态。请重新检测，确认哪些工具已经装好。'
+    : 'Setup status is unavailable. Check again to see which tools are installed.'
   const showSettingsSetupPanel =
-    Boolean(onboardingStatus) && !onboardingStatusPending
+    Boolean(onboardingStatus) || setupReadFailed
   const setupStatusMessage =
-    setupStatus?.message ??
-    (setupStatusPending
+    setupStatusPending
       ? panelText.setupLoading
       : hasMissingEnvironmentChecks
         ? panelText.setupReadyToInstall
-        : panelText.setupIdle)
+        : panelText.setupIdle
   const onboardingHasUsableAccount = useMemo(
     () =>
       (['claude', 'codex', 'gemini'] as const).some((provider) => {
@@ -11281,16 +11253,9 @@ function App() {
   const onboardingSetupSummary = onboardingSetupSkipped
     ? onboardingText.setupSkipped
     : onboardingEnvironmentReady
-      ? setupStatus?.state === 'success'
-        ? setupStatus.message ?? onboardingText.environmentReady
-        : onboardingText.environmentReady
-      : setupStatus?.state === 'unsupported'
-        ? setupStatus.message ?? onboardingText.setupUnsupported
-        : setupStatus?.message
-          ? setupStatus.message
-          : onboardingMissingTools
-            ? onboardingText.missingTools(onboardingMissingTools)
-            : onboardingText.runningSetup
+      ? onboardingText.environmentReady
+      : setupReadFailed ? (guideZh ? '等待重新检测' : 'Waiting for a check')
+      : onboardingMissingTools ? onboardingText.missingTools(onboardingMissingTools) : onboardingText.loadingDescription
   const onboardingImportSummary =
     onboardingImportState === 'imported' && onboardingImportNotice
       ? onboardingImportNotice
@@ -11310,6 +11275,11 @@ function App() {
           appState.settings.requestModels.codex || DEFAULT_CODEX_MODEL,
         )
       : wizardText.modelPending
+  const needsCheck = setupReadFailed || (setupStatus?.state === 'success' && !onboardingEnvironmentReady && !onboardingStatusPending)
+  const guideCheck = needsCheck && (onboardingStage === 'loading' || onboardingStage === 'setup')
+  const checkMessage = (zh: boolean) => setupReadFailed ? detectionMessage(zh) : zh
+    ? '安装已结束，但还有工具没检测到。请重新检测，仍未找到时退出并重新打开 Chill Vibe。'
+    : 'Some tools are still missing after setup. Check again, then reopen Chill Vibe if needed.'
   const onboardingCurrentTitle =
     onboardingStage === 'loading'
       ? onboardingText.loadingTitle
@@ -11324,11 +11294,7 @@ function App() {
     onboardingStage === 'loading'
       ? onboardingText.loadingDescription
       : onboardingStage === 'setup'
-        ? setupStatus?.state === 'error' || setupStatus?.state === 'unsupported'
-          ? setupStatus?.message ?? onboardingText.setupUnsupported
-          : onboardingMissingTools
-            ? onboardingText.missingTools(onboardingMissingTools)
-            : onboardingText.runningSetup
+        ? onboardingText.runningSetup
         : onboardingStage === 'account'
           ? wizardText.accountDescription
           : onboardingStage === 'model'
@@ -11351,6 +11317,7 @@ function App() {
       onboardingEnvironmentReady ||
       onboardingSetupSkipped ||
       setupStatusPending ||
+      needsCheck ||
       setupStatus?.state === 'running' ||
       setupStatus?.state === 'error' ||
       setupStatus?.state === 'unsupported'
@@ -11367,6 +11334,7 @@ function App() {
   }, [
     handleRunSetup,
     onboardingEnvironmentReady,
+    needsCheck,
     onboardingOpen,
     onboardingSetupSkipped,
     onboardingStage,
@@ -14481,13 +14449,21 @@ function App() {
           </div>
         ) : null}
 
-        <div className={`setup-status-card is-${setupStatus?.state ?? 'idle'}`}>
-          <strong>{setupHeadline}</strong>
-          <p className="settings-note">{setupStatusMessage}</p>
-        </div>
+        {setupReadFailed ? (
+          <p role="alert">{detectionMessage(appState.settings.language === 'zh-CN')}</p>
+        ) : failedSetup ? (
+          <SetupHelp key={failedSetup.finishedAt} status={failedSetup} language={appState.settings.language} />
+        ) : (
+          <div className={`setup-status-card is-${setupStatus?.state ?? 'idle'}`}>
+            <strong>{needsCheck ? panelText.setupDetectedMissing : setupHeadline}</strong>
+            {(!hasRunSetup || needsCheck) && (
+              <p className="settings-note">{needsCheck ? checkMessage(appState.settings.language === 'zh-CN') : setupStatusMessage}</p>
+            )}
+          </div>
+        )}
 
         <div className="settings-actions">
-          {hasMissingEnvironmentChecks ? (
+          {hasMissingEnvironmentChecks && !setupReadFailed && setupStatus?.state !== 'unsupported' ? (
             <AppButton
               tone="primary"
               type="button"
@@ -14499,11 +14475,8 @@ function App() {
           ) : null}
           <AppButton
             type="button"
-            disabled={setupStatusPending}
-            onClick={() => {
-              void loadSetup()
-              void syncProviderStatuses()
-            }}
+            disabled={setupStatusPending || (!setupReadFailed && setupStatus?.state === 'running')}
+            onClick={recheckSetup}
           >
             {panelText.refreshSetup}
           </AppButton>
@@ -14582,7 +14555,7 @@ function App() {
           </div>
         </div>
 
-        {hasSetupLogs ? (
+        {hasSetupLogs && !failedSetup ? (
           <div className="setup-log-shell">
             <div className="settings-section-title">{panelText.setupLogs}</div>
             <div className="setup-log-list">
@@ -15031,7 +15004,7 @@ function App() {
               <EnvironmentHealthCard
                 language={appState.settings.language}
                 health={environmentHealth}
-                pending={healthFixPending || setupStatusPending || cliCompatRunning}
+                pending={healthFixPending || setupStatusPending || setupStatus?.state === 'running' || cliCompatRunning}
                 onFix={(fix) => void handleHealthFix(fix)}
                 onRefresh={() => void refreshEnvironmentHealth()}
               />
@@ -15381,6 +15354,10 @@ function App() {
       {cliMissingProvider ? (() => {
         const copy = getCliMissingCopy(appState.settings.language, cliMissingProvider)
         const closeDialog = () => setCliMissingProvider(null)
+        const zh = appState.settings.language === 'zh-CN'
+        const tool = getProviderLabel(appState.settings.language, cliMissingProvider)
+        const cliError = cliMissingInstallState === 'error'
+        const cliReady = cliMissingInstallState === 'success'
         return (
           <div className="structured-preview-layer">
             <div className="structured-preview-backdrop" onClick={closeDialog} />
@@ -15393,22 +15370,26 @@ function App() {
               <div className="structured-preview-card state-recovery-card">
                 <div className="structured-preview-header">
                   <div className="structured-preview-copy">
-                    <div className="eyebrow">{copy.eyebrow}</div>
-                    <h3 id="cli-missing-title">{copy.title}</h3>
-                    <p className="settings-note">{copy.description}</p>
+                    {cliMissingInstallState === 'idle' && <div className="eyebrow">{copy.eyebrow}</div>}
+                    <h3 id="cli-missing-title">{cliMissingInstallState === 'idle' ? copy.title : `${tool} CLI`}</h3>
+                    {cliMissingInstallState === 'idle' && <p className="settings-note">{copy.description}</p>}
                   </div>
                 </div>
                 <div className="structured-preview-body state-recovery-body">
-                  <p className="settings-note">
-                    <code>{copy.manualHint}</code>
-                  </p>
-                  {cliMissingInstallState === 'success' ? (
+                  {cliMissingInstallState === 'idle' && <p className="settings-note"><code>{copy.manualHint}</code></p>}
+                  {cliReady ? (
                     <div className="panel-alert is-success" role="status">{copy.success}</div>
-                  ) : cliMissingInstallState === 'error' ? (
-                    <div className="panel-alert" role="alert">{copy.failed}</div>
+                  ) : cliError && failedSetup && !setupReadFailed ? (
+                    <SetupHelp status={failedSetup} language={appState.settings.language} />
+                  ) : cliError ? (
+                    <div className="panel-alert" role="alert">
+                      {setupReadFailed ? detectionMessage(zh) : zh
+                        ? `仍未检测到 ${tool}。请重新检测，若已装好仍找不到，请退出并重新打开 Chill Vibe。`
+                        : `${tool} was not detected. Check again or reopen Chill Vibe if it is already installed.`}
+                    </div>
                   ) : null}
                   <div className="state-recovery-dialog-actions">
-                    {cliMissingInstallState === 'success' ? (
+                    {cliReady ? (
                       <AppButton tone="primary" type="button" onClick={closeDialog}>
                         {appState.settings.language === 'zh-CN' ? '好的' : 'OK'}
                       </AppButton>
@@ -15416,12 +15397,16 @@ function App() {
                       <AppButton
                         tone="primary"
                         type="button"
-                        disabled={cliMissingInstallState === 'running'}
-                        onClick={() => void handleCliMissingInstall()}
+                        disabled={cliMissingInstallState === 'running' || setupStatusPending || setupStatus?.state === 'unsupported' || setupReadFailed}
+                        onClick={() => {
+                          setCliInstallRequested(true)
+                          void handleRunSetup()
+                        }}
                       >
-                        {cliMissingInstallState === 'running' ? copy.installing : copy.install}
+                        {cliMissingInstallState === 'running' ? copy.installing : cliError ? (zh ? '重试安装' : 'Retry setup') : copy.install}
                       </AppButton>
                     )}
+                    {cliError && <AppButton type="button" disabled={setupStatusPending} onClick={recheckSetup}>{recheckLabel}</AppButton>}
                     <AppButton
                       type="button"
                       onClick={() => {
@@ -15432,9 +15417,9 @@ function App() {
                     >
                       {copy.openSettings}
                     </AppButton>
-                    <AppButton type="button" onClick={closeDialog}>
+                    {!cliReady && <AppButton type="button" onClick={closeDialog}>
                       {copy.later}
-                    </AppButton>
+                    </AppButton>}
                   </div>
                 </div>
               </div>
@@ -15631,42 +15616,16 @@ function App() {
               ) : null}
 
               <div className="onboarding-stage-card">
-                <div className="settings-section-title">{onboardingCurrentTitle}</div>
-                <p className="settings-note">{onboardingCurrentDescription}</p>
-
-                {onboardingStage === 'setup' ? (
+                {guideCheck ? (
+                  <p role="alert">{checkMessage(guideZh)}</p>
+                ) : onboardingStage === 'setup' && failedSetup ? (
+                  <SetupHelp key={failedSetup.finishedAt} status={failedSetup} language={onboardingLanguage} />
+                ) : (
                   <>
-                    {hasMissingEnvironmentChecks ? (
-                      <div className="setup-missing-shell">
-                        <div className="settings-section-title">{panelText.setupMissingListTitle}</div>
-                        <p className="settings-note">{panelText.setupMissingListDescription}</p>
-                        <ul className="setup-missing-list">
-                          {missingEnvironmentChecks.map((check) => (
-                            <li key={check.id}>{check.label}</li>
-                          ))}
-                        </ul>
-                      </div>
-                    ) : null}
-
-                    <div className={`setup-status-card is-${setupStatus?.state ?? 'idle'}`}>
-                      <strong>{setupHeadline}</strong>
-                      <p className="settings-note">{setupStatusMessage}</p>
-                    </div>
-
-                    {hasSetupLogs ? (
-                      <div className="setup-log-shell">
-                        <div className="settings-section-title">{panelText.setupLogs}</div>
-                        <div className="setup-log-list">
-                          {setupLogs.map((entry, index) => (
-                            <div key={`${entry.createdAt}-${index}`} className={`setup-log-entry is-${entry.level}`}>
-                              {entry.message}
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    ) : null}
+                    <div className="settings-section-title">{onboardingCurrentTitle}</div>
+                    <p className="settings-note">{onboardingCurrentDescription}</p>
                   </>
-                ) : null}
+                )}
 
                 {onboardingStage === 'account' ? (
                   <div className="onboarding-account-form" data-testid="onboarding-account-form">
@@ -15754,32 +15713,34 @@ function App() {
               </div>
 
               <div className="settings-actions onboarding-actions">
-                {onboardingStage === 'loading' ? (
-                  <AppButton tone="primary" type="button" disabled>
-                    {onboardingText.installing}
-                  </AppButton>
-                ) : null}
-
-                {onboardingStage === 'setup' ? (
+                {guideCheck ? (
                   <>
-                    <AppButton
-                      tone="primary"
-                      type="button"
-                      disabled={setupStatusPending || setupStatus?.state === 'running'}
-                      onClick={() => void handleRunSetup()}
-                    >
-                      {onboardingSetupButtonLabel}
+                    <AppButton type="button" tone="primary" disabled={setupStatusPending} onClick={recheckSetup}>
+                      {guideZh ? '重新检测' : 'Check again'}
                     </AppButton>
-                    {setupStatus?.state === 'error' || setupStatus?.state === 'unsupported' ? (
+                    <AppButton type="button" onClick={() => onboardingStatus ? setOnboardingSetupSkipped(true) : setOnboardingOpen(false)}>
+                      {onboardingText.skipForNow}
+                    </AppButton>
+                  </>
+                ) : onboardingStage === 'loading' ? (
+                  <AppButton tone="primary" type="button" disabled>{onboardingText.installing}</AppButton>
+                ) : onboardingStage === 'setup' ? (
+                  <>
+                    {setupStatus?.state !== 'unsupported' && (
                       <AppButton
+                        tone="primary"
                         type="button"
-                        onClick={() => {
-                          setOnboardingSetupSkipped(true)
-                        }}
+                        disabled={setupStatusPending || setupStatus?.state === 'running'}
+                        onClick={() => void handleRunSetup()}
                       >
-                        {onboardingText.skipForNow}
+                        {onboardingSetupButtonLabel}
                       </AppButton>
-                    ) : null}
+                    )}
+                    {(failedSetup || setupStatus?.state === 'running') && (
+                      <AppButton type="button" onClick={() => setOnboardingSetupSkipped(true)}>
+                        {failedSetup ? onboardingText.skipForNow : guideZh ? '后台安装，先继续' : 'Continue in background'}
+                      </AppButton>
+                    )}
                   </>
                 ) : null}
 

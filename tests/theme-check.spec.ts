@@ -12013,3 +12013,53 @@ test.describe('desktop application updates', () => {
     expect(await page.evaluate(() => sessionStorage.getItem('download'))).toBe('release.zip')
   })
 })
+
+for (const theme of ['light', 'dark'] as const) {
+  test(`setup recovery guide in ${theme} theme`, async ({ page }) => {
+    test.setTimeout(120_000)
+    await installMockElectronBridge(page)
+    await page.setViewportSize({ width: theme === 'dark' ? 410 : 1100, height: 850 })
+    const state = createDefaultState('d:\\Git\\chill-vibe', 'zh-CN')
+    state.settings.theme = theme
+    await page.addInitScript(() => window.localStorage.removeItem('chill-vibe:onboarding:v1'))
+    await page.route('**/api/state', route => route.fulfill({ json: state }))
+    await page.route('**/api/providers', route => route.fulfill({ json: [] }))
+    let ready = false
+    let checks = 0
+    let runs = 0
+    await page.route('**/api/onboarding/status', route => {
+      if (++checks === 1) return route.fulfill({ status: 500, json: {} })
+      return route.fulfill({ json: {
+        environment: { ready, checks: [{ id: 'git', label: 'Git', available: ready }] },
+        ccSwitch: { available: false },
+      } })
+    })
+    const failure = { state: 'error', message: 'Environment setup failed with exit code 1.', logs: [
+      { createdAt: new Date().toISOString(), level: 'error', message: 'winget is required to install Git automatically.' },
+    ] }
+    await page.route('**/api/setup/status', route => route.fulfill({ json: runs ? failure : { state: 'idle', logs: [] } }))
+    await page.route('**/api/setup/run', route => {
+      runs++
+      ready = runs === 2
+      return route.fulfill({ json: ready ? { state: 'success', logs: [] } : failure })
+    })
+    await page.goto(appUrl)
+    const card = page.locator('.onboarding-card')
+    await card.getByRole('button', { name: '重新检测' }).click()
+    await expect(card.getByRole('button', { name: '下载 Git' })).toBeVisible()
+    await expect(card.getByText(/exit code/)).toBeHidden()
+    await expect(card).toHaveScreenshot(`setup-recovery-${theme}.png`)
+    await card.getByRole('button', { name: '下载 Git' }).click()
+    await expect(card.getByText(/git-scm.com/)).toBeVisible()
+    await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { value: {
+      writeText: (value: string) => sessionStorage.setItem('summary', value),
+    } }))
+    await card.getByRole('button', { name: '复制问题摘要' }).click()
+    expect(await page.evaluate(() => sessionStorage.getItem('summary'))).toMatch(/^Chill Vibe · Git/)
+    await card.locator('summary').click()
+    await expect(card.getByText(/winget is required/)).toBeVisible()
+    await card.getByRole('button', { name: '重试安装' }).click()
+    await expect(card.locator('#onboarding-account-provider')).toBeVisible()
+    expect(runs).toBe(2)
+  })
+}

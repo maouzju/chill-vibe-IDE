@@ -263,6 +263,13 @@ function Install-NpmGlobal {
     $npmExitCode = 0
     Invoke-NpmInstallOnce -NpmPath $npmPath -PackageSpec $packageSpec -OutputLines ([ref]$npmLines) -ExitCode ([ref]$npmExitCode)
 
+    # Only retry a final transient npm error. Warnings and permission failures need different remedies.
+    if ($npmExitCode -ne 0 -and ($npmLines -match '^npm (?:error|ERR!) code (?:ECONNRESET|ETIMEDOUT|EAI_AGAIN|ESOCKETTIMEDOUT)$')) {
+        Write-Step "Retrying $DisplayName after a network interruption..."
+        Start-Sleep -Seconds 2
+        Invoke-NpmInstallOnce -NpmPath $npmPath -PackageSpec $packageSpec -OutputLines ([ref]$npmLines) -ExitCode ([ref]$npmExitCode)
+    }
+
     if ($npmExitCode -ne 0) {
         $staleShims = @(Get-StaleNpmShimPath -NpmPath $npmPath -CommandName $CommandName -NpmOutput $npmLines)
         if ($staleShims.Count -gt 0) {

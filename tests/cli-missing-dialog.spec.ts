@@ -76,3 +76,59 @@ for (const theme of ['dark', 'light'] as const) {
     await expect(page.locator('.cli-missing-dialog')).toBeHidden()
   })
 }
+
+test('tracks background setup in the composer and checks the requested tool before claiming success', async ({ page }) => {
+  await installMockApis(page, 'light')
+  let state = 'running'
+  let available = false
+  await page.route('**/api/setup/run', route => route.fulfill({ json: { state: 'running', logs: [] } }))
+  await page.route('**/api/setup/status', route => route.fulfill({ json: { state, logs: [] } }))
+  await page.route('**/api/providers', route => route.fulfill({ json: [{ provider: 'claude', available }] }))
+  await page.goto(appUrl)
+  const input = page.locator('.workspace-column textarea').first()
+  await expect(input).toHaveAttribute('placeholder', /还没安装 Claude CLI/)
+  await input.focus()
+  const dialog = page.locator('.cli-missing-dialog')
+  await dialog.getByRole('button', { name: '一键安装' }).click()
+  await expect(dialog.getByRole('button', { name: '正在安装…' })).toBeDisabled({ timeout: 2500 })
+  state = 'success'
+  await expect(dialog.getByRole('alert')).toContainText('仍未检测到 Claude')
+  available = true
+  await dialog.getByRole('button', { name: '重新检测' }).click()
+  await expect(dialog.getByRole('status')).toContainText('安装好了')
+  await expect(dialog).not.toContainText('需要先安装')
+})
+
+test('slow tool detection after setup must not flash a failure or enable a duplicate install', async ({ page }) => {
+  await installMockApis(page, 'dark')
+  let started = false
+  let verified = false
+  let release!: () => void
+  const probe = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/api/providers', async route => {
+    if (started) {
+      verified = true
+      await probe
+    }
+    await route.fulfill({ json: [{ provider: 'claude', available: started }] })
+  })
+  await page.route('**/api/setup/run', route => {
+    started = true
+    return route.fulfill({ json: { state: 'success', logs: [] } })
+  })
+  await page.goto(appUrl)
+  const input = page.locator('.workspace-column textarea').first()
+  await expect(input).toHaveAttribute('placeholder', /还没安装 Claude CLI/)
+  await input.focus()
+  const dialog = page.locator('.cli-missing-dialog')
+  await dialog.getByRole('button', { name: '一键安装' }).click()
+  await expect.poll(() => verified).toBe(true)
+  try {
+    await expect(dialog.getByRole('alert')).toHaveCount(0, { timeout: 1000 })
+    await expect(dialog.getByRole('button', { name: '正在安装…' })).toBeDisabled()
+  } finally {
+    release()
+  }
+  await expect(dialog.getByRole('status')).toContainText('安装好了')
+  await expect(dialog).not.toContainText('需要先安装')
+})

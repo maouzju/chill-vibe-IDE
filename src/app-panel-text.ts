@@ -446,7 +446,7 @@ export const getOnboardingText = (language: AppState['settings']['language']) =>
         completeDescription:
           '快速向导已完成，后续仍可以在设置和接口页重新执行环境安装或导入 cc-switch。',
         runningSetup: '正在自动安装推荐环境。',
-        retrySetup: '重新执行环境安装',
+        retrySetup: '重试安装',
         installing: '安装中...',
         languageToggle: '向导语言',
       }

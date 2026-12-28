@@ -794,3 +794,5 @@ A living list of traps that have wasted time before. **When you hit a new pitfal
 - **588 · 聊天向下滚动跳两次**（2026-12-28）：React 的被动滚轮监听无法取消默认滚动。看板写入一次 scrollTop 后浏览器又滚一次，实测 100px 变成 200px。卡片内交给原生滚动，触底拦截和看板转发使用可取消的原生监听。用真实滚轮核对最终位移，手动赋值测不出重复消费。见 tests/chat-scroll.spec.ts。
 
 - **589 · 点名等待错过完成广播**：目标比登记快时，等不到第二次完成事件。稳定完成后记录本轮已完成，在显式名单重扫时补认；新一轮即作废。不能把所有空闲卡当作完成，刚创建的卡也空闲。见 wake-timer.test.ts 与 chat-interrupt.spec.ts。
+
+- **590 · 聊天翻阅时被新回复拉回底部**（2026-12-28）：距底部 12px 停下，旧的 24px 区间会恢复跟随，下一段输出实测跳了 377px。恢复跟随只允许 1px 取整误差。瞬时定位后按终点识别回滚，只有平滑滚动允许途中位置。见 tests/chat-scroll.spec.ts 和 tests/chat-scroll.test.ts。

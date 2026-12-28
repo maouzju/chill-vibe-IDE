@@ -1,4 +1,3 @@
-export const autoScrollBottomThresholdPx = 24
 export const programmaticScrollInterruptTolerancePx = 1
 export const compactHistoryAutoRevealTopThresholdPx = 72
 export const restoredAnchorMaxDistanceViewports = 3.5
@@ -19,6 +18,7 @@ type ScrollChildMetrics = {
 }
 
 export type ProgrammaticScrollIntent = {
+  behavior: ScrollBehavior
   startScrollTop: number
   targetScrollTop: number
 }
@@ -28,7 +28,7 @@ export const getDistanceToBottom = ({ scrollTop, scrollHeight, clientHeight }: M
 
 export const isNearMessageListBottom = (
   metrics: MessageListMetrics,
-  thresholdPx = autoScrollBottomThresholdPx,
+  thresholdPx = programmaticScrollInterruptTolerancePx,
 ) => getDistanceToBottom(metrics) <= thresholdPx
 
 export const getProgrammaticBottomScrollTarget = ({
@@ -159,10 +159,13 @@ export const didUserInterruptProgrammaticScroll = (
   currentScrollTop: number,
   tolerancePx = programmaticScrollInterruptTolerancePx,
 ) => {
+  // Instant writes have already landed. A position inside the old range
+  // can be the reader scrolling back before the next animation frame.
   if (
+    intent.behavior === 'instant' ||
     Math.abs(intent.targetScrollTop - intent.startScrollTop) <= tolerancePx
   ) {
-    return Math.abs(currentScrollTop - intent.startScrollTop) > tolerancePx
+    return Math.abs(currentScrollTop - intent.targetScrollTop) > tolerancePx
   }
 
   if (intent.targetScrollTop > intent.startScrollTop) {
@@ -196,7 +199,7 @@ export const getAutoScrollStateDuringProgrammaticScroll = (
 export const getAutoScrollStateAfterUserScroll = (
   previousScrollTop: number,
   metrics: MessageListMetrics,
-  thresholdPx = autoScrollBottomThresholdPx,
+  thresholdPx = programmaticScrollInterruptTolerancePx,
 ) => {
   const currentBottomScrollTop = getProgrammaticBottomScrollTarget(metrics)
 
@@ -311,7 +314,7 @@ export const getAutoScrollStateAfterObservedScroll = ({
   previousMetrics,
   previousShouldAutoScroll,
   isVisible,
-  thresholdPx = autoScrollBottomThresholdPx,
+  thresholdPx = programmaticScrollInterruptTolerancePx,
 }: {
   previousScrollTop: number
   currentMetrics: MessageListMetrics

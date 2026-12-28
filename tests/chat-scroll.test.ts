@@ -2,7 +2,6 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
 import {
-  autoScrollBottomThresholdPx,
   didUserInterruptProgrammaticScroll,
   getAutoScrollStateAfterCardUpdate,
   getAutoScrollStateAfterObservedScroll,
@@ -45,17 +44,18 @@ describe('chat scroll helpers', () => {
     assert.equal(next.shouldAutoScroll, false)
   })
 
-  it('shows why a stale previous scroll position near the bottom used to keep auto-scroll armed', () => {
-    const next = getAutoScrollStateAfterUserScroll(0, {
-      scrollTop: 650,
-      scrollHeight: 1080,
-      clientHeight: 420,
-    })
+  it('resumes following only at the bottom, even after repeated observations', () => {
+    for (const previous of [0, 650, 660]) {
+      const metrics = { scrollTop: 650, scrollHeight: 1080, clientHeight: 420 }
+      assert.equal(getAutoScrollStateAfterUserScroll(previous, metrics).shouldAutoScroll, false)
+      assert.equal(getAutoScrollStateAfterUserScroll(previous, { ...metrics, scrollTop: 660 }).shouldAutoScroll, true)
+    }
+  })
 
-    assert.equal(1080 - 420 - 650, 10)
-    assert.equal(10 < autoScrollBottomThresholdPx, true)
-    assert.equal(next.lastScrollTop, 650)
-    assert.equal(next.shouldAutoScroll, true)
+  it('respects a scroll back inside the distance already covered by an instant jump', () => {
+    const intent = { startScrollTop: 340, targetScrollTop: 660, behavior: 'instant' as const }
+    assert.equal(getAutoScrollStateDuringProgrammaticScroll(intent, 480, true).shouldAutoScroll, false)
+    assert.equal(getAutoScrollStateDuringProgrammaticScroll(intent, 660, true).shouldAutoScroll, true)
   })
 
   it('keeps auto-scroll armed when layout shrink clamps the list to a new bottom', () => {
@@ -97,6 +97,7 @@ describe('chat scroll helpers', () => {
     assert.equal(
       didUserInterruptProgrammaticScroll(
         {
+          behavior: 'smooth',
           startScrollTop: 340,
           targetScrollTop: 660,
         },
@@ -110,6 +111,7 @@ describe('chat scroll helpers', () => {
     assert.equal(
       didUserInterruptProgrammaticScroll(
         {
+          behavior: 'smooth',
           startScrollTop: 340,
           targetScrollTop: 660,
         },
@@ -122,6 +124,7 @@ describe('chat scroll helpers', () => {
   it('keeps auto-scroll armed while a programmatic scroll toward the streaming bottom is still in flight', () => {
     const next = getAutoScrollStateDuringProgrammaticScroll(
       {
+        behavior: 'smooth',
         startScrollTop: 340,
         targetScrollTop: 660,
       },
@@ -139,6 +142,7 @@ describe('chat scroll helpers', () => {
   it('turns off auto-scroll when the user scrolls opposite to the guarded programmatic bottom scroll', () => {
     const next = getAutoScrollStateDuringProgrammaticScroll(
       {
+        behavior: 'smooth',
         startScrollTop: 340,
         targetScrollTop: 660,
       },
@@ -156,6 +160,7 @@ describe('chat scroll helpers', () => {
   it('turns off auto-scroll when the user scrolls up during a guarded no-op bottom sync', () => {
     const next = getAutoScrollStateDuringProgrammaticScroll(
       {
+        behavior: 'instant',
         startScrollTop: 660,
         targetScrollTop: 660,
       },

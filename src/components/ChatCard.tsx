@@ -3131,6 +3131,7 @@ const ChatCardView = ({
 
     programmaticScrollGuardRef.current = true
     programmaticScrollIntentRef.current = {
+      behavior,
       startScrollTop: el.scrollTop,
       targetScrollTop: nextScrollTop,
     }

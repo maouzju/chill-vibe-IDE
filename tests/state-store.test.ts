@@ -322,6 +322,17 @@ describe('state-store persistence', () => {
     ])
   })
 
+  it('keeps the stable wake completion receipt across a restart', async () => {
+    const state = createDefaultState(process.cwd())
+    const card = getFirstCard(state)
+    assert.ok(card)
+    card.messages = [{ id: 'reply', role: 'assistant', content: 'Done', createdAt: new Date().toISOString() }]
+    card.wakeTimerCompletedMessageId = 'reply'
+    await writeFile(path.join(tmpDir, 'state.json'), JSON.stringify(state), 'utf8')
+    const { loadState } = await import('../server/state-store.ts')
+    assert.equal((await loadState()).columns[0]?.cards[card.id]?.wakeTimerCompletedMessageId, 'reply')
+  })
+
   // 2026-09-20：normalizePersistedCard 是手抄白名单，没列到的字段落盘即丢。
   // spawnedByAgent 决定 tab 上显示机器人还是 provider 图标，漏掉它等于重启后
   // 「哪些 tab 是 agent 替我开的」这一信息永久消失。

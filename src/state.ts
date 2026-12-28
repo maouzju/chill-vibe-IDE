@@ -849,6 +849,7 @@ export type IdeAction =
           | 'wakeTimerArmedAt'
           | 'wakeTimerWakeAt'
           | 'wakeTimerPendingTargetIds'
+          | 'wakeTimerCompletedMessageId'
           | 'wakeTimerExplicitTargets'
           | 'wakeTimerTargetCardIds'
         >
@@ -1724,11 +1725,17 @@ const updateCard = (
       return column
     }
 
+    const next = dropStaleAgentPendingDeclaration(updater(current))
+    // 空消息续跑也会开启新回合，不能只靠消息 id 变化让上一轮的完成记录失效。
+    const staleCompletion = next.wakeTimerCompletedMessageId !== undefined && (
+      next.status !== 'idle' || next.backgroundWorkPending ||
+      next.wakeTimerCompletedMessageId !== next.messages.at(-1)?.id
+    )
     return {
       ...column,
       cards: {
         ...column.cards,
-        [cardId]: dropStaleAgentPendingDeclaration(updater(current)),
+        [cardId]: staleCompletion ? { ...next, wakeTimerCompletedMessageId: undefined } : next,
       },
     }
   })

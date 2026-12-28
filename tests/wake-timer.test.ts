@@ -1262,6 +1262,36 @@ describe('pruneIdleWorkspaceWakeTimerTargets', () => {
     )
   })
 
+  it('reconciles seven early completions without treating fresh or unfinished targets as done', () => {
+    const done = Array.from({ length: 7 }, (_, i) => ({
+      id: `fast-${i}`, status: 'idle' as const, isAgent: true, stableCompletion: true,
+    }))
+    const pending = [
+      { id: 'fresh', status: 'idle' as const, isAgent: true },
+      { ...done[0]!, id: 'next-turn', status: 'streaming' as const },
+      { ...done[0]!, id: 'settling' },
+    ]
+    const targets = [...done, ...pending]
+    for (const mode of ['workspace-agents', 'left-tab', 'duration'] as const) {
+      assert.deepEqual(pruneIdleWorkspaceWakeTimerTargets({
+        mode, explicitTargets: true, targetIds: targets.map(card => card.id),
+        cards: targets, settlingTargetIds: new Set(['settling']),
+      }), ['fresh', 'next-turn', 'settling'])
+    }
+  })
+
+  it('does not replay a completion over background work, a queued wake or an error', () => {
+    const targets = [
+      { ...cards[3]!, stableCompletion: true },
+      { ...cards[0]!, stableCompletion: true, hasPendingWakeBatch: true },
+      { ...cards[1]!, stableCompletion: true },
+    ]
+    assert.deepEqual(pruneIdleWorkspaceWakeTimerTargets({
+      mode: 'workspace-agents', explicitTargets: true,
+      targetIds: targets.map(card => card.id), cards: targets,
+    }), ['bg', 'idle', 'err'])
+  })
+
   it('keeps an idle target that is still inside its completion stability window', () => {
     // done 刚到、稳定窗口没走完的目标还没「真正完成」（可能马上续跑），不能被当成闲置剔掉。
     assert.deepEqual(

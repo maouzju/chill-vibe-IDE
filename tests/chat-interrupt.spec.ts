@@ -1653,6 +1653,34 @@ test('workspace wake timer keeps waiting while a peer declared its work unfinish
   expect(mock.readChatRequests()).toHaveLength(0)
 })
 
+test('a supervisor registering after the peer completion broadcast wakes exactly once', async ({ page }) => {
+  const mock = await installMockApis(page, {
+    wakeTimerEnabled: true,
+    initialCard: { status: 'streaming', streamId: 'owner-stream', messages: [] },
+    peerCard: {
+      id: 'card-2', title: 'Fast peer', status: 'streaming', streamId: 'fast-stream',
+      messages: [{ id: 'reply', role: 'assistant', content: 'Done', createdAt: new Date().toISOString() }],
+    },
+  })
+  await page.goto(appUrl)
+  await emitStreamEvent(page, 'fast-stream', 'done', {})
+  // Register strictly after the stable-completion broadcast, not during the grace period.
+  await page.waitForTimeout(1600)
+  await page.evaluate(() => {
+    window.dispatchEvent(new CustomEvent('chill-vibe:workspace-admin-command', {
+      detail: {
+        type: 'admin-await-sessions', columnId: 'col-1', cardId: 'card-1',
+        targetCardIds: ['card-2'], note: 'Review the fast peer', timeoutMinutes: 60,
+      },
+    }))
+  })
+  await expect(page.locator('.pane-tab-panel.is-active .composer-wake-timer-status')).toBeVisible()
+  expect(mock.readChatRequests()).toEqual([])
+  await emitStreamEvent(page, 'owner-stream', 'done', {})
+  await expect.poll(() => mock.readChatRequests().map(request => request.prompt)).toEqual(['Review the fast peer'])
+  await expect(page.locator('.pane-tab-panel.is-active .composer-wake-timer-status')).toBeHidden()
+})
+
 test('workspace wake timer releases only after a running peer stays normally completed', async ({ page }) => {
   const mock = await installMockApis(page, {
     wakeTimerEnabled: true,

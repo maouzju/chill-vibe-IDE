@@ -4402,6 +4402,9 @@ function App() {
         status: entry.status,
         isAgent: true,
         backgroundWorkPending: isWakeTimerPeerBackgroundBusy(entry),
+        hasPendingWakeBatch: (entry.wakeTimerQueuedSends?.length ?? 0) > 0,
+        stableCompletion: entry.wakeTimerCompletedMessageId !== undefined &&
+          entry.wakeTimerCompletedMessageId === entry.messages.at(-1)?.id,
       }))
 
     for (const column of state.columns) {
@@ -4666,6 +4669,8 @@ function App() {
   }, [applyAction, persistAfterAction])
 
   const scheduleStableWakeTimerCompletion = useCallback((completedCardId: string, finishedLoop = false) => {
+    const terminalMessageId = appStateRef.current.columns
+      .find(column => column.cards[completedCardId])?.cards[completedCardId]?.messages.at(-1)?.id
     const previousTimer = wakeTimerCompletionTimersRef.current.get(completedCardId)
     if (previousTimer !== undefined) {
       window.clearTimeout(previousTimer)
@@ -4678,6 +4683,11 @@ function App() {
         Object.prototype.hasOwnProperty.call(column.cards, completedCardId),
       )
       const completedCard = completedColumn?.cards[completedCardId]
+      if (completedCard?.messages.at(-1)?.id !== terminalMessageId) {
+        // 稳定窗口内已换回合（甚至再次停止），旧回调不能替新回合确认完成。
+        flushReadyWakeTimersRef.current?.()
+        return
+      }
       if (completedColumn && completedCard && !finishedLoop) {
         runAutoUrgeForSettledCard(completedColumn.id, completedCard)
       }
@@ -4693,6 +4703,12 @@ function App() {
       }
 
       const actions = buildWakeTimerTargetReleaseActions(completedCardId)
+      if (completedColumn && terminalMessageId) {
+        actions.push({
+          type: 'updateCard', columnId: completedColumn.id, cardId: completedCardId,
+          patch: { wakeTimerCompletedMessageId: terminalMessageId },
+        })
+      }
 
       if (actions.length > 0) {
         persistAfterActions(actions, applyActions(actions))

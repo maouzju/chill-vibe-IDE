@@ -1653,6 +1653,194 @@ test('workspace wake timer keeps waiting while a peer declared its work unfinish
   expect(mock.readChatRequests()).toHaveLength(0)
 })
 
+test('a supervisor registering after the peer completion broadcast wakes exactly once', async ({ page }) => {
+  const mock = await installMockApis(page, {
+    wakeTimerEnabled: true,
+    initialCard: { status: 'streaming', streamId: 'owner-stream', messages: [] },
+    peerCard: {
+      id: 'card-2', title: 'Fast peer', status: 'streaming', streamId: 'fast-stream',
+      messages: [{ id: 'reply', role: 'assistant', content: 'Done', createdAt: new Date().toISOString() }],
+    },
+  })
+  await page.goto(appUrl)
+  await emitStreamEvent(page, 'fast-stream', 'done', {})
+  // Register strictly after the stable-completion broadcast, not during the grace period.
+  await expect.poll(() => mock.readState().columns[0]?.cards['card-2']?.wakeTimerCompleted, {
+    timeout: streamingQueuedStateSaveDelayMs + 3000,
+  }).toBe(true)
+  await page.evaluate(() => {
+    window.dispatchEvent(new CustomEvent('chill-vibe:workspace-admin-command', {
+      detail: {
+        type: 'admin-await-sessions', columnId: 'col-1', cardId: 'card-1',
+        targetCardIds: ['card-2'], note: 'Review the fast peer', timeoutMinutes: 60,
+      },
+    }))
+  })
+  await expect(page.locator('.pane-tab-panel.is-active .composer-wake-timer-status')).toBeVisible()
+  expect(mock.readChatRequests()).toEqual([])
+  await emitStreamEvent(page, 'owner-stream', 'done', {})
+  await expect.poll(() => mock.readChatRequests().map(request => request.prompt)).toEqual(['Review the fast peer'])
+  await expect(page.locator('.pane-tab-panel.is-active .composer-wake-timer-status')).toBeHidden()
+})
+
+const holdNextNativeProbe = async (page: Page) => {
+  const url = '**/api/provider-session/exists?*'
+  await page.route(url, route => route.fulfill({ json: { exists: true } }))
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  await page.route(url, async route => {
+    await gate
+    await route.fulfill({ json: { exists: true } })
+  }, { times: 1 })
+  const started = page.waitForRequest(url)
+  return { started, release }
+}
+
+const sendToPeer = (page: Page, message: string) => page.evaluate(text => {
+  window.dispatchEvent(new CustomEvent('chill-vibe:workspace-admin-command', {
+    detail: { type: 'admin-send-session-message', columnId: 'col-1', cardId: 'card-2', message: text },
+  }))
+}, message)
+
+test('registration during a native probe cannot use the previous turn completion', async ({ page }) => {
+  const mock = await installMockApis(page, {
+    wakeTimerEnabled: true,
+    initialCard: { status: 'idle', messages: [] },
+    peerCard: {
+      id: 'card-2', title: 'Resuming', status: 'idle', sessionId: 'pi-worker', sessionModel: 'gpt-5.5',
+      messages: [{ id: 'reply', role: 'assistant', content: 'Done', createdAt: new Date().toISOString() }],
+    },
+  })
+  mock.readState().columns[0]!.cards['card-2']!.wakeTimerCompleted = true
+  await page.goto(appUrl)
+  await expect(getActiveComposerTextarea(page)).toBeVisible()
+  const probe = await holdNextNativeProbe(page)
+  await sendToPeer(page, 'Next task')
+  await probe.started
+  await page.evaluate(() => {
+    window.dispatchEvent(new CustomEvent('chill-vibe:workspace-admin-command', {
+      detail: {
+        type: 'admin-await-sessions', columnId: 'col-1', cardId: 'card-1',
+        targetCardIds: ['card-2'], note: 'Check next task', timeoutMinutes: 60,
+      },
+    }))
+  })
+  const prompts = () => mock.readChatRequests().map(request => request.prompt)
+  try {
+    await expect.poll(() => prompts().length || mock.readState().columns[0]?.cards['card-1']?.wakeTimerPendingTargetIds)
+      .toEqual(['card-2'])
+  } finally {
+    probe.release()
+  }
+  await expect.poll(prompts).toEqual(['Next task'])
+  await emitStreamEvent(page, mock.requestStreamId(0), 'done', {})
+  await expect.poll(prompts).toEqual(['Next task', 'Check next task'])
+})
+
+test('superseded auto-urge probe cannot block a late wait after manual completion', async ({ page }) => {
+  const mock = await installMockApis(page, {
+    wakeTimerEnabled: true,
+    initialCard: { status: 'idle', messages: [] },
+    peerCard: {
+      id: 'card-2', title: 'Working peer', status: 'streaming', streamId: 'first-turn',
+      sessionId: 'pi-worker', sessionModel: 'gpt-5.5',
+      messages: [{ id: 'reply', role: 'assistant', content: 'Not ready', createdAt: new Date().toISOString() }],
+    },
+  })
+  const state = mock.readState()
+  state.columns[0]!.cards['card-2']!.autoUrgeActive = true
+  state.settings.autoUrgeEnabled = true
+  state.settings.autoUrgeProfiles[0]!.message = 'Stale urge'
+  state.settings.autoUrgeProfiles[0]!.successKeyword = 'FINISHED'
+  await page.goto(appUrl)
+  const probe = await holdNextNativeProbe(page)
+  await emitStreamEvent(page, 'first-turn', 'done', {})
+  const request = await probe.started
+  try {
+    await sendToPeer(page, 'Take over')
+    await expect.poll(() => mock.readChatRequests().length).toBe(1)
+    await emitStreamEvent(page, mock.requestStreamId(0), 'delta', { content: 'FINISHED' })
+    await emitStreamEvent(page, mock.requestStreamId(0), 'done', {})
+    await expect.poll(() => mock.readState().columns[0]?.cards['card-2']?.wakeTimerCompleted, {
+      timeout: streamingQueuedStateSaveDelayMs + 3000,
+    }).toBe(true)
+    await page.evaluate(() => {
+      window.dispatchEvent(new CustomEvent('chill-vibe:workspace-admin-command', {
+        detail: {
+          type: 'admin-await-sessions', columnId: 'col-1', cardId: 'card-1',
+          targetCardIds: ['card-2'], note: 'Check next task', timeoutMinutes: 60,
+        },
+      }))
+    })
+    const prompts = () => mock.readChatRequests().map(request => request.prompt)
+    await expect.poll(prompts).toEqual(['Take over', 'Check next task'])
+  } finally {
+    probe.release()
+  }
+  await (await request.response())?.finished()
+  expect(mock.readChatRequests().map(entry => entry.prompt)).toEqual(['Take over', 'Check next task'])
+})
+
+test('reset during a native probe cancels the pending auto-urge', async ({ page }) => {
+  const mock = await installMockApis(page, {
+    wakeTimerEnabled: true,
+    initialCard: { status: 'idle', messages: [] },
+    peerCard: {
+      id: 'card-2', title: 'Working peer', status: 'streaming', streamId: 'first-turn',
+      sessionId: 'pi-worker', sessionModel: 'gpt-5.5',
+      messages: [{ id: 'reply', role: 'assistant', content: 'Not ready', createdAt: new Date().toISOString() }],
+    },
+  })
+  const state = mock.readState()
+  state.columns[0]!.cards['card-2']!.autoUrgeActive = true
+  state.settings.autoUrgeEnabled = true
+  state.settings.autoUrgeProfiles[0]!.message = 'Stale urge'
+  state.settings.autoUrgeProfiles[0]!.successKeyword = 'FINISHED'
+  await page.goto(appUrl)
+  const probe = await holdNextNativeProbe(page)
+  await emitStreamEvent(page, 'first-turn', 'done', {})
+  const request = await probe.started
+  await sendToPeer(page, '/clear')
+  try {
+    await expect.poll(() => mock.readState().columns[0]?.cards['card-2']?.messages).toEqual([])
+  } finally {
+    probe.release()
+  }
+  await (await request.response())?.finished()
+  await sendToPeer(page, 'Fresh start')
+  await expect.poll(() => mock.readChatRequests().map(entry => entry.prompt)).toEqual(['Fresh start'])
+})
+
+test('an explicit wait follows an asynchronously started auto-urge through its final turn', async ({ page }) => {
+  const mock = await installMockApis(page, {
+    wakeTimerEnabled: true,
+    initialCard: { status: 'idle', wakeTimerActive: true, wakeTimerTargetCardIds: ['card-2'], messages: [] },
+    peerCard: {
+      id: 'card-2', title: 'Working peer', status: 'streaming', streamId: 'first-turn',
+      sessionId: 'pi-worker', sessionModel: 'gpt-5.5',
+      messages: [{ id: 'reply', role: 'assistant', content: 'Not ready', createdAt: new Date().toISOString() }],
+    },
+  })
+  const state = mock.readState()
+  state.columns[0]!.cards['card-2']!.autoUrgeActive = true
+  state.settings.autoUrgeEnabled = true
+  state.settings.autoUrgeProfiles[0]!.message = 'Continue the work'
+  state.settings.autoUrgeProfiles[0]!.successKeyword = 'FINISHED'
+  await page.route('**/api/provider-session/exists?*', route => route.fulfill({ json: { exists: true } }))
+  await page.goto(appUrl)
+  await getActiveComposerTextarea(page).fill('Review after completion')
+  await page.getByRole('button', { name: 'Send message' }).click()
+  const status = page.locator('.pane-tab-panel.is-active .composer-wake-timer-status')
+  await expect(status).toBeVisible()
+  await emitStreamEvent(page, 'first-turn', 'done', {})
+  const prompts = () => mock.readChatRequests().map(request => request.prompt)
+  await expect.poll(prompts).toEqual(['Continue the work'])
+  await expect(status).toBeVisible()
+  await emitStreamEvent(page, mock.requestStreamId(0), 'delta', { content: 'FINISHED' })
+  await emitStreamEvent(page, mock.requestStreamId(0), 'done', {})
+  await expect.poll(prompts).toEqual(['Continue the work', 'Review after completion'])
+})
+
 test('workspace wake timer releases only after a running peer stays normally completed', async ({ page }) => {
   const mock = await installMockApis(page, {
     wakeTimerEnabled: true,

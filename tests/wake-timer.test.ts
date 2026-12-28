@@ -794,7 +794,16 @@ describe('wake timer release', () => {
     }), false)
   })
 
-  it('keeps only downstream left-tab batches blocked while the completed target is still waiting to wake', () => {
+  it('keeps explicit waits blocked until a target finishes its pending batch in every mode', () => {
+    for (const waitingMode of ['left-tab', 'workspace-agents', 'duration'] as const) {
+      const waiting = { waitingMode, explicitTargets: true, completedTargetHasPendingWakeBatch: true }
+      assert.equal(shouldReleaseCompletedWakeTimerTarget(waiting), false)
+      assert.equal(shouldReleaseCompletedWakeTimerTarget({ ...waiting, forceRelease: true }), true)
+      assert.equal(shouldReleaseCompletedWakeTimerTarget({ ...waiting, completedTargetHasPendingWakeBatch: false }), true)
+    }
+  })
+
+  it('keeps downstream left-tab but not ordinary workspace batches blocked while a target waits', () => {
     assert.equal(shouldReleaseCompletedWakeTimerTarget({
       waitingMode: 'left-tab',
       completedTargetHasPendingWakeBatch: true,
@@ -1260,6 +1269,36 @@ describe('pruneIdleWorkspaceWakeTimerTargets', () => {
       pruneIdleWorkspaceWakeTimerTargets({ mode: 'workspace-agents', explicitTargets: true, targetIds: ['idle'], cards }),
       ['idle'],
     )
+  })
+
+  it('reconciles seven early completions without treating fresh or unfinished targets as done', () => {
+    const done = Array.from({ length: 7 }, (_, i) => ({
+      id: `fast-${i}`, status: 'idle' as const, isAgent: true, stableCompletion: true,
+    }))
+    const pending = [
+      { id: 'fresh', status: 'idle' as const, isAgent: true },
+      { ...done[0]!, id: 'next-turn', status: 'streaming' as const },
+      { ...done[0]!, id: 'settling' },
+    ]
+    const targets = [...done, ...pending]
+    for (const mode of ['workspace-agents', 'left-tab', 'duration'] as const) {
+      assert.deepEqual(pruneIdleWorkspaceWakeTimerTargets({
+        mode, explicitTargets: true, targetIds: targets.map(card => card.id),
+        cards: targets, settlingTargetIds: new Set(['settling']),
+      }), ['fresh', 'next-turn', 'settling'])
+    }
+  })
+
+  it('does not replay a completion over background work, a queued wake or an error', () => {
+    const targets = [
+      { ...cards[3]!, stableCompletion: true },
+      { ...cards[0]!, stableCompletion: true, hasPendingWakeBatch: true },
+      { ...cards[1]!, stableCompletion: true },
+    ]
+    assert.deepEqual(pruneIdleWorkspaceWakeTimerTargets({
+      mode: 'workspace-agents', explicitTargets: true,
+      targetIds: targets.map(card => card.id), cards: targets,
+    }), ['bg', 'idle', 'err'])
   })
 
   it('keeps an idle target that is still inside its completion stability window', () => {

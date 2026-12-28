@@ -1121,6 +1121,7 @@ const normalizePersistedCard = (
     wakeTimerArmedAt: normalizeWakeTimerDate(card.wakeTimerArmedAt),
     wakeTimerWakeAt: normalizeWakeTimerDate(card.wakeTimerWakeAt),
     wakeTimerPendingTargetIds: normalizeWakeTimerTargetIds(card.wakeTimerPendingTargetIds),
+    wakeTimerCompleted: card.wakeTimerCompleted === true ? true : undefined,
     // 这份归一化是**白名单**：它按字段重建整张卡，没列到的一律落盘即丢。
     // 2026-08-17 真实 Electron 跑一次就抓到了 —— 超管注册的等待写进内存、UI 也
     // 显示了，重启后 `wakeTimerExplicitTargets` 消失，那批显式名单退化成"等全列

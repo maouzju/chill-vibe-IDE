@@ -334,6 +334,8 @@ export const chatCardSchema = z.object({
   wakeTimerArmedAt: z.string().datetime().optional(),
   wakeTimerWakeAt: z.string().datetime().optional(),
   wakeTimerPendingTargetIds: z.array(z.string().min(1)).optional(),
+  // 当前回合已正常完成且通过稳定窗口；晚到的点名等待不能只靠一次性广播。
+  wakeTimerCompleted: z.boolean().optional(),
   // 这批等待目标是被**显式点名**的（超管 MCP 的 `wake_me_when_sessions_finish`），
   // 不是从当前拓扑推出来的。
   //

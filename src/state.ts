@@ -850,6 +850,7 @@ export type IdeAction =
           | 'wakeTimerArmedAt'
           | 'wakeTimerWakeAt'
           | 'wakeTimerPendingTargetIds'
+          | 'wakeTimerCompleted'
           | 'wakeTimerExplicitTargets'
           | 'wakeTimerTargetCardIds'
         >
@@ -1132,6 +1133,7 @@ const duplicateCardForColumn = (card: ChatCard): ChatCard => ({
   wakeTimerArmedAt: undefined,
   wakeTimerWakeAt: undefined,
   wakeTimerPendingTargetIds: [],
+  wakeTimerCompleted: undefined,
   messages: card.messages.map(duplicateChatMessage),
 })
 
@@ -1725,11 +1727,14 @@ const updateCard = (
       return column
     }
 
+    const next = dropStaleAgentPendingDeclaration(updater(current))
     return {
       ...column,
       cards: {
         ...column.cards,
-        [cardId]: dropStaleAgentPendingDeclaration(updater(current)),
+        [cardId]: next.wakeTimerCompleted && (next.status !== 'idle' || next.backgroundWorkPending)
+          ? { ...next, wakeTimerCompleted: undefined }
+          : next,
       },
     }
   })
@@ -3102,6 +3107,7 @@ const ideReducerCore = (state: AppState, action: IdeAction): AppState => {
         messageCount: undefined,
         messageWindowTrimmed: undefined,
         messages: [],
+        wakeTimerCompleted: undefined,
         completionGlow: false,
         unread: false,
       })))
@@ -3535,6 +3541,7 @@ const ideReducerCore = (state: AppState, action: IdeAction): AppState => {
         wakeTimerArmedAt: undefined,
         wakeTimerWakeAt: undefined,
         wakeTimerPendingTargetIds: [],
+        wakeTimerCompleted: undefined,
         messages: [],
         messageCount: 0,
       }))

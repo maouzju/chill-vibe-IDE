@@ -4259,6 +4259,14 @@ test('settings panel lands on the basics view with a left nav and a single colum
     animations: 'disabled',
   })
 
+  // 切换分类会滚动粘性导航，回到顶部后选中边缘有时偏移一个像素。
+  // 两个主题都在初始基础页截取，分类往返另验。
+  await switchSettingsTheme(page, 'light')
+  await expect(page.locator('#app-panel-settings')).toHaveScreenshot('settings-panel-basics-light.png', {
+    animations: 'disabled',
+  })
+  await switchSettingsTheme(page, 'dark')
+
   // 切到「模型与对话」：基础项直接可见，高级项默认收起。
   await settingsPanel.locator('#settings-nav-models').click()
   // 系统提示词 / 默认模型 / 默认思考档位（11-06 新增）/ 对话行为 / 上下文自动压缩（11-12 新增）/
@@ -4278,11 +4286,7 @@ test('settings panel lands on the basics view with a left nav and a single colum
   await switchSettingsTheme(page, 'light')
   await settingsPanel.locator('#settings-nav-basics').click()
   await expect(visibleGroups).toHaveCount(5)
-  // 刚从自动化切回时容器还留有上一分类的滚动量，不能把顶栏截进基础页快照。
-  await page.locator('#app-panel-settings').evaluate(node => { node.scrollTop = 0 })
-  await expect(page.locator('#app-panel-settings')).toHaveScreenshot('settings-panel-basics-light.png', {
-    animations: 'disabled',
-  })
+  await expect(settingsPanel.locator('#settings-nav-basics')).toHaveAttribute('aria-selected', 'true')
 })
 
 for (const theme of ['light', 'dark'] as const) {

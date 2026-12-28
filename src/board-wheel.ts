@@ -1,10 +1,4 @@
-// Board-level wheel capture routing. The board intercepts vertical wheel
-// events in the capture phase to drive card transcript / app-shell scrolling;
-// this module decides whether a given wheel event should be handled by the
-// board, forwarded to the app scroll host, or left to the element under the
-// pointer. Kept DOM-agnostic (structural element interface + injectable style
-// resolver) so the routing rules stay unit-testable without a browser.
-
+// Let the browser scroll inside cards. The board only handles boundary traps and app-shell forwarding.
 export const overflowScrollablePattern = /(auto|scroll|overlay)/
 
 export interface BoardWheelElement {
@@ -64,7 +58,7 @@ export function canConsumeVerticalWheel(
   return false
 }
 
-export function getVerticalScrollLimit(node: BoardWheelElement) {
+function getVerticalScrollLimit(node: BoardWheelElement) {
   return node.scrollHeight - node.clientHeight
 }
 
@@ -90,7 +84,7 @@ export function isCardVerticalScrollRegion(
 // which was the original bug: the handler needed the event target to bubble
 // through the pane, so a stale hit-test sent the wheel to the wrong pane, and
 // React registers its root wheel listeners as passive so preventDefault was a
-// silent no-op. While the strip is horizontally overflowing, this board capture
+// silent no-op. While the strip is horizontally overflowing, this board wheel
 // handler must not claim the same wheel event, or vertical page scrolling
 // fights the tab scroll whenever the app shell itself is scrollable (e.g. a
 // very short window). Guarded by tests/board-wheel.ts + tests/pane-tab-wheel.ts.
@@ -161,11 +155,7 @@ export function getBoardWheelDisposition(
     }
 
     if (isCardVerticalScrollRegion(current, resolveStyle)) {
-      if (deltaY > 0) {
-        if (canConsumeVerticalWheel(current, deltaY, resolveStyle)) {
-          return { type: 'scroll-card', node: current } as const
-        }
-
+      if (deltaY > 0 && !canConsumeVerticalWheel(current, deltaY, resolveStyle)) {
         return { type: 'trap' } as const
       }
 

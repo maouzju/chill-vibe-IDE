@@ -321,6 +321,31 @@ const emitMockStreamEvent = async (
 }
 
 for (const theme of ['dark', 'light'] as const) {
+  test(`one downward wheel step moves the transcript once in ${theme} theme`, async ({ page }) => {
+    await installMockApis(page, theme)
+    await page.goto(appUrl)
+    const list = getActivePaneMessageList(page)
+    await expect(page.locator('.message').last()).toBeVisible()
+    await list.evaluate(node => { node.scrollTop = 180 })
+    await list.hover()
+    const before = await readScrollMetrics(page)
+    expect(before.distanceToBottom).toBeGreaterThan(300)
+    await page.mouse.wheel(0, 100)
+    await expect.poll(async () => (await readScrollMetrics(page)).scrollTop).toBeGreaterThan(before.scrollTop)
+    await list.evaluate(node => new Promise<void>(resolve => {
+      let last = node.scrollTop
+      let stable = 0
+      const tick = () => {
+        stable = node.scrollTop === last ? stable + 1 : 0
+        last = node.scrollTop
+        if (stable >= 6) resolve()
+        else requestAnimationFrame(tick)
+      }
+      requestAnimationFrame(tick)
+    }))
+    expect((await readScrollMetrics(page)).scrollTop - before.scrollTop).toBeCloseTo(100, 0)
+  })
+
   test(`failed sends still snap the list back to the bottom in ${theme} theme`, async ({
     page,
   }) => {

@@ -21,7 +21,6 @@ import {
   type DragEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
-  type WheelEvent,
 } from 'react'
 import {
   BaseStyles,
@@ -579,7 +578,7 @@ import {
   type StreamDeltaBufferEntry,
 } from './hooks/persistence-queue'
 import { usePersistence } from './hooks/usePersistence'
-import { getBoardWheelDisposition, getVerticalScrollLimit, overflowScrollablePattern } from './board-wheel'
+import { getBoardWheelDisposition, overflowScrollablePattern } from './board-wheel'
 import { updateLatestKnownAppState } from './renderer-crash-state'
 import { resolveSessionHistoryEntryForRestore } from './session-history-restore'
 import {
@@ -816,6 +815,38 @@ const createAutoCompactionBoundaryMessage = ({
       hidden: true,
     },
   )
+
+// React wheel listeners are passive. In Chromium a manual 100px step plus the
+// uncancelled native step moved the transcript 200px (2026-12-28). Let the
+// browser scroll cards and respect controls that already consumed the wheel.
+function bindBoardWheel(board: HTMLElement | null) {
+  if (!board) return
+
+  const handleWheel = (event: WheelEvent) => {
+    if (event.defaultPrevented || !event.cancelable || event.ctrlKey ||
+      Math.abs(event.deltaY) < Math.abs(event.deltaX) || event.deltaY === 0) {
+      return
+    }
+
+    const disposition = getBoardWheelDisposition(event.target, board, event.deltaY, event.composedPath())
+    if (disposition.type === 'pass') return
+    if (disposition.type === 'trap') {
+      event.preventDefault()
+      return
+    }
+
+    const scrollHost = getAppScrollHost()
+    const maxScrollTop = Math.max(scrollHost.scrollHeight - scrollHost.clientHeight, 0)
+    const nextScrollTop = Math.min(Math.max(scrollHost.scrollTop + event.deltaY, 0), maxScrollTop)
+    if (Math.abs(nextScrollTop - scrollHost.scrollTop) < 1) return
+
+    event.preventDefault()
+    scrollHost.scrollTop = nextScrollTop
+  }
+
+  board.addEventListener('wheel', handleWheel, { passive: false })
+  return () => board.removeEventListener('wheel', handleWheel)
+}
 
 function getAppScrollHost() {
   const appShell = document.querySelector('.app-shell')
@@ -1740,51 +1771,6 @@ function App() {
   useEffect(() => {
     registerForensicsAppStateTruth(() => appStateRef.current)
     return () => registerForensicsAppStateTruth(null)
-  }, [])
-
-  const handleBoardWheelCapture = useCallback((event: WheelEvent<HTMLElement>) => {
-    if (Math.abs(event.deltaY) < Math.abs(event.deltaX) || event.deltaY === 0) {
-      return
-    }
-
-    const disposition = getBoardWheelDisposition(
-      event.target,
-      event.currentTarget,
-      event.deltaY,
-      event.nativeEvent.composedPath?.() ?? null,
-    )
-    if (disposition.type === 'pass') {
-      return
-    }
-
-    if (disposition.type === 'scroll-card') {
-      const maxScrollTop = Math.max(getVerticalScrollLimit(disposition.node), 0)
-      const nextScrollTop = Math.min(Math.max(disposition.node.scrollTop + event.deltaY, 0), maxScrollTop)
-      if (Math.abs(nextScrollTop - disposition.node.scrollTop) >= 1) {
-        disposition.node.scrollTop = nextScrollTop
-      }
-      event.preventDefault()
-      return
-    }
-
-    if (disposition.type === 'trap') {
-      event.preventDefault()
-      return
-    }
-
-    const scrollHost = getAppScrollHost()
-    const maxScrollTop = Math.max(scrollHost.scrollHeight - scrollHost.clientHeight, 0)
-    if (maxScrollTop <= 0) {
-      return
-    }
-
-    const nextScrollTop = Math.min(Math.max(scrollHost.scrollTop + event.deltaY, 0), maxScrollTop)
-    if (Math.abs(nextScrollTop - scrollHost.scrollTop) < 1) {
-      return
-    }
-
-    scrollHost.scrollTop = nextScrollTop
-    event.preventDefault()
   }, [])
 
   useEffect(() => {
@@ -15066,7 +15052,7 @@ function App() {
         role="tabpanel"
         aria-labelledby="app-tab-ambience"
         hidden={activeTab !== 'ambience'}
-        onWheelCapture={handleBoardWheelCapture}
+        ref={bindBoardWheel}
       >
         <PiSetupContext.Provider value={piNeedsSetup ? openPiSetup : null}>
         {visibleColumns.map((column) => {

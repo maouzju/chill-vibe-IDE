@@ -124,7 +124,7 @@ test('board wheel still forwards when the tab strip has no horizontal overflow',
   assert.deepEqual(disposition, { type: 'forward' })
 })
 
-test('board wheel still routes card transcript regions to scroll-card', () => {
+test('board wheel leaves scrollable transcript movement to the browser', () => {
   const messageList = new FakeElement({
     overflowY: 'auto',
     scrollTop: 0,
@@ -137,7 +137,7 @@ test('board wheel still routes card transcript regions to scroll-card', () => {
 
   const disposition = getBoardWheelDisposition(messageList, board, 120, null, resolveFakeStyle)
 
-  assert.equal(disposition.type, 'scroll-card')
+  assert.deepEqual(disposition, { type: 'pass' })
 })
 
 test('board wheel still traps downward wheel at the bottom of a card transcript', () => {

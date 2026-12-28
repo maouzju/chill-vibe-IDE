@@ -790,3 +790,5 @@ A living list of traps that have wasted time before. **When you hit a new pitfal
 - **586 · 多路计算反复超线**（2026-12-28）：旧版平时清空采样，超线后还需再等一轮。逐进程各自提速会把一次回升放大为多路同时解除。保留一轮基线，所有会话共享恢复额度，每轮最多解除一个任务。见 agent-memory-budget Slice 9、tests/agent-runtime-cpu.test.ts。
 
 - **587 · 4K 多栏输入时邻栏图文消失**（2026-12-28）：运行边框覆盖滚动区，置顶消息还会与底部控件合并为整卡图层。按 pane 高度检查会漏掉少一条标签栏的纹理。用卡片内阴影、单独合成置顶消息，检查实际卡片尺寸和输入区逐帧像素。另限制停靠列呼吸次数，避免空闲仍持续绘制。见 multi-pane-streaming-performance-hardening。
+
+- **588 · 聊天向下滚动跳两次**（2026-12-28）：React 的被动滚轮监听无法取消默认滚动。看板写入一次 scrollTop 后浏览器又滚一次，实测 100px 变成 200px。卡片内交给原生滚动，触底拦截和看板转发使用可取消的原生监听。用真实滚轮核对最终位移，手动赋值测不出重复消费。见 tests/chat-scroll.spec.ts。

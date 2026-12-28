@@ -360,10 +360,21 @@ if ($Mode -eq 'update-cli') {
     return
 }
 
-Write-Step 'Starting one-click setup for Git, Node.js, Claude CLI, Codex CLI, and Gemini CLI.'
-
-Install-WingetPackage -Id 'Git.Git' -DisplayName 'Git' -CommandName 'git'
-Configure-GitBashPath
+Write-Step "Starting one-click setup: target=$Cli."
+$blockedTool = $null
+$blockedError = $null
+if ($Cli -in @('all', 'claude')) {
+    try {
+        Install-WingetPackage -Id 'Git.Git' -DisplayName 'Git' -CommandName 'git'
+        Configure-GitBashPath
+    }
+    catch {
+        if ($Cli -ne 'all') { throw }
+        $blockedTool = 'Git'
+        $blockedError = $_
+        Write-Step "Git setup failed. Continuing with Codex. $($_.Exception.Message)"
+    }
+}
 
 Refresh-Path
 $npmExecutablePath = Resolve-NpmExecutablePath
@@ -377,16 +388,35 @@ else {
     Write-Step "npm already available: $(Get-CommandVersion -CommandName $npmExecutablePath)"
 }
 
-Install-NpmGlobal -PackageName '@anthropic-ai/claude-code' -CommandName 'claude' -DisplayName 'Claude CLI'
-Install-NpmGlobal -PackageName '@openai/codex' -CommandName 'codex' -DisplayName 'Codex CLI'
-
-# Gemini is optional (see server/onboarding-status.ts): a failed install must not turn
-# an otherwise working Claude/Codex setup into a red "setup failed".
-try {
-    Install-NpmGlobal -PackageName '@google/gemini-cli' -CommandName 'gemini' -DisplayName 'Gemini CLI'
+if ($Cli -in @('all', 'claude') -and -not $blockedTool) {
+    try {
+        Install-NpmGlobal -PackageName '@anthropic-ai/claude-code' -CommandName 'claude' -DisplayName 'Claude CLI'
+    }
+    catch {
+        if ($Cli -ne 'all') { throw }
+        $blockedTool = 'Claude CLI'
+        $blockedError = $_
+        Write-Step "Claude setup failed. Continuing with Codex. $($_.Exception.Message)"
+    }
 }
-catch {
-    Write-Step "Gemini CLI could not be installed (optional, skipped): $($_.Exception.Message)"
+if ($Cli -in @('all', 'codex')) {
+    Install-NpmGlobal -PackageName '@openai/codex' -CommandName 'codex' -DisplayName 'Codex CLI'
+}
+
+# A successful independent install must not hide a required tool's original error.
+if ($blockedTool) {
+    Write-Step "Setup blocked: $blockedTool"
+    throw $blockedError
+}
+
+if ($Cli -in @('all', 'gemini')) {
+    try {
+        Install-NpmGlobal -PackageName '@google/gemini-cli' -CommandName 'gemini' -DisplayName 'Gemini CLI'
+    }
+    catch {
+        if ($Cli -eq 'gemini') { throw }
+        Write-Step "Gemini CLI could not be installed (optional, skipped): $($_.Exception.Message)"
+    }
 }
 
 Write-Step 'One-click environment setup completed successfully.'

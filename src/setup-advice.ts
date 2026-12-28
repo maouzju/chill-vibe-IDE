@@ -4,10 +4,16 @@ export function setupAdvice(status: SetupStatus, language: string) {
   const zh = language === 'zh-CN'
   const lines = status.logs.map(log => log.message)
   const stepPattern = /(?:Installing|Updating|Retrying|winget is required to install) (Git|Node\.js|Claude CLI|Codex CLI|Gemini CLI)\b/i
-  const start = lines.findLastIndex(line => stepPattern.test(line))
-  const current = lines.slice(Math.max(0, start)).filter(line => !/npm warn\b/i.test(line))
+  // Full setup can continue with Codex after a Git/Claude error. Exclude even
+  // transient Codex failures from the earlier tool's diagnosis.
+  const blockedPattern = /^\[\d\d:\d\d:\d\d\] Setup blocked: (Git|Claude CLI)$/
+  const blocked = lines.findLast(line => blockedPattern.test(line))?.match(blockedPattern)?.[1]
+  const nextTool = blocked ? lines.findIndex(line => stepPattern.exec(line)?.[1] === 'Codex CLI') : -1
+  const scope = nextTool < 0 ? lines : lines.slice(0, nextTool)
+  const start = scope.findLastIndex(line => stepPattern.test(line))
+  const current = scope.slice(Math.max(0, start)).filter(line => !/npm warn\b/i.test(line))
   const text = [...current, status.message].join(' ')
-  const tool = /npm is not available/i.test(text) ? 'Node.js' : lines[start]?.match(stepPattern)?.[1]
+  const tool = /npm is not available/i.test(text) ? 'Node.js' : blocked ?? lines[start]?.match(stepPattern)?.[1]
   const code = text.match(/\bnpm (?:error|ERR!) code (EACCES|ENOSPC|ETARGET|E404|EEXIST|EPERM|EBUSY|ECONNRESET|ETIMEDOUT|ESOCKETTIMEDOUT|ECONNREFUSED|ENOTFOUND|EAI_AGAIN)\b/i)?.[1]
   const prefix = tool ? tool + (zh ? ' ' : ': ') : ''
   const result = (title: string, step: string, url?: string, download?: string) =>

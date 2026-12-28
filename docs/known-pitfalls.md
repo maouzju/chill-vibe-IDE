@@ -782,3 +782,5 @@ A living list of traps that have wasted time before. **When you hit a new pitfal
 - **历史记录永久删除**：删正文后若最后一次保存被打断，冷启动和空列表读档会从旧索引取回预览，迟到的完整保存还会重建正文。删除与保存共用写锁，读写都按记录 ID 排除已隐藏项。旧版裸 ID 和新版编码文件名可能碰撞，清理前核对文件里的 ID。见 session-history-search.test.ts。
 
 - **一键安装状态**：启动返回 running 时安装仍在继续。只在设置和向导打开时查询会让对话弹窗误报失败。共享串行查询，并等目标工具检测完成再结束等待，避免可选 CLI 跳过时误报成功。见 cli-missing-dialog.spec.ts。
+
+- **安装弹窗按钮抖动**：内容切换后指针可能落在按钮底边。hover 上移 1px 会反复离开命中区，实测连续 12 帧交替，重新检测无法点击。安装操作使用固定命中区，保留阴影反馈。见 cli-missing-dialog.spec.ts。

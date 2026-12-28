@@ -31,7 +31,7 @@ export const getCliMissingCopy = (language: string, provider: Provider) => {
     return {
       eyebrow: '还差一步',
       title: `需要先安装 ${cli.name} 命令行工具`,
-      description: `这台电脑上还没装 ${cli.name} CLI，对话要靠它来跑。点「一键安装」会自动装好所有缺的工具（需要几分钟，期间可以继续做别的）。`,
+      description: `点「一键安装」会装好 ${cli.name} 和它需要的工具。安装期间可以关掉这个窗口，进度不会中断。`,
       manualHint: `也可以自己在终端里运行：${manual}`,
       install: '一键安装',
       installing: '正在安装…',
@@ -46,7 +46,7 @@ export const getCliMissingCopy = (language: string, provider: Provider) => {
   return {
     eyebrow: 'One more step',
     title: `Install the ${cli.name} CLI first`,
-    description: `The ${cli.name} CLI is not installed on this computer, and chats run through it. "Install now" installs every missing tool automatically (takes a few minutes).`,
+    description: `Install ${cli.name} and its prerequisites. You can close this dialog while setup continues.`,
     manualHint: `Or run this in a terminal: ${manual}`,
     install: 'Install now',
     installing: 'Installing…',

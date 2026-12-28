@@ -10903,12 +10903,12 @@ function App() {
     resumeInterruptedSession,
   ])
 
-  const handleRunSetup = useCallback(async () => {
+  const handleRunSetup = useCallback(async (cli: SetupRunRequest['cli'] = 'all') => {
     setSettingsNotice(null)
     setSetupStatusPending(true)
 
     try {
-      const next = await runEnvironmentSetup()
+      const next = await runEnvironmentSetup({ cli })
       await checkSetupResult(next)
       setSetupStatus(next)
       setSetupReadFailed(false)
@@ -15400,7 +15400,7 @@ function App() {
                         disabled={cliMissingInstallState === 'running' || setupStatusPending || setupStatus?.state === 'unsupported' || setupReadFailed}
                         onClick={() => {
                           setCliInstallRequested(true)
-                          void handleRunSetup()
+                          void handleRunSetup(cliMissingProvider)
                         }}
                       >
                         {cliMissingInstallState === 'running' ? copy.installing : cliError ? (zh ? '重试安装' : 'Retry setup') : copy.install}

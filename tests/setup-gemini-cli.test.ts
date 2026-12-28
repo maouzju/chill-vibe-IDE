@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, it } from 'node:test'
@@ -113,4 +113,68 @@ describe('gemini in environment setup', () => {
       }
     },
   )
+})
+
+// Run the real entrypoint with an isolated PATH. Never touch user Git settings or a live registry.
+const isolatedSetup = (cli: string, hasGit = false, installed: string[] = []) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'cv-target-cli-'))
+  try {
+    const source = readFileSync(scriptPath, 'utf8')
+      .replace(/function Refresh-Path \{[\s\S]*?\n\}/, 'function Refresh-Path { $env:Path = $PSScriptRoot }')
+      .replace(/function Configure-GitBashPath \{[\s\S]*?\n\}/, 'function Configure-GitBashPath { Write-Step "configured bash" }')
+    assert.ok(!source.includes('SetEnvironmentVariable') && source.includes('$env:Path = $PSScriptRoot'))
+    const isolated = path.join(dir, 'setup.ps1')
+    writeFileSync(isolated, source)
+    for (const tool of ['node', ...(hasGit ? ['git'] : []), ...installed]) {
+      writeFileSync(path.join(dir, tool + '.cmd'), '@echo off\r\necho 1.0\r\n')
+    }
+    writeFileSync(path.join(dir, 'npm.cmd'), [
+      '@echo off',
+      'if "%1"=="--version" exit /b 0',
+      'echo package: %3',
+      'if not "%3"=="@openai/codex@latest" exit /b 1',
+      'echo @echo 1.0 > "%~dp0codex.cmd"',
+      'exit /b 0',
+    ].join('\r\n'))
+    const shell = path.join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+    return spawnSync(shell, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', isolated,
+      '-Mode', 'install-missing', '-Cli', cli], {
+      encoding: 'utf8', env: { ...process.env, Path: dir }, timeout: 15000,
+    })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+it('Codex setup works without Git or Claude, but Claude still requires Git', { skip: process.platform !== 'win32' }, () => {
+  const codex = isolatedSetup('codex')
+  assert.equal(codex.status, 0, codex.stdout + codex.stderr)
+  assert.match(codex.stdout, /package: @openai\/codex@latest/)
+  assert.doesNotMatch(codex.stdout, /configured bash|@google|@anthropic-ai/)
+  assert.match(isolatedSetup('claude').stderr, /winget is required to install Git/)
+})
+
+it('direct Gemini failure is reported even though it is optional for full setup', { skip: process.platform !== 'win32' }, () => {
+  const gemini = isolatedSetup('gemini', true)
+  assert.equal(gemini.status, 1)
+  assert.match(gemini.stdout, /package: @google\/gemini-cli/)
+  assert.doesNotMatch(gemini.stdout, /configured bash|@openai|@anthropic-ai/)
+})
+
+it('full setup keeps installing independent tools and reports the original blocker', { skip: process.platform !== 'win32' }, () => {
+  const full = isolatedSetup('all')
+  assert.equal(full.status, 1)
+  assert.match(full.stdout, /Codex CLI installed/)
+  assert.match(full.stderr, /winget is required to install Git/)
+  const noClaude = isolatedSetup('all', true)
+  assert.equal(noClaude.status, 1)
+  assert.match(noClaude.stdout, /Codex CLI installed/)
+  assert.match(noClaude.stderr, /Claude CLI installation failed/)
+})
+
+it('reruns skip installed tools and tolerate an optional Gemini failure', { skip: process.platform !== 'win32' }, () => {
+  const result = isolatedSetup('all', true, ['claude', 'codex'])
+  assert.equal(result.status, 0, result.stdout + result.stderr)
+  assert.doesNotMatch(result.stdout, /@anthropic-ai|@openai/)
+  assert.match(result.stdout, /optional, skipped/)
 })

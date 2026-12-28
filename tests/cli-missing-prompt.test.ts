@@ -53,3 +53,13 @@ test('uses only the failed step for local advice, never includes raw paths or se
   assert.doesNotMatch(JSON.stringify(advice('unknown privateToken')), /privateToken/)
   assert.doesNotMatch(JSON.stringify(advice('npm error code EPrivateToken')), /PrivateToken/)
 })
+
+test('a later successful install does not change which tool needs help', () => {
+  const advice = setupAdvice({ state: 'error', logs: [
+    'Installing Claude CLI with npm (latest)...', 'npm error code EACCES',
+    'Installing Codex CLI with npm (latest)...', 'npm error code ECONNRESET',
+    'Retrying Codex CLI after a network interruption...', 'Codex CLI installed: 1.0',
+    '[10:00:00] Setup blocked: Claude CLI',
+  ].map(message => ({ message, level: 'info', createdAt: new Date().toISOString() })) }, 'zh-CN')
+  assert.match(advice.title, /Claude CLI.*权限/)
+})

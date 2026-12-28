@@ -5791,6 +5791,11 @@ button.idle-archive-row:focus-visible {
     transform 120ms var(--ease-spring);
 }
 .btn:hover { transform: translateY(-1px); box-shadow: var(--shadow-sm); }
+/* Setup changes actions under the pointer. Lifting a button can move its bottom
+   edge out of hover on every other frame. Keep these hit areas stationary. */
+:is(.cli-missing-dialog, .onboarding-card, #settings-item-environment) .btn:hover {
+  transform: none;
+}
 .btn:active { transform: translateY(0); }
 
 .btn-primary {

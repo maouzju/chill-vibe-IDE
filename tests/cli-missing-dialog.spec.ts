@@ -81,7 +81,11 @@ test('tracks background setup in the composer and checks the requested tool befo
   await installMockApis(page, 'light')
   let state = 'running'
   let available = false
-  await page.route('**/api/setup/run', route => route.fulfill({ json: { state: 'running', logs: [] } }))
+  let request: unknown
+  await page.route('**/api/setup/run', route => {
+    request = route.request().postDataJSON()
+    return route.fulfill({ json: { state: 'running', logs: [] } })
+  })
   await page.route('**/api/setup/status', route => route.fulfill({ json: { state, logs: [] } }))
   await page.route('**/api/providers', route => route.fulfill({ json: [{ provider: 'claude', available }] }))
   await page.goto(appUrl)
@@ -91,10 +95,16 @@ test('tracks background setup in the composer and checks the requested tool befo
   const dialog = page.locator('.cli-missing-dialog')
   await dialog.getByRole('button', { name: '一键安装' }).click()
   await expect(dialog.getByRole('button', { name: '正在安装…' })).toBeDisabled({ timeout: 2500 })
+  await expect.poll(() => request).toMatchObject({ mode: 'install-missing', cli: 'claude' })
   state = 'success'
   await expect(dialog.getByRole('alert')).toContainText('仍未检测到 Claude')
+  const recheck = dialog.getByRole('button', { name: '重新检测' })
+  const box = await recheck.boundingBox()
+  if (!box) throw new Error('Missing recheck button')
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height - 0.5)
+  await expect(recheck).toHaveCSS('transform', 'none')
   available = true
-  await dialog.getByRole('button', { name: '重新检测' }).click()
+  await recheck.click()
   await expect(dialog.getByRole('status')).toContainText('安装好了')
   await expect(dialog).not.toContainText('需要先安装')
 })

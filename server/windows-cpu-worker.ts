@@ -156,7 +156,7 @@ public static class AgentCpu {
         var owners = new Dictionary<int, int>();
         var data = new byte[32768];
         foreach (var pair in roots) {
-            if (pair.Value.action <= 0 || pair.Value.scope == IntPtr.Zero) continue;
+            if (pair.Value.scope == IntPtr.Zero) continue;
             if (!QueryInformationJobObject(pair.Value.scope, 3, data, data.Length, IntPtr.Zero)) continue;
             int count = BitConverter.ToInt32(data, 4);
             for (int i = 0; i < count; i++) owners[BitConverter.ToInt32(data, 8 + i * IntPtr.Size)] = pair.Key;
@@ -215,14 +215,13 @@ public static class AgentCpu {
 
     public static string Step(string input) {
         var roots = new Dictionary<int, Root>();
-        bool high = false;
         foreach (string part in input.Split(' ')) {
             var fields = part.Split(':');
             var root = new Root { registered = long.Parse(fields[1]), action = int.Parse(fields[2]) };
             roots[int.Parse(fields[0])] = root;
-            if (root.action > 0) high = true;
         }
         Track(roots);
+        var recovering = new List<Budget>();
         foreach (int pid in new List<int>(jobs.Keys)) {
             var b = jobs[pid];
             Root root;
@@ -231,12 +230,23 @@ public static class AgentCpu {
             }
             if (b.rate == 0) continue;
             if (root.action > 0 && b.rate > floor) b.Set(Math.Max(floor, b.rate * 8 / 10));
-            if (root.action < 0) {
-                int up = b.rate + Math.Max(1, b.rate / 3);
-                b.Set(up >= b.baseline ? 0 : up);
-            }
+            if (root.action < 0) recovering.Add(b);
         }
-        if (high) Scan(roots); else last.Clear();
+        // Slice 9: one recovery allowance across all roots, not +33% per process.
+        // Even at its previous baseline a worker can fan out after uncapping.
+        bool released = false;
+        int share = Math.Max(1, 200 / Math.Max(1, recovering.Count));
+        int remaining = 200;
+        foreach (var b in recovering) {
+            if (remaining == 0) break;
+            int step = Math.Min(share, Math.Max(1, b.rate / 3));
+            remaining -= step;
+            int up = b.rate + step;
+            if (up < b.baseline) b.Set(up);
+            else if (!released) released = b.Set(0);
+        }
+        // Keep one baseline during quiet ticks or the first hot tick cannot act.
+        Scan(roots);
         var activeRates = new List<string>();
         foreach (var pair in jobs) if (pair.Value.rate != 0) activeRates.Add(pair.Key + ":" + pair.Value.rate);
         return String.Join(" ", activeRates);
@@ -262,4 +272,4 @@ try {
         [Console]::WriteLine([AgentCpu]::Step($line))
     }
 } finally { [AgentCpu]::Release() }
-`
+`.replace(/^[ \t]*\/\/.*$/gm, '') // Leave room for UTF-16 base64 under the Windows command-line limit.

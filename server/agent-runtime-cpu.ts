@@ -8,11 +8,16 @@ import { windowsCpuWorker } from './windows-cpu-worker.js'
 export const runtimeCpuLimit = (env: NodeJS.ProcessEnv, platform = process.platform) =>
   platform === 'win32' ? (readMemoryBudgetFromEnv(env)?.maxCpuPercent ?? 0) : 0
 
+const recoverySamples = 5
+
 export function cpuPressure(samples: number[], limit: number) {
   if (!limit) return 0
-  if (samples.length >= 2 && samples.slice(-2).every(n => n >= limit)) return 1
-  const recovery = limit - Math.min(10, limit / 3)
-  return samples.length >= 3 && samples.slice(-3).every(n => n < recovery) ? -1 : 0
+  // 2026-12-28: 77.9% → 93.1% within 3.3s after release. Leave room for the
+  // next tick without changing the user's launch threshold (agent-memory-budget).
+  const warning = limit - Math.min(8, limit / 5)
+  if ((samples.at(-1) ?? 0) >= limit || (samples.length >= 2 && samples.slice(-2).every(n => n >= warning))) return 1
+  const recovery = warning - Math.min(10, limit / 4)
+  return samples.length >= recoverySamples && samples.slice(-recoverySamples).every(n => n < recovery) ? -1 : 0
 }
 
 export function createCpuHelper() {
@@ -68,10 +73,10 @@ function tick() {
     const now = readCpuTimes()
     const cpu = previous && computeCpuPercent(previous, now)
     previous = now
-    samples = cpu == null ? [] : [...samples.slice(-2), cpu]
+    samples = cpu == null ? [] : [...samples.slice(1 - recoverySamples), cpu]
     if (waiting || Date.now() < retryAfter) return
     const requests = Array.from(roots, ([pid, root]) => ({
-      pid, time: root.registered, action: cpu == null ? -1 : cpuPressure(samples, root.limit),
+      pid, time: root.registered, action: cpuPressure(samples, root.limit),
     }))
     // A background launcher can exit long before CPU rises. Tag descendants while the CLI is live.
     if (!helper) startHelper()

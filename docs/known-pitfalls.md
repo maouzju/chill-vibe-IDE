@@ -786,3 +786,5 @@ A living list of traps that have wasted time before. **When you hit a new pitfal
 - **584 · 安装弹窗按钮抖动**：内容切换后指针可能落在按钮底边。hover 上移 1px 会反复离开命中区，实测连续 12 帧交替，重新检测无法点击。安装操作使用固定命中区，保留阴影反馈。见 cli-missing-dialog.spec.ts。
 
 - **585 · 安装后状态确认**：只有全量安装成功才用「环境未就绪」提示重新检测；指定安装单个 CLI 或更新版本后，其他工具缺失是预期结果，不能误报成检测失败。安装成功后的环境复读失败要标为读不到状态，不能沿用安装前的旧环境误报缺失工具。见 cli-missing-dialog.spec.ts。
+
+- **586 · 多路计算反复超线**（2026-12-28）：旧版平时清空采样，超线后还需再等一轮。逐进程各自提速会把一次回升放大为多路同时解除。保留一轮基线，所有会话共享恢复额度，每轮最多解除一个任务。见 agent-memory-budget Slice 9、tests/agent-runtime-cpu.test.ts。

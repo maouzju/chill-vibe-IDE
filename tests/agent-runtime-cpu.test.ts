@@ -43,14 +43,14 @@ test('only opted-in Windows CLI processes participate; zero disables the CPU par
   assert.equal(runtimeCpuLimit({ ...env, CHILL_VIBE_MEMORY_BUDGET_MAX_CPU_PERCENT: '0' }, 'win32'), 0)
 })
 
-test('ignore one spike, react to sustained pressure, relax only after sustained headroom', () => {
-  assert.equal(cpuPressure([43, 99], 90), 0)
-  assert.equal(cpuPressure([90, 97], 90), 1)
-  assert.equal(cpuPressure([90, 97], 98), 0)
-  assert.equal(cpuPressure([97, 55, 55], 90), 0)
-  assert.equal(cpuPressure([84, 84, 84], 90), 0)
-  assert.equal(cpuPressure([79, 78, 74], 90), -1)
-  assert.equal(cpuPressure([0, 0, 0], 1), -1)
+test('react before saturation, hold through brief dips and handle a sudden rebound', () => {
+  assert.equal(cpuPressure([43, 89], 90), 0)
+  assert.equal(cpuPressure([82, 87], 90), 1)
+  assert.equal(cpuPressure([77.87, 93.08], 90), 1)
+  assert.equal(cpuPressure([84, 87], 98), 0)
+  assert.equal(cpuPressure([70, 70, 70, 70, 72], 90), 0)
+  assert.equal(cpuPressure([70, 70, 70, 70, 70], 90), -1)
+  assert.equal(cpuPressure([0, 0, 0, 0, 0], 1), -1)
   assert.equal(cpuPressure([100, 100], 0), 0)
 })
 
@@ -83,16 +83,47 @@ test('Windows: only hot descendants of a live registered root are capped, then r
   assert.equal(await send(1, 1), '')
   await delay(650)
   assert.equal(await send(1, 1), '')
-  assert.equal(await send(1), '')
+  assert.equal(await send(0), '')
   await delay(900)
   const capped = await send(1)
   assert.match(capped, new RegExp('^' + pid + ':[1-9][0-9]*$'))
   assert.equal(await send(0), capped)
   let result = capped
-  for (let i = 0; result && i < 8; i++) result = await send(-1)
+  for (let i = 0; result && i < 60; i++) result = await send(-1)
   assert.equal(result, '')
   assert.equal(parent.exitCode, null)
   assert.equal(sibling.exitCode, null)
+})
+
+test('Windows: concurrent workers share recovery and cannot both uncap in one tick', {
+  skip: process.platform !== 'win32', timeout: 30_000,
+}, async (t) => {
+  const root = spawn(process.execPath, ['-e', `
+    const ws = [0,1].map(() => require('child_process').spawn(process.execPath,
+      ['-e','const end=Date.now()+20000; while(Date.now()<end){}'], {windowsHide:true}))
+    console.log('ready')
+    process.stdin.on('end', () => ws.forEach(w => w.kill())).resume()
+  `], { windowsHide: true })
+  const { send, close } = pressureProbe(root.pid)
+  t.after(() => { close(); root.stdin.end() })
+  await once(createInterface({ input: root.stdout }), 'line')
+  await send(1)
+  await delay(1100)
+  const rates = (s: string) => new Map(s.split(' ').filter(Boolean).map(pair => {
+    const [pid, rate] = pair.split(':')
+    return [pid, Number(rate)] as const
+  }))
+  let prev = rates(await send(1))
+  assert.equal(prev.size, 2)
+  for (let i = 0; i < 60 && prev.size; i++) {
+    const next = rates(await send(-1))
+    assert.ok(prev.size - next.size <= 1, 'simultaneous release')
+    let increase = 0
+    for (const [pid, rate] of next) increase += rate - prev.get(pid)!
+    assert.ok(increase <= 200, 'shared recovery exceeds two machine percentage points')
+    prev = next
+  }
+  assert.equal(prev.size, 0)
 })
 
 for (const detached of [true, false]) {
@@ -149,7 +180,7 @@ for (const detached of [true, false]) {
     process.kill(Number(pid), 0)
     const sibling = spawn(exe, ['-e', work], options)
     t.after(() => { sibling.kill() })
-    assert.equal(await send(1), '')
+    assert.equal(await send(0), '')
     await delay(1100)
     const result = await send(1)
     process.kill(Number(pid), 0)

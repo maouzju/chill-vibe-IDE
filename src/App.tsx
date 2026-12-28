@@ -52,7 +52,7 @@ import {
   titleFromPrompt,
 } from '../shared/default-state'
 import { attachImagesToMessageMeta } from '../shared/chat-attachments'
-import { buildCodexChatRequestOverrides } from '../shared/codex-chat-settings'
+import { buildCodexChatRequestOverrides, resolveReplySuggestions } from '../shared/codex-chat-settings'
 import { createCodexAgentStatusSnapshotActivity } from './codex-agent-status-slash'
 import { formatLocalizedDateTime, getLocaleText, getProviderLabel } from '../shared/i18n'
 import {
@@ -993,6 +993,7 @@ function App() {
     () => ({
       codexPersonality: appState.settings.codexPersonality,
       codexFastMode: appState.settings.codexFastMode,
+      replySuggestions: appState.settings.replySuggestions,
       computerUseEnabled: appState.settings.computerUseEnabled,
       desktopControlEnabled: appState.settings.desktopControlEnabled,
       confidentCloseEnabled: appState.settings.confidentCloseEnabled,
@@ -1018,6 +1019,7 @@ function App() {
       appState.settings.codexDestructiveCommandProtectionEnabled,
       appState.settings.attackPatternProtectionEnabled,
       appState.settings.codexFastMode,
+      appState.settings.replySuggestions,
       appState.settings.computerUseEnabled,
       appState.settings.desktopControlEnabled,
       appState.settings.confidentCloseEnabled,
@@ -9114,7 +9116,7 @@ function App() {
       const response = await requestChat({
         provider: card.provider,
         ...buildCodexChatRequestOverrides(card.provider, appStateRef.current.settings, card.codexFastMode),
-        ...(card.provider === 'codex' && !card.agentEngine && card.replySuggestions ? { replySuggestions: true } : {}),
+        ...(resolveReplySuggestions(card, appStateRef.current.settings) ? { replySuggestions: true } : {}),
         workspacePath: column.workspacePath,
         model: resolvedModel,
         ...(card.profileId ? { profileId: card.profileId } : {}),
@@ -9455,7 +9457,7 @@ function App() {
       const response = await requestChat({
         provider: card.provider,
         ...buildCodexChatRequestOverrides(card.provider, appStateRef.current.settings, card.codexFastMode),
-        ...(card.provider === 'codex' && !card.agentEngine && card.replySuggestions ? { replySuggestions: true } : {}),
+        ...(resolveReplySuggestions(card, appStateRef.current.settings) ? { replySuggestions: true } : {}),
         workspacePath: column.workspacePath,
         model: resolvedModel,
         ...(card.profileId ? { profileId: card.profileId } : {}),
@@ -9898,7 +9900,7 @@ function App() {
       const response = await requestChat({
         provider: card.provider,
         ...buildCodexChatRequestOverrides(card.provider, appStateRef.current.settings, card.codexFastMode),
-        ...(card.provider === 'codex' && !card.agentEngine && card.replySuggestions ? { replySuggestions: true } : {}),
+        ...(resolveReplySuggestions(card, appStateRef.current.settings) ? { replySuggestions: true } : {}),
         workspacePath: column.workspacePath,
         model: resolvedModel,
         ...(card.profileId ? { profileId: card.profileId } : {}),
@@ -12909,6 +12911,22 @@ function App() {
       </p>
     </div>
   )
+  const replyControl = (
+    <div className="settings-hover-detail">
+      <label className="settings-toggle">
+        <span>{text.replyLabel}</span>
+        <input
+          type="checkbox"
+          aria-describedby="reply-suggestions-note"
+          checked={appState.settings.replySuggestions}
+          onChange={event => applyAction({ type: 'updateSettings', patch: { replySuggestions: event.target.checked } })}
+        />
+      </label>
+      <p id="reply-suggestions-note" className="settings-note settings-hover-note" role="tooltip">
+        {text.replyHint}
+      </p>
+    </div>
+  )
   const gitAgentControl = (
     <div className="settings-hover-detail is-field">
       <label className="settings-field" htmlFor="git-agent-model-input">
@@ -13281,6 +13299,7 @@ function App() {
         <div className="settings-section">
           {personalityControl}
           {fastControl}
+          {replyControl}
           {gitAgentControl}
           {skillReuseControl}
 
@@ -14981,6 +15000,7 @@ function App() {
             items={settingsItems}
             controls={{
               fast: fastControl,
+              reply: replyControl,
               personality: personalityControl,
               'git-agent': gitAgentControl,
               'skill-reuse': skillReuseControl,
@@ -15003,9 +15023,13 @@ function App() {
                 pendingWakeTitle: text.wakeTimerPendingStatus,
               }),
               supports: setting => supportsSessionSetting(setting, settingsChat, appState.settings),
-              fastStatus: settingsChat.codexFastMode === undefined
-                ? text.sessionFastGlobal(appState.settings.codexFastMode)
-                : settingsChat.codexFastMode ? text.sessionFastOn : text.sessionFastOff,
+              status: setting => {
+                const field = setting === 'fast' ? 'codexFastMode' : setting === 'reply' ? 'replySuggestions' : null
+                if (!field) return ''
+                return settingsChat[field] === undefined
+                  ? text.sessionFastGlobal(appState.settings[field])
+                  : settingsChat[field] ? text.sessionFastOn : text.sessionFastOff
+              },
               open: setting => {
                 const current = resolveSettingsChat(appStateRef.current.columns.filter(c => !c.docked), settingsTarget)
                 if (current?.id !== settingsChat.id || !supportsSessionSetting(setting, current, appStateRef.current.settings)) return

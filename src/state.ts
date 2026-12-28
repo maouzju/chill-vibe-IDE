@@ -567,6 +567,7 @@ export type IdeAction =
           | 'reflectionEnabled'
           | 'codexPersonality'
           | 'codexFastMode'
+          | 'replySuggestions'
           | 'agentOutsideWorkspaceWriteEnabled'
           | 'codexDestructiveCommandProtectionEnabled'
           | 'attackPatternProtectionEnabled'

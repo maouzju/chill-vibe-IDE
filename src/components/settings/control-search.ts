@@ -13,6 +13,8 @@ const en = getLocaleText('en')
 export const controlSearch = [
   { id: 'fast', group: 'model-behavior', session: true,
     names: [zh.codexFastModeLabel, en.codexFastModeLabel, zh.sessionFastLabel, en.sessionFastLabel, '加速', 'fast', '快速', 'fast mode'] },
+  { id: 'reply', group: 'model-behavior', session: true,
+    names: [zh.replyLabel, en.replyLabel, '补全', 'autocomplete', 'Tab'] },
   { id: 'reasoning-defaults', group: 'reasoning-defaults', session: true,
     names: [zh.thinkingDepthLabel, en.thinkingDepthLabel, '思考度', '思考强度', '推理强度', '思考档位', 'reasoning effort', 'effort'] },
   { id: 'retry', group: 'account', session: false,
@@ -64,6 +66,7 @@ export function resolveSettingsChat(
 
 export const supportsSessionSetting = (id: SessionSetting, card: ChatCard, settings: AppSettings) => {
   switch (id) {
+    case 'reply':
     case 'fast': return !card.agentEngine && card.provider === 'codex'
     case 'repeat-loop': return settings.repeatLoopEnabled
     case 'wake-timer': return settings.wakeTimerEnabled

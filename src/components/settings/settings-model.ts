@@ -140,7 +140,7 @@ export const settingsItemCatalog: readonly SettingsItemMeta[] = [
       'Agent 的性格、Codex 加速、Git 分析用的模型、Skill 互相复用；',
       'Agent personality, Codex Fast mode, the model used for Git analysis and cross-provider skill reuse.',
     ),
-    keywords: ['personality', '人格', 'fast', 'skill', 'git agent'],
+    keywords: ['personality', '人格', 'fast', '自动补全', 'reply suggestions', 'autocomplete', 'skill', 'git agent'],
   },
   {
     // 11-12：会话没处看上下文占用，快满也只能等 CLI 回合中途自己压（docs/specs/context-usage-auto-compact）。

@@ -706,6 +706,7 @@ export const createDefaultSettings = (language: AppLanguage = defaultAppLanguage
   }],
   codexPersonality: 'default',
   codexFastMode: false,
+  replySuggestions: true,
   agentOutsideWorkspaceWriteEnabled: true,
   codexDestructiveCommandProtectionEnabled: true,
   attackPatternProtectionEnabled: false,
@@ -1000,6 +1001,7 @@ export const normalizeAppSettings = (settings?: Partial<AppSettings> | null): Ap
     reflectionRules: normalizeModelPromptRules(settings?.reflectionRules ?? defaults.reflectionRules),
     codexPersonality: normalizeCodexPersonality(settings?.codexPersonality),
     codexFastMode: typeof settings?.codexFastMode === 'boolean' ? settings.codexFastMode : false,
+    replySuggestions: typeof settings?.replySuggestions === 'boolean' ? settings.replySuggestions : true,
     computerUseEnabled:
       typeof settings?.computerUseEnabled === 'boolean'
         ? settings.computerUseEnabled

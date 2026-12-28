@@ -81,6 +81,7 @@ import type {
 } from '../../shared/schema'
 import {
   defaultCodexChatSettings,
+  resolveReplySuggestions,
   type CodexChatSettings,
 } from '../../shared/codex-chat-settings'
 import {
@@ -595,6 +596,32 @@ const getModelOptionIcon = (option: ModelOption): ReactNode => {
   }
   return <GptIcon className="model-option-icon" aria-hidden="true" />
 }
+
+const SessionToggle = ({ label, hint, className, text, value, globalValue, onChange }: {
+  label: string
+  hint: string
+  className: string
+  text: ReturnType<typeof getLocaleText>
+  value: boolean | undefined
+  globalValue: boolean
+  onChange: (next: boolean | undefined) => void
+}) => (
+  <ComposerSettingsRow label={label} hint={hint}>
+    <select
+      className={`reasoning-select ${className}`}
+      aria-label={label}
+      value={String(value ?? 'global')}
+      onChange={event => {
+        const selected = event.target.value
+        onChange(selected === 'global' ? undefined : selected === 'true')
+      }}
+    >
+      <option value="global">{text.sessionFastGlobal(globalValue)}</option>
+      <option value="true">{text.sessionFastOn}</option>
+      <option value="false">{text.sessionFastOff}</option>
+    </select>
+  </ComposerSettingsRow>
+)
 
 const getEmptyStateToolEntry = (
   model: string,
@@ -2923,6 +2950,7 @@ const ChatCardView = ({
     pendingSettingFocus.current = null
     const selectors: Record<SessionSetting, string> = {
       fast: '.session-fast-select',
+      reply: '.session-reply-select',
       'reasoning-defaults': '[data-setting="reasoning-defaults"]',
       admin: '.composer-admin-access-row input',
       'repeat-loop': '.repeat-loop-settings-row input',
@@ -4917,13 +4945,12 @@ const ChatCardView = ({
     requestAnimationFrame(() => titleInputRef.current?.select())
   }
 
-  const latestReply = card.replySuggestions && card.status === 'idle'
+  const latestReply = !isToolCard && card.status === 'idle' && resolveReplySuggestions(card, codexChatSettings)
     ? card.messages.findLast(message => message.role === 'user' ||
       (message.role === 'assistant' && !message.meta?.kind && message.content.trim()))
     : undefined
   const [dismissedReply, setDismissedReply] = useState<string>()
-  const replySuggestion = card.replySuggestions && !card.agentEngine && !isToolCard &&
-    card.provider === 'codex' && card.status === 'idle' && providerReady && workspacePath.trim() &&
+  const replySuggestion = providerReady && workspacePath.trim() &&
     latestReply?.role === 'assistant' && latestReply.id !== dismissedReply && canInterpretAssistantMarkers(latestReply)
     ? splitReplySuggestion(latestReply.content).suggestion : ''
 
@@ -5818,41 +5845,31 @@ const ChatCardView = ({
                             </ComposerSettingsRow>
                           ) : null}
                           {!card.agentEngine && effectiveProvider === 'codex' ? (
-                            <ComposerSettingsRow
+                            <SessionToggle
                               label={text.sessionFastLabel}
                               hint={text.sessionFastHint}
-                            >
-                              <select
-                                className="reasoning-select session-fast-select"
-                                aria-label={text.sessionFastLabel}
-                                value={String(card.codexFastMode ?? 'global')}
-                                onChange={(event) => {
-                                  const value = event.target.value
-                                  const next = value === 'global' ? undefined : value === 'true'
-                                  const global = codexChatSettings.codexFastMode
-                                  if ((next ?? global) && !(card.codexFastMode ?? global) &&
-                                    !window.confirm(text.sessionFastConfirm)) return
-                                  onPatchCard({ codexFastMode: next })
-                                }}
-                              >
-                                <option value="global">
-                                  {text.sessionFastGlobal(codexChatSettings.codexFastMode)}
-                                </option>
-                                <option value="true">{text.sessionFastOn}</option>
-                                <option value="false">{text.sessionFastOff}</option>
-                              </select>
-                            </ComposerSettingsRow>
+                              className="session-fast-select"
+                              text={text}
+                              value={card.codexFastMode}
+                              globalValue={codexChatSettings.codexFastMode}
+                              onChange={next => {
+                                const global = codexChatSettings.codexFastMode
+                                if ((next ?? global) && !(card.codexFastMode ?? global) &&
+                                  !window.confirm(text.sessionFastConfirm)) return
+                                onPatchCard({ codexFastMode: next })
+                              }}
+                            />
                           ) : null}
                           {!isToolCard && !card.agentEngine && card.provider === 'codex' ? (
-                            <ComposerSettingsRow label={text.replyLabel} hint={text.replyHint}>
-                              <input
-                                type="checkbox"
-                                className="composer-settings-checkbox"
-                                aria-label={text.replyLabel}
-                                checked={card.replySuggestions === true}
-                                onChange={event => onPatchCard({ replySuggestions: event.target.checked })}
-                              />
-                            </ComposerSettingsRow>
+                            <SessionToggle
+                              label={text.replyLabel}
+                              hint={text.replyHint}
+                              className="session-reply-select"
+                              text={text}
+                              value={card.replySuggestions}
+                              globalValue={codexChatSettings.replySuggestions ?? true}
+                              onChange={replySuggestions => onPatchCard({ replySuggestions })}
+                            />
                           ) : null}
                           {!card.agentEngine && effectiveProvider === 'claude' ? (
                             <ComposerSettingsRow label={text.ultracodeLabel} hint={text.ultracodeHint}>

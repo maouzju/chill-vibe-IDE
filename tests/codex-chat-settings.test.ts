@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
-import { buildCodexChatRequestOverrides, defaultCodexChatSettings } from '../shared/codex-chat-settings.ts'
-import { createCard } from '../shared/default-state.ts'
-import { chatCardSchema, chatRequestSchema } from '../shared/schema.ts'
+import { resolveReplySuggestions, buildCodexChatRequestOverrides, defaultCodexChatSettings } from '../shared/codex-chat-settings.ts'
+import { createCard, createDefaultSettings, normalizeAppSettings } from '../shared/default-state.ts'
+import { appSettingsSchema, chatCardSchema, chatRequestSchema } from '../shared/schema.ts'
 
 describe('Agent chat request settings', () => {
   it('defaults parsed Codex safety request fields on for older callers', () => {
@@ -175,6 +175,23 @@ it('session Fast overrides either global value without leaking to Claude', () =>
       assert.equal(buildCodexChatRequestOverrides('codex', settings, restored.codexFastMode).serviceTier,
         (local ?? global) ? 'priority' : undefined)
       assert.equal(buildCodexChatRequestOverrides('claude', settings, local).serviceTier, undefined)
+    }
+  }
+})
+
+it('inherits reply suggestions by default and preserves explicit overrides for native Codex only', () => {
+  const defaults = createDefaultSettings()
+  assert.equal(defaults.replySuggestions, true)
+  assert.equal(normalizeAppSettings({}).replySuggestions, true)
+  assert.equal(appSettingsSchema.parse({ ...defaults, replySuggestions: undefined }).replySuggestions, true)
+  for (const global of [false, true]) {
+    const settings = normalizeAppSettings({ replySuggestions: global })
+    assert.equal(settings.replySuggestions, global)
+    for (const local of [undefined, true, false]) {
+      const card = chatCardSchema.parse(JSON.parse(JSON.stringify({ ...createCard(), provider: 'codex', replySuggestions: local })))
+      assert.equal(resolveReplySuggestions(card, settings), local ?? global)
+      assert.equal(resolveReplySuggestions({ ...card, provider: 'claude' }, settings), false)
+      assert.equal(resolveReplySuggestions({ ...card, agentEngine: 'pi-chat' }, settings), false)
     }
   }
 })

@@ -26,7 +26,7 @@ export type SettingsPanelProps = {
   controls: Record<StandaloneControl, ReactNode>
   session: {
     title: string
-    fastStatus: string
+    status: (setting: SessionSetting) => string
     supports: (setting: SessionSetting) => boolean
     open: (setting: SessionSetting) => void
   } | null
@@ -64,6 +64,7 @@ export function SettingsPanel({ language, heading, items, controls, session, ban
   const trimmedQuery = query.trim()
   const control = findSettingControl(trimmedQuery)
   const sessionSetting = control?.session && session?.supports(control.id) ? control.id : null
+  const sessionStatus = sessionSetting && session?.status(sessionSetting)
   const searchResults = useMemo(() => {
     if (!trimmedQuery) {
       return null
@@ -247,7 +248,7 @@ export function SettingsPanel({ language, heading, items, controls, session, ban
                     >
                       <span>
                         {text.currentSession} · <strong>{session.title}</strong>
-                        {sessionSetting === 'fast' && ` · ${session.fastStatus}`}
+                        {sessionStatus && ` · ${sessionStatus}`}
                       </span>
                       <span>{text.goToSession} →</span>
                     </button>

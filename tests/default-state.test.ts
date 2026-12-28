@@ -257,6 +257,7 @@ describe('default-state helpers', () => {
       modelPromptRules: [],
       codexPersonality: 'default',
       codexFastMode: false,
+      replySuggestions: true,
       gitAgentModel: 'gpt-6-luna medium',
       lastModel: undefined,
       requestModels: {

@@ -1,4 +1,4 @@
-import type { AppSettings, ChatRequest, Provider } from './schema.js'
+import type { AppSettings, ChatCard, ChatRequest, Provider } from './schema.js'
 
 export type CodexChatSettings = Pick<
   AppSettings,
@@ -13,6 +13,7 @@ export type CodexChatSettings = Pick<
   Partial<
     Pick<
       AppSettings,
+      | 'replySuggestions'
       | 'memoryBudgetEnabled'
       | 'memoryBudgetMinFreeGb'
       | 'memoryBudgetMinCommitGb'
@@ -39,6 +40,7 @@ type CodexChatRequestOverrides = Pick<
 export const defaultCodexChatSettings: CodexChatSettings = {
   codexPersonality: 'default',
   codexFastMode: false,
+  replySuggestions: true,
   agentOutsideWorkspaceWriteEnabled: true,
   codexDestructiveCommandProtectionEnabled: true,
   attackPatternProtectionEnabled: false,
@@ -53,6 +55,11 @@ export const defaultCodexChatSettings: CodexChatSettings = {
   memoryBudgetMinCommitGb: 8,
   memoryBudgetMaxCpuPercent: 90,
 }
+
+export const resolveReplySuggestions = (
+  card: Pick<ChatCard, 'provider' | 'agentEngine' | 'replySuggestions'>,
+  settings: Pick<CodexChatSettings, 'replySuggestions'>,
+) => card.provider === 'codex' && !card.agentEngine && (card.replySuggestions ?? settings.replySuggestions ?? true)
 
 // AI 内存预算对三个 provider 都生效（docs/specs/agent-memory-budget）；只在开启时带字段，省略 = 关闭。
 // 设置里默认关（2026-11-29 改，新用户自己打开），这里只认显式 true，调用方不带字段就不下发。

@@ -10034,7 +10034,8 @@ div.changes-summary-file[data-open-file-path]:hover {
 }
 
 .composer-settings-row .composer-engine-select,
-.composer-settings-row .session-fast-select {
+.composer-settings-row .session-fast-select,
+.composer-settings-row .session-reply-select {
   width: 7.5rem;
   max-width: 7.5rem;
 }

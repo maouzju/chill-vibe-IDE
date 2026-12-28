@@ -784,3 +784,5 @@ A living list of traps that have wasted time before. **When you hit a new pitfal
 - **583 · 一键安装状态**：启动返回 running 时安装仍在继续。只在设置和向导打开时查询会让对话弹窗误报失败。共享串行查询，并等目标工具检测完成再结束等待，避免可选 CLI 跳过时误报成功。见 cli-missing-dialog.spec.ts。
 
 - **584 · 安装弹窗按钮抖动**：内容切换后指针可能落在按钮底边。hover 上移 1px 会反复离开命中区，实测连续 12 帧交替，重新检测无法点击。安装操作使用固定命中区，保留阴影反馈。见 cli-missing-dialog.spec.ts。
+
+- **585 · 安装后状态确认**：只有全量安装成功才用「环境未就绪」提示重新检测；指定安装单个 CLI 或更新版本后，其他工具缺失是预期结果，不能误报成检测失败。安装成功后的环境复读失败要标为读不到状态，不能沿用安装前的旧环境误报缺失工具。见 cli-missing-dialog.spec.ts。

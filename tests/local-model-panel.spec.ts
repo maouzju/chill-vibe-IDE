@@ -12,6 +12,8 @@ const modelFieldPattern = /模型名|Model name/
 
 const mockBaseApis = async (page: Page) => {
   await installMockElectronBridge(page)
+  // 本用例只验证设置面板：跳过首次启动引导，避免读不到引导状态时弹出引导层。
+  await page.addInitScript(() => window.localStorage.setItem('chill-vibe:onboarding:v1', 'done'))
 
   let state = createDefaultState('D:/workspace')
 

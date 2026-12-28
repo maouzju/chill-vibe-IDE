@@ -7,6 +7,8 @@ import { appUrl } from './playwright-app-url.ts'
 
 const mockApis = async (page: Page, theme: 'dark' | 'light') => {
   await installMockElectronBridge(page)
+  // 本用例只验证模型升级弹窗：跳过首次启动引导，避免读不到引导状态时弹出引导层。
+  await page.addInitScript(() => window.localStorage.setItem('chill-vibe:onboarding:v1', 'done'))
 
   const base = createDefaultState('D:/workspace')
   let state: AppState = {

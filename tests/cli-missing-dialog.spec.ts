@@ -50,6 +50,22 @@ const installMockApis = async (page: Page, theme: 'dark' | 'light') => {
     }),
   )
   await page.route('**/api/setup/status', (route) => route.fulfill({ json: { state: 'idle', logs: [] } }))
+  await page.route('**/api/onboarding/status', (route) =>
+    route.fulfill({
+      json: {
+        environment: {
+          ready: false,
+          checks: [
+            { id: 'git', label: 'Git', available: true },
+            { id: 'node', label: 'Node.js', available: true },
+            { id: 'claude', label: 'Claude CLI', available: false },
+            { id: 'codex', label: 'Codex CLI', available: true },
+          ],
+        },
+        ccSwitch: { available: false },
+      },
+    }),
+  )
   await page.route('**/api/slash-commands', (route) => route.fulfill({ json: [] }))
 }
 
@@ -141,4 +157,76 @@ test('slow tool detection after setup must not flash a failure or enable a dupli
   }
   await expect(dialog.getByRole('status')).toContainText('安装好了')
   await expect(dialog).not.toContainText('需要先安装')
+})
+
+test('a targeted CLI install from the dialog is not reported as missing tools', async ({ page }) => {
+  await installMockApis(page, 'light')
+  let claudeAvailable = false
+  let request: unknown
+  await page.route('**/api/providers', route => route.fulfill({ json: [
+    { provider: 'claude', available: claudeAvailable },
+    { provider: 'codex', available: false },
+  ] }))
+  await page.route('**/api/onboarding/status', route => route.fulfill({ json: {
+    environment: {
+      ready: false,
+      checks: [
+        { id: 'git', label: 'Git', available: true },
+        { id: 'node', label: 'Node.js', available: true },
+        { id: 'claude', label: 'Claude CLI', available: claudeAvailable },
+        { id: 'codex', label: 'Codex CLI', available: false },
+      ],
+    },
+    ccSwitch: { available: false },
+  } }))
+  await page.route('**/api/setup/run', route => {
+    request = route.request().postDataJSON()
+    claudeAvailable = true
+    return route.fulfill({ json: { state: 'success', logs: [] } })
+  })
+  await page.route('**/api/setup/status', route => route.fulfill({ json: { state: 'success', logs: [] } }))
+  await page.goto(appUrl)
+  const input = page.locator('.workspace-column textarea').first()
+  await input.focus()
+  const dialog = page.locator('.cli-missing-dialog')
+  await dialog.getByRole('button', { name: '一键安装' }).click()
+  await expect(dialog.getByRole('status')).toContainText('安装好了')
+  expect(request).toMatchObject({ mode: 'install-missing', cli: 'claude' })
+  await dialog.getByRole('button', { name: '去设置查看' }).click()
+  const environment = page.locator('#settings-item-environment')
+  await expect(environment).toBeVisible()
+  await expect(environment).toContainText('安装完成')
+  await expect(environment).not.toContainText('安装已结束，但还有工具没检测到')
+})
+
+test('an unreadable setup status after install shows the read-failure message, not missing tools', async ({ page }) => {
+  await installMockApis(page, 'light')
+  let onboardingFails = false
+  await page.route('**/api/providers', route => route.fulfill({ json: [
+    { provider: 'claude', available: false },
+    { provider: 'codex', available: true },
+  ] }))
+  await page.route('**/api/onboarding/status', route => {
+    if (onboardingFails) return route.fulfill({ status: 500, json: {} })
+    return route.fulfill({ json: {
+      environment: { ready: false, checks: [
+        { id: 'git', label: 'Git', available: true },
+        { id: 'node', label: 'Node.js', available: true },
+        { id: 'claude', label: 'Claude CLI', available: false },
+        { id: 'codex', label: 'Codex CLI', available: true },
+      ] },
+      ccSwitch: { available: false },
+    } })
+  })
+  await page.route('**/api/setup/run', route => {
+    onboardingFails = true
+    return route.fulfill({ json: { state: 'success', logs: [] } })
+  })
+  await page.route('**/api/setup/status', route => route.fulfill({ json: { state: 'success', logs: [] } }))
+  await page.goto(appUrl)
+  const input = page.locator('.workspace-column textarea').first()
+  await input.focus()
+  const dialog = page.locator('.cli-missing-dialog')
+  await dialog.getByRole('button', { name: '一键安装' }).click()
+  await expect(dialog.getByRole('alert')).toContainText('暂时读不到安装状态')
 })

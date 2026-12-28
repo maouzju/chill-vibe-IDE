@@ -945,6 +945,9 @@ function App() {
   const [modelPromptRulesDraft, setModelPromptRulesDraft] = useState<ModelPromptRule[]>([])
   const [setupStatus, setSetupStatus] = useState<SetupStatus | null>(null)
   const [setupReadFailed, setSetupReadFailed] = useState(false)
+  // Only a full install is expected to make every environment check ready. A targeted
+  // CLI install from the missing-CLI dialog leaves other tools missing by design.
+  const [setupRunScope, setSetupRunScope] = useState<'full' | 'partial'>('full')
   const [setupStatusPending, setSetupStatusPending] = useState(false)
   const [ollamaStatus, setOllamaStatus] = useState<OllamaStatus | null>(null)
   const [ollamaActionPending, setOllamaActionPending] = useState(false)
@@ -8307,7 +8310,14 @@ function App() {
   // even if an optional tool was skipped, or fail after the requested tool was installed.
   const checkSetupResult = useCallback(async (status: SetupStatus) => {
     if (status.state !== 'success' && status.state !== 'error') return
-    await Promise.all([syncProviderStatuses(), loadOnboarding().catch(() => undefined)])
+    await syncProviderStatuses()
+    try {
+      await loadOnboarding()
+    } catch {
+      // A failed re-read after a successful install must say the status is unreadable,
+      // not report the stale pre-install environment as missing tools.
+      if (status.state === 'success') setSetupReadFailed(true)
+    }
   }, [loadOnboarding, syncProviderStatuses])
 
   // Starting setup returns immediately. Keep watching even when the dialog closes.
@@ -8320,10 +8330,11 @@ function App() {
     const poll = async () => {
       try {
         const next = await fetchSetupStatus()
-        if (!cancelled) await checkSetupResult(next)
         if (cancelled) return
         setSetupStatus(next)
         setSetupReadFailed(false)
+        await checkSetupResult(next)
+        if (cancelled) return
         failures = 0
         if (next.state !== 'running') return
       } catch {
@@ -10908,10 +10919,11 @@ function App() {
     setSetupStatusPending(true)
 
     try {
+      setSetupRunScope(cli === 'all' ? 'full' : 'partial')
       const next = await runEnvironmentSetup({ cli })
-      await checkSetupResult(next)
       setSetupStatus(next)
       setSetupReadFailed(false)
+      await checkSetupResult(next)
     } catch (error) {
       setSetupStatus({ state: 'error', message: errorMessage(error, text.unexpectedError), logs: [] })
     } finally {
@@ -10924,14 +10936,15 @@ function App() {
     setSetupStatusPending(true)
 
     try {
+      setSetupRunScope('partial')
       const next = await runEnvironmentSetup({
         mode: 'update-cli',
         cli: cliUpdateTarget,
         version: (overrideVersion ?? cliUpdateVersion).trim() || 'latest',
       })
-      await checkSetupResult(next)
       setSetupStatus(next)
       setSetupReadFailed(false)
+      await checkSetupResult(next)
     } catch (error) {
       setSetupStatus({
         state: 'error',
@@ -11275,7 +11288,7 @@ function App() {
           appState.settings.requestModels.codex || DEFAULT_CODEX_MODEL,
         )
       : wizardText.modelPending
-  const needsCheck = setupReadFailed || (setupStatus?.state === 'success' && !onboardingEnvironmentReady && !onboardingStatusPending)
+  const needsCheck = setupReadFailed || (setupRunScope === 'full' && setupStatus?.state === 'success' && !onboardingEnvironmentReady && !onboardingStatusPending)
   const guideCheck = needsCheck && (onboardingStage === 'loading' || onboardingStage === 'setup')
   const checkMessage = (zh: boolean) => setupReadFailed ? detectionMessage(zh) : zh
     ? '安装已结束，但还有工具没检测到。请重新检测，仍未找到时退出并重新打开 Chill Vibe。'

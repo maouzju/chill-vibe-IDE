@@ -105,6 +105,7 @@ export function SettingsPanel({ language, heading, items, controls, session, ban
   // 外部聚焦请求在渲染期间同步吸收（React 的 "adjust state during render" 模式），
   // 这样切分类/展开高级和请求落在同一帧，effect 里只剩滚动这种 DOM 副作用。
   const [handledFocusToken, setHandledFocusToken] = useState(0)
+  const [pendingFocusId, setPendingFocusId] = useState<string | null>(null)
   if (focusRequest && focusRequest.token !== handledFocusToken) {
     setHandledFocusToken(focusRequest.token)
     const meta = getSettingsItemMeta(focusRequest.id)
@@ -114,20 +115,24 @@ export function SettingsPanel({ language, heading, items, controls, session, ban
       if (meta.tier === 'advanced') {
         setAdvanced(meta.category, true)
       }
+      setPendingFocusId(meta.id)
     }
   }
 
+  // 聚焦项上方的设置项可能在打开后才异步出现（例如环境状态读取失败后的提示块），
+  // 会把已滚动到顶部的目标项顶出视口。设置项集合变化时重新对齐，用户主动切换则取消。
+  const itemSignature = items.map((item) => item.id).join(',')
   useEffect(() => {
-    if (!focusRequest) {
+    if (!pendingFocusId) {
       return
     }
     const frame = window.requestAnimationFrame(() => {
       contentRef.current
-        ?.querySelector<HTMLElement>(`#settings-item-${focusRequest.id}`)
+        ?.querySelector<HTMLElement>(`#settings-item-${pendingFocusId}`)
         ?.scrollIntoView({ block: 'start' })
     })
     return () => window.cancelAnimationFrame(frame)
-  }, [focusRequest])
+  }, [pendingFocusId, itemSignature])
 
   const renderItem = (item: ResolvedItem, options: { showCategory?: boolean } = {}) => (
     <div
@@ -178,7 +183,10 @@ export function SettingsPanel({ language, heading, items, controls, session, ban
               className="control settings-input settings-search-input"
               placeholder={text.searchPlaceholder}
               value={query}
-              onChange={(event) => setQuery(event.target.value)}
+              onChange={(event) => {
+                setPendingFocusId(null)
+                setQuery(event.target.value)
+              }}
               data-testid="settings-search"
             />
           </label>
@@ -190,6 +198,7 @@ export function SettingsPanel({ language, heading, items, controls, session, ban
               aria-selected={!trimmedQuery && activeView === 'basics'}
               className={`settings-nav-item settings-nav-basics${!trimmedQuery && activeView === 'basics' ? ' is-active' : ''}`}
               onClick={() => {
+                setPendingFocusId(null)
                 setQuery('')
                 setActiveView('basics')
               }}
@@ -207,6 +216,7 @@ export function SettingsPanel({ language, heading, items, controls, session, ban
                   aria-selected={active}
                   className={`settings-nav-item${active ? ' is-active' : ''}`}
                   onClick={() => {
+                    setPendingFocusId(null)
                     setQuery('')
                     setActiveCategory(category)
                   }}

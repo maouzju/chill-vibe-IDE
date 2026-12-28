@@ -5199,6 +5199,10 @@ button.idle-archive-row:focus-visible {
 }
 
 .composer-input-row .textarea::placeholder {
+  /* Chromium 聚焦时会裁掉原生省略号。只淡出提示，保留草稿和光标的正常显示。 */
+  white-space: nowrap;
+  overflow: hidden;
+  mask-image: linear-gradient(to right, black calc(100% - 1.5em), transparent);
   color: var(--ink-4);
 }
 

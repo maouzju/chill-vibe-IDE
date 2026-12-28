@@ -135,6 +135,28 @@ for (const theme of ['dark', 'light'] as const) {
     await expect(page.locator('.composer-input-row').first()).toHaveScreenshot(`pi-composer-${theme}.png`)
   })
 
+  test(`long reply suggestion stays on one line in ${theme}`, async ({ page }) => {
+    const state = createMockState()
+    state.settings.theme = theme
+    state.columns[0]!.cards[0]!.model = 'gpt-6.3-astra'
+    const suggestion = '还有哪些船的设计也不够关键，值得一起重做？请列出具体原因。'
+    state.columns[0]!.cards[0]!.messages = [{
+      id: 'long-reply', role: 'assistant', createdAt: new Date().toISOString(),
+      content: `已完成检查。\n<chill-vibe-reply>${suggestion}</chill-vibe-reply>`,
+    }]
+    await mockAppApis(page, { state })
+    await page.setViewportSize({ width: 490, height: 800 })
+    await page.goto(appUrl)
+    const input = page.locator('textarea[data-composer-card-id]').first()
+    await expect(input).toHaveAttribute('placeholder', `Tab · ${suggestion}`)
+    await input.focus()
+    const emptyHeight = await input.evaluate(el => el.clientHeight)
+    await expect(page.locator('.composer-input-row').first()).toHaveScreenshot(`reply-long-${theme}.png`)
+    await input.press('Tab')
+    await expect(input).toHaveValue(suggestion)
+    await expect.poll(() => input.evaluate(el => el.clientHeight)).toBeGreaterThan(emptyHeight)
+  })
+
   test(`reply suggestion in ${theme}`, async ({ page }) => {
     const state = createMockState()
     state.settings.theme = theme

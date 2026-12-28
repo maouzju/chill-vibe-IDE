@@ -1683,6 +1683,36 @@ test('a supervisor registering after the peer completion broadcast wakes exactly
   await expect(page.locator('.pane-tab-panel.is-active .composer-wake-timer-status')).toBeHidden()
 })
 
+test('an explicit wait follows an asynchronously started auto-urge through its final turn', async ({ page }) => {
+  const mock = await installMockApis(page, {
+    wakeTimerEnabled: true,
+    initialCard: { status: 'idle', wakeTimerActive: true, wakeTimerTargetCardIds: ['card-2'], messages: [] },
+    peerCard: {
+      id: 'card-2', title: 'Working peer', status: 'streaming', streamId: 'first-turn',
+      sessionId: 'pi-worker', sessionModel: 'gpt-5.5',
+      messages: [{ id: 'reply', role: 'assistant', content: 'Not ready', createdAt: new Date().toISOString() }],
+    },
+  })
+  const state = mock.readState()
+  state.columns[0]!.cards['card-2']!.autoUrgeActive = true
+  state.settings.autoUrgeEnabled = true
+  state.settings.autoUrgeProfiles[0]!.message = 'Continue the work'
+  state.settings.autoUrgeProfiles[0]!.successKeyword = 'FINISHED'
+  await page.route('**/api/provider-session/exists?*', route => route.fulfill({ json: { exists: true } }))
+  await page.goto(appUrl)
+  await getActiveComposerTextarea(page).fill('Review after completion')
+  await page.getByRole('button', { name: 'Send message' }).click()
+  const status = page.locator('.pane-tab-panel.is-active .composer-wake-timer-status')
+  await expect(status).toBeVisible()
+  await emitStreamEvent(page, 'first-turn', 'done', {})
+  const prompts = () => mock.readChatRequests().map(request => request.prompt)
+  await expect.poll(prompts).toEqual(['Continue the work'])
+  await expect(status).toBeVisible()
+  await emitStreamEvent(page, mock.requestStreamId(0), 'delta', { content: 'FINISHED' })
+  await emitStreamEvent(page, mock.requestStreamId(0), 'done', {})
+  await expect.poll(prompts).toEqual(['Continue the work', 'Review after completion'])
+})
+
 test('workspace wake timer releases only after a running peer stays normally completed', async ({ page }) => {
   const mock = await installMockApis(page, {
     wakeTimerEnabled: true,

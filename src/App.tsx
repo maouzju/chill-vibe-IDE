@@ -4536,7 +4536,7 @@ function App() {
   //   卡常驻渲染，重开 streaming textarea 抢焦点那一族老坑。
   // 因此改挂在这条 App 层的稳定完成广播上：它读 appStateRef，与组件挂不挂载无关。
   const runAutoUrgeForSettledCard = useCallback(
-    (columnId: string, settledCard: ChatCard) => {
+    async (columnId: string, settledCard: ChatCard, isCurrent: () => boolean) => {
       const settings = appStateRef.current.settings
       const plan = planAutoUrgeForCompletedCard(
         {
@@ -4592,7 +4592,7 @@ function App() {
         if (!stillIdle || stillIdle.status !== 'idle') {
           return
         }
-        void sendMessageRef.current?.(columnId, settledCard.id, message, [], {
+        return sendMessageRef.current?.(columnId, settledCard.id, message, [], {
           origin: 'auto-urge',
           sendSource: `auto-urge-settled:${plan.source}`,
         })
@@ -4605,23 +4605,19 @@ function App() {
           return
         }
 
-        void judgeUrgeWithOllama({ model: judgeModel, text: judgeText })
-          .then((verdict) => {
-            // 判官不可用或答案读不懂就闭嘴，不要盲目鞭策。
-            if (!verdict.ok || typeof verdict.shouldContinue !== 'boolean') {
-              return
-            }
-            if (!verdict.shouldContinue) {
-              disableCardUrge()
-              return
-            }
-            sendUrge(plan.message)
-          })
+        const verdict = await judgeUrgeWithOllama({ model: judgeModel, text: judgeText })
           .catch(() => undefined)
-        return
+        // 判官不可用或答案读不懂就闭嘴，不要盲目鞭策。
+        if (!isCurrent() || !verdict?.ok || typeof verdict.shouldContinue !== 'boolean') {
+          return
+        }
+        if (!verdict.shouldContinue) {
+          disableCardUrge()
+          return
+        }
       }
 
-      sendUrge(plan.message)
+      return sendUrge(plan.message)
     },
     [applyAction, persistAfterAction],
   )
@@ -4683,19 +4679,23 @@ function App() {
       window.clearTimeout(previousTimer)
     }
 
-    const timer = window.setTimeout(() => {
-      wakeTimerCompletionTimersRef.current.delete(completedCardId)
-      const state = appStateRef.current
-      const completedColumn = state.columns.find((column) =>
-        Object.prototype.hasOwnProperty.call(column.cards, completedCardId),
-      )
-      const settledCard = completedColumn?.cards[completedCardId]
-      if (completedColumn && settledCard && !finishedLoop) {
-        runAutoUrgeForSettledCard(completedColumn.id, settledCard)
+    const timer = window.setTimeout(async () => {
+      // 判官和原生会话检查可能异步返回。保留稳定窗口标记，避免期间把空闲误判为完成；
+      // 一旦实际开跑或重置，旧回调即失效，不能替新一轮发完成广播。
+      const isCurrent = () => wakeTimerCompletionTimersRef.current.get(completedCardId) === timer
+      const findOwner = () => appStateRef.current.columns.find(column => Object.hasOwn(column.cards, completedCardId))
+      const owner = findOwner()
+      const settledCard = owner?.cards[completedCardId]
+      try {
+        if (owner && settledCard && !finishedLoop) {
+          await runAutoUrgeForSettledCard(owner.id, settledCard, isCurrent)
+        }
+        if (!isCurrent()) return
+      } finally {
+        if (isCurrent()) wakeTimerCompletionTimersRef.current.delete(completedCardId)
       }
-      // 自动鞭策可能已经开启下一轮，不能继续用鞭策前的空闲快照。
-      const completedCard = appStateRef.current.columns
-        .find(column => column.id === completedColumn?.id)?.cards[completedCardId]
+      const completedColumn = findOwner()
+      const completedCard = completedColumn?.cards[completedCardId]
       if (!completedColumn || !completedCard || !shouldConfirmWakeTimerCompletion({
         normalCompletion: true,
         statusAfterStability: completedCard.status,

@@ -141,6 +141,13 @@ if (!shouldEnableHardwareAcceleration) {
   // 2026-12-27: 4K tab switches lost text under GPU tile pressure. Normal
   // updates lack the stable ZIP marker. Keep GPU compositing for streams (#189).
   app.commandLine.appendSwitch('disable-gpu-rasterization')
+  // 2026-12-28: CPU raster alone still dropped whole composer tiles on a
+  // constrained 4K board. Smaller tiles reduce edge waste on narrow layers
+  // without forcing a higher GPU memory budget or disabling compositing.
+  if (!app.commandLine.hasSwitch('default-tile-width') && !app.commandLine.hasSwitch('default-tile-height')) {
+    app.commandLine.appendSwitch('default-tile-width', '128')
+    app.commandLine.appendSwitch('default-tile-height', '128')
+  }
 }
 const devClientUrl = process.env.VITE_DEV_SERVER_URL ?? 'http://localhost:5173'
 const quitFlushTimeoutMs = 5000

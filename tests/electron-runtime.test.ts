@@ -522,6 +522,17 @@ test('packaged Windows builds use CPU rasterization without a special ZIP marker
   assert.match(main, /else if \(\s*!isDev && process\.platform === 'win32' &&\s*!app\.commandLine\.hasSwitch\('enable-gpu-rasterization'\)\s*\)\s*{[^}]*app\.commandLine\.appendSwitch\('disable-gpu-rasterization'\)/)
 })
 
+test('Windows CPU raster uses smaller tiles without overriding explicit tile dimensions', async () => {
+  const main = await readFile(path.join(process.cwd(), 'electron', 'main.ts'), 'utf8')
+  const start = main.indexOf("app.commandLine.appendSwitch('disable-gpu-rasterization')")
+  const policy = main.slice(start, main.indexOf('const devClientUrl', start))
+  for (const axis of ['width', 'height']) {
+    const flag = 'default-tile-' + axis
+    assert.ok(policy.includes("!app.commandLine.hasSwitch('" + flag + "')"), flag)
+    assert.ok(policy.includes("app.commandLine.appendSwitch('" + flag + "', '128')"), flag)
+  }
+})
+
 test('Electron can opt into hardware acceleration for raster performance validation', async () => {
   const projectRoot = process.cwd()
   const mainBody = await readFile(path.join(projectRoot, 'electron', 'main.ts'), 'utf8')

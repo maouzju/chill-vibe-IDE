@@ -327,10 +327,10 @@ describe('state-store persistence', () => {
     const card = getFirstCard(state)
     assert.ok(card)
     card.messages = [{ id: 'reply', role: 'assistant', content: 'Done', createdAt: new Date().toISOString() }]
-    card.wakeTimerCompletedMessageId = 'reply'
+    card.wakeTimerCompleted = true
     await writeFile(path.join(tmpDir, 'state.json'), JSON.stringify(state), 'utf8')
     const { loadState } = await import('../server/state-store.ts')
-    assert.equal((await loadState()).columns[0]?.cards[card.id]?.wakeTimerCompletedMessageId, 'reply')
+    assert.equal((await loadState()).columns[0]?.cards[card.id]?.wakeTimerCompleted, true)
   })
 
   // 2026-09-20：normalizePersistedCard 是手抄白名单，没列到的字段落盘即丢。

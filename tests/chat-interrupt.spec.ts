@@ -1665,7 +1665,9 @@ test('a supervisor registering after the peer completion broadcast wakes exactly
   await page.goto(appUrl)
   await emitStreamEvent(page, 'fast-stream', 'done', {})
   // Register strictly after the stable-completion broadcast, not during the grace period.
-  await page.waitForTimeout(1600)
+  await expect.poll(() => mock.readState().columns[0]?.cards['card-2']?.wakeTimerCompleted, {
+    timeout: streamingQueuedStateSaveDelayMs + 3000,
+  }).toBe(true)
   await page.evaluate(() => {
     window.dispatchEvent(new CustomEvent('chill-vibe:workspace-admin-command', {
       detail: {

@@ -849,7 +849,7 @@ export type IdeAction =
           | 'wakeTimerArmedAt'
           | 'wakeTimerWakeAt'
           | 'wakeTimerPendingTargetIds'
-          | 'wakeTimerCompletedMessageId'
+          | 'wakeTimerCompleted'
           | 'wakeTimerExplicitTargets'
           | 'wakeTimerTargetCardIds'
         >
@@ -1132,6 +1132,7 @@ const duplicateCardForColumn = (card: ChatCard): ChatCard => ({
   wakeTimerArmedAt: undefined,
   wakeTimerWakeAt: undefined,
   wakeTimerPendingTargetIds: [],
+  wakeTimerCompleted: undefined,
   messages: card.messages.map(duplicateChatMessage),
 })
 
@@ -1726,16 +1727,13 @@ const updateCard = (
     }
 
     const next = dropStaleAgentPendingDeclaration(updater(current))
-    // 空消息续跑也会开启新回合，不能只靠消息 id 变化让上一轮的完成记录失效。
-    const staleCompletion = next.wakeTimerCompletedMessageId !== undefined && (
-      next.status !== 'idle' || next.backgroundWorkPending ||
-      next.wakeTimerCompletedMessageId !== next.messages.at(-1)?.id
-    )
     return {
       ...column,
       cards: {
         ...column.cards,
-        [cardId]: staleCompletion ? { ...next, wakeTimerCompletedMessageId: undefined } : next,
+        [cardId]: next.wakeTimerCompleted && (next.status !== 'idle' || next.backgroundWorkPending)
+          ? { ...next, wakeTimerCompleted: undefined }
+          : next,
       },
     }
   })
@@ -3108,6 +3106,7 @@ const ideReducerCore = (state: AppState, action: IdeAction): AppState => {
         messageCount: undefined,
         messageWindowTrimmed: undefined,
         messages: [],
+        wakeTimerCompleted: undefined,
         completionGlow: false,
         unread: false,
       })))
@@ -3541,6 +3540,7 @@ const ideReducerCore = (state: AppState, action: IdeAction): AppState => {
         wakeTimerArmedAt: undefined,
         wakeTimerWakeAt: undefined,
         wakeTimerPendingTargetIds: [],
+        wakeTimerCompleted: undefined,
         messages: [],
         messageCount: 0,
       }))

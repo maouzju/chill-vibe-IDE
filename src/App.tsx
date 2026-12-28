@@ -1977,6 +1977,16 @@ function App() {
     }
 
     for (const action of actions) {
+      // 上一轮的稳定窗口不能替下一轮（包括刚启动又被停止的回合）确认完成。
+      // 本地 /model、/agent 也会追加消息，只有实际开跑或重置才取消旧计时器。
+      if (action.type === 'resetCardConversation' ||
+          (action.type === 'updateCard' && action.patch.status === 'streaming')) {
+        const timer = wakeTimerCompletionTimersRef.current.get(action.cardId)
+        if (timer !== undefined) {
+          window.clearTimeout(timer)
+          wakeTimerCompletionTimersRef.current.delete(action.cardId)
+        }
+      }
       dispatch(action)
     }
     appliedActionSeqRef.current += 1
@@ -4403,8 +4413,7 @@ function App() {
         isAgent: true,
         backgroundWorkPending: isWakeTimerPeerBackgroundBusy(entry),
         hasPendingWakeBatch: (entry.wakeTimerQueuedSends?.length ?? 0) > 0,
-        stableCompletion: entry.wakeTimerCompletedMessageId !== undefined &&
-          entry.wakeTimerCompletedMessageId === entry.messages.at(-1)?.id,
+        stableCompletion: entry.wakeTimerCompleted === true,
       }))
 
     for (const column of state.columns) {
@@ -4669,8 +4678,6 @@ function App() {
   }, [applyAction, persistAfterAction])
 
   const scheduleStableWakeTimerCompletion = useCallback((completedCardId: string, finishedLoop = false) => {
-    const terminalMessageId = appStateRef.current.columns
-      .find(column => column.cards[completedCardId])?.cards[completedCardId]?.messages.at(-1)?.id
     const previousTimer = wakeTimerCompletionTimersRef.current.get(completedCardId)
     if (previousTimer !== undefined) {
       window.clearTimeout(previousTimer)
@@ -4682,16 +4689,14 @@ function App() {
       const completedColumn = state.columns.find((column) =>
         Object.prototype.hasOwnProperty.call(column.cards, completedCardId),
       )
-      const completedCard = completedColumn?.cards[completedCardId]
-      if (completedCard?.messages.at(-1)?.id !== terminalMessageId) {
-        // 稳定窗口内已换回合（甚至再次停止），旧回调不能替新回合确认完成。
-        flushReadyWakeTimersRef.current?.()
-        return
+      const settledCard = completedColumn?.cards[completedCardId]
+      if (completedColumn && settledCard && !finishedLoop) {
+        runAutoUrgeForSettledCard(completedColumn.id, settledCard)
       }
-      if (completedColumn && completedCard && !finishedLoop) {
-        runAutoUrgeForSettledCard(completedColumn.id, completedCard)
-      }
-      if (!completedCard || !shouldConfirmWakeTimerCompletion({
+      // 自动鞭策可能已经开启下一轮，不能继续用鞭策前的空闲快照。
+      const completedCard = appStateRef.current.columns
+        .find(column => column.id === completedColumn?.id)?.cards[completedCardId]
+      if (!completedColumn || !completedCard || !shouldConfirmWakeTimerCompletion({
         normalCompletion: true,
         statusAfterStability: completedCard.status,
         backgroundWorkPending: completedCard.backgroundWorkPending === true,
@@ -4703,16 +4708,11 @@ function App() {
       }
 
       const actions = buildWakeTimerTargetReleaseActions(completedCardId)
-      if (completedColumn && terminalMessageId) {
-        actions.push({
-          type: 'updateCard', columnId: completedColumn.id, cardId: completedCardId,
-          patch: { wakeTimerCompletedMessageId: terminalMessageId },
-        })
-      }
-
-      if (actions.length > 0) {
-        persistAfterActions(actions, applyActions(actions))
-      }
+      actions.push({
+        type: 'updateCard', columnId: completedColumn.id, cardId: completedCardId,
+        patch: { wakeTimerCompleted: true },
+      })
+      persistAfterActions(actions, applyActions(actions))
       flushReadyWakeTimersRef.current?.()
       // 自动化看板的自动触发挂在同一个稳定窗口上：这样"AI 真的结束了"这个
       // 判断与唤醒链共用同一套已经调好的判据（含原生后台等待），不另造一套。

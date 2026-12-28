@@ -169,15 +169,29 @@ const createState = (): AppState => ({
 })
 
 describe('wake timer completion receipts', () => {
+  it('keeps completion across local command output, but not a conversation reset', () => {
+    const state = createState()
+    const card = state.columns[0]!.cards['card-2']!
+    card.messages = [assistantMessage]
+    card.wakeTimerCompleted = true
+    const logged = ideReducer(state, {
+      type: 'appendMessages', columnId: 'column-1', cardId: card.id,
+      messages: [{ ...assistantMessage, id: 'model-log', role: 'system' }],
+    })
+    assert.equal(logged.columns[0]!.cards[card.id]!.wakeTimerCompleted, true)
+    const reset = ideReducer(logged, { type: 'resetCardConversation', columnId: 'column-1', cardId: card.id })
+    assert.equal(reset.columns[0]!.cards[card.id]!.wakeTimerCompleted, undefined)
+  })
+
   it('forgets a previous success when a new run starts even before the transcript changes', () => {
     const state = createState()
     const card = state.columns[0]!.cards['card-2']!
     card.messages = [assistantMessage]
-    card.wakeTimerCompletedMessageId = assistantMessage.id
+    card.wakeTimerCompleted = true
     const next = ideReducer(state, {
       type: 'updateCard', columnId: 'column-1', cardId: card.id, patch: { status: 'streaming' },
     })
-    assert.equal(next.columns[0]!.cards[card.id]!.wakeTimerCompletedMessageId, undefined)
+    assert.equal(next.columns[0]!.cards[card.id]!.wakeTimerCompleted, undefined)
   })
 })
 

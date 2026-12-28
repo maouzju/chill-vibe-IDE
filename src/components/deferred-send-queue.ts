@@ -22,6 +22,8 @@ export type SendMessageOptions = {
   // A dequeued request keeps its identity if an explicit interrupt has to wait for stop.
   queuedRequest?: QueuedSendRequest
   origin?: SendMessageOrigin
+  // 自动鞭策的异步检查返回后，原回合可能已被清空或被用户接管。
+  isCurrentAutoUrge?: () => boolean
   // 只用于诊断：服务端遇到空发送（会变成「Please continue.」）时把它写进 server.log。
   // 不参与任何判定；origin 会影响唤醒/鞭策逻辑，所以细分来源单独放这里，不扩 origin。
   sendSource?: string

@@ -1616,6 +1616,15 @@ function App() {
     | null
   >(null)
   const wakeTimerCompletionTimersRef = useRef(new Map<string, number>())
+  // 原生会话检查在 streaming 之前。只标记真正准备开跑的发送，不把本地命令算成新一轮。
+  const pendingTurnStartsRef = useRef(new Map<string, { count: number }>())
+  const cancelStableCompletion = useCallback((cardId: string) => {
+    const timer = wakeTimerCompletionTimersRef.current.get(cardId)
+    if (timer !== undefined) {
+      window.clearTimeout(timer)
+      wakeTimerCompletionTimersRef.current.delete(cardId)
+    }
+  }, [])
   const confidentCloseTimersRef = useRef(new Map<string, number>())
   const scheduleConfidentCloseRef = useRef<((columnId: string, cardId: string) => void) | null>(null)
   // agent 声明未完成：每张卡连续自动自查了几次 / 哪个截止时间已经发过自查。
@@ -1981,11 +1990,8 @@ function App() {
       // 本地 /model、/agent 也会追加消息，只有实际开跑或重置才取消旧计时器。
       if (action.type === 'resetCardConversation' ||
           (action.type === 'updateCard' && action.patch.status === 'streaming')) {
-        const timer = wakeTimerCompletionTimersRef.current.get(action.cardId)
-        if (timer !== undefined) {
-          window.clearTimeout(timer)
-          wakeTimerCompletionTimersRef.current.delete(action.cardId)
-        }
+        cancelStableCompletion(action.cardId)
+        if (action.type === 'resetCardConversation') pendingTurnStartsRef.current.delete(action.cardId)
       }
       dispatch(action)
     }
@@ -1993,7 +1999,7 @@ function App() {
     setRenderedActionSeq(appliedActionSeqRef.current)
 
     return nextState
-  }, [])
+  }, [cancelStableCompletion])
 
   const applyAction = useCallback((action: IdeAction) => applyActions([action]), [applyActions])
 
@@ -4413,7 +4419,7 @@ function App() {
         isAgent: true,
         backgroundWorkPending: isWakeTimerPeerBackgroundBusy(entry),
         hasPendingWakeBatch: (entry.wakeTimerQueuedSends?.length ?? 0) > 0,
-        stableCompletion: entry.wakeTimerCompleted === true,
+        stableCompletion: entry.wakeTimerCompleted === true && !pendingTurnStartsRef.current.has(entry.id),
       }))
 
     for (const column of state.columns) {
@@ -4594,6 +4600,7 @@ function App() {
         }
         return sendMessageRef.current?.(columnId, settledCard.id, message, [], {
           origin: 'auto-urge',
+          isCurrentAutoUrge: isCurrent,
           sendSource: `auto-urge-settled:${plan.source}`,
         })
       }
@@ -7649,6 +7656,7 @@ function App() {
     stopCompletionFallbackTimersRef.current.clear()
     wakeTimerCompletionTimersRef.current.forEach((timer) => window.clearTimeout(timer))
     wakeTimerCompletionTimersRef.current.clear()
+    pendingTurnStartsRef.current.clear()
     confidentCloseTimersRef.current.forEach((timer) => window.clearTimeout(timer))
     confidentCloseTimersRef.current.clear()
     if (allAgentsDoneSoundTimerRef.current !== null) {
@@ -8588,44 +8596,6 @@ function App() {
       card.model || appStateRef.current.settings.requestModels[card.provider],
     )
     const resolvedReasoningEffort = normalizeReasoningEffort(card.provider, card.reasoningEffort)
-    let resumeSessionId = getResumeSessionIdForModel(card, resolvedModel)
-    // 症状（2026-12-10 现场）：Gemini 卡点「继续」后模型说没承接到上文，用户一轮需求白丢。
-    // 根因：上一轮只跑了 2 秒就被停掉（`[chat-stop] ageMs=1987`），CLI 还没把会话写盘，
-    //   但卡片已经认领了这个会话号；下一次 `--resume 死号` 报会话不存在，providers 的兜底
-    //   会开一个空会话、却只把「请继续。」发过去，历史留在原地。
-    // 做法：带会话号发送前先探一次原生会话文件；确定不存在就放弃续传，让 seeding 全量重放。
-    // 流式期间不探：那正是会话号已认领、文件还没落盘的窗口，扫不到只会误清仍存活的会话号。
-    let lostNativeSession = false
-    if (
-      // 反思紧接同一会话的成功终态，同步占用卡片，避免探测期间与用户新消息抢发。
-      options.origin !== 'reflection' &&
-      shouldProbeNativeSessionExists({
-        provider: card.provider,
-        resumeSessionId,
-        messageCount: card.messages.length,
-        streaming: card.status === 'streaming',
-      })
-    ) {
-      const probedSessionId = resumeSessionId
-      const nativeSessionExists = await fetchNativeSessionExists({
-        provider: card.provider,
-        sessionId: resumeSessionId!,
-      }).catch(() => null)
-      // 探测是异步的：回来时卡上的会话号可能刚被重连/恢复写成新号，只有仍是同一个才敢清。
-      const liveSessionId = getColumn(columnId)?.cards[cardId]?.sessionId
-      if (nativeSessionExists === false && liveSessionId === probedSessionId) {
-        resumeSessionId = undefined
-        lostNativeSession = true
-        const clearDeadSessionAction: IdeAction = {
-          type: 'updateCard',
-          columnId,
-          cardId,
-          patch: { sessionId: undefined, sessionModel: undefined },
-        }
-        persistAfterAction(clearDeadSessionAction.type, applyAction(clearDeadSessionAction))
-      }
-    }
-    const shouldStartFreshForModelChange = Boolean(card.sessionId?.trim()) && !resumeSessionId
     const parsedSlashCommand = parseSlashCommandInput(prompt)
 
     // 普通消息也 await 一次空检查，会让清空草稿的重绘插到发送前。
@@ -8639,6 +8609,7 @@ function App() {
       return
     }
 
+    if (options.isCurrentAutoUrge?.() === false) return
     const sendOrigin = options.origin ?? 'user'
     // 自动自查只数「连续」的：任何别的来源发出的消息都说明有人接手了，计数归零。
     if (sendOrigin !== 'agent-pending-checkin' && card.agentPendingCheckIns !== undefined) {
@@ -8867,6 +8838,54 @@ function App() {
       }
       return
     }
+
+    let resumeSessionId = getResumeSessionIdForModel(card, resolvedModel)
+    // 症状（2026-12-10 现场）：Gemini 卡点「继续」后模型说没承接到上文，用户一轮需求白丢。
+    // 根因：上一轮只跑了 2 秒就被停掉（`[chat-stop] ageMs=1987`），CLI 还没把会话写盘，
+    //   但卡片已经认领了这个会话号；下一次 `--resume 死号` 报会话不存在，providers 的兜底
+    //   会开一个空会话、却只把「请继续。」发过去，历史留在原地。
+    // 做法：带会话号发送前先探一次原生会话文件；确定不存在就放弃续传，让 seeding 全量重放。
+    // 流式期间不探：那正是会话号已认领、文件还没落盘的窗口，扫不到只会误清仍存活的会话号。
+    let lostNativeSession = false
+    if (
+      // 反思紧接同一会话的成功终态，同步占用卡片，避免探测期间与用户新消息抢发。
+      options.origin !== 'reflection' &&
+      shouldProbeNativeSessionExists({
+        provider: card.provider,
+        resumeSessionId,
+        messageCount: card.messages.length,
+        streaming: false,
+      })
+    ) {
+      if (!options.isCurrentAutoUrge) cancelStableCompletion(cardId)
+      const starts = pendingTurnStartsRef.current.get(cardId) ?? { count: 0 }
+      starts.count++
+      pendingTurnStartsRef.current.set(cardId, starts)
+      const probedSessionId = resumeSessionId
+      const nativeSessionExists = await fetchNativeSessionExists({
+        provider: card.provider,
+        sessionId: resumeSessionId!,
+      }).catch(() => null)
+      // 清空后即使卡号复用也不能按旧快照续跑；手动接管也要阻止上一轮的鞭策。
+      if (pendingTurnStartsRef.current.get(cardId) !== starts) return
+      if (--starts.count === 0) pendingTurnStartsRef.current.delete(cardId)
+      const liveCard = getColumn(columnId)?.cards[cardId]
+      if (!liveCard || options.isCurrentAutoUrge?.() === false) return
+      // 探测是异步的：回来时卡上的会话号可能刚被重连/恢复写成新号，只有仍是同一个才敢清。
+      const liveSessionId = liveCard.sessionId
+      if (nativeSessionExists === false && liveSessionId === probedSessionId) {
+        resumeSessionId = undefined
+        lostNativeSession = true
+        const clearDeadSessionAction: IdeAction = {
+          type: 'updateCard',
+          columnId,
+          cardId,
+          patch: { sessionId: undefined, sessionModel: undefined },
+        }
+        persistAfterAction(clearDeadSessionAction.type, applyAction(clearDeadSessionAction))
+      }
+    }
+    const shouldStartFreshForModelChange = Boolean(card.sessionId?.trim()) && !resumeSessionId
 
     // 发送前先压缩（docs/specs/context-usage-auto-compact）：上下文快满时，把用户这条消息
     // 放回队首（队列是落盘的，压缩期间关掉应用也不会丢），先替他发一条 /compact；压缩回合
@@ -10544,6 +10563,7 @@ function App() {
     stopCompletionFallbackTimersRef.current.clear()
     wakeTimerCompletionTimersRef.current.forEach((timer) => window.clearTimeout(timer))
     wakeTimerCompletionTimersRef.current.clear()
+    pendingTurnStartsRef.current.clear()
     confidentCloseTimersRef.current.forEach((timer) => window.clearTimeout(timer))
     confidentCloseTimersRef.current.clear()
     if (allAgentsDoneSoundTimerRef.current !== null) {

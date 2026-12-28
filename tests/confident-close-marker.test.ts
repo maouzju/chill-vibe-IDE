@@ -185,6 +185,12 @@ describe('system prompts carry the convention only when the setting is on', () =
       ...(confidentCloseEnabled === undefined ? {} : { confidentCloseEnabled }),
     }) as ChatRequest
 
+  it('requests reply suggestions only for opted-in Codex turns', () => {
+    const base = request('codex')
+    assert.doesNotMatch(buildCodexAppServerBaseInstructions(base), /chill-vibe-reply/)
+    assert.match(buildCodexAppServerBaseInstructions({ ...base, replySuggestions: true }), /chill-vibe-reply/)
+  })
+
   const builders: Array<[string, (enabled?: boolean) => string]> = [
     ['claude', (enabled) => buildClaudeArgs(request('claude', enabled), [], {}).join(' ')],
     ['codex exec', (enabled) => buildCodexArgs(request('codex', enabled), []).join(' ')],
@@ -215,4 +221,13 @@ describe('system prompts carry the convention only when the setting is on', () =
       buildClaudeKeepaliveSignature(request('claude'), true, runtime),
     )
   })
+})
+import { splitReplySuggestion } from '../shared/assistant-control-markers.ts'
+
+it('ignores reply examples and command-like suggestions', () => {
+  const tag = '<chill-vibe-reply>Show more</chill-vibe-reply>'
+  const code = ['~~~', tag, '~~~'].join('\n')
+  assert.deepEqual(splitReplySuggestion(code), { visible: code, suggestion: '' })
+  assert.equal(splitReplySuggestion(tag.replace('Show more', '/clear')).suggestion, '')
+  assert.equal(splitReplySuggestion(tag + '\nNext turn').suggestion, '')
 })

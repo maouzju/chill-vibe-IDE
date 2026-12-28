@@ -1,3 +1,4 @@
+import { canInterpretAssistantMarkers, splitReplySuggestion } from '../../shared/assistant-control-markers'
 import { engineText } from '../../shared/i18n'
 import { isMessageWindowTrimmed, type ContinueLoopRun } from './repeat-loop'
 import {
@@ -514,6 +515,7 @@ type ChatCardProps = {
         | 'status'
         | 'sessionId'
         | 'brainstorm'
+        | 'replySuggestions'
         | 'autoUrgeActive'
         | 'autoUrgeProfileId'
         | 'repeatLoopActive'
@@ -2130,7 +2132,8 @@ const ChatCardView = ({
       patch: Partial<
         Pick<
           ChatCardModel,
-          'status' | 'sessionId' | 'brainstorm' | 'autoUrgeActive' | 'autoUrgeProfileId'
+          'status' | 'sessionId' | 'brainstorm' | 'replySuggestions'
+        | 'autoUrgeActive' | 'autoUrgeProfileId'
         >
       >,
     ) => {
@@ -4914,8 +4917,29 @@ const ChatCardView = ({
     requestAnimationFrame(() => titleInputRef.current?.select())
   }
 
+  const latestReply = card.replySuggestions && card.status === 'idle'
+    ? card.messages.findLast(message => message.role === 'user' ||
+      (message.role === 'assistant' && !message.meta?.kind && message.content.trim()))
+    : undefined
+  const [dismissedReply, setDismissedReply] = useState<string>()
+  const replySuggestion = card.replySuggestions && !card.agentEngine && !isToolCard &&
+    card.provider === 'codex' && card.status === 'idle' && providerReady && workspacePath.trim() &&
+    latestReply?.role === 'assistant' && latestReply.id !== dismissedReply && canInterpretAssistantMarkers(latestReply)
+    ? splitReplySuggestion(latestReply.content).suggestion : ''
+
   const handleTextareaKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (consumesKey(event)) return
+    if (replySuggestion && !slashMenuOpen && !event.currentTarget.value &&
+      !event.nativeEvent.isComposing && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey &&
+      (event.key === 'Tab' || event.key === 'Escape')) {
+      event.preventDefault()
+      setDismissedReply(latestReply?.id)
+      if (event.key === 'Tab') {
+        event.currentTarget.value = replySuggestion
+        syncLocalDraft(replySuggestion)
+      }
+      return
+    }
     if (slashMenuOpen) {
       if (event.key === 'ArrowDown' && filteredSlashCommands.length > 0) {
         event.preventDefault()
@@ -5525,12 +5549,13 @@ const ChatCardView = ({
                     !workspacePath.trim()
                       ? text.placeholderSetWorkspace
                       : providerReady
-                        ? ''
+                        ? replySuggestion ? `Tab · ${replySuggestion}` : ''
                         : getCliMissingCopy(language, card.provider).placeholder
                   }
                   onFocus={providerReady ? undefined : () => dispatchCliMissing(card.provider)}
                   defaultValue={draftValueRef.current}
                   onChange={(event) => {
+                    if (replySuggestion) setDismissedReply(latestReply?.id)
                     syncLocalDraft(event.target.value)
                   }}
                   onPaste={handlePaste}
@@ -5816,6 +5841,17 @@ const ChatCardView = ({
                                 <option value="true">{text.sessionFastOn}</option>
                                 <option value="false">{text.sessionFastOff}</option>
                               </select>
+                            </ComposerSettingsRow>
+                          ) : null}
+                          {!isToolCard && !card.agentEngine && card.provider === 'codex' ? (
+                            <ComposerSettingsRow label={text.replyLabel} hint={text.replyHint}>
+                              <input
+                                type="checkbox"
+                                className="composer-settings-checkbox"
+                                aria-label={text.replyLabel}
+                                checked={card.replySuggestions === true}
+                                onChange={event => onPatchCard({ replySuggestions: event.target.checked })}
+                              />
                             </ComposerSettingsRow>
                           ) : null}
                           {!card.agentEngine && effectiveProvider === 'claude' ? (

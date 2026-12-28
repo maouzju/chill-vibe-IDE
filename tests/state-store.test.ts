@@ -357,6 +357,16 @@ describe('state-store persistence', () => {
     const loaded = await loadState()
     assert.equal(loaded.columns[0]?.cards[card.id]?.remoteDispatched, true)
   })
+  it('loadState restores reply suggestions only after explicit opt-in', async () => {
+    const { loadState } = await import('../server/state-store.ts')
+    for (const enabled of [true, false, undefined]) {
+      const state = createDefaultState(process.cwd())
+      const card = getFirstCard(state)!
+      card.replySuggestions = enabled
+      await writeFile(path.join(tmpDir, 'state.json'), JSON.stringify(state), 'utf8')
+      assert.equal((await loadState()).columns[0]?.cards[card.id]?.replySuggestions, enabled)
+    }
+  })
   it('loadState preserves session Fast overrides independently of the global mode', async () => {
     const { loadState } = await import('../server/state-store.ts')
     for (const override of [false, true, undefined]) {

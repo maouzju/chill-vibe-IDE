@@ -16,6 +16,10 @@ const patterns = {
     token: /<chill-vibe-pending\b([^<>]*)>|<\/chill-vibe-pending\s*>/gi,
     tail: /^[ \t]*<chill-vibe-pending\b/i,
   },
+  reply: {
+    token: /^[ \t]*<chill-vibe-reply()>|<\/chill-vibe-reply>[ \t]*$/gim,
+    tail: /^[ \t]*<chill-vibe-reply>/i,
+  },
   close: {
     token: /^[ \t]*<chill-vibe-confident-close\b([^<>]*)>|<\/chill-vibe-confident-close\s*>[ \t]*$/gim,
     tail: /^[ \t]*<chill-vibe-confident-close\b/i,
@@ -41,7 +45,7 @@ export const readAssistantMarkers = (text: string, kind: keyof typeof patterns) 
     } else if (opening) {
       const start = opening.index!
       const body = text.slice(start + opening[0].length, match.index)
-      if (kind === 'close' && /[\r\n]/.test(body)) {
+      if (kind !== 'pending' && /[\r\n]/.test(body)) {
         opening = undefined
         continue
       }
@@ -62,4 +66,13 @@ export const readAssistantMarkers = (text: string, kind: keyof typeof patterns) 
     last,
     visible: trimMarkdownProse(visible.replace(/(?<![ \t])[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n')),
   }
+}
+
+export const splitReplySuggestion = (content: string) => {
+  if (!content.includes('<chill-vibe-reply>')) return { visible: content, suggestion: '' }
+  const { visible, last } = readAssistantMarkers(content, 'reply')
+  const body = last?.body.trim() ?? ''
+  const valid = content.trimEnd().endsWith('</chill-vibe-reply>') &&
+    body.length <= 100 && !/^[!/]|[<>\p{Cc}\p{Bidi_Control}]/u.test(body)
+  return { visible, suggestion: valid ? body : '' }
 }

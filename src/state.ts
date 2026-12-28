@@ -822,6 +822,7 @@ export type IdeAction =
           | 'codexFastMode'
           | 'ultracode'
           | 'persistentMode'
+          | 'replySuggestions'
           | 'autoUrgeActive'
           | 'reflectionModel'
           | 'autoUrgeProfileId'

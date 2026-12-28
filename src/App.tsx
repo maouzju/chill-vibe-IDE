@@ -9114,6 +9114,7 @@ function App() {
       const response = await requestChat({
         provider: card.provider,
         ...buildCodexChatRequestOverrides(card.provider, appStateRef.current.settings, card.codexFastMode),
+        ...(card.provider === 'codex' && !card.agentEngine && card.replySuggestions ? { replySuggestions: true } : {}),
         workspacePath: column.workspacePath,
         model: resolvedModel,
         ...(card.profileId ? { profileId: card.profileId } : {}),
@@ -9454,6 +9455,7 @@ function App() {
       const response = await requestChat({
         provider: card.provider,
         ...buildCodexChatRequestOverrides(card.provider, appStateRef.current.settings, card.codexFastMode),
+        ...(card.provider === 'codex' && !card.agentEngine && card.replySuggestions ? { replySuggestions: true } : {}),
         workspacePath: column.workspacePath,
         model: resolvedModel,
         ...(card.profileId ? { profileId: card.profileId } : {}),
@@ -9896,6 +9898,7 @@ function App() {
       const response = await requestChat({
         provider: card.provider,
         ...buildCodexChatRequestOverrides(card.provider, appStateRef.current.settings, card.codexFastMode),
+        ...(card.provider === 'codex' && !card.agentEngine && card.replySuggestions ? { replySuggestions: true } : {}),
         workspacePath: column.workspacePath,
         model: resolvedModel,
         ...(card.profileId ? { profileId: card.profileId } : {}),

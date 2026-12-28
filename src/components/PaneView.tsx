@@ -167,6 +167,7 @@ export type PaneViewProps = {
         | 'status'
         | 'sessionId'
         | 'brainstorm'
+        | 'replySuggestions'
         | 'autoUrgeActive'
         | 'autoUrgeProfileId'
         | 'repeatLoopActive'

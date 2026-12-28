@@ -191,6 +191,8 @@ type LocaleText = {
   codexPersonalityFriendly: string
   codexPersonalityPragmatic: string
   codexFastModeLabel: string
+  replyLabel: string
+  replyHint: string
   sessionFastLabel: string
   sessionFastHint: string
   sessionFastConfirm: string
@@ -918,6 +920,8 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
     codexPersonalityFriendly: '友好',
     codexPersonalityPragmatic: '务实',
     codexFastModeLabel: 'Codex Fast 加速',
+    replyLabel: '自动补全',
+    replyHint: '回答结束后，输入框会显示建议回复。按 Tab 填入，编辑后按回车发送。',
     sessionFastLabel: '快速模式',
     sessionFastHint: '只影响当前会话。快速模式可能增加用量和费用。',
     sessionFastConfirm: '为当前会话开启快速模式？用量和费用可能大幅增加。',
@@ -1726,6 +1730,8 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
     codexPersonalityFriendly: 'Friendly',
     codexPersonalityPragmatic: 'Pragmatic',
     codexFastModeLabel: 'Codex Fast mode',
+    replyLabel: 'Reply suggestions',
+    replyHint: 'Press Tab to fill in a suggested reply, then Enter to send.',
     sessionFastLabel: 'Fast mode',
     sessionFastHint: 'Only this chat. Fast mode may cost more.',
     sessionFastConfirm: 'Enable Fast mode for this chat? Usage and cost may increase significantly.',

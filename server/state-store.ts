@@ -1192,6 +1192,7 @@ const normalizePersistedCard = (
     toolTabTitle: typeof card.toolTabTitle === 'string' ? card.toolTabTitle.trim() || undefined : undefined,
     lastViewedAt: typeof card.lastViewedAt === 'number' && Number.isSafeInteger(card.lastViewedAt) && card.lastViewedAt >= 0
       ? card.lastViewedAt : undefined,
+    replySuggestions: typeof card.replySuggestions === 'boolean' ? card.replySuggestions : undefined,
     // 显式关闭不能当作未设置，否则重启后会继承全局的付费加速。
     codexFastMode: typeof card.codexFastMode === 'boolean' ? card.codexFastMode : undefined,
     // 模板血缘：项被拖出看板时盖在卡片上，拖回来时读回去还原 item.templateId。

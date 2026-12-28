@@ -4,7 +4,7 @@ import ReactMarkdown, { defaultUrlTransform } from 'react-markdown'
 import { stripAgentPendingMarkers } from '../../shared/agent-pending-marker'
 import { stripConfidentCloseMarkers } from '../../shared/confident-close-marker'
 import { findMarkdownCodeRanges, markdownFencePrefix } from '../../shared/markdown-code-ranges'
-import { canInterpretAssistantMarkers } from '../../shared/assistant-control-markers'
+import { canInterpretAssistantMarkers, splitReplySuggestion } from '../../shared/assistant-control-markers'
 import remarkGfm from 'remark-gfm'
 
 import type { AppLanguage, ChatMessage, StreamEditedFile } from '../../shared/schema'
@@ -1471,7 +1471,7 @@ export const renderMarkdown = (content: string, workspacePath?: string, language
   // <chill-vibe-pending> 是给 Chill Vibe 看的「未完成」标记，状态条已经展示了，正文里藏起来。
   // 超长单行最先截：后面每一步（含这几条正则）都不该再碰几十万字符的行。
   const cleaned = stripLeakedClaudeToolXmlFromMarkdown(clampOversizedMarkdownLines(content, language))
-  const safeContent = interpretMarkers ? stripConfidentCloseMarkers(stripAgentPendingMarkers(cleaned)) : cleaned
+  const safeContent = interpretMarkers ? stripConfidentCloseMarkers(stripAgentPendingMarkers(splitReplySuggestion(cleaned).visible)) : cleaned
   const chunks = splitMarkdownAndSafeHtmlTables(safeContent)
 
   if (chunks.length === 1 && chunks[0]?.kind === 'markdown') {

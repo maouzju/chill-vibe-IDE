@@ -49,6 +49,8 @@ it('result preview skips tool activity, never leaks a previous turn, and prefers
   assert.equal(latestResultSummary(messages), 'Only two files changed.')
   messages.push(msg('assistant', '正文\n<chill-vibe-confident-close>已生成两张截图</chill-vibe-confident-close>'))
   assert.equal(latestResultSummary(messages), '已生成两张截图')
+  messages.push(msg('assistant', '已修复。\n<chill-vibe-reply>看看效果。</chill-vibe-reply>'), msg('system', '', 'run-duration'))
+  assert.equal(latestResultSummary(messages), '已修复。')
 })
 import {
   getAutoReadCardIdsForVisiblePanes,

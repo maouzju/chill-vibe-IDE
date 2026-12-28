@@ -377,6 +377,7 @@ export const chatCardSchema = z.object({
   adminAccess: z.boolean().optional(),
   // 未设置时实时跟随全局；false 明确关闭。
   codexFastMode: z.boolean().optional(),
+  replySuggestions: z.boolean().optional(),
   // Ultracode 勾选项（Claude CLI 2.1.322 起与思考档位正交：任意档位 + 常驻
   // dynamic workflow 编排）。旧卡片的 reasoningEffort === 'ultracode' 仍按
   // 「超高 + ultracode」兼容解释，见 shared/reasoning.ts isClaudeUltracodeActive。
@@ -1760,6 +1761,7 @@ export const chatRequestSchema = z.object({
   desktopControlEnabled: z.boolean().optional(),
   // 同上：系统提示里带不带「自信关闭」约定（docs/specs/confident-close）。
   confidentCloseEnabled: z.boolean().optional(),
+  replySuggestions: z.boolean().optional(),
   // 同上：只在设置打开时带，服务端只认 === true；key 由服务端从 state 读取。
   jevEnabled: z.boolean().optional(),
   jevApiUrl: z.string().optional(),

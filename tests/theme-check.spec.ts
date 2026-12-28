@@ -131,6 +131,44 @@ for (const theme of ['dark', 'light'] as const) {
     await expect(page.locator('.composer-input-row').first()).toHaveScreenshot(`pi-composer-${theme}.png`)
   })
 
+  test(`reply suggestion in ${theme}`, async ({ page }) => {
+    const state = createMockState()
+    state.settings.theme = theme
+    const card = state.columns[0]!.cards[0]!
+    card.messages = [{
+      id: 'reply-1', role: 'assistant', createdAt: new Date().toISOString(),
+      content: '已完成检查。\n<chill-vibe-reply>再检查一下窄窗口。</chill-vibe-reply>',
+    }, { id: 'duration', role: 'system', createdAt: new Date().toISOString(), content: '', meta: { kind: 'run-duration' } }]
+    await mockAppApis(page, { state })
+    await page.setViewportSize({ width: theme === 'dark' ? 1280 : 600, height: 800 })
+    await page.goto(appUrl)
+    const input = page.locator('textarea[data-composer-card-id]').first()
+    await expect(input).toHaveAttribute('placeholder', '')
+    await expect(page.getByText(/chill-vibe-reply/)).toHaveCount(0)
+    const trigger = page.locator('.composer-settings-trigger').first()
+    await trigger.click()
+    const toggle = page.getByRole('checkbox', { name: /自动补全|Reply suggestions/ })
+    await expect(toggle).not.toBeChecked()
+    await toggle.check()
+    await expect(toggle).toBeChecked()
+    await toggle.uncheck()
+    await expect(input).toHaveAttribute('placeholder', '')
+    await toggle.check()
+    await page.mouse.move(1, 1)
+    await expect(page.locator('.composer-settings-menu')).toHaveScreenshot(`reply-menu-${theme}.png`)
+    await trigger.click()
+    await expect(input).toHaveAttribute('placeholder', /Tab · 再检查/)
+    await expect(input).toHaveValue('')
+    await input.focus()
+    await expect(page.locator('.composer-input-row').first()).toHaveScreenshot(`reply-input-${theme}.png`)
+    await input.dispatchEvent('keydown', { key: 'Tab', isComposing: true })
+    await expect(input).toHaveValue('')
+    await input.press('Tab')
+    await expect(input).toHaveValue('再检查一下窄窗口。')
+    await input.fill('')
+    await expect(input).toHaveAttribute('placeholder', '')
+  })
+
   test(`session Fast mode in ${theme}`, async ({ page }) => {
     const state = createMockState()
     state.settings.theme = theme

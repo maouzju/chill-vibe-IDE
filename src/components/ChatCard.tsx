@@ -3064,6 +3064,8 @@ const ChatCardView = ({
         programmaticScrollIntentRef.current,
         node.scrollTop,
         shouldAutoScrollRef.current,
+        undefined,
+        Math.max(0, node.scrollHeight - node.clientHeight),
       )
 
       shouldAutoScrollRef.current = next.shouldAutoScroll

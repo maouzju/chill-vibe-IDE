@@ -52,6 +52,13 @@ describe('chat scroll helpers', () => {
     }
   })
 
+  it('keeps following when layout clamps an instant jump before the scroll event', () => {
+    const intent = { startScrollTop: 340, targetScrollTop: 660, behavior: 'instant' as const }
+    const follow = (top: number) => getAutoScrollStateDuringProgrammaticScroll(intent, top, true, undefined, 560)
+    assert.equal(follow(560).shouldAutoScroll, true)
+    assert.equal(follow(548).shouldAutoScroll, false)
+  })
+
   it('respects a scroll back inside the distance already covered by an instant jump', () => {
     const intent = { startScrollTop: 340, targetScrollTop: 660, behavior: 'instant' as const }
     assert.equal(getAutoScrollStateDuringProgrammaticScroll(intent, 480, true).shouldAutoScroll, false)

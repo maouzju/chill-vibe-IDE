@@ -184,9 +184,14 @@ export const getAutoScrollStateDuringProgrammaticScroll = (
   currentScrollTop: number,
   previousShouldAutoScroll: boolean,
   tolerancePx = programmaticScrollInterruptTolerancePx,
+  maxScrollTop = Infinity,
 ) => {
-  const interrupted = intent
-    ? didUserInterruptProgrammaticScroll(intent, currentScrollTop, tolerancePx)
+  // Layout can shrink before the scroll event, making the original endpoint unreachable.
+  const reachable = intent && intent.targetScrollTop > maxScrollTop
+    ? { ...intent, targetScrollTop: maxScrollTop }
+    : intent
+  const interrupted = reachable
+    ? didUserInterruptProgrammaticScroll(reachable, currentScrollTop, tolerancePx)
     : false
 
   return {

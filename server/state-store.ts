@@ -1,3 +1,4 @@
+import { normalizeWorkspaceRoot as normalizeWorkspacePathKey } from '../shared/workspace-path-key.js'
 import { createHash } from 'node:crypto'
 import { copyFile, mkdir, open, readdir, readFile, rename, rm, stat, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -246,7 +247,7 @@ const renderSessionHistoryForRenderer = (entries: SessionHistoryEntry[]): Sessio
 
 const isFullSessionHistoryEntry = (entry: SessionHistoryEntry) =>
   !entry.messagesPreview &&
-  (entry.messages.length > 0 || !!entry.pendingWake?.prompt || !!entry.pendingWake?.attachments.length) &&
+  (entry.messages.length > 0 || !!entry.archivedDraft || !!entry.pendingWake?.prompt || !!entry.pendingWake?.attachments.length) &&
   getSessionHistoryMessageCount(entry) <= entry.messages.length
 
 const writeSessionHistorySidecars = async (entries: SessionHistoryEntry[], dataDir = getAppDataDir()) => {
@@ -410,14 +411,14 @@ const getStateFilePathForDir = (dataDir: string) => path.join(dataDir, 'state.js
 const getSessionHistoryDirPath = (dataDir = getAppDataDir()) => path.join(dataDir, sessionHistoryDirName)
 const getClosedWorkspaceDirPath = (dataDir = getAppDataDir()) => path.join(dataDir, closedWorkspaceDirName)
 
-const normalizeWorkspacePathKey = (workspacePath: string) =>
-  workspacePath.trim().replace(/\\/g, '/').toLowerCase()
-
-const encodeClosedWorkspaceFileName = (workspacePath: string) =>
-  `${createHash('sha256').update(normalizeWorkspacePathKey(workspacePath)).digest('hex')}${closedWorkspaceFileSuffix}`
-
-const getClosedWorkspaceFilePath = (workspacePath: string, dataDir = getAppDataDir()) =>
-  path.join(getClosedWorkspaceDirPath(dataDir), encodeClosedWorkspaceFileName(workspacePath))
+// 旧快照统一转小写。POSIX 新键使用独立命名空间，否则先保存小写项目会覆盖旧的大写项目。
+const getClosedWorkspaceFilePath = (workspacePath: string, dataDir: string, legacy = false) => {
+  const key = normalizeWorkspacePathKey(workspacePath)
+  const source = legacy ? workspacePath.trim().replaceAll('\\', '/').toLowerCase()
+    : key.startsWith('/') && !key.startsWith('//') ? 'posix:' + key : key
+  const name = createHash('sha256').update(source).digest('hex') + closedWorkspaceFileSuffix
+  return path.join(getClosedWorkspaceDirPath(dataDir), name)
+}
 
 const encodeSessionHistoryFileName = (entryId: string) =>
   `${Buffer.from(entryId, 'utf8')
@@ -2598,26 +2599,22 @@ export const loadClosedWorkspaceSnapshot = async (
 ): Promise<ClosedWorkspaceLoadResponse> => {
   const parsed = closedWorkspaceLoadRequestSchema.parse(request)
   const dataDir = getAppDataDir()
-  const filePath = getClosedWorkspaceFilePath(parsed.workspacePath, dataDir)
-
-  try {
-    const content = await readFile(filePath, 'utf8')
-    const snapshot = closedWorkspaceSnapshotSchema.parse(JSON.parse(content))
-    if (
-      normalizeWorkspacePathKey(snapshot.column.workspacePath) ===
-      normalizeWorkspacePathKey(parsed.workspacePath)
-    ) {
-      return {
-        snapshot: {
-          ...snapshot,
-          column: normalizeClosedWorkspaceColumn(snapshot.column),
-        },
-        legacyEntryIds: [],
+  const candidates = new Set([
+    getClosedWorkspaceFilePath(parsed.workspacePath, dataDir),
+    getClosedWorkspaceFilePath(parsed.workspacePath, dataDir, true),
+  ])
+  for (const filePath of candidates) {
+    try {
+      const snapshot = closedWorkspaceSnapshotSchema.parse(JSON.parse(await readFile(filePath, 'utf8')))
+      if (normalizeWorkspacePathKey(snapshot.column.workspacePath) === normalizeWorkspacePathKey(parsed.workspacePath)) {
+        return {
+          snapshot: { ...snapshot, column: normalizeClosedWorkspaceColumn(snapshot.column) },
+          legacyEntryIds: [],
+        }
       }
+    } catch {
+      // 旧版无快照或快照不可读，继续尝试兼容路径与历史。
     }
-  } catch {
-    // Older versions have no closed-workspace sidecar. Fall through to the
-    // bounded history-batch inference so those chats can still be reopened.
   }
 
   // 症状：旧版没有 closed-workspace sidecar 时，普通“关闭/重开工作区”会
@@ -2996,7 +2993,7 @@ const loadPersistedSessionHistoryIndex = async (dataDir = getAppDataDir()): Prom
 const capSessionHistoryPerWorkspace = (entries: SessionHistoryEntry[]): SessionHistoryEntry[] => {
   const counts = new Map<string, number>()
   return entries.filter((entry) => {
-    const key = entry.workspacePath.toLowerCase()
+    const key = normalizeWorkspacePathKey(entry.workspacePath)
     const count = (counts.get(key) ?? 0) + 1
     counts.set(key, count)
     return count <= maxSessionHistoryPerWorkspace
@@ -3074,6 +3071,7 @@ const mergePersistedSessionHistory = async (state: AppState, dataDir: string): P
         ...entry,
         messageCount,
         messagesPreview: undefined,
+        archivedDraft: cachedEntry.archivedDraft,
         messages: cachedEntry.messages,
       }
     }),
@@ -3164,7 +3162,7 @@ const saveStateToDataDir = async (
   const hasRealContent =
     safeState.columns.some((col) =>
       Object.values(col.cards).some((card) => card.messages.length > 0),
-    ) || safeState.sessionHistory.some((entry) => getSessionHistoryMessageCount(entry) > 0) ||
+    ) || safeState.sessionHistory.some((entry) => !!entry.archivedDraft || getSessionHistoryMessageCount(entry) > 0) ||
     !!safeState.archivedDocks?.length
   if (!hasRealContent && !options.allowEmptyOverwrite) {
     const existing = await readFile(getStateFilePathForDir(dataDir), 'utf8').catch(error => {

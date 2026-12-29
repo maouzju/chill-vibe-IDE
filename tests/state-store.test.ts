@@ -144,6 +144,54 @@ describe('state-store persistence', () => {
     assert.equal(getFirstCard(await loadState())?.backgroundWorkPending, undefined)
   })
 
+  it('keeps case-sensitive snapshots separate and verifies legacy lowercase keys', async () => {
+    const {saveClosedWorkspaceSnapshot,loadClosedWorkspaceSnapshot} = await import('../server/state-store.ts')
+    const {createHash} = await import('node:crypto')
+    const upper = '/work/Repo'
+    const lower = '/work/repo'
+    const snapshot = (workspacePath:string) => ({
+      column:createDefaultState(workspacePath).columns[0]!,closeId:workspacePath,closedAt:new Date().toISOString(),
+    })
+    const read = async (workspacePath:string) => (await loadClosedWorkspaceSnapshot({workspacePath})).snapshot?.closeId
+    const old = path.join(tmpDir,'closed-workspaces')
+    await mkdir(old)
+    await writeFile(path.join(old,createHash('sha256').update(lower).digest('hex')+'.json'),JSON.stringify(snapshot(upper)))
+    assert.equal(await read(upper),upper)
+    assert.equal(await read(lower),undefined)
+    await saveClosedWorkspaceSnapshot(snapshot(lower))
+    assert.equal(await read(upper),upper)
+    await saveClosedWorkspaceSnapshot(snapshot(upper))
+    assert.equal(await read(lower),lower)
+    assert.equal(await read(upper+'/'),upper)
+  })
+
+  for (const sent of [false,true]) it('round trips unsent chat text, queue and images, sent=' + sent, async () => {
+    const {saveState,loadStateForRenderer,loadSessionHistoryEntry} = await import('../server/state-store.ts')
+    const {ideReducer} = await import('../src/state.ts')
+    const state = createDefaultState('D:/unsent')
+    const col = state.columns[0]!
+    const pane = getFirstPane(col.layout)
+    const card = getFirstCard(state)!
+    const image = {id:'draft.png',fileName:'a.png',sizeBytes:10,mimeType:'image/png' as const}
+    card.draft = 'private draft'
+    card.draftAttachments = [image]
+    card.queuedSends = [{id:'queued',prompt:'private deferred',attachments:[{...image,id:'q.png'}]}]
+    if (sent) card.messages = [{id:'1',role:'user',content:'sent',createdAt:new Date().toISOString()}]
+    const closed = ideReducer(state,{type:'closeTabs',columnId:col.id,paneId:pane.id,tabs:[{tabId:card.id,archiveEntryId:'draft-entry'}]})
+    await saveState(closed)
+    const preview = (await loadStateForRenderer()).state
+    assert.equal(preview.sessionHistory[0]?.id,'draft-entry')
+    assert.ok(!JSON.stringify(preview.sessionHistory).includes('private'))
+    await saveState(preview)
+    const {entry} = await loadSessionHistoryEntry({entryId:'draft-entry'})
+    const opened = ideReducer(preview,{type:'importExternalSession',columnId:col.id,paneId:pane.id,entry,cardId:'back'})
+    const back = opened.columns[0]!.cards.back!
+    assert.equal(back.draft,'private draft\n\nprivate deferred')
+    assert.deepEqual(back.draftAttachments.map(a=>a.id),['draft.png','q.png'])
+    assert.deepEqual(back.queuedSends,[])
+    assert.equal(back.messages.length,Number(sent))
+  })
+
   it('round-trips the last closed workspace tab and pane snapshot through a sidecar', async () => {
     const { saveClosedWorkspaceSnapshot, loadClosedWorkspaceSnapshot } = await import('../server/state-store.ts')
     const state = createDefaultState('D:/closed-workspace')

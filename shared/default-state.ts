@@ -1,3 +1,4 @@
+import { normalizeWorkspaceRoot } from './workspace-path-key.js'
 import type {
   AppLanguage,
   AppFontFamily,
@@ -2055,15 +2056,16 @@ export const archiveCardToHistory = (
 
 export const archiveCardsToHistory = (
   history: SessionHistoryEntry[] | undefined,
-  cards: readonly { card: ChatCard; entryId?: string }[],
+  cards: readonly { card: ChatCard; entryId?: string; includeDraft?: boolean }[],
   workspacePath: string,
   workspaceCloseId?: string,
   language: AppLanguage = defaultAppLanguage,
 ) => {
   const entries: SessionHistoryEntry[] = []
   const entryIds = new Map<string, string>()
-  for (const { card, entryId } of cards) {
-    const entry = createSessionHistoryEntry(card, workspacePath, now(), workspaceCloseId, language, entryId)
+  for (const { card, entryId, includeDraft } of cards) {
+    const entry = createSessionHistoryEntry(card, workspacePath, now(), workspaceCloseId, language, entryId,
+      includeDraft ? getUnsentDraftForHistory(card) : undefined)
     if (!entry) continue
     entries.push(entry)
     entryIds.set(card.id, entry.id)
@@ -2079,12 +2081,12 @@ const prependSessionHistoryEntries = (
 ) => {
   const base = history ?? []
   if (!entries.length) return base
-  const workspacePath = entries[0]!.workspacePath.toLowerCase()
+  const workspacePath = normalizeWorkspaceRoot(entries[0]!.workspacePath)
   const updated = [...entries, ...base]
 
   let count = 0
   return updated.filter((e) => {
-    if (e.workspacePath.toLowerCase() !== workspacePath) {
+    if (normalizeWorkspaceRoot(e.workspacePath) !== workspacePath) {
       return true
     }
     count += 1
@@ -2102,6 +2104,15 @@ export const restoredHistoryDraft = (entry: SessionHistoryEntry) => {
   }
 }
 
+// 关闭后的延后消息只恢复为可编辑的草稿，避免重开会话就派发旧指令。
+const getUnsentDraftForHistory = (card: ChatCard): SessionHistoryEntry['archivedDraft'] => {
+  if (isToolCardModel(card.model)) return
+  const parts = [{ prompt: card.draft, attachments: card.draftAttachments }, ...(card.queuedSends ?? [])]
+  const prompt = parts.map(part => part.prompt).filter(Boolean).join('\n\n')
+  const attachments = parts.flatMap(part => part.attachments ?? [])
+  if (prompt || attachments.length) return { prompt, attachments }
+}
+
 const getPendingWakeForHistory = (card: ChatCard): SessionHistoryEntry['pendingWake'] => {
   const queue = card.wakeTimerQueuedSends ?? []
   const prompt = queue.map((request) => request.prompt.trim()).filter(Boolean).join('\n\n')
@@ -2116,9 +2127,10 @@ export const createSessionHistoryEntry = (
   workspaceCloseId?: string,
   language: AppLanguage = defaultAppLanguage,
   entryId?: string,
+  archivedDraft?: SessionHistoryEntry['archivedDraft'],
 ): SessionHistoryEntry | null => {
   const pendingWake = getPendingWakeForHistory(card)
-  if (card.messages.length === 0 && !pendingWake) {
+  if (card.messages.length === 0 && !pendingWake && !archivedDraft) {
     return null
   }
 
@@ -2137,6 +2149,7 @@ export const createSessionHistoryEntry = (
       (pendingWake ? (language === 'en' ? 'Pending wake message' : '待唤醒消息') : '') ||
       getLocaleText(language).newChat,
     pendingWake,
+    ...(archivedDraft ? { archivedDraft } : {}),
     // 重开会生成新卡，保留派发来源，但不把旧父卡 ID 接到新会话上。
     ...(isAgentSession(card) ? { spawnedByAgent: true } : {}),
     ...(card.repeatLoopBatch ? { repeatLoopBatch: card.repeatLoopBatch } : {}),
@@ -2168,7 +2181,7 @@ const matchesCrashArchivedEntry = (
   card: ChatCard,
   workspacePath: string,
 ) => {
-  if (entry.workspacePath.toLowerCase() !== workspacePath.toLowerCase()) {
+  if (normalizeWorkspaceRoot(entry.workspacePath) !== normalizeWorkspaceRoot(workspacePath)) {
     return false
   }
 

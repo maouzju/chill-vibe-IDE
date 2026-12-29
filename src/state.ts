@@ -56,6 +56,7 @@ import {
 } from '../shared/models'
 import {
   getWorkspaceEntryBaseName,
+  normalizeWorkspaceRoot as normalizeWorkspacePathKey,
   isSameWorkspacePath,
   remapWorkspaceEntryPath,
 } from './workspace-entry-remap'
@@ -1691,7 +1692,7 @@ const redistributeWidthsAfterColumnRemoval = (columns: BoardColumn[], removedCol
 
 const archiveChats = (
   state: AppState,
-  cards: readonly { card: ChatCard; entryId?: string }[],
+  cards: readonly { card: ChatCard; entryId?: string; includeDraft?: boolean }[],
   workspacePath: string,
   workspaceCloseId?: string,
 ) => {
@@ -2182,7 +2183,6 @@ const restoreLegacyClosedWorkspaceToColumn = (
   }
 }
 
-const normalizeWorkspacePathKey = (workspacePath: string) => workspacePath.trim().toLowerCase()
 
 const rebaseSessionHistoryWorkspacePath = (
   history: SessionHistoryEntry[],
@@ -2247,7 +2247,7 @@ const insertCardIntoColumn = (
   })
 
 const findBestRestoreColumnId = (state: AppState, entry: SessionHistoryEntry) =>
-  state.columns.find((column) => column.workspacePath.toLowerCase() === entry.workspacePath.toLowerCase())?.id
+  state.columns.find((column) => isSameWorkspacePath(column.workspacePath, entry.workspacePath))?.id
   ?? state.columns[0]?.id
 
 const rebindCardToColumn = (
@@ -3241,7 +3241,7 @@ const ideReducerCore = (state: AppState, action: IdeAction): AppState => {
         const card = column.cards[tabId]
         if (!card || !remaining.delete(tabId)) continue
         removed.add(tabId)
-        closing.push({ card, entryId: archiveEntryId })
+        closing.push({ card, entryId: archiveEntryId, includeDraft: true })
       }
       if (!removed.size) return state
 

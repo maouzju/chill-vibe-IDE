@@ -1,3 +1,6 @@
+import { normalizeWorkspaceRoot } from '../shared/workspace-path-key'
+export { normalizeWorkspaceRoot } from '../shared/workspace-path-key'
+
 // Pure helpers for "a workspace entry was renamed / moved" bookkeeping.
 // FileTreeCard announces the move once, then App remaps editor tab paths
 // (reducer) and the text-editor model cache with exactly the same rules, so
@@ -29,11 +32,6 @@ const normalizeWorkspaceRelativePath = (value: string) => {
   }
 
   return normalized.replace(/\/+$/, '')
-}
-
-export const normalizeWorkspaceRoot = (path: string) => {
-  const value = path.trim().replaceAll('\\', '/').replace(/\/+$/, '')
-  return /^[A-Za-z]:|^\/\//.test(value) ? value.toLowerCase() : value
 }
 
 export const isSameWorkspacePath = (left: string, right: string) => {

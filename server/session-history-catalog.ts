@@ -810,13 +810,12 @@ export const listInternalSessionHistory = async ({
     entries.sort((a, b) => b.archivedAt.localeCompare(a.archivedAt))
     return { entries, total: idleOnly ? entries.length : files.length, maintenance: await getMaintenanceStatus(dataDir) }
   }
-  const normalizedWorkspace = normalizePath(workspacePath)
   const normalizedQuery = query.trim().toLocaleLowerCase()
   const hashes = queryHashes(normalizedQuery)
   const visible = (entry: SessionHistoryEntry) => {
     const key = sessionKey(entry.provider, entry.sessionId)
     return (includeArchived || (!entry.id.startsWith('idle-') && !explicitIds.has(entry.id))) &&
-      normalizePath(entry.workspacePath) === normalizedWorkspace &&
+      sameArchiveProject(entry.workspacePath, workspacePath) &&
       !hiddenIds.has(entry.id) && !(key && hiddenSessions.has(key))
   }
   const candidates: SessionHistoryResult[] = []
@@ -875,7 +874,7 @@ export const listInternalSessionHistory = async ({
           })
         }
         if (!visible(summary) || raw.id !== summary.id || typeof raw.workspacePath !== 'string' ||
-          normalizePath(raw.workspacePath) !== normalizedWorkspace) continue
+          !sameArchiveProject(raw.workspacePath, workspacePath)) continue
         const hit = Array.isArray(raw.messages) ? findSessionHistoryHit(raw.messages, normalizedQuery) : undefined
         if (result) {
           if (hit) result.hit = hit

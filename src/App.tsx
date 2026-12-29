@@ -58,7 +58,6 @@ import {
   DEFAULT_CLAUDE_MODEL,
   DEFAULT_CODEX_MODEL,
   DEFAULT_GEMINI_MODEL,
-  AUTOMATIONBOARD_TOOL_MODEL,
   FILETREE_TOOL_MODEL,
   IMAGEEDITOR_TOOL_MODEL,
   MODEL_PICKER_HIDDEN_TOOL_MODELS,
@@ -476,7 +475,7 @@ import {
 import { getAutoReadCardIdsForVisiblePanes, shouldMarkCardUnreadOnStreamDone } from './components/pane-read-state'
 import { clearFileTreeCacheForCard } from './components/tool-card-state'
 import { evictTextEditorModel, retargetTextEditorPaths } from './components/text-editor-model-cache'
-import { isSameWorkspacePath, WORKSPACE_ENTRY_MOVED_EVENT, type WorkspaceEntryMovedDetail } from './workspace-entry-remap'
+import { normalizeWorkspaceRoot as normalizeWorkspaceHistoryKey, isSameWorkspacePath, WORKSPACE_ENTRY_MOVED_EVENT, type WorkspaceEntryMovedDetail } from './workspace-entry-remap'
 import { setPendingEditorReveal } from './components/text-editor-reveal'
 import { resolveExistingWorkspaceFilePath } from './components/workspace-file-fallback'
 import {
@@ -633,7 +632,6 @@ const prepareRepeatLoop = (
   return { step, action }
 }
 
-const normalizeWorkspaceHistoryKey = (workspacePath: string) => workspacePath.trim().toLowerCase()
 const findSessionRestoreColumnId = (state: AppState, entry: Pick<SessionHistoryEntry, 'workspacePath'>) =>
   state.columns.find(
     (column) => normalizeWorkspaceHistoryKey(column.workspacePath) === normalizeWorkspaceHistoryKey(entry.workspacePath),
@@ -10224,12 +10222,8 @@ function App() {
     }
     if (!closing.length) return
 
-    // Ctrl+W 不触发失焦。看板在 closeTabs 里交还给工作区，卸载回调再提交时卡已经不在。
-    for (const id of closing) {
-      if (column.cards[id]?.model === AUTOMATIONBOARD_TOOL_MODEL) {
-        window.dispatchEvent(new Event(collectCardDraftEvent(id)))
-      }
-    }
+    // Ctrl+W 不触发失焦。卸载后卡已移除，归档必须先收齐输入框的最后一笔。
+    for (const id of closing) window.dispatchEvent(new Event(collectCardDraftEvent(id)))
     discardRuntimeQueues(closing)
     const stopping = closing.map(id => closeStream(id, true))
     const tabs = closing.map(tabId => {

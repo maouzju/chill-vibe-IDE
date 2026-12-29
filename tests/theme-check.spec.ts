@@ -12174,7 +12174,8 @@ test.describe('desktop application updates', () => {
         api.getAppVersion = async () => '0.22.45'
         api.checkForUpdate = async () => {
           const latestVersion = localStorage.getItem('mock-release') ?? '0.22.46'
-          return { hasUpdate: true, latestVersion, assetUrl: latestVersion }
+          return { hasUpdate: true, latestVersion, assetUrl: latestVersion,
+            releaseNotes: 'v' + latestVersion + '\n\n- 会话中可直接试听音频、播放视频，支持本地流拖动与暂停切换\n- 上翻聊天后保留阅读位置，内容收起时不再误恢复跟随\n- 修正聊天刚打开时向上滚动即停止延迟吸底的问题，兼容缩放取整' }
         }
         api.downloadUpdate = async url => {
           sessionStorage.setItem('downloads', String(Number(sessionStorage.getItem('downloads')) + 1))
@@ -12186,7 +12187,13 @@ test.describe('desktop application updates', () => {
       await page.goto(appUrl)
       const notice = page.locator('.app-update-notice')
       await expect(notice).toContainText('0.22.46', { timeout: 10000 })
+      await expect(notice).toContainText('会话中可直接试听音频')
       await expect(notice).toHaveScreenshot(`app-update-notice-${theme}.png`)
+      await notice.getByRole('button', { name: '下次空闲时自动更新' }).click()
+      await expect(notice).toContainText('自动更新并重启')
+      await page.mouse.move(0, 0)
+      await expect(notice).toHaveScreenshot(`app-update-scheduled-${theme}.png`)
+      await notice.getByRole('button', { name: '取消预约' }).click()
       await notice.getByRole('button', { name: '不再提醒此版本' }).click()
       await expect(notice).toHaveCount(0)
       await page.reload()
@@ -12201,6 +12208,10 @@ test.describe('desktop application updates', () => {
       const toggle = page.getByRole('checkbox', { name: '有新版本时提醒我' })
       await expect(toggle).toBeVisible()
       await expect(page.locator('#settings-item-update')).toHaveScreenshot(`app-update-settings-${theme}.png`)
+      await expect(page.locator('#settings-item-update')).toContainText('兼容缩放取整')
+      const settings = page.locator('#settings-item-update')
+      await settings.getByRole('button', { name: '下次空闲时自动更新' }).click()
+      await settings.getByRole('button', { name: '取消预约' }).click()
       await toggle.uncheck()
       await page.evaluate(() => localStorage.setItem('mock-release', '0.22.48'))
       await page.reload()
@@ -12208,6 +12219,95 @@ test.describe('desktop application updates', () => {
       await expect(notice).toHaveCount(0)
     })
   }
+
+  test('app update waits for inactivity, allows cancellation and installs once', async ({ page }) => {
+    await mockAppApis(page, { state: createAgentPendingState('dark') })
+    await page.clock.install()
+    await page.addInitScript(() => {
+      const api = window.electronAPI!
+      api.getAppVersion = async () => '1.0.0'
+      api.onUpdateDownloadProgress = () => () => {}
+      api.checkForUpdate = async () => ({
+        hasUpdate: true, latestVersion: '1.1.0', assetUrl: 'next.zip', downloadedPath: 'verified.zip',
+      })
+      api.installUpdate = async path => { sessionStorage.setItem('installs', (sessionStorage.getItem('installs') ?? '') + path) }
+    })
+    await page.goto(appUrl)
+    const notice = page.locator('.app-update-notice')
+    const schedule = notice.getByRole('button', { name: '下次空闲时自动更新' })
+    const installed = () => page.evaluate(() => sessionStorage.getItem('installs'))
+    await schedule.click({ timeout: 10000 })
+    await notice.getByRole('button', { name: '取消预约' }).click()
+    await page.clock.fastForward(70000)
+    expect(await installed()).toBeNull()
+    await schedule.click()
+    await page.clock.fastForward(90000)
+    expect(await installed()).toBeNull()
+    await page.getByRole('button', { name: '标为已完成' }).click()
+    await page.clock.fastForward(50000)
+    await page.keyboard.press('Shift')
+    await page.clock.fastForward(20000)
+    expect(await installed()).toBeNull()
+    await page.evaluate(() => {
+      const api = window.electronAPI!
+      const save = api.saveState!
+      api.saveState = async state => {
+        api.saveState = save
+        await save(state)
+        window.dispatchEvent(new Event('input'))
+        sessionStorage.setItem('resumed', 'true')
+      }
+    })
+    await page.clock.fastForward(45000)
+    await expect.poll(() => page.evaluate(() => sessionStorage.getItem('resumed'))).toBe('true')
+    expect(await installed()).toBeNull()
+    await page.evaluate(() => {
+      const api = window.electronAPI!
+      const save = api.saveState!
+      api.saveState = async () => {
+        api.saveState = save
+        sessionStorage.setItem('saveFailed', 'true')
+        throw new Error('disk full')
+      }
+    })
+    await page.clock.fastForward(65000)
+    await expect.poll(() => page.evaluate(() => sessionStorage.getItem('saveFailed'))).toBe('true')
+    expect(await installed()).toBeNull()
+    await page.clock.fastForward(65000)
+    await expect.poll(installed).toBe('verified.zip')
+    await page.clock.fastForward(70000)
+    expect(await installed()).toBe('verified.zip')
+  })
+
+  test('idle install waits for background work and never transfers to another version', async ({ page }) => {
+    await mockAppApis(page, { state: createAgentPendingState('dark') })
+    await page.clock.install()
+    await page.addInitScript(() => {
+      const api = window.electronAPI!
+      api.getAppVersion = async () => '1.0.0'
+      api.onUpdateDownloadProgress = () => () => {}
+      api.checkForUpdate = async () => {
+        const latestVersion = sessionStorage.getItem('version') ?? '1.1.0'
+        return { hasUpdate: true, latestVersion, assetUrl: latestVersion, downloadedPath: latestVersion }
+      }
+      api.installUpdate = async path => { sessionStorage.setItem('install', path) }
+    })
+    await page.goto(appUrl)
+    const notice = page.locator('.app-update-notice')
+    await expect(notice).toContainText('暂无更新说明')
+    await notice.getByRole('button', { name: '下次空闲时自动更新' }).click()
+    await page.clock.fastForward(90000)
+    expect(await page.evaluate(() => sessionStorage.getItem('install'))).toBeNull()
+    await notice.getByRole('button', { name: '查看更新' }).click()
+    const settings = page.locator('#settings-item-update')
+    await expect(settings.getByRole('button', { name: '取消预约' })).toBeVisible()
+    await page.evaluate(() => sessionStorage.setItem('version', '1.2.0'))
+    await settings.getByRole('button', { name: '检查更新' }).click()
+    await expect(settings).toContainText('1.2.0')
+    await expect(settings.getByRole('button', { name: '下次空闲时自动更新' })).toBeVisible()
+    await page.clock.fastForward(90000)
+    expect(await page.evaluate(() => sessionStorage.getItem('install'))).toBeNull()
+  })
 
   test('app update ignores same and older versions and reuses a verified newer package', async ({ page }) => {
     await mockAppApis(page)
@@ -12241,7 +12341,7 @@ test.describe('desktop application updates', () => {
     }
     await expect(notice).toContainText('1.2.4')
     expect(await page.evaluate(() => sessionStorage.getItem('download'))).toBeNull()
-    await notice.getByRole('button').first().click()
+    await notice.getByRole('button', { name: /查看更新|View update/i }).click()
     const settings = page.locator('#settings-item-update')
     await page.evaluate(() => localStorage.setItem('missing', '1'))
     await settings.getByRole('button', { name: /检查更新|Check for Updates/i }).click()
@@ -12279,7 +12379,7 @@ test.describe('desktop application updates', () => {
     await expect(notice).toHaveCount(0)
     await page.clock.setSystemTime(new Date(Date.now() + 5 * 3600000))
     await page.evaluate(() => window.dispatchEvent(new Event('focus')))
-    await notice.getByRole('button').first().click()
+    await notice.getByRole('button', { name: /查看更新|View update/i }).click()
     const install = page.locator('#settings-item-update .is-ready button')
     await expect(install).toBeVisible()
     for (const count of ['3', '4']) {

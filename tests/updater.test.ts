@@ -386,10 +386,11 @@ describe('更新检查的官方页面回退', () => {
         calls.push(url)
         assert.ok(options.signal instanceof AbortSignal)
         if (calls.length === 1) return response('{"message":"API rate limit exceeded"}', url, 403)
-        if (calls.length === 2) return response(lazyPage, pageUrl)
+        if (calls.length === 2) return response(lazyPage + '<div class="markdown-body my-3"><p>v0.20.19</p><ul><li>支持音频 &amp; 视频</li></ul></div>', pageUrl)
         return response(assetsHtml, url)
       },
     })
+    assert.equal(result.releaseNotes, 'v0.20.19\n支持音频 & 视频')
     assert.deepEqual(calls, [updaterCore.GITHUB_API_URL, `${base}/releases/latest`, `${base}/releases/expanded_assets/v0.20.19`])
     assert.equal(result.latestVersion, '0.20.19')
     assert.equal(result.assetUrl, `https://github.com${zipPath}`)

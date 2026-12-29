@@ -77,7 +77,12 @@ export function parseReleasePageHtml(html: string, pageUrl: string): GitHubRelea
       // 不跟随格式异常的附件链接。
     }
   }
-  return { tag_name: tag, html_url: page.toString(), assets }
+  // Only the release body is user-facing. Never render the page or follow links from it.
+  const notes = html.match(/<div\b[^>]*\bclass="[^"]*\bmarkdown-body\b[^"]*"[^>]*>([\s\S]*?)<\/div>/i)?.[1]
+  const body = notes?.replace(/<\/(?:li|p|h[1-6])>|<br\s*\/?>/gi, '\n')
+    .replace(/<[^>]*>/g, '').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').trim()
+  return { tag_name: tag, html_url: page.toString(), assets, ...(body ? { body } : {}) }
 }
 
 export type DownloadedAssetKind = 'zip' | 'installer' | 'disk-image' | 'unknown'
@@ -154,7 +159,7 @@ export async function checkForUpdateWithFallback({
   } catch (apiError) {
     try {
       const response = await request(GITHUB_RELEASE_PAGE_URL, 'text/html')
-      let release = parseReleasePageHtml(response.text, response.url)
+      const release = parseReleasePageHtml(response.text, response.url)
       if (!release) throw new Error('Could not identify the latest stable GitHub release.')
       const parsed = parseReleaseResponse(release, currentVersion, platform)
       if (!parsed.hasUpdate || parsed.assetUrl) return parsed
@@ -162,7 +167,7 @@ export async function checkForUpdateWithFallback({
       const assetsUrl = `https://github.com/${GITHUB_REPO}/releases/expanded_assets/${release.tag_name}`
       const assets = await request(assetsUrl, 'text/html')
       if (assets.url && assets.url !== assetsUrl) throw new Error('Unexpected GitHub release assets redirect.')
-      release = parseReleasePageHtml(assets.text, release.html_url!)!
+      release.assets = parseReleasePageHtml(assets.text, release.html_url!)!.assets
       return parseReleaseResponse(release, currentVersion, platform)
     } catch (fallbackError) {
       return {

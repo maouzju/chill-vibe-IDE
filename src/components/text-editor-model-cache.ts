@@ -5,6 +5,7 @@
 import { isSameWorkspacePath, remapWorkspaceEntryPath } from '../workspace-entry-remap'
 
 type CacheableModel = {
+  getValue?(): string
   dispose(): void
   isDisposed(): boolean
 }
@@ -36,6 +37,13 @@ export type TextEditorModelCacheEntry<
 export const TEXT_EDITOR_MODEL_CACHE_LIMIT = 12
 
 const modelCache = new Map<string, TextEditorModelCacheEntry>()
+export const hasUnsavedCachedText = () => {
+  for (const { model, savedContent } of modelCache.values()) {
+    if (!model.isDisposed() && model.getValue?.() !== savedContent) return true
+  }
+  return false
+}
+
 const cacheKeySeparator = '\0'
 
 export const getTextEditorModelCacheKey = (workspacePath: string, filePath: string) =>

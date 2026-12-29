@@ -1148,7 +1148,7 @@ const TextEditorCardInner = ({ workspacePath, filePath, language }: TextEditorCa
             </button>
           ) : null}
           {copyFileButton}
-          <span className="text-editor-status">
+          <span className="text-editor-status" data-unsaved={isDirty || saving || saveFailed || undefined}>
             {saving ? (
               text.saving
             ) : saveFailed ? (

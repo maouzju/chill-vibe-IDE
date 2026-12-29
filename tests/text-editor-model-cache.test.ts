@@ -243,3 +243,14 @@ test('clear disposes every cached model', () => {
   assert.equal(first.model.isDisposed(), true)
   assert.equal(second.model.isDisposed(), true)
 })
+
+test('idle update must wait for unsaved buffers parked in another tab', () => {
+  clearTextEditorModelCache()
+  let content = 'unsaved'
+  const model = { ...makeModel(), getValue: () => content }
+  cacheTextEditorModel('parked', { ...makeEntry(), model })
+  assert.equal(modelCache.hasUnsavedCachedText(), true)
+  content = 'saved'
+  assert.equal(modelCache.hasUnsavedCachedText(), false)
+  clearTextEditorModelCache()
+})

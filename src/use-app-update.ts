@@ -1,5 +1,5 @@
 import { isNewerVersion } from '../shared/update-version'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   checkForUpdate, downloadUpdate, getAppVersion, installUpdate, onUpdateDownloadProgress,
   type UpdateCheckResult,
@@ -28,6 +28,13 @@ function savePreference(key: string, value: string) {
 }
 
 type Status = 'idle' | 'checking' | 'downloading' | 'ready' | 'installing' | 'no-update' | 'error'
+
+function updateHighlights(notes?: string) {
+  return (notes ?? '').slice(0, 32000).split(/\r?\n/)
+    .map(line => line.trim().replace(/^(?:#{1,6}|[-*+]|\d+[.)])\s+/, '')
+      .replace(/\*\*|`/g, '').replace(/!?\[([^\]]*)\]\([^)]+\)/g, '$1').trim())
+    .filter(line => line && !/^(?:v?\d+\.\d+\.\d+|更新内容|更新说明|What's Changed|Full Changelog:.*)$/i.test(line))
+}
 
 export function useAppUpdate() {
   const [appVersion, setAppVersion] = useState('')
@@ -111,6 +118,7 @@ export function useAppUpdate() {
   const version = updateResult?.hasUpdate && updateResult.assetUrl && !updateResult.error
     ? updateResult.latestVersion : undefined
   return {
+    highlights: useMemo(() => updateHighlights(updateResult?.releaseNotes), [updateResult?.releaseNotes]),
     canCheckForUpdates, appVersion, updateStatus, updateResult, downloadProgress, updateDownloadError, remindersEnabled,
     reminderVersion: remindersEnabled && version !== dismissed && updateStatus !== 'installing' ? version : undefined,
     dismissReminder() {

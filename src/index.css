@@ -21200,12 +21200,14 @@ body.is-col-resizing .automation-board-lane-resize-handle::after {
   top: 112px;
   right: 16px;
   z-index: 39;
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  width: 376px;
   align-items: center;
   gap: 8px;
   max-width: calc(100vw - 32px);
   box-sizing: border-box;
-  padding: 8px 8px 8px 16px;
+  padding: 10px 12px 12px 16px;
   background: var(--surface-1);
   color: var(--text);
   border: 1px solid var(--border);
@@ -21213,6 +21215,61 @@ body.is-col-resizing .automation-board-lane-resize-handle::after {
   box-shadow: var(--shadow-md);
   font-size: 13px;
   overflow-wrap: anywhere;
+}
+
+.update-notes,
+.update-idle-hint {
+  grid-column: 1 / -1;
+  color: var(--text-secondary);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.update-notes ul {
+  margin: 0;
+  padding-inline-start: 1.3em;
+}
+
+.update-notes li + li {
+  margin-top: 4px;
+}
+
+.settings-section .update-notes {
+  margin-top: 12px;
+  max-height: 30vh;
+  overflow: auto;
+}
+
+.app-update-notice .update-notes li {
+  position: relative;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  padding-left: 13px;
+  text-wrap: pretty;
+  overflow: hidden;
+}
+
+.app-update-notice .update-notes li::before {
+  content: '•';
+  position: absolute;
+  left: 1px;
+}
+
+.app-update-notice .update-notes ul {
+  padding: 0;
+}
+
+.update-notice-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-left: -6px;
+}
+
+.app-update-notice .update-notice-actions button:first-child {
+  background: var(--accent-soft);
 }
 
 .app-update-notice:has(~ .cli-reminder) {
@@ -21230,7 +21287,7 @@ body.is-col-resizing .automation-board-lane-resize-handle::after {
   cursor: pointer;
 }
 
-.app-update-notice button:last-child {
+.app-update-notice .update-dismiss {
   color: var(--text-secondary);
   font-size: 18px;
   line-height: 20px;

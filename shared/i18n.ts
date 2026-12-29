@@ -698,6 +698,10 @@ type LocaleText = {
   imageGenerated: string
   updateDesktopOnly: string
   updateReminderToggle: string
+  updateSchedule: string
+  updateCancel: string
+  updateIdleHint: string
+  updateNoNotes: string
   updateView: string
   updateDismiss: string
   updateChecking: string
@@ -1497,12 +1501,16 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
     imageGenerated: '已生成图片',
     updateDesktopOnly: '请在桌面端检查和安装更新。',
     updateReminderToggle: '有新版本时提醒我',
+    updateSchedule: '下次空闲时自动更新',
+    updateCancel: '取消预约',
+    updateIdleHint: '任务结束且 1 分钟无操作后，自动更新并重启。',
+    updateNoNotes: '此版本暂无更新说明。',
     updateView: '查看更新',
     updateDismiss: '不再提醒此版本',
     updateChecking: '正在检查更新...',
     updateAvailable: (version) => `发现新版本 ${version}`,
     updateDownloading: (percent) => `正在下载更新... ${percent}%`,
-    updateReady: (version) => `新版本 ${version} 已下载完成，点击后将自动替换当前应用目录并重启。`,
+    updateReady: (version) => `新版本 ${version} 已下载完成。`,
     updateInstalling: '正在替换应用文件并重启，请不要重复点击。',
     updateInstallNow: '更新并重启',
     updateCheckNow: '检查更新',
@@ -2326,13 +2334,17 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
     imageGenerated: 'Image generated',
     updateDesktopOnly: 'Open the desktop app to check for and install updates.',
     updateReminderToggle: 'Notify me about new versions',
+    updateSchedule: 'Update when idle',
+    updateCancel: 'Cancel scheduled update',
+    updateIdleHint: 'After tasks finish and 1 minute of inactivity, the app will update and restart.',
+    updateNoNotes: 'No release notes for this version.',
     updateView: 'View update',
     updateDismiss: 'Dismiss this version',
     updateChecking: 'Checking for updates...',
     updateAvailable: (version) => `Version ${version} is available`,
     updateDownloading: (percent) => `Downloading update... ${percent}%`,
     updateReady: (version) =>
-      `Version ${version} is ready. Chill Vibe will replace the local app folder and restart automatically.`,
+      `Version ${version} is ready.`,
     updateInstalling: 'Replacing app files and restarting. Please do not click again.',
     updateInstallNow: 'Update and Restart',
     updateCheckNow: 'Check for Updates',

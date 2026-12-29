@@ -1,3 +1,5 @@
+import { useIdleUpdate } from './use-idle-update'
+import { hasUnsavedCachedText } from './components/text-editor-model-cache'
 import { useAppUpdate } from './use-app-update'
 import { archiveCopy, reflectionCopy } from '../shared/i18n'
 import { applyClaudeAgentStatusPush } from '../shared/claude-agent-push'
@@ -1092,7 +1094,7 @@ function App() {
   const {
     canCheckForUpdates, appVersion, updateStatus, updateResult, downloadProgress, updateDownloadError,
     handleCheckForUpdate, handleInstallUpdate, reminderVersion, dismissReminder,
-    remindersEnabled, setRemindersEnabled,
+    remindersEnabled, setRemindersEnabled, highlights,
   } = useAppUpdate()
   const [codexFastModeDialogOpen, setCodexFastModeDialogOpen] = useState(false)
   const [remoteMonitorDialogOpen, setRemoteMonitorDialogOpen] = useState(false)
@@ -1888,6 +1890,7 @@ function App() {
 
   const {
     persistImmediately,
+    flushPendingState,
     persistQueued,
     lastSavedSnapshot,
     lastQueuedSnapshot,
@@ -10356,6 +10359,31 @@ function App() {
     !!queuedSendRequestsRef.current.get(id)?.length || stopCompletionFallbackTimersRef.current.has(id) ||
     confidentCloseTimersRef.current.has(id), [])
 
+  const updateTarget = updateResult?.hasUpdate && updateResult.assetUrl &&
+    (updateStatus === 'ready' || updateStatus === 'downloading' || updateStatus === 'checking')
+    ? JSON.stringify([updateResult.latestVersion, updateResult.assetUrl, updateResult.assetDigest]) : undefined
+  const { scheduled, toggle: toggleIdleUpdate } = useIdleUpdate({
+    target: updateTarget,
+    ready: updateStatus === 'ready',
+    isBusy: () => {
+      if (loadStatus !== 'ready' || startupRecovery || recentCrashRecovery || interruptedSessionRecovery ||
+        onboardingOpen || pendingTurnStartsRef.current.size || document.querySelector('.text-editor-status[data-unsaved]')) return true
+      const cards = appStateRef.current.columns.flatMap(column => Object.values(column.cards))
+      return !isAllAgentWorkComplete({
+        activeStreamCount: activeStreamsRef.current.size,
+        queuedSendCount: queuedSendRequestsRef.current.size,
+        cards,
+      }) || cards.some(card => hasPendingChatWork(card.id))
+    },
+    save: async () => {
+      if (hasUnsavedCachedText()) return false
+      flushPendingState()
+      const state = appStateRef.current
+      return await persistImmediately(state) && state === appStateRef.current && !hasUnsavedCachedText()
+    },
+    install: handleInstallUpdate,
+  })
+
   const readIdleArchiveState = useCallback(() => appStateRef.current, [])
   const idleArchive = useIdleArchive({
     state: appState, read: readIdleArchiveState, blocked: hasPendingChatWork,
@@ -14163,6 +14191,12 @@ function App() {
           </div>
         )}
 
+        {updateTarget ? (
+          <div className="update-notes">
+            {highlights.length ? <ul>{highlights.map((line, i) => <li key={i}>{line}</li>)}</ul> : text.updateNoNotes}
+          </div>
+        ) : null}
+
         {updateStatus === 'checking' ? (
           <div className="update-banner is-checking" role="status">
             <span>{text.updateChecking}</span>
@@ -14212,7 +14246,13 @@ function App() {
           </div>
         ) : null}
 
+        {scheduled && <p className="settings-note" role="status">{text.updateIdleHint}</p>}
         <div className="settings-actions">
+          {updateTarget && (
+            <AppButton type="button" onClick={toggleIdleUpdate} title={text.updateIdleHint}>
+              {scheduled ? text.updateCancel : text.updateSchedule}
+            </AppButton>
+          )}
           <AppButton
             type="button"
             disabled={!canCheckForUpdates || updateStatus === 'checking' || updateStatus === 'downloading' || updateStatus === 'installing'}
@@ -15577,14 +15617,25 @@ function App() {
 
       {reminderVersion && !settingsOpen && !onboardingOpen && (
         <aside className="app-update-notice" role="status">
-          <span>{text.updateAvailable(reminderVersion)}</span>
-          <button type="button" onClick={() => {
-            dismissReminder()
-            setActiveTopTab('settings')
-            focusSettingsItem('update')
-          }}>{text.updateView}</button>
-          <button type="button" aria-label={text.updateDismiss} title={text.updateDismiss}
+          <strong>{text.updateAvailable(reminderVersion)}</strong>
+          <button className="update-dismiss" type="button" aria-label={text.updateDismiss} title={text.updateDismiss}
             onClick={dismissReminder}>×</button>
+          <div className="update-notes">
+            {highlights.length ? <ul>{highlights.slice(0, 2).map((line, i) => <li key={i}>{line}</li>)}</ul> : text.updateNoNotes}
+          </div>
+          {scheduled && <div className="update-idle-hint">{text.updateIdleHint}</div>}
+          <div className="update-notice-actions">
+            {updateTarget && (
+              <button type="button" onClick={toggleIdleUpdate} title={text.updateIdleHint}>
+                {scheduled ? text.updateCancel : text.updateSchedule}
+              </button>
+            )}
+            <button type="button" onClick={() => {
+              dismissReminder()
+              setActiveTopTab('settings')
+              focusSettingsItem('update')
+            }}>{text.updateView}</button>
+          </div>
         </aside>
       )}
       {activeTab === 'ambience' && !onboardingOpen && cliCompatStatus && (

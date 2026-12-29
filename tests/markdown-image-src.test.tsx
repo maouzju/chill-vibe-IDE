@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { mkdtemp, writeFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { serveChatMedia } from '../electron/chat-media.ts'
+import { chatMediaSource } from '../shared/chat-media.ts'
 import * as React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
@@ -163,4 +168,36 @@ test('resolveLocalImageRequestTarget rejects malformed or empty requests', () =>
   assert.equal(resolveLocalImageRequestTarget('not a url'), null)
   assert.equal(resolveLocalImageRequestTarget(`${localImageScheme}://local/?src=`), null)
   assert.equal(resolveLocalImageRequestTarget(`${localImageScheme}://local/`), null)
+})
+
+test('chat plays linked and embedded media inline without loading history or changing code samples', () => {
+  const html = renderMarkdownHtml('[试听](C:/Users/demo/音效/提示.WAV) ![片段](clip.webm) [网络](https://example.org/a.mp3?v=1) `out/test.ogg`', 'D:/work')
+  assert.doesNotMatch(renderMarkdownHtml('`ffmpeg -i voice.wav output.mp3`'), /<audio /)
+  assert.equal(renderMarkdownHtml('[`take.mp3`](take.mp3)').match(/<audio /g)?.length, 1)
+  assert.match(renderMarkdownHtml('C:/Users/demo/clips/试听 1.wav'), /<audio /)
+  assert.equal(html.match(/<audio /g)?.length, 3, html)
+  assert.match(html, /<video /)
+  assert.match(html, /src="https:\/\/example.org\/a.mp3\?v=1"/)
+  assert.equal(html.match(/preload="none"/g)?.length, 4)
+  assert.doesNotMatch(html, /autoPlay|<img/i)
+  assert.doesNotMatch(renderMarkdownHtml('```\nclip.mp3\n```\n[文档](a.mp3.txt) [网页](https://example.org/?q=x.wav)'), /<(audio|video) /)
+})
+
+test('desktop chat media returns bounded seekable streams and rejects non-media files', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'chat-media-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  await writeFile(path.join(dir, '试听 1.wav'), '0123456789')
+  const src = chatMediaSource(encodeURIComponent('试听 1.wav'), dir)!.src
+  const read = (range: string) => serveChatMedia(new Request(src, { headers: { range } }))
+  const partial = await read('bytes=3-5')
+  assert.equal(partial.status, 206)
+  assert.equal(partial.headers.get('Content-Range'), 'bytes 3-5/10')
+  assert.equal(partial.headers.get('Content-Type'), 'audio/wav')
+  assert.equal(await partial.text(), '345')
+  assert.equal(await (await read('bytes=-2')).text(), '89')
+  assert.equal((await read('bytes=12-')).status, 416)
+  await writeFile(path.join(dir, 'private.txt'), 'private')
+  const url = new URL(src)
+  url.searchParams.set('src', 'private.txt')
+  assert.equal((await serveChatMedia(new Request(url))).status, 404)
 })

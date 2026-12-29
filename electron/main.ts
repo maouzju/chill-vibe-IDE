@@ -45,6 +45,8 @@ import {
 } from './message-local-link.js'
 import { runLocalFileTarget } from './local-file-run.js'
 import { isCopyableImageSrc, localImageProtocolScheme } from '../shared/local-image-protocol.js'
+import { serveChatMedia } from './chat-media.js'
+import { chatMediaScheme } from '../shared/chat-media.js'
 import { resolveLocalImageRequestTarget } from './local-image-protocol.js'
 import { prepareImageCopy } from './image-clipboard.js'
 import {
@@ -206,6 +208,7 @@ if (accessibilitySupportEnabled) {
 
 protocol.registerSchemesAsPrivileged([
   { scheme: attachmentProtocolScheme, privileges: { supportFetchAPI: true, secure: true } },
+  { scheme: chatMediaScheme, privileges: { secure: true, stream: true } },
   { scheme: audioProtocolScheme, privileges: { supportFetchAPI: true, secure: true, stream: true } },
   { scheme: localImageProtocolScheme, privileges: { supportFetchAPI: true, secure: true } },
 ])
@@ -1997,6 +2000,7 @@ app.whenReady().then(async () => {
   registerDesktopHandlers()
   await registerAttachmentProtocol()
   registerAudioProtocol()
+  protocol.handle(chatMediaScheme, serveChatMedia)
   registerLocalImageProtocol()
   createWindow()
   // 远程链接永久有效：把上次还开着的监工 / 派发链接恢复起来（端口被占、没有链接都只是不开，不影响启动）。

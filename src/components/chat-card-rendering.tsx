@@ -8,6 +8,7 @@ import { canInterpretAssistantMarkers, splitReplySuggestion } from '../../shared
 import remarkGfm from 'remark-gfm'
 
 import type { AppLanguage, ChatMessage, StreamEditedFile } from '../../shared/schema'
+import { chatMediaSource } from '../../shared/chat-media'
 import { resolveMarkdownImageSrc } from '../../shared/local-image-protocol'
 import { MessageImageSnapshotContext } from './message-image-snapshot-context'
 import { MarkdownZoomableImage } from './ImageLightbox'
@@ -1152,7 +1153,7 @@ const messageMarkdownUrlTransform = (value: string, key?: string) => {
   if (
     isLocalMessageLinkHref(trimmed)
     || /^(file:|data:image\/|chill-vibe-[a-z-]+:)/i.test(trimmed)
-    // sandbox: 只给图片用：链接点击会被主进程的协议白名单拒绝，不如按默认规则清空。
+    || (/^sandbox:/i.test(trimmed) && chatMediaSource(trimmed))
     || (key === 'src' && /^sandbox:/i.test(trimmed))
   ) {
     return value
@@ -1228,10 +1229,39 @@ export const useFileReferenceOpener = (
   }
 }
 
+const InsideLinkContext = createContext(false)
+
+const isStandalonePath = (value: string) =>
+  !/[\r\n]/.test(value) && (!/\s/.test(value) || /^(?:[a-z]:[\\/]|\.{0,2}\/|file:\/\/)/i.test(value))
+
+const renderChatMedia = (raw?: string, workspace?: string, label?: string) => {
+  const media = chatMediaSource(raw, workspace)
+  if (!media) return null
+  const Player = media.kind
+  return (
+    <Player
+      className="message-media"
+      aria-label={label || raw}
+      src={media.src}
+      controls
+      playsInline
+      preload="none"
+      onPlay={({ currentTarget }) => {
+        for (const other of document.querySelectorAll<HTMLMediaElement>('.message-media')) {
+          if (other !== currentTarget && !other.paused) other.pause()
+        }
+      }}
+    />
+  )
+}
+
 const createMarkdownComponents = (workspacePath?: string) => {
   const MarkdownImage = (props: WithMarkdownNode<ComponentProps<'img'>>) => {
     const snapshotKey = useContext(MessageImageSnapshotContext)
     const { src, ...rest } = omitMarkdownNode(props)
+    const player = renderChatMedia(typeof src === 'string' ? src : undefined, workspacePath, rest.alt)
+    const insideLink = useContext(InsideLinkContext)
+    if (player) return insideLink ? <>{rest.alt || src}</> : player
     const resolvedSrc = resolveMarkdownImageSrc(
       typeof src === 'string' ? src : undefined,
       workspacePath,
@@ -1297,7 +1327,7 @@ const createMarkdownComponents = (workspacePath?: string) => {
       })
     }
 
-    return (
+    const link = (
       <a
         {...rest}
         href={textFileReference ? undefined : href}
@@ -1320,6 +1350,8 @@ const createMarkdownComponents = (workspacePath?: string) => {
         } : rest.onAuxClick}
       />
     )
+    const player = renderChatMedia(href, workspacePath, typeof rest.children === 'string' ? rest.children : undefined)
+    return <InsideLinkContext.Provider value={true}>{link}{player}</InsideLinkContext.Provider>
   }
 
   const MarkdownPre = (props: WithMarkdownNode<ComponentProps<'pre'>>) => (
@@ -1334,6 +1366,12 @@ const createMarkdownComponents = (workspacePath?: string) => {
     const snapshotKey = useContext(MessageImageSnapshotContext)
     const { children, ...rest } = omitMarkdownNode(props)
     const rawText = typeof children === 'string' ? children : null
+    const insideLink = useContext(InsideLinkContext)
+    if (insideLink) return <code {...rest}>{children}</code>
+    if (!insideCodeBlock && rawText && isStandalonePath(rawText)) {
+      const player = renderChatMedia(rawText, workspacePath)
+      if (player) return <><code {...rest}>{children}</code>{player}</>
+    }
     const target = insideCodeBlock || !fileOpener || !rawText
       ? null
       : resolveMessageFileTarget(workspacePath, rawText)
@@ -1391,6 +1429,13 @@ const createMarkdownComponents = (workspacePath?: string) => {
   }
 
   return {
+    p: (props: WithMarkdownNode<ComponentProps<'p'>>) => {
+      const { children, ...rest } = omitMarkdownNode(props)
+      const player = typeof children === 'string' && isStandalonePath(children)
+        ? renderChatMedia(children, workspacePath)
+        : null
+      return <p {...rest}>{children}{player}</p>
+    },
     img: MarkdownImage,
     a: MarkdownAnchor,
     pre: MarkdownPre,

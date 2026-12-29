@@ -6801,6 +6801,23 @@ button.idle-archive-row:focus-visible {
   white-space: nowrap;
 }
 
+.message-media {
+  display: block;
+  width: 100%;
+  max-width: 32rem;
+  margin-block: 0.35em;
+}
+
+audio.message-media {
+  max-width: 22rem;
+  height: 40px;
+}
+
+video.message-media {
+  max-height: 45vh;
+  border-radius: 8px;
+}
+
 .message-content img.message-zoomable-image {
   cursor: zoom-in;
 }

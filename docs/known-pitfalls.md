@@ -801,3 +801,5 @@ A living list of traps that have wasted time before. **When you hit a new pitfal
 - **591 · 并发写入与保存回执**（2026-12-29）同版校验能同时通过，写出拼接文件，硬链接甚至有不同的真实路径。编辑器等待回执后取最新内容，后端按文件串行。状态写入被拒不能返回成功，否则计划任务重启重复执行。见 durable-saves 及 file-system、state-store、chat-draft-persistence、text-editor-card。
 
 - **592 · 未发送内容和便签**（2026-12-29）Ctrl+W 不经失焦，关闭时收集到归档再清队列。便签有看板和 Markdown 两份内容，不能靠看板刷新代替便签落盘。旧卡失焦可能写回旧内容，五秒后又被新卡覆盖，测试要查中间写入。见 unsent-note-recovery、chat-draft-persistence、sticky-note-store、state-store。
+
+- **593 · 会话媒体进度**（2026-12-29）Electron 的 net.fetch(file:) 即使带 Range 也返回 200，WAV 时长无限、WebM 拖动回零。保留 serveChatMedia 分段流及 markdown-image-src 的 206 / 416 守卫。

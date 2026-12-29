@@ -135,6 +135,31 @@ for (const theme of ['dark', 'light'] as const) {
     await expect(page.locator('.composer-input-row').first()).toHaveScreenshot(`pi-composer-${theme}.png`)
   })
 
+  test(`inline chat media in ${theme}`, async ({ page }) => {
+    const state = createMockState()
+    state.settings.theme = theme
+    state.columns[0]!.cards[0]!.messages = [{
+      id: 'media', role: 'assistant', createdAt: new Date().toISOString(),
+      content: '[提示音](https://media.example/test.wav)\n\n[环境音](sounds/rain.mp3)',
+    }]
+    let requests = 0
+    await page.route('https://media.example/**', route => {
+      requests++
+      return route.abort()
+    })
+    await mockAppApis(page, { state })
+    await page.setViewportSize({ width: theme === 'dark' ? 390 : 1280, height: 800 })
+    await page.goto(appUrl)
+    const players = page.locator('audio.message-media')
+    await expect(players).toHaveCount(2)
+    await page.mouse.move(1, 1)
+    await expect(players.first().locator('..')).toHaveScreenshot(`chat-media-${theme}.png`)
+    expect(requests).toBe(0)
+    await players.first().hover()
+    await players.first().focus()
+    expect(await players.first().evaluate(el => el.clientWidth <= el.parentElement!.clientWidth)).toBe(true)
+  })
+
   test(`long reply suggestion stays on one line in ${theme}`, async ({ page }) => {
     const state = createMockState()
     state.settings.theme = theme

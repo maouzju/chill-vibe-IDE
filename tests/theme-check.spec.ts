@@ -5403,6 +5403,59 @@ test('the first message starts close to the top edge in both themes', async ({ p
   await expect.poll(readTopGap).toBeLessThan(6)
 })
 
+for (const theme of ['dark', 'light'] as const) {
+  test(`scrolling and pinned prompts leave the pane status edge visible in ${theme}`, async ({ page }) => {
+    const state = createMockState()
+    state.settings.theme = theme
+    const column = state.columns[0]!
+    const card = column.cards[0]!
+    card.status = 'streaming'
+    card.title = '回归结果'
+    column.cards.push({ ...card, id: 'other', title: '其他会话', status: 'idle' })
+    card.messages = [
+      {
+        id: 'question', role: 'user', createdAt: state.updatedAt,
+        content: '请核对完整规则回归结果，排查新增异常。检查进度时，请说明已经完成的项目、当前正在运行的测试，以及需要进一步确认的问题。',
+      },
+      {
+        id: 'reply', role: 'assistant', createdAt: state.updatedAt,
+        content: '正在检查各个面板的显示情况，确认文字和操作按钮都能正常显示。\n\n'.repeat(45),
+      },
+    ]
+    state.columns.push({
+      ...column, id: 'next', cards: [{ ...card, id: 'neighbor', status: 'idle', messages: [] }],
+    })
+    await mockAppApis(page, { state })
+    await page.setViewportSize({ width: 900, height: 740 })
+    await page.goto(appUrl)
+    const shell = page.locator('.card-shell.is-streaming').first()
+    const list = shell.locator('.message-list')
+    const pinned = shell.locator('.message-sticky-overlay')
+    await expect(pinned).toBeVisible()
+    for (const width of [900, 1440]) {
+      await page.setViewportSize({ width, height: 740 })
+      // Sample the painted edge away from scrollbars, with the prompt first
+      // clear of it, then crossing it, then replaced by its pinned preview.
+      await list.evaluate(node => { node.scrollTop = 0 })
+      await expect(pinned).toBeHidden()
+      const { left, top, width: paneWidth } = await readRect(shell)
+      const clip = { x: Math.round(left + paneWidth / 3), y: Math.round(top), width: 120, height: 1 }
+      const readEdge = () => page.screenshot({ clip, animations: 'disabled' })
+      const edge = await readEdge()
+      await list.evaluate(node => { node.scrollTop = 16 })
+      await expect(pinned).toBeHidden()
+      await expect(list.locator('.message-user')).toBeInViewport()
+      expect((await readRect(list.locator('.message-user'))).top).toBeLessThan((await readRect(shell)).top)
+      await list.locator('.message-fork-btn').first().click({ trial: true })
+      expect(await readEdge()).toEqual(edge)
+
+      await list.evaluate(node => { node.scrollTop = node.scrollHeight })
+      await expect(pinned).toBeVisible()
+      expect(await readEdge()).toEqual(edge)
+    }
+  })
+}
+
 test('the latest user prompt stays pinned to the top once its reply takes over and only the sticky prompt keeps a shadow in both themes', async ({ page }) => {
   const state = createMockState()
   const now = Date.UTC(2026, 3, 11, 9, 30, 0)

@@ -4180,6 +4180,13 @@ button.idle-archive-row:focus-visible {
   overflow: clip;
 }
 
+/* Scrolling text and the opaque pinned preview can cover the inset status
+   edge. Clip their shared surface without shifting scroll anchors or adding
+   a pane-sized overlay texture (multi-pane-streaming-performance-hardening). */
+.card-shell:is(.is-streaming, .is-subagents-running, .is-complete-unread) > .message-transcript-shell {
+  clip-path: inset(1px 0 0);
+}
+
 .message-list {
   display: flex;
   flex: 1 1 0;       /* 0 base so it shrinks to fit card height */

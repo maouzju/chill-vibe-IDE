@@ -20,6 +20,7 @@ import {
   getColumnById,
   getResumeSessionIdForModel,
   isAllAgentWorkComplete,
+  isCardRuntimeActive,
   resolveChatReplayMode,
   resolvePaneTabTitle,
   resolveTabMoveSideEffects,
@@ -255,6 +256,52 @@ test('all-agents-done waits for streams and both queue types to drain', () => {
     queuedSendCount: 0,
     cards: [{ status: 'idle' as const, backgroundWorkPending: true, wakeTimerQueuedSends: [] }],
   }), false)
+})
+
+test('idle card runtime activity includes running subagents and active board runs', () => {
+  const runningSubagents: ChatMessage = {
+    id: 'agents-1',
+    role: 'assistant',
+    content: '',
+    createdAt: '2026-12-29T00:00:00.000Z',
+    meta: {
+      provider: 'claude',
+      kind: 'agents',
+      itemId: 'agent-status:claude',
+      structuredData: JSON.stringify({
+        itemId: 'agent-status:claude',
+        kind: 'agents',
+        status: 'completed',
+        view: 'status',
+        agents: [{ threadId: 'task-1', status: 'running', activity: [] }],
+      }),
+    },
+  }
+  const idleWithSubagents = {
+    id: 'card-a',
+    status: 'idle' as const,
+    messages: [runningSubagents],
+  } as never
+  assert.equal(isCardRuntimeActive(idleWithSubagents, { 'card-a': idleWithSubagents }), true)
+
+  const plainIdle = { id: 'card-b', status: 'idle' as const, messages: [] } as never
+  assert.equal(isCardRuntimeActive(plainIdle, { 'card-b': plainIdle }), false)
+
+  const worker = { id: 'worker', status: 'streaming' as const, messages: [] } as never
+  const boardCard = {
+    id: 'board',
+    model: AUTOMATIONBOARD_TOOL_MODEL,
+    status: 'idle' as const,
+    messages: [],
+    automationBoard: {
+      items: [{ id: 'item-1', cardId: 'worker', lane: 'running' }],
+    },
+  } as never
+  assert.equal(isCardRuntimeActive(boardCard, { board: boardCard, worker }), true)
+  assert.equal(
+    isCardRuntimeActive(boardCard, { board: boardCard, worker: { ...(worker as object), status: 'idle' } as never }),
+    false,
+  )
 })
 
 test('willMoveTabAcrossColumns only accepts a move the reducer will really perform', () => {

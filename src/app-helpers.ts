@@ -1,4 +1,4 @@
-import { createDefaultState, createMessage, getOrderedColumnCards } from '../shared/default-state'
+import { createDefaultState, createMessage, getAutomationBoard, getOrderedColumnCards } from '../shared/default-state'
 import type {
   AppLanguage,
   AppState,
@@ -19,6 +19,9 @@ import { AUTOMATIONBOARD_TOOL_MODEL, BRAINSTORM_TOOL_MODEL, GIT_TOOL_MODEL, STIC
 import type { ChatStreamSource } from './api'
 import type { SendMessageOrigin } from './components/deferred-send-queue'
 import { selectDockedAgentStatus } from './components/chat-card-parsing'
+import { hasRunningSubagentsCached } from './components/layout-memoization'
+import { automationBoardHasActiveRun } from './components/automation-board-transitions'
+import { isAgentDeclaredPending } from '../shared/agent-pending-marker'
 
 // 什么时候值得去探一次本机 Ollama 状态。两个消费方互不相干：
 // · 「路由」页的本地模型条目 —— 模型名下拉要列出已装模型，与自动鞭策没有任何关系；
@@ -201,6 +204,19 @@ export const isAllAgentWorkComplete = ({
       card.backgroundWorkPending !== true &&
       (card.wakeTimerQueuedSends?.length ?? 0) === 0,
   )
+
+/**
+ * 2026-12-29：空闲自动更新/归档复用的「卡片是否仍在运转」，与 PaneView/state 的
+ * tab 运行态同口径。主回合已结束（status=idle）但子 agent 或看板 running 道还在跑时，
+ * 重启应用会打断它们，不能因为 isAllAgentWorkComplete 为真就安装更新。
+ */
+export const isCardRuntimeActive = (
+  card: ChatCard,
+  columnCards: Record<string, ChatCard>,
+) =>
+  card.status === 'streaming' ||
+  (card.status === 'idle' && (hasRunningSubagentsCached(card.messages) || isAgentDeclaredPending(card))) ||
+  automationBoardHasActiveRun(getAutomationBoard(card), columnCards)
 
 // An untitled chat only gets a real title after its first turn, so a queued
 // wake-timer send would otherwise sit behind an anonymous "新会话" tab. Surface

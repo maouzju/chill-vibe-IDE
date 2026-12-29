@@ -320,6 +320,35 @@ test('failed saves surface a retry control instead of pretending success', async
   await expect(retry).toBeHidden({ timeout: 10_000 })
 })
 
+test('undoing a failed edit back to the saved content clears the failure state', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 820 })
+  await installEditorApis(page, 'dark', {
+    read: () => ({
+      content: 'const base = 1\n',
+      language: 'typescript',
+      revision: 'rev-1',
+      size: 15,
+    }),
+  })
+  await page.route('**/api/files/write', async (route) => {
+    await route.fulfill({ status: 500, json: { message: 'disk failure' } })
+  })
+  await page.goto(appUrl)
+
+  const editorCard = page.locator('.text-editor-card').first()
+  const monacoSurface = editorCard.locator('.monaco-editor').first()
+  await expect(monacoSurface).toBeVisible()
+  await monacoSurface.locator('.view-lines').click()
+  await page.keyboard.type('x')
+  const retry = editorCard.locator('.text-editor-save-retry')
+  await expect(retry).toBeVisible({ timeout: 10_000 })
+
+  // 缓冲区回到与磁盘一致的内容后不应再挂着未保存/失败状态（否则会永久挡住空闲更新）。
+  await page.keyboard.press('Control+z')
+  await expect(retry).toBeHidden({ timeout: 10_000 })
+  await expect(editorCard.locator('.text-editor-status[data-unsaved]')).toHaveCount(0)
+})
+
 test('the conflict banner opens a side-by-side diff of disk vs local edits', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 820 })
 

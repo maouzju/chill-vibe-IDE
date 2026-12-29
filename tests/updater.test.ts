@@ -347,6 +347,19 @@ describe('更新检查的官方页面回退', () => {
     return result
   }
 
+  test('网页回退的发布说明不会因嵌套 div 或实体被截断', () => {
+    const html = `<div class="markdown-body">
+      <div class="markdown-alert"><p>提示 &amp; 说明</p></div>
+      <h2>其他改动</h2><ul><li>修复 A&nbsp;B</li><li>优化 C &#x27;x&#x27;</li></ul>
+    </div><div class="footer">页脚</div>`
+    const release = parseReleasePageHtml(html, pageUrl)
+    assert.match(release?.body ?? '', /提示 & 说明/)
+    assert.match(release?.body ?? '', /其他改动/)
+    assert.match(release?.body ?? '', /修复 A B/)
+    assert.match(release?.body ?? '', /优化 C 'x'/)
+    assert.doesNotMatch(release?.body ?? '', /页脚/)
+  })
+
   test('以最终发布 URL 为准，不把说明里的其它版本当成最新版', () => {
     const release = parseReleasePageHtml(lazyPage + assetsHtml, pageUrl)
     assert.equal(release?.tag_name, 'v0.20.19')

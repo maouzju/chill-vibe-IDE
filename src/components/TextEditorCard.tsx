@@ -513,6 +513,11 @@ const TextEditorCardInner = ({ workspacePath, filePath, language }: TextEditorCa
     clearSaveTimer()
 
     if (!savingFile.current && !shouldFlushTextEditorSave(savedContentRef.current, contentRef.current)) {
+      // 缓冲区已与磁盘一致（如保存失败后撤销回原文）：没有要写的内容，顺手清掉失败态，
+      // 否则 data-unsaved 会一直挂着并挡住空闲自动更新。
+      if (!conflictRef.current && mountedRef.current) {
+        setSaveFailed(false)
+      }
       return Promise.resolve()
     }
 
@@ -539,6 +544,9 @@ const TextEditorCardInner = ({ workspacePath, filePath, language }: TextEditorCa
 
     if (conflictRef.current || (!savingFile.current && !shouldFlushTextEditorSave(savedContentRef.current, value))) {
       clearSaveTimer()
+      if (!conflictRef.current && mountedRef.current) {
+        setSaveFailed(false)
+      }
       return
     }
 

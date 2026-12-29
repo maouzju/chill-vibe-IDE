@@ -327,6 +327,7 @@ import {
   getColumnById,
   getResumeSessionIdForModel,
   isAllAgentWorkComplete,
+  isCardRuntimeActive,
   getRoutingImportText,
   importErrorMessage,
   isFirstOpenState,
@@ -10368,12 +10369,14 @@ function App() {
     isBusy: () => {
       if (loadStatus !== 'ready' || startupRecovery || recentCrashRecovery || interruptedSessionRecovery ||
         onboardingOpen || pendingTurnStartsRef.current.size || document.querySelector('.text-editor-status[data-unsaved]')) return true
-      const cards = appStateRef.current.columns.flatMap(column => Object.values(column.cards))
+      const columns = appStateRef.current.columns
+      const cards = columns.flatMap(column => Object.values(column.cards))
       return !isAllAgentWorkComplete({
         activeStreamCount: activeStreamsRef.current.size,
         queuedSendCount: queuedSendRequestsRef.current.size,
         cards,
-      }) || cards.some(card => hasPendingChatWork(card.id))
+      }) || cards.some(card => hasPendingChatWork(card.id)) ||
+        columns.some(column => Object.values(column.cards).some(card => isCardRuntimeActive(card, column.cards)))
     },
     save: async () => {
       if (hasUnsavedCachedText()) return false

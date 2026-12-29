@@ -78,11 +78,40 @@ export function parseReleasePageHtml(html: string, pageUrl: string): GitHubRelea
     }
   }
   // Only the release body is user-facing. Never render the page or follow links from it.
-  const notes = html.match(/<div\b[^>]*\bclass="[^"]*\bmarkdown-body\b[^"]*"[^>]*>([\s\S]*?)<\/div>/i)?.[1]
+  const notes = extractMarkdownBody(html)
   const body = notes?.replace(/<\/(?:li|p|h[1-6])>|<br\s*\/?>/gi, '\n')
-    .replace(/<[^>]*>/g, '').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
-    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').trim()
+    .replace(/<[^>]*>/g, '')
+    .replace(/&(#x[0-9a-f]+|#\d+|quot|#39|apos|lt|gt|amp|nbsp);/gi, (entity, code: string) => {
+      switch (code.toLowerCase()) {
+        case 'quot': return '"'
+        case 'lt': return '<'
+        case 'gt': return '>'
+        case 'amp': return '&'
+        case 'nbsp': return ' '
+        case 'apos': case '#39': return "'"
+      }
+      const numeric = code.toLowerCase().startsWith('#x') ? Number.parseInt(code.slice(2), 16) : Number.parseInt(code.slice(1), 10)
+      return Number.isFinite(numeric) && numeric >= 0 && numeric <= 0x10ffff ? String.fromCodePoint(numeric) : entity
+    })
+    .trim()
   return { tag_name: tag, html_url: page.toString(), assets, ...(body ? { body } : {}) }
+}
+
+// 2026-12-29：GitHub 渲染的说明里可能含嵌套 div（markdown-alert / 原始 HTML），
+// 非贪婪正则会在第一个 </div> 截断后续说明；按 div 深度配平取完整的 markdown-body。
+const extractMarkdownBody = (html: string): string | undefined => {
+  const open = /<div\b[^>]*\bclass="[^"]*\bmarkdown-body\b[^"]*"[^>]*>/i.exec(html)
+  if (!open) return undefined
+  const start = open.index + open[0].length
+  const tags = /<(\/?)div\b[^>]*>/gi
+  tags.lastIndex = start
+  let depth = 1
+  let match: RegExpExecArray | null
+  while ((match = tags.exec(html))) {
+    depth += match[1] ? -1 : 1
+    if (depth === 0) return html.slice(start, match.index)
+  }
+  return undefined
 }
 
 export type DownloadedAssetKind = 'zip' | 'installer' | 'disk-image' | 'unknown'

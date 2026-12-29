@@ -864,3 +864,18 @@ test('moveWorkspaceEntry relocates entries across directories and rejects moving
     /descendant/i,
   )
 })
+
+for (const alias of [false, true]) test('concurrent saves of one revision accept exactly one complete version, hard link=' + alias, async t => {
+  const workspacePath = await mkdtemp(path.join(os.tmpdir(), 'cv-parallel-save-'))
+  t.after(() => rm(workspacePath, { recursive: true, force: true }))
+  const req = { workspacePath, relativePath: 'note.txt' }
+  await writeFile(path.join(workspacePath, req.relativePath), 'base')
+  const expectedRevision = (await readWorkspaceFile(req)).revision
+  if (alias) await link(path.join(workspacePath, req.relativePath), path.join(workspacePath,'alias.txt'))
+  const versions = Array.from({length: 12}, (_, i) => String(i).repeat(1000+i))
+  const results = await Promise.allSettled(versions.map((content,i) => writeWorkspaceFile({
+    ...req, relativePath: alias && i % 2 ? 'alias.txt' : req.relativePath, content, expectedRevision,
+  })))
+  assert.deepEqual(versions.filter((_, i) => results[i]?.status === 'fulfilled'), [(await readWorkspaceFile(req)).content])
+  for (const r of results) if (r.status === 'rejected') assert.equal(r.reason.conflict, true)
+})

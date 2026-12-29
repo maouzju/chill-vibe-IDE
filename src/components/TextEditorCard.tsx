@@ -253,7 +253,10 @@ const TextEditorCardInner = ({ workspacePath, filePath, language }: TextEditorCa
     }
   }, [])
 
+  const savingFile = useRef(false)
+  const pendingSave = useRef<{ options?: PersistOptions } | null>(null)
   const syncFileSnapshot = useCallback((result: FileReadResponse) => {
+    if (savingFile.current) return
     if (result.binary || result.tooLarge) {
       if (mountedRef.current) {
         setGuard(result.binary ? { kind: 'binary' } : { kind: 'tooLarge' })
@@ -358,7 +361,7 @@ const TextEditorCardInner = ({ workspacePath, filePath, language }: TextEditorCa
     syncFileSnapshot(result)
   }, [normalizedFilePath, syncFileSnapshot, workspacePath])
 
-  const save = useCallback(async (textContent: string, options?: PersistOptions) => {
+  const writeBuffer = useCallback(async (textContent: string, options?: PersistOptions) => {
     const indicateSaving = options?.indicateSaving ?? true
     const force = options?.force ?? false
 
@@ -484,10 +487,32 @@ const TextEditorCardInner = ({ workspacePath, filePath, language }: TextEditorCa
     }
   }, [applyResolvedRefresh, clearConflict, enterConflict, normalizedFilePath, workspacePath])
 
+  // 2026-12-29：首次写入未返回就改回原文，按旧基线去重会漏写。
+  // 合并等待中的保存意图，回执后才读取最新缓冲区与版本，避免两次共用旧版本。
+  const save = useCallback(async (value: string, options?: PersistOptions) => {
+    if (savingFile.current) {
+      pendingSave.current = { options }
+      return
+    }
+    savingFile.current = true
+    try {
+      await writeBuffer(value, options)
+      while (pendingSave.current) {
+        const next = pendingSave.current
+        pendingSave.current = null
+        if (next.options?.force || contentRef.current !== savedContentRef.current) {
+          await writeBuffer(contentRef.current, next.options)
+        }
+      }
+    } finally {
+      savingFile.current = false
+    }
+  }, [writeBuffer])
+
   const flushPendingSave = useCallback((options?: PersistOptions) => {
     clearSaveTimer()
 
-    if (!shouldFlushTextEditorSave(savedContentRef.current, contentRef.current)) {
+    if (!savingFile.current && !shouldFlushTextEditorSave(savedContentRef.current, contentRef.current)) {
       return Promise.resolve()
     }
 
@@ -512,7 +537,7 @@ const TextEditorCardInner = ({ workspacePath, filePath, language }: TextEditorCa
       return
     }
 
-    if (conflictRef.current || !shouldFlushTextEditorSave(savedContentRef.current, value)) {
+    if (conflictRef.current || (!savingFile.current && !shouldFlushTextEditorSave(savedContentRef.current, value))) {
       clearSaveTimer()
       return
     }
@@ -1037,7 +1062,7 @@ const TextEditorCardInner = ({ workspacePath, filePath, language }: TextEditorCa
     }
 
     // A pending conflict means a blind unmount save could overwrite external edits.
-    if (!conflictRef.current && shouldFlushTextEditorSave(savedContentRef.current, contentRef.current)) {
+    if (!conflictRef.current && (savingFile.current || shouldFlushTextEditorSave(savedContentRef.current, contentRef.current))) {
       void save(contentRef.current, { indicateSaving: false })
     }
   }, [save])

@@ -699,6 +699,10 @@ export const readWorkspaceFile = async (
   return response
 }
 
+// 2026-12-29 并写实测：两个请求能同时通过版本检查，短稿和长稿拼接。
+// 按真实路径锁住检查和写入，保留原文件的权限与链接，独立文件仍可并行。
+const workspaceWrites = new Map<string, Promise<void>>()
+
 export const writeWorkspaceFile = async (
   request: FileWriteRequest,
   options?: WorkspacePathGuardOptions,
@@ -709,6 +713,26 @@ export const writeWorkspaceFile = async (
     options,
   )
 
+  const info = await stat(targetPath, { bigint: true }).catch(error => {
+    if (error.code === 'ENOENT') return null
+    throw error
+  })
+  // 硬链接有不同的真实路径。普通文件沿用路径键，覆盖文件刚创建时的并发请求。
+  const key = info && info.nlink > 1n && info.ino !== 0n
+    ? 'file:' + info.dev + ':' + info.ino
+    : await resolveCanonicalPath(targetPath).then(file => process.platform === 'win32' ? file.toLowerCase() : file)
+  const previous = workspaceWrites.get(key)
+  const write = (previous ?? Promise.resolve()).then(() => writeCheckedFile(targetPath, request))
+  const tail = write.then(() => undefined, () => undefined)
+  workspaceWrites.set(key, tail)
+  try {
+    return await write
+  } finally {
+    if (workspaceWrites.get(key) === tail) workspaceWrites.delete(key)
+  }
+}
+
+const writeCheckedFile = async (targetPath: string, request: FileWriteRequest) => {
   let writeEncoding = request.encoding
 
   if (request.expectedRevision) {

@@ -516,3 +516,31 @@ test('status bar word-wrap toggle flips the shared editor setting', async ({ pag
     )
     .toBe(true)
 })
+
+for (const latest of ['second', 'base']) test('serial editor save keeps latest buffer ' + latest, async ({page}) => {
+  let content = 'base'
+  let revision = 'rev-1'
+  await installEditorApis(page,'dark',{read:()=>({content,language:'plaintext',revision,size:content.length})})
+  const writes: string[][] = []
+  let release!: () => void
+  const held = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/api/files/write',async route => {
+    const body = route.request().postDataJSON()
+    writes.push([body.content,body.expectedRevision])
+    if (writes.length === 1) await held
+    content = body.content
+    revision += 'a'
+    await route.fulfill({json:{revision}})
+  })
+  await page.goto(appUrl)
+  await page.locator('.text-editor-card .monaco-editor').first().locator('.view-lines').click()
+  for (const value of ['first',latest]) {
+    await page.keyboard.press('Control+a')
+    await page.keyboard.insertText(value)
+    await page.keyboard.press('Control+s')
+    if (value === 'first') await expect.poll(()=>writes.length).toBe(1)
+  }
+  await page.waitForTimeout(200)
+  release()
+  await expect.poll(()=>writes).toEqual([['first','rev-1'],[latest,'rev-1a']])
+})

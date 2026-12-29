@@ -12196,3 +12196,43 @@ for (const theme of ['light', 'dark'] as const) {
     expect(runs).toBe(2)
   })
 }
+
+for (const action of ['暂停','删除']) test('project schedules cancel during reservation ' + action, async ({page}) => {
+  const state = createMockState()
+  state.settings.projectSchedules = [{
+    id:'pending', path:state.columns[0].workspacePath, enabled:true, idle:true,
+    launch:false, time:'09:00', days:[1,2,3,4,5,6,0], prompt:'Pending task', next:1,
+  }]
+  await mockAppApis(page,{state})
+  let release!: () => void
+  const wait = new Promise<void>(resolve => { release = resolve })
+  let held = false
+  let completed = false
+  let requests = 0
+  await page.route('**/api/state', async route => {
+    if (route.request().method() !== 'PUT' || held) return route.fallback()
+    const data = route.request().postDataJSON()
+    if (!(data.settings.projectSchedules?.[0]?.next > 1)) return route.fallback()
+    held = true
+    await wait
+    await route.fulfill({json:data})
+    completed = true
+  })
+  await page.route('**/api/chat/message', async route => {
+    requests++
+    await route.fulfill({json:{streamId:route.request().postDataJSON().streamId}})
+  })
+  await page.goto(appUrl)
+  await page.getByRole('button',{name:'项目设置 · 计划任务'}).first().click()
+  const panel = page.locator('.project-schedules')
+  try {
+    await expect.poll(()=>held,{timeout:15000}).toBe(true)
+    await panel.getByRole('button',{name:action,exact:true}).click()
+    if (action === '删除') await panel.getByRole('button',{name:'确认删除'}).click()
+  } finally {
+    release()
+  }
+  await expect.poll(()=>completed).toBe(true)
+  await page.waitForTimeout(5500)
+  expect(requests).toBe(0)
+})

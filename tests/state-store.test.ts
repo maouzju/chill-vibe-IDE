@@ -1479,6 +1479,73 @@ describe('state-store persistence', () => {
     }
   })
 
+  for (const choice of ['current-state', 'temp-state', 'crash'] as const) {
+    it('does not replay a failed save after recovery ' + choice, async () => {
+      const {saveState,queueSaveState,waitForPendingStateWrites,loadStateForRenderer,
+        resolveStateRecoveryOption,captureRendererCrash} = await import('../server/state-store.ts')
+      const state = createDefaultState('D:/recovery')
+      state.columns[0]!.title = 'current-state'
+      await saveState(state)
+      const stale = structuredClone(state)
+      stale.columns[0]!.title = 'failed save'
+      const wal = path.join(tmpDir,'state.wal')
+      await mkdir(wal)
+      await assert.rejects(queueSaveState(stale))
+      await rmdir(wal)
+      const recovered = structuredClone(state)
+      if (choice === 'crash') {
+        recovered.columns[0]!.title = 'crash'
+        getFirstCard(recovered)!.messages = [{role:'user',id:'u',content:'work',createdAt:new Date().toISOString()}]
+        assert.ok(await captureRendererCrash({source:'react-boundary',message:'failure',stack:'',state:recovered}))
+      } else {
+        recovered.columns[0]!.title = 'temp-state'
+        await writeFile(path.join(tmpDir,'state.tmp.' + Date.now()),JSON.stringify(recovered))
+        const prompt = (await loadStateForRenderer()).recovery.startup
+        const candidate = prompt?.options.find(option => option.source === choice)
+        assert.ok(candidate)
+        await resolveStateRecoveryOption(candidate.id)
+      }
+      await waitForPendingStateWrites()
+      const disk = () => readFile(path.join(tmpDir,'state.json'),'utf8').then(data => JSON.parse(data).columns[0].title)
+      assert.equal(await disk(),choice)
+      const newer = (await loadStateForRenderer()).state
+      newer.columns[0]!.title = 'after recovery'
+      await queueSaveState(newer)
+      assert.equal(await disk(),'after recovery')
+    })
+  }
+
+  it('preserves an edit queued while crash recovery reads the history index', async () => {
+    const {saveState,queueSaveState,captureRendererCrash} = await import('../server/state-store.ts')
+    const state = createDefaultState('D:/restore')
+    getFirstCard(state)!.messages = [{role:'user',id:'u',content:'work',createdAt:new Date().toISOString()}]
+    await saveState(state)
+    const latest = structuredClone(state)
+    latest.columns[0]!.title = 'later update'
+    const capture = captureRendererCrash({source:'react-boundary',message:'failure',stack:'',state})
+    await Promise.all([capture, queueSaveState(latest)])
+    const disk = JSON.parse(await readFile(path.join(tmpDir,'state.json'),'utf8'))
+    assert.equal(disk.columns[0].title, 'later update')
+  })
+
+  it('preserves an edit queued while manual recovery holds the write lock', async () => {
+    const {saveState,queueSaveState,loadStateForRenderer,resolveStateRecoveryOption} = await import('../server/state-store.ts')
+    const state = createDefaultState('D:/restore')
+    await saveState(state)
+    const temp = path.join(tmpDir,'state.tmp.' + Date.now())
+    await writeFile(temp,JSON.stringify(state))
+    const future = new Date(Date.now()+10000)
+    await utimes(temp,future,future)
+    const choice = (await loadStateForRenderer()).recovery.startup?.options.find(o => o.source === 'temp-state')
+    assert.ok(choice)
+    const restoring = resolveStateRecoveryOption(choice.id)
+    const latest = structuredClone(state)
+    getFirstCard(latest)!.draft = 'typed during restore'
+    await Promise.all([restoring, queueSaveState(latest)])
+    const disk = JSON.parse(await readFile(path.join(tmpDir,'state.json'),'utf8'))
+    assert.equal(getFirstCard(disk)?.draft, 'typed during restore')
+  })
+
   it('retries a transient queued failure even without another edit or quit', async () => {
     const {queueSaveState} = await import('../server/state-store.ts')
     const wall = path.join(tmpDir,'state.wal')

@@ -3242,14 +3242,7 @@ export const captureRendererCrash = async (
     return null
   }
 
-  // The crash payload's history index may be incomplete (renderer-side
-  // trimming, partial state at crash time) — union it with the on-disk index
-  // before persisting so the crash save never erases older archived sessions.
-  state.sessionHistory = mergeMissingPersistedHistoryEntries(
-    state.sessionHistory,
-    await loadPersistedSessionHistoryIndex(dataDir),
-  )
-
+  const previousRevision = stateSaveRevision
   const taggedRecovery = (() => {
     const runtimeKind = getCurrentDesktopRuntimeKind()
     return runtimeKind
@@ -3260,7 +3253,15 @@ export const captureRendererCrash = async (
       : recovery
   })()
 
-  await saveStateToDataDirWithLock(state, dataDir)
+  await withWriteLock(async () => {
+    // 崩溃请求会裁掉旧会话。先占写入顺序再补全索引，避免读盘期间的新编辑先写完又被覆盖。
+    state.sessionHistory = mergeMissingPersistedHistoryEntries(
+      state.sessionHistory,
+      await loadPersistedSessionHistoryIndex(dataDir),
+    )
+    await saveStateToDataDir(state, dataDir)
+    retirePreRecoveryWrites(dataDir, previousRevision)
+  })
   await writeFile(
     getRecentCrashRecoveryFilePath(dataDir),
     `${JSON.stringify(taggedRecovery, null, 2)}\n`,
@@ -3785,27 +3786,26 @@ const deleteHistoryUnderLock = async (
 
 export const resolveStateRecoveryOption = async (optionId: string): Promise<AppStateLoadResponse> => {
   const dataDir = getAppDataDir()
-  const prompt = await inspectStartupRecovery(dataDir)
+  const previousRevision = stateSaveRevision
+  await withWriteLock(async () => {
+    const prompt = await inspectStartupRecovery(dataDir)
+    if (!prompt) return
 
-  if (!prompt) {
-    return loadStateForRenderer()
-  }
-
-  const selectedOption = prompt.options.find((option) => option.id === optionId)
-  if (!selectedOption) {
-    throw new Error(`Unknown state recovery option: ${optionId}`)
-  }
-
-  if (selectedOption.source !== 'current-state') {
-    const selectedState = await readValidatedStateFile(resolveRecoveryOptionFilePath(dataDir, selectedOption))
-    if (!selectedState) {
-      throw new Error(`The selected recovery file is no longer valid: ${selectedOption.fileName}`)
+    const selectedOption = prompt.options.find(option => option.id === optionId)
+    if (!selectedOption) {
+      throw new Error(`Unknown state recovery option: ${optionId}`)
+    }
+    if (selectedOption.source !== 'current-state') {
+      const selectedState = await readValidatedStateFile(resolveRecoveryOptionFilePath(dataDir, selectedOption))
+      if (!selectedState) {
+        throw new Error(`The selected recovery file is no longer valid: ${selectedOption.fileName}`)
+      }
+      await saveStateToDataDir(selectedState, dataDir)
     }
 
-    await saveStateToDataDirWithLock(selectedState, dataDir)
-  }
-
-  await cleanupStartupRecoveryArtifacts(prompt, dataDir)
+    retirePreRecoveryWrites(dataDir, previousRevision)
+    await cleanupStartupRecoveryArtifacts(prompt, dataDir)
+  })
   return loadStateForRenderer()
 }
 
@@ -3838,6 +3838,19 @@ let failedState: PendingStateWrite | null = null
 let retryTimer: ReturnType<typeof setTimeout> | undefined
 class RefusedStateWrite extends Error {}
 let lastRefusal: { dir: string; fingerprint: string } | undefined
+
+// 2026-12-29：恢复刚选好的档案被两秒前失败的旧稿覆盖。仅停定时器挡不住已转入队列的补写。
+// 在写锁内、恢复成功后处理两种状态，保留恢复期间后来提交的编辑和其他目录的写入。
+function retirePreRecoveryWrites(dataDir: string, previousRevision: number) {
+  if (failedState?.dataDir === dataDir && failedState.revision <= previousRevision) {
+    clearTimeout(retryTimer)
+    failedState = null
+  }
+  if (pendingState?.dataDir === dataDir && pendingState.revision <= previousRevision) {
+    pendingState = null
+    pendingStateReplacementCount = 0
+  }
+}
 
 function retainFailedWrite(write: PendingStateWrite, error: unknown, retry: boolean) {
   if (write.revision !== stateSaveRevision || error instanceof RefusedStateWrite) return

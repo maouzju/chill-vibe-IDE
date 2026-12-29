@@ -797,3 +797,5 @@ A living list of traps that have wasted time before. **When you hit a new pitfal
 
 - **590 · 聊天翻阅时被新回复拉回底部**（2026-12-28）：距底部 12px 停下，旧的 24px 区间会恢复跟随，下一段输出实测跳了 377px。恢复跟随只允许 1px 取整误差。瞬时定位后按终点识别回滚，只有平滑滚动允许途中位置。见 tests/chat-scroll.spec.ts 和 tests/chat-scroll.test.ts。
   同帧内容收缩会让浏览器把位置限制到新底部，判断中断时按当前可达终点比较。
+
+- **591 · 并发写入与保存回执**（2026-12-29）同版校验能同时通过，写出拼接文件，硬链接甚至有不同的真实路径。编辑器等待回执后取最新内容，后端按文件串行。状态写入被拒不能返回成功，否则计划任务重启重复执行。见 durable-saves 及 file-system、state-store、chat-draft-persistence、text-editor-card。

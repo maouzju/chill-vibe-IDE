@@ -1,3 +1,4 @@
+import { normalizeWorkspaceRoot as projectKey } from './workspace-entry-remap'
 import { archiveCopy } from '../shared/i18n'
 import { createPane } from '../shared/default-state'
 import { isToolCardModel } from '../shared/models'
@@ -50,11 +51,6 @@ const isIdleChat = (c: ChatCard, includeDrafts: boolean) =>
   !c.autoUrgeActive && !c.repeatLoopActive && !c.automationBoard && !c.automationBoardTemplateId &&
   !c.parentCardId && !c.pmOwnerCardId && !c.pmTaskCardId && !c.spawnedByAgent && !c.remoteDispatched &&
   !c.messages.some(m => m.meta?.compactPending === 'true')
-
-const projectKey = (path: string) => {
-  const value = path.trim().replaceAll('\\', '/').replace(/\/+$/, '')
-  return /^[A-Za-z]:|^\/\//.test(value) ? value.toLowerCase() : value
-}
 
 export const dockLastUsed = (column: BoardColumn) => Object.values(column.cards).reduce((time, card) =>
   card.messages.reduce((latest, m) => Math.max(latest, Date.parse(m.createdAt) || 0),

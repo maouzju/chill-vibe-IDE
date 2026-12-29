@@ -154,3 +154,12 @@ test('multiple local times survive reload, skip missed slots and merge Windows t
     ['03:00/62','04:00/63','05:15/62','06:00/62','07:00/62'])
   assert.equal(appSettingsSchema.safeParse({...settings, projectSchedules:[{...multi, extraTimes:['24:00']}]}).success,false)
 })
+
+test('schedules respect case-sensitive workspace roots and Windows paths', () => {
+  const upper = {workspacePath:'/home/Repo',cards:{}}
+  const lower = {workspacePath:'/home/repo',cards:{}}
+  const job = {...task,path:upper.workspacePath}
+  assert.equal(dueTask([job],[lower,upper],+now)?.column,upper)
+  assert.deepEqual(launchTimes([job],[lower],+now),[])
+  assert.equal(dueTask([task],cols,+now)?.column,cols[0])
+})

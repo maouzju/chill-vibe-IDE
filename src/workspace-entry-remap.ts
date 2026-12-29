@@ -31,8 +31,10 @@ const normalizeWorkspaceRelativePath = (value: string) => {
   return normalized.replace(/\/+$/, '')
 }
 
-const normalizeWorkspaceRoot = (value: string) =>
-  value.trim().replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase()
+export const normalizeWorkspaceRoot = (path: string) => {
+  const value = path.trim().replaceAll('\\', '/').replace(/\/+$/, '')
+  return /^[A-Za-z]:|^\/\//.test(value) ? value.toLowerCase() : value
+}
 
 export const isSameWorkspacePath = (left: string, right: string) => {
   const normalizedLeft = normalizeWorkspaceRoot(left)

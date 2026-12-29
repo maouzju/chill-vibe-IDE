@@ -9340,6 +9340,7 @@ function App() {
     return () => { active = false }
   }, [loadStatus, scheduleTriggers])
 
+  const reservingSchedule = useRef(false)
   const schedulesEnabled = appState.settings.projectSchedules?.some(t => t.enabled)
   useEffect(() => {
     if (loadStatus !== 'ready' || !schedulesEnabled) return
@@ -9349,21 +9350,36 @@ function App() {
       const now = new Date()
       const due = dueTask(tasks, columns, +now)
       if (!due || !sendMessageRef.current) return
-      const { column, task } = due
-      const cardId = crypto.randomUUID()
-      // Advance and add the background tab together before sending: a busy peer leaves
-      // the occurrence pending, and a late startup must not replay every missed day.
-      const projectSchedules = tasks.map(t => t === task
-        ? { ...t, next: nextRun(t, now), last: +now, lastRun: { cardId } }
-        : t)
-      persistImmediately(applyActions([
-        { type: 'updateSettings', patch: { projectSchedules } },
-        { type: 'addTab', columnId: column.id, paneId: getFirstPane(column.layout).id,
-          cardId, title: task.prompt.slice(0, 40), adminAccess: false, spawnedByAgent: true,
-          ...task.agent },
-        { type: 'updateCard', columnId: column.id, cardId, patch: { planMode: task.planMode ?? false } },
-      ]))
-      void sendMessageRef.current(column.id, cardId, task.prompt, [], { skipLocalSlashCommands: true })
+      if (reservingSchedule.current) return
+      const { task } = due
+      // 2026-12-29：先发送再等写盘，磁盘失败时重启会再次执行同一指令。
+      // 先推进本次时间。等待期间用户可能暂停、改任务或关闭项目，回执后重新判断。
+      const reserved = { ...task, next: nextRun(task, now) }
+      const projectSchedules = tasks.map(t => t === task ? reserved : t)
+      reservingSchedule.current = true
+      void persistImmediately(applyActions([{ type: 'updateSettings', patch: { projectSchedules } }])).then(saved => {
+        reservingSchedule.current = false
+        const live = appStateRef.current
+        const current = live.settings.projectSchedules ?? []
+        if (!current.includes(reserved)) return
+        const ready = dueTask([task], live.columns, Date.now())
+        if (!saved || !ready || !sendMessageRef.current) {
+          const restored = current.map(t => t === reserved ? task : t)
+          applyActions([{ type: 'updateSettings', patch: { projectSchedules: restored } }])
+          return
+        }
+        const { column } = ready
+        const cardId = crypto.randomUUID()
+        const started = current.map(t => t === reserved ? { ...t, last: Date.now(), lastRun: { cardId } } : t)
+        void persistImmediately(applyActions([
+          { type: 'updateSettings', patch: { projectSchedules: started } },
+          { type: 'addTab', columnId: column.id, paneId: getFirstPane(column.layout).id,
+            cardId, title: task.prompt.slice(0, 40), adminAccess: false, spawnedByAgent: true,
+            ...task.agent },
+          { type: 'updateCard', columnId: column.id, cardId, patch: { planMode: task.planMode ?? false } },
+        ]))
+        void sendMessageRef.current(column.id, cardId, task.prompt, [], { skipLocalSlashCommands: true })
+      })
     }, 5000)
     return () => window.clearInterval(timer)
   }, [loadStatus, schedulesEnabled, applyActions, persistImmediately])

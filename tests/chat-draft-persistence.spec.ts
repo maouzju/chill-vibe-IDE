@@ -429,3 +429,28 @@ test('same-pane tab switches keep the latest draft when inactive chat bodies unl
   await page.locator('.pane-tab').filter({ hasText: 'Draft Chat' }).first().click()
   await expect(page.locator('.pane-tab-panel.is-active .textarea')).toHaveValue(draftText)
 })
+
+test('schedule waits for durable save and retries after failed reservation', async ({page}) => {
+  const state = createDraftState('Idle')
+  state.settings.projectSchedules = [{id:'job',path:state.columns[0]!.workspacePath,enabled:true,idle:true,
+    launch:false,time:'09:00',days:[0,1,2,3,4,5,6],prompt:'scheduled job',next:1}]
+  await installMockApis(page,state)
+  let blocked = true
+  let failures = 0
+  const attempts: boolean[] = []
+  await page.route('**/api/state{,/snapshot}',route=>{
+    if (!blocked || route.request().method()==='GET') return route.fallback()
+    if (route.request().postDataJSON().settings.projectSchedules?.[0]?.next > 1) failures++
+    return route.fulfill({status:507,body:''})
+  })
+  await page.route('**/api/chat/message',route=>{
+    attempts.push(blocked)
+    return route.fulfill({json:{streamId:route.request().postDataJSON().streamId}})
+  })
+  await page.goto(appUrl)
+  await expect.poll(()=>failures,{timeout:15000}).toBeGreaterThan(0)
+  await page.waitForTimeout(450)
+  expect(attempts).toEqual([])
+  blocked = false
+  await expect.poll(()=>attempts,{timeout:12000}).toEqual([false])
+})

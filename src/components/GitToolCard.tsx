@@ -68,6 +68,9 @@ import {
   type GitStatusRefreshTrigger,
 } from './git-status-previews'
 
+const isIndexLockFailure = (notice: NoticeState | null) =>
+  notice?.tone === 'error' && /\bindex\.lock\b/i.test(notice.message)
+
 export type GitInfoSummary = {
   repoName: string
   branch: string
@@ -254,6 +257,14 @@ export const GitToolCard = ({
       hasStatusForWorkspace: hasCurrentWorkspaceStatus,
     })
 
+    const priorNotice = gitOperationHub.getSnapshot(nextWorkspacePath).notice
+    const clearResolvedLock = (status: GitStatus) => {
+      if (status.isRepository && status.clean && isIndexLockFailure(priorNotice)
+        && gitOperationHub.getSnapshot(nextWorkspacePath).notice === priorNotice) {
+        gitOperationHub.clearNotice(nextWorkspacePath)
+      }
+    }
+
     let previewResolved = false
 
     try {
@@ -272,6 +283,7 @@ export const GitToolCard = ({
                 : previewStatus
 
             applyStatus(mergedStatus, 'preview')
+            clearResolvedLock(mergedStatus)
             startTransition(() => {
               setGitStatus(mergedStatus)
               setLoadState('preview')
@@ -298,6 +310,7 @@ export const GitToolCard = ({
 
       applyStatus(nextStatus, resolveGitStatusFidelity(nextStatus))
       gitOperationHub.reportStatus(nextWorkspacePath, nextStatus)
+      clearResolvedLock(nextStatus)
       startTransition(() => {
         setGitStatus(nextStatus)
         setLoadState('ready')
@@ -340,9 +353,10 @@ export const GitToolCard = ({
       return
     }
 
+    externalRefreshOwedRef.current = false
     lastRefreshRef.current = now
 
-    if (clearHubNotice) {
+    if (clearHubNotice && !isIndexLockFailure(gitOperationHub.getSnapshot(workspacePath).notice)) {
       gitOperationHub.clearNotice(workspacePath)
     }
 
@@ -362,6 +376,8 @@ export const GitToolCard = ({
   // 信号不能丢只能顺延（见 resolveExternalGitRefreshDelay）；非激活时不用管，重新激活那一下自己会刷。
   useEffect(() => {
     if (!isActive || !workspacePath.trim()) {
+      // 后台没有订阅，恢复时若还在节流窗口或旧请求在途，必须留一次补读。
+      externalRefreshOwedRef.current = Boolean(workspacePath.trim())
       return
     }
 
@@ -391,6 +407,11 @@ export const GitToolCard = ({
       void refreshStatus(undefined, { trigger: 'auto' })
     }
 
+    // 2026-12-29 并发提交：占锁进程可能在窗口保持聚焦时完成，没有下一次外部信号。
+    // 只在锁失败后限次复查，复用节流和在途合并，不重复提交或常驻轮询。
+    const retries = isIndexLockFailure(operationState.notice) && !commitNewPending
+      ? [1, 2, 4, 8, 16].map((factor) => setTimeout(pump, factor * gitStatusRefreshThrottleMs))
+      : []
     const unsubscribe = subscribeGitWorkspaceChange(workspacePath, pump)
     window.addEventListener('focus', pump)
 
@@ -400,13 +421,14 @@ export const GitToolCard = ({
     }
 
     return () => {
+      retries.forEach((retry) => clearTimeout(retry))
       unsubscribe()
       window.removeEventListener('focus', pump)
       if (timer !== null) {
         clearTimeout(timer)
       }
     }
-  }, [commitNewPending, createRepoPending, isActive, refreshStatus, workspacePath])
+  }, [commitNewPending, createRepoPending, isActive, operationState.notice, refreshStatus, workspacePath])
 
   // 后台操作（同步、提交、策略执行）在 hub 里完成后回写的最新仓库状态
   useEffect(() => {

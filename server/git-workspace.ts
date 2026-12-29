@@ -1737,7 +1737,9 @@ const inspectResolvedGitWorkspace = async (
 ): Promise<GitStatus> => {
   const statusResult = await runGit(
     repoRoot,
-    ['status', '--branch', '--porcelain=v1', '--untracked-files=all'],
+    // Git 卡刷新不能和提交争 index.lock。2026-12-29 在仅时间戳变化时复现 status 重写索引。
+    // 仅关闭查询的可选锁，保留所有写操作的锁与失败语义。
+    ['--no-optional-locks', 'status', '--branch', '--porcelain=v1', '--untracked-files=all'],
     { signal: options?.signal },
   )
   const lines = statusResult.stdout

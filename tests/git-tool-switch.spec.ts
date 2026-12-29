@@ -338,6 +338,43 @@ test('commit new ignores an older background status refresh after the commit fin
   await expect(page.getByText('src/components/GitFullDialog.tsx')).toHaveCount(0)
 })
 
+for (const theme of ['dark', 'light'] as const) {
+  test(`index lock failure recovers after an external commit in ${theme} theme`, async ({ page }, testInfo) => {
+    await installMockApis(page, theme, 'zh-CN')
+    const change = createGitChange('src/main.ts')
+    let status = createGitStatus([change])
+    let attempts = 0
+    let readsAfterFailure = 0
+    for (const endpoint of ['status', 'status/preview']) {
+      await page.route(`**/api/git/${endpoint}?workspacePath=*`, async (route) => {
+        if (attempts) readsAfterFailure++
+        await route.fulfill({ json: status })
+      })
+    }
+    await page.route('**/api/git/stage', async (route) => {
+      await route.fulfill({ json: createGitStatus([applyStageState(change, true)]) })
+    })
+    await page.route('**/api/git/commit', async (route) => {
+      attempts++
+      await route.fulfill({ status: 409, json: { message: "fatal: Unable to create '.git/index.lock': File exists." } })
+    })
+    await page.goto(appUrl)
+    await selectModel(page, page.locator('.model-select').first(), 'Git')
+    const card = page.locator('.git-tool-card').first()
+    await card.getByRole('button', { name: '提交新增' }).click()
+    await expect(card).toContainText('index.lock')
+    await expect.poll(() => readsAfterFailure, { timeout: 6500 }).toBeGreaterThan(0)
+    await expect(card).toContainText('index.lock')
+    await card.screenshot({ path: testInfo.outputPath('locked.png') })
+    status = createGitStatus([], { ahead: 1 })
+    await expect(card.locator('.git-dashboard-empty')).toBeVisible({ timeout: 10000 })
+    await expect(card).not.toContainText('index.lock')
+    await expect(card).not.toContainText(change.path)
+    await card.screenshot({ path: testInfo.outputPath('clean.png') })
+    expect(attempts).toBe(1)
+  })
+}
+
 const installMockApis = async (page: Page, theme: ThemeName, language: AppLanguage = 'en') => {
   await installMockElectronBridge(page)
 
@@ -1253,6 +1290,8 @@ test('pane-mounted Git tab keeps its loaded state after being backgrounded and r
   })
   let gitStatusRequests = 0
   let holdRefreshRequests = false
+  let releasePreview!: () => void
+  const previewReleased = new Promise<void>((resolve) => { releasePreview = resolve })
 
   await page.route('**/api/state', async (route) => {
     const request = route.request()
@@ -1303,6 +1342,10 @@ test('pane-mounted Git tab keeps its loaded state after being backgrounded and r
     await route.fulfill({ json: status })
   })
 
+  await page.route('**/api/git/status/preview?workspacePath=*', async (route) => {
+    if (holdRefreshRequests) await previewReleased
+    await route.fulfill({ json: holdRefreshRequests ? createGitStatus([]) : status })
+  })
   await page.goto(appUrl)
 
   await expect(page.getByText('1 changed file')).toBeVisible()
@@ -1318,6 +1361,9 @@ test('pane-mounted Git tab keeps its loaded state after being backgrounded and r
 
   await expect(page.getByText('1 changed file')).toBeVisible()
   await expect(page.getByText('src/components/GitToolCard.tsx')).toBeVisible()
+  releasePreview()
+  await expect(page.getByText('Working tree clean')).toBeVisible({ timeout: 7000 })
+  expect(gitStatusRequests).toBe(1)
 })
 
 for (const theme of ['dark', 'light'] as const) {

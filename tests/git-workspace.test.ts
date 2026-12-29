@@ -296,6 +296,19 @@ describe('git workspace helpers', () => {
     assert.equal(afterCommit.lastCommit?.summary, 'Keep the surviving file only')
   })
 
+  it('reads status without writing the index cache during concurrent commits', async () => {
+    const repo = await createTempRepo()
+    const index = path.join(repo, '.git', 'index')
+    const original = await readFile(index)
+    const { utimes } = await import('node:fs/promises')
+    await utimes(path.join(repo, 'tracked.txt'), 100000, 100000)
+    for (const includeChangePreviews of [false, true]) {
+      const status = await inspectGitWorkspace(repo, { includeChangePreviews })
+      assert.equal(status.clean, true)
+      assert.deepEqual(await readFile(index), original)
+    }
+  })
+
   it('includes preview patches for changed files in git status', async () => {
     const repoPath = await createTempRepo()
     await writeFile(path.join(repoPath, 'tracked.txt'), 'base\nwith change\n')

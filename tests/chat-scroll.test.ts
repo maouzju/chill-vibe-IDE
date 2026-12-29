@@ -52,6 +52,20 @@ describe('chat scroll helpers', () => {
     }
   })
 
+  it('requires downward movement to resume after a clamp or a repeated bottom observation', () => {
+    for (const previousScrollTop of [700, 660, 620]) {
+      for (const previousShouldAutoScroll of [false, true]) {
+        const next = getAutoScrollStateAfterObservedScroll({
+          previousScrollTop,
+          previousShouldAutoScroll,
+          currentMetrics: { scrollTop: 660, scrollHeight: 1080, clientHeight: 420 },
+          isVisible: true,
+        })
+        assert.equal(next.shouldAutoScroll, previousShouldAutoScroll || previousScrollTop < 660)
+      }
+    }
+  })
+
   it('keeps following when layout clamps an instant jump before the scroll event', () => {
     const intent = { startScrollTop: 340, targetScrollTop: 660, behavior: 'instant' as const }
     const follow = (top: number) => getAutoScrollStateDuringProgrammaticScroll(intent, top, true, undefined, 560)

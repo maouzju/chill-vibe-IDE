@@ -321,6 +321,39 @@ const emitMockStreamEvent = async (
 }
 
 for (const theme of ['dark', 'light'] as const) {
+  test(`layout shrink cannot resume following after scrolling up in ${theme} theme`, async ({ page }) => {
+    await installMockStreamingApis(page, theme)
+    await page.goto(appUrl)
+    const list = getActivePaneMessageList(page)
+    await getActiveComposerTextarea(page).fill('Start a reply')
+    await page.getByRole('button', { name: /send/i }).click()
+    await expect.poll(() => readMockStreamSourceCount(page)).toBe(1)
+    await expect.poll(async () => (await readScrollMetrics(page)).distanceToBottom).toBeLessThanOrEqual(1)
+    // Model a temporary block at the end of a reply collapsing during reading.
+    await list.evaluate(node => {
+      node.style.paddingBottom = '300px'
+      node.scrollTop = node.scrollHeight
+    })
+    await list.hover()
+    await page.mouse.wheel(0, -100)
+    await expect.poll(async () => (await readScrollMetrics(page)).distanceToBottom).toBe(100)
+    await list.evaluate(node => { node.style.paddingBottom = '' })
+    await expect.poll(async () => (await readScrollMetrics(page)).distanceToBottom).toBeLessThanOrEqual(1)
+    const before = await readScrollMetrics(page)
+    await emitMockStreamEvent(page, 'delta', { content: 'More output '.repeat(300) })
+    await expect.poll(async () => (await readScrollMetrics(page)).maxScrollTop).toBeGreaterThan(before.maxScrollTop + 100)
+    expect((await readScrollMetrics(page)).scrollTop).toBeCloseTo(before.scrollTop, 0)
+
+    await page.mouse.wheel(0, 2000)
+    await expect.poll(async () => (await readScrollMetrics(page)).distanceToBottom).toBe(0)
+    await page.mouse.wheel(0, -1)
+    await expect.poll(async () => (await readScrollMetrics(page)).distanceToBottom).toBe(1)
+    const justAbove = await readScrollMetrics(page)
+    await emitMockStreamEvent(page, 'delta', { content: 'Another update '.repeat(300) })
+    await expect.poll(async () => (await readScrollMetrics(page)).maxScrollTop).toBeGreaterThan(justAbove.maxScrollTop + 100)
+    expect((await readScrollMetrics(page)).scrollTop).toBeCloseTo(justAbove.scrollTop, 0)
+  })
+
   test(`streaming respects a reader who stopped just short of the bottom in ${theme} theme`, async ({ page }) => {
     await installMockStreamingApis(page, theme)
     await page.goto(appUrl)

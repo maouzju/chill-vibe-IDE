@@ -3345,7 +3345,7 @@ const ChatCardView = ({
           clientHeight: el.clientHeight,
         }
       : null
-    const ignoredHiddenScrollReset =
+    const observedScroll =
       el &&
       currentMetrics &&
       getAutoScrollStateAfterObservedScroll({
@@ -3358,24 +3358,17 @@ const ChatCardView = ({
           el.isConnected &&
           el.getClientRects().length > 0 &&
           el.clientHeight > programmaticScrollInterruptTolerancePx,
-      }).ignored
+      })
 
-    if (ignoredHiddenScrollReset) {
+    if (observedScroll?.ignored) {
       return
     }
 
-    const isCurrentlyPinnedToBottom =
-      el &&
-      getDistanceToBottom({
-        scrollTop: el.scrollTop,
-        scrollHeight: el.scrollHeight,
-        clientHeight: el.clientHeight,
-      }) <= 1
     const externalScrollOverride =
       el && Math.abs(el.scrollTop - lastScrollTopRef.current) > programmaticScrollInterruptTolerancePx
 
-    if (externalScrollOverride) {
-      shouldAutoScrollRef.current = false
+    if (externalScrollOverride && observedScroll) {
+      shouldAutoScrollRef.current = observedScroll.shouldAutoScroll
       lastScrollTopRef.current = el.scrollTop
       lastMessageListMetricsRef.current = {
         scrollHeight: el.scrollHeight,
@@ -3384,11 +3377,7 @@ const ChatCardView = ({
       return
     }
 
-    if (!shouldAutoScrollRef.current && lastScrollTopRef.current <= 1) {
-      return
-    }
-
-    if (shouldAutoScrollRef.current || isCurrentlyPinnedToBottom) {
+    if (shouldAutoScrollRef.current) {
       // Instant scroll avoids smooth-scroll intermediate positions from being
       // misread as a user escape during streaming completion and tool-group
       // collapse reflows.

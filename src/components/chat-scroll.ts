@@ -343,8 +343,13 @@ export const getAutoScrollStateAfterObservedScroll = ({
     }
   }
 
+  // A collapse can move a reader to the new bottom without any downward input.
+  // Duplicate drift observations there must preserve the same reading preference.
+  const next = getAutoScrollStateAfterUserScroll(previousScrollTop, currentMetrics, thresholdPx)
   return {
-    ...getAutoScrollStateAfterUserScroll(previousScrollTop, currentMetrics, thresholdPx),
+    ...next,
+    shouldAutoScroll: next.shouldAutoScroll &&
+      (previousShouldAutoScroll || currentMetrics.scrollTop > previousScrollTop),
     ignored: false,
   }
 }

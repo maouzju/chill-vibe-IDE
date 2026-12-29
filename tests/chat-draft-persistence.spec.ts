@@ -191,6 +191,61 @@ for (const board of [false, true]) {
   })
 }
 
+for (const board of [false, true]) {
+  test(`${board ? 'board' : 'chat'} keeps a late IME commit across focus loss`, async ({ page }) => {
+    const state = createDraftState('Draft')
+    if (board) state.columns[0]!.cards['card-1'] = { ...createAutomationBoardCard(), id: 'card-1' }
+    await installMockApis(page, state)
+    await page.goto(appUrl)
+    const input = page.locator(board ? '.automation-board-lane-compose textarea' : '.composer textarea')
+    await input.fill('前后')
+    const result = await input.evaluate((node, isBoard) => {
+      const field = node as HTMLTextAreaElement
+      const values: string[] = []
+      const api = window.electronAPI!
+      const original = api.queueStateSave
+      api.queueStateSave = snapshot => {
+        const card = snapshot.columns[0]!.cards['card-1']!
+        values.push((isBoard ? card.automationBoard?.draft : card.draft) ?? '')
+      }
+      try {
+        field.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+        field.setRangeText('zhong', 1, 1, 'end')
+        field.dispatchEvent(new InputEvent('input', { bubbles: true, isComposing: true }))
+        field.blur()
+        window.dispatchEvent(new Event('pagehide'))
+        const interim = [field.value, field.selectionStart]
+        // A final composing input can arrive after blur, before compositionend.
+        field.setRangeText('中间', 1, 6, 'end')
+        field.dispatchEvent(new InputEvent('input', { bubbles: true, isComposing: true }))
+        window.dispatchEvent(new Event('pagehide'))
+        const beforeEnd = values.slice()
+        field.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '中间' }))
+        window.dispatchEvent(new Event('chill-vibe:flush-state-before-quit'))
+        return { interim, values, beforeEnd }
+      } finally {
+        api.queueStateSave = original
+      }
+    }, board)
+    expect(result).toEqual({ interim: ['前zhong后', 6], beforeEnd: ['前后'], values: ['前后', '前中间后'] })
+    await expect(input).toHaveValue('前中间后')
+    // No compositionend at all, two focus changes, then a new IME session.
+    await input.focus()
+    await input.dispatchEvent('compositionstart')
+    await input.fill('前中间后pin')
+    await input.blur()
+    await input.focus()
+    await input.blur()
+    await expect(input).toHaveValue('前中间后pin')
+    await input.focus()
+    await input.dispatchEvent('compositionstart')
+    await input.fill('前中间后pin音')
+    await input.dispatchEvent('compositionend')
+    await input.blur()
+    await expect(input).toHaveValue('前中间后pin音')
+  })
+}
+
 test('an abandoned composition does not lock input across blur/refocus', async ({ page }) => {
   await installMockApis(page)
   await page.goto(appUrl)
@@ -199,7 +254,7 @@ test('an abandoned composition does not lock input across blur/refocus', async (
   await input.dispatchEvent('compositionstart', { bubbles: true })
   await input.fill('前文lin')
   await input.blur()
-  await expect(input).toHaveValue('前文')
+  await expect(input).toHaveValue('前文lin')
   await input.fill('前文继续输入')
   const saved = await page.evaluate(() => {
     const drafts: string[] = []
@@ -240,7 +295,7 @@ test('board IME confirmation does not submit the requirement or persist unconfir
   const saved = page.waitForRequest(request => request.url().endsWith('/api/state') && request.method() === 'PUT')
   await input.blur()
   expect((await saved).postDataJSON().columns[0].cards['card-1'].automationBoard.draft).toBe('保留')
-  await expect(input).toHaveValue('保留')
+  await expect(input).toHaveValue('保留pin')
   await input.fill('恢复正常输入')
   await input.press('Enter')
   await expect(input).toHaveValue('')

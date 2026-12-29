@@ -1008,7 +1008,11 @@ const AutomationBoardCardView = (props: AutomationBoardCardProps) => {
   const [draft, setDraft] = useState(board.draft ?? '')
   const draftRef = useRef(draft)
   const committedDraftRef = useRef(draft)
-  const { getConfirmedPrefix, begin, end, cancel, consumesKey } = useComposerIme()
+  const { getConfirmedPrefix, begin, end, interrupt, resumeEditing, consumesKey } = useComposerIme()
+  const editDraft = useCallback((value: string, composing = false) => {
+    if (!composing) resumeEditing()
+    updateAutomationBoardDraft(draftRef, setDraft, value)
+  }, [resumeEditing])
   const commitDraftRef = useRef(props.onSetComposerDraft)
   // callback ref 只能在 effect 里更新（react-hooks/refs 禁止 render 期赋值）。这个
   // effect 刻意不带依赖数组：每次渲染后都把最新值推进去；draftRef 则在输入事件
@@ -1202,7 +1206,7 @@ const AutomationBoardCardView = (props: AutomationBoardCardProps) => {
 
   const applySlashCommand = (command: SlashCommand) => {
     const nextDraft = applyAutomationBoardSlashCompletion(command)
-    updateAutomationBoardDraft(draftRef, setDraft, nextDraft)
+    editDraft(nextDraft)
     setSelectedSlashIndex(0)
     requestAnimationFrame(() => textareaRef.current?.focus())
   }
@@ -1560,7 +1564,7 @@ const AutomationBoardCardView = (props: AutomationBoardCardProps) => {
     }
     const images = draftImages
 
-    updateAutomationBoardDraft(draftRef, setDraft, '')
+    editDraft('')
     // 提交出去的文本必须同步从存档里抹掉，否则下次打开这张看板，已经变成项的
     // 那段需求还会原样躺在输入框里。
     commitDraft()
@@ -1733,16 +1737,15 @@ const AutomationBoardCardView = (props: AutomationBoardCardProps) => {
                       setSlashMenuDismissed(false)
                       setSelectedSlashIndex(0)
                     }
-                    updateAutomationBoardDraft(draftRef, setDraft, nextDraft)
+                    editDraft(nextDraft, (event.nativeEvent as InputEvent).isComposing)
                   }}
                   onCompositionStart={() => begin(draftRef.current)}
                   onCompositionEnd={(event) => {
                     end()
-                    updateAutomationBoardDraft(draftRef, setDraft, event.currentTarget.value)
+                    editDraft(event.currentTarget.value)
                   }}
                   onBlur={() => {
-                    const confirmed = cancel()
-                    if (confirmed !== null) updateAutomationBoardDraft(draftRef, setDraft, confirmed)
+                    interrupt()
                     commitDraft()
                   }}
                   onPaste={handleDraftPaste}
@@ -1752,9 +1755,7 @@ const AutomationBoardCardView = (props: AutomationBoardCardProps) => {
                     // 这时候把菜单高亮项补全进去是抢答。
                     if (event.key === 'Enter' && event.ctrlKey) {
                       event.preventDefault()
-                      applyCtrlEnterNewline(event.currentTarget, (nextDraft) =>
-                        updateAutomationBoardDraft(draftRef, setDraft, nextDraft),
-                      )
+                      applyCtrlEnterNewline(event.currentTarget, editDraft)
                       return
                     }
                     if (slashMenuOpen) {

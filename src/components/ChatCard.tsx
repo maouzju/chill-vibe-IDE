@@ -1823,7 +1823,7 @@ const ChatCardView = ({
     pendingAttachmentsRef.current = [...next]
     setPendingAttachments([...next])
   }, [])
-  const { getConfirmedPrefix, begin, end, cancel, consumesKey } = useComposerIme()
+  const { getConfirmedPrefix, begin, end, interrupt, resumeEditing, consumesKey } = useComposerIme()
   const submitUploadInFlightRef = useRef(false)
   const composerRef = useRef<HTMLDivElement>(null)
   const hasWorkspacePath = workspacePath.trim().length > 0
@@ -2109,7 +2109,8 @@ const ChatCardView = ({
       setSlashDraft(nextSlashDraft)
     }
   }, [])
-  const syncLocalDraft = (nextValue: string) => {
+  const syncLocalDraft = (nextValue: string, composing = false) => {
+    if (!composing) resumeEditing()
     draftValueRef.current = nextValue
     syncDraftDerivedState(nextValue)
     // 组词时保留开始前的确认值。临时拼音只更新输入框，不覆盖可安全收集的草稿。
@@ -2446,14 +2447,7 @@ const ChatCardView = ({
   const lastPointerDownOutsideComposerAtRef = useRef(Number.NEGATIVE_INFINITY)
   const handleComposerBlur = useCallback(
     (event: FocusEvent<HTMLTextAreaElement>) => {
-      // 焦点切走未收到 compositionend 时，不能让下次聚焦一直处于组词态。
-      const confirmed = cancel()
-      if (confirmed !== null) {
-        draftValueRef.current = confirmed
-        event.currentTarget.value = confirmed
-        syncDraftDerivedState(confirmed)
-        scheduleComposerResize()
-      }
+      interrupt()
       flushPendingDraftSync()
       if (!usesPaneChrome || isToolCard || !isActive || isCollapsed) {
         return
@@ -2512,7 +2506,7 @@ const ChatCardView = ({
       // flushPendingDraftSync is a stable ref-backed closure (no reactive
       // captures), so it is intentionally omitted to keep this callback stable.
     },
-    [cancel, isActive, isCollapsed, isToolCard, scheduleComposerResize, syncDraftDerivedState, usesPaneChrome],
+    [interrupt, isActive, isCollapsed, isToolCard, usesPaneChrome],
   )
 
   useEffect(() => {
@@ -3928,6 +3922,7 @@ const ChatCardView = ({
       sentAttachments,
       pendingNow: pendingAttachmentsRef.current,
     })
+    resumeEditing()
     draftValueRef.current = remaining.draft
     if (textareaRef.current) {
       if (textareaRef.current.value !== remaining.draft) {
@@ -4003,6 +3998,7 @@ const ChatCardView = ({
 
   const applySlashCommand = (command: SlashCommand) => {
     const nextDraft = `/${command.name} `
+    resumeEditing()
     draftValueRef.current = nextDraft
     if (textareaRef.current) {
       textareaRef.current.value = nextDraft
@@ -4016,9 +4012,7 @@ const ChatCardView = ({
   }
 
   const handleCompositionStart = () => {
-    if (getConfirmedPrefix() !== null) return
-    holdDraftSync(draftValueRef.current)
-    begin(draftValueRef.current)
+    if (begin(draftValueRef.current)) holdDraftSync(draftValueRef.current)
   }
 
   const handleCompositionEnd = (event: CompositionEvent<HTMLTextAreaElement>) => {
@@ -5586,7 +5580,7 @@ const ChatCardView = ({
                   defaultValue={draftValueRef.current}
                   onChange={(event) => {
                     if (replySuggestion) setDismissedReply(latestReply?.id)
-                    syncLocalDraft(event.target.value)
+                    syncLocalDraft(event.target.value, (event.nativeEvent as InputEvent).isComposing)
                   }}
                   onPaste={handlePaste}
                   onCompositionStart={handleCompositionStart}

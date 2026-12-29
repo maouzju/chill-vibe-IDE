@@ -12279,6 +12279,54 @@ test.describe('desktop application updates', () => {
     expect(await installed()).toBe('verified.zip')
   })
 
+  test('late download and save callbacks cannot restart over cancellation or a new chat', async ({ page }) => {
+    await mockAppApis(page)
+    await page.clock.install()
+    await page.route('**/api/chat/message', route =>
+      route.fulfill({ json: { streamId: route.request().postDataJSON().streamId } }))
+    await page.addInitScript(() => {
+      const api = window.electronAPI!
+      api.getAppVersion = async () => '1.0.0'
+      api.onUpdateDownloadProgress = () => () => {}
+      api.checkForUpdate = async () => ({ hasUpdate: true, latestVersion: '1.1.0', assetUrl: 'next.zip' })
+      api.downloadUpdate = () => new Promise<string>(resolve => {
+        window.addEventListener('finish-download', () => resolve('verified.zip'), { once: true })
+      })
+      api.installUpdate = async path => { sessionStorage.setItem('installed', path) }
+    })
+    await page.goto(appUrl)
+    const notice = page.locator('.app-update-notice')
+    const schedule = notice.getByRole('button', { name: '下次空闲时自动更新' })
+    await schedule.click()
+    await page.clock.fastForward(90000)
+    await notice.getByRole('button', { name: '取消预约' }).click()
+    await page.evaluate(() => window.dispatchEvent(new Event('finish-download')))
+    await expect(page.locator('#settings-item-update .is-ready')).toBeAttached()
+    await page.clock.fastForward(90000)
+    expect(await page.evaluate(() => sessionStorage.getItem('installed'))).toBeNull()
+
+    await schedule.click()
+    await page.evaluate(() => {
+      const api = window.electronAPI!
+      const save = api.saveState!
+      api.saveState = async () => {
+        api.saveState = save
+        sessionStorage.setItem('saving', 'true')
+        await new Promise<void>(resolve => window.addEventListener('finish-save', () => resolve(), { once: true }))
+      }
+    })
+    await page.clock.fastForward(65000)
+    await expect.poll(() => page.evaluate(() => sessionStorage.getItem('saving'))).toBe('true')
+    const input = page.locator('.composer textarea').first()
+    await input.fill('test')
+    await input.press('Enter')
+    await expect(page.locator('.pane-tab.is-streaming')).toHaveCount(1)
+    await page.evaluate(() => window.dispatchEvent(new Event('finish-save')))
+    await page.clock.fastForward(90000)
+    await expect(page.locator('.pane-tab.is-streaming')).toHaveCount(1)
+    expect(await page.evaluate(() => sessionStorage.getItem('installed'))).toBeNull()
+  })
+
   test('idle install waits for background work and never transfers to another version', async ({ page }) => {
     await mockAppApis(page, { state: createAgentPendingState('dark') })
     await page.clock.install()

@@ -118,6 +118,7 @@ import {
   restoreStickyNoteVersion,
   saveStickyNote,
   searchStickyNotes,
+  waitForStickyNoteWrites,
 } from '../server/sticky-note-store.ts'
 import {
   appSettingsSchema,
@@ -467,7 +468,7 @@ export const createDesktopBackend = (deps: DesktopBackendDependencies = {}) => {
       })
     },
     async flushStateWrites() {
-      await waitForPendingStateWrites()
+      await Promise.all([waitForPendingStateWrites(), waitForStickyNoteWrites()])
     },
     async resetState() {
       return resetState()

@@ -60,6 +60,97 @@ describe('sticky note local store', () => {
     await rm(dataDir, { recursive: true, force: true })
   })
 
+  it('keeps long notes and versions intact including externally edited markdown', async () => {
+    const req = {workspacePath:'D:/long',noteId:'long',title:'note',content:'中文'.repeat(40000)+'END',checkpoint:true}
+    assert.ok(stickyNoteSaveRequestSchema.safeParse(req).success)
+    const doc = await saveStickyNote(req,options())
+    assert.equal(doc.content.length,req.content.length)
+    const file = path.join(getStickyNoteWorkspaceDirectory(req.workspacePath,dataDir),doc.fileName)
+    await writeFile(file,req.content+'external')
+    assert.ok((await loadStickyNote(req,options())).content.endsWith('ENDexternal'))
+    assert.ok((await loadStickyNoteVersion({...req,versionId:doc.versions[0]!.id},options())).content.endsWith('END'))
+  })
+
+  it('recovers a damaged index with original attachments and preserves the damaged file', async () => {
+    const req = {workspacePath:'D:/repair',noteId:'a',title:'note',content:'alpha',attachments:[screenshotAttachment]}
+    await saveStickyNote(req,options())
+    const dir = getStickyNoteWorkspaceDirectory(req.workspacePath,dataDir)
+    await writeFile(path.join(dir,'workspace.json'),'{broken')
+    await saveStickyNote({...req,noteId:'b',content:'beta'},options())
+    assert.equal((await listStickyNotes(req,options())).notes.length,2)
+    assert.deepEqual((await loadStickyNote(req,options())).attachments,[screenshotAttachment])
+    assert.ok((await readdir(dir)).some(n=>n.startsWith('workspace.corrupt-')))
+  })
+
+  it('rebuilds legacy markdown when no index copy survives', async () => {
+    const req = {workspacePath:'D:/legacy',noteId:'a'}
+    const dir = getStickyNoteWorkspaceDirectory(req.workspacePath,dataDir)
+    await mkdir(dir,{recursive:true})
+    await writeFile(path.join(dir,'my--note--a.md'),'original')
+    await writeFile(path.join(dir,'workspace.json'),'not json')
+    assert.equal((await loadStickyNote(req,options())).content,'original')
+  })
+
+  it('finds orphaned markdown even after the old app wrote a valid but partial index', async () => {
+    const req = {workspacePath:'D:/orphan',noteId:'lost',title:'lost',content:'old'}
+    await saveStickyNote({...req,attachments:[screenshotAttachment],checkpoint:true},options())
+    await saveStickyNote({...req,noteId:'other',title:'other',content:'new'},options())
+    const dir = getStickyNoteWorkspaceDirectory(req.workspacePath,dataDir)
+    const index = JSON.parse(await readFile(path.join(dir,'workspace.json'),'utf8'))
+    delete index.notes.lost
+    for (const file of ['workspace.json','workspace.backup.json']) await writeFile(path.join(dir,file),JSON.stringify(index))
+    assert.equal((await listStickyNotes(req,options())).notes.length,2)
+    assert.deepEqual((await loadStickyNote(req,options())).attachments,[screenshotAttachment])
+    assert.equal((await searchStickyNotes({...req,query:'old'},options())).notes.length,1)
+  })
+
+  it('merges early edits, stale checkpoints and title-only edits with disk data', async () => {
+    const req = {workspacePath:'D:/merge',noteId:'a',title:'note',content:'original'}
+    const initial = await saveStickyNote({...req,attachments:[screenshotAttachment]},options())
+    const edit = stickyNoteSaveRequestSchema.parse({...req,content:'edited',changes:{content:true}})
+    const saved = await saveStickyNote(edit,options())
+    assert.deepEqual(saved.attachments,[screenshotAttachment])
+    const stale = stickyNoteSaveRequestSchema.parse({...req,checkpoint:true,changes:{}})
+    assert.equal((await saveStickyNote(stale,options())).content,'edited')
+    const renamed = await saveStickyNote({...stale,title:'renamed',changes:{title:true}},options())
+    assert.equal(renamed.content,'edited')
+    assert.equal(renamed.title,'renamed')
+    assert.deepEqual(renamed.attachments,initial.attachments)
+  })
+
+  it('waits for all submitted sticky writes before desktop quit', async () => {
+    const store = await import('../server/sticky-note-store.ts')
+    const req = {workspacePath:'D:/drain',noteId:'a',title:'note',content:'first'}
+    const saves = [saveStickyNote(req,options()),saveStickyNote({...req,content:'last'},options())]
+    await store.waitForStickyNoteWrites()
+    assert.equal((await loadStickyNote(req,options())).content,'last')
+    await Promise.all(saves)
+  })
+
+  it('protects the first of two active edits even in the same millisecond', async () => {
+    const req = {workspacePath:'D:/simultaneous',noteId:'one',title:'one',content:'base'}
+    const base = await saveStickyNote(req,options())
+    const changes = {content:true,baseUpdatedAt:base.updatedAt}
+    await saveStickyNote({...req,content:'first',changes},options())
+    const second = await saveStickyNote({...req,content:'second',changes},options())
+    assert.equal(second.content,'second')
+    assert.equal(second.versions[0]?.preview,'first')
+  })
+
+  it('uses the matching version after a restore when both indexes are damaged', async () => {
+    const req = {workspacePath:'D:/restore',noteId:'one',title:'one',checkpoint:true}
+    const prefix = 'x'.repeat(64000)
+    const first = await saveStickyNote({...req,content:prefix+'A',attachments:[screenshotAttachment]},options())
+    clock += 100
+    await saveStickyNote({...req,content:prefix+'B',attachments:[]},options())
+    await restoreStickyNoteVersion({...req,versionId:first.versions[0]!.id},options())
+    const dir = getStickyNoteWorkspaceDirectory(req.workspacePath,dataDir)
+    for (const file of ['workspace.json','workspace.backup.json']) await writeFile(path.join(dir,file),'broken')
+    const restored = await loadStickyNote(req,options())
+    assert.ok(restored.content.endsWith('A'))
+    assert.deepEqual(restored.attachments,[screenshotAttachment])
+  })
+
   it('validates save, version, and document payloads at the process boundary', () => {
     const request = stickyNoteSaveRequestSchema.parse({
       workspacePath: 'D:/repo/schema',

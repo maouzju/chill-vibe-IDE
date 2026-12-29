@@ -1319,7 +1319,15 @@ export type StickyNoteAttachments = z.infer<typeof stickyNoteAttachmentsSchema>
 
 export const stickyNoteSaveRequestSchema = stickyNoteRequestSchema.extend({
   title: z.string(),
-  content: z.string().max(64_000),
+  content: z.string(),
+  // 旧客户端传整份文档。新客户端声明实际改动，失焦检查点不能覆盖别的卡刚保存的内容。
+  changes: z.object({
+    content: z.boolean().optional(),
+    title: z.boolean().optional(),
+    attachments: z.boolean().optional(),
+    appendImages: z.boolean().optional(),
+    baseUpdatedAt: z.string().optional(),
+  }).optional(),
   attachments: stickyNoteAttachmentsSchema,
   checkpoint: z.boolean().default(false),
 })

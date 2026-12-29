@@ -685,7 +685,7 @@ const PaneViewView = ({
 
       if (
         lastAppliedScrollTop !== null &&
-        Math.abs(activeMessageList.scrollTop - lastAppliedScrollTop) >= 1
+        Math.abs(activeMessageList.scrollTop - lastAppliedScrollTop) > 1
       ) {
         shouldKeepSyncing = false
         return false

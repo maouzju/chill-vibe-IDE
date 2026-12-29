@@ -1418,8 +1418,9 @@ const backupStateFile = async (dataDir = getAppDataDir()) => {
     } else {
       console.warn(`[state-store] State file is unparseable — quarantined to ${targetFile}`)
     }
+    return true
   } catch {
-    // Backup is best-effort; the original file may not exist.
+    return false
   }
 }
 
@@ -2034,6 +2035,16 @@ const recoverFromWal = async (dataDir = getAppDataDir()): Promise<AppState | nul
     const recoveredState = sanitizeRecoveredWalState(raw)
 
     if (recoveredState) {
+      // 还原主档后可能残留旧 WAL。只在主档严格更新且完整可读时隔离它；
+      // 同时刻或主档损坏仍优先恢复日志，避免掉电后误丢最后一次提交。
+      const main = getStateFilePathForDir(dataDir)
+      const wal = getWalFilePath(dataDir)
+      const mainInfo = await stat(main).catch(() => null)
+      if (mainInfo && mainInfo.mtimeMs > (await stat(wal)).mtimeMs && await readValidatedStateFile(main)) {
+        await rename(wal, path.join(dataDir, 'state.wal.stale-' + Date.now()))
+        return null
+      }
+
       // WAL is valid — promote it to the main file atomically. Same ordering rule as
       // atomicWriteFile below: the promoted data must be flushed before the WAL goes away,
       // or a second power loss leaves an all-NUL state.json and no WAL to roll back to.
@@ -3069,6 +3080,32 @@ const mergePersistedSessionHistory = async (state: AppState, dataDir: string): P
   }
 }
 
+// 2026-12-29：缩短 18k 草稿会连续拒写并复制旧档。仅扣除原卡可编辑的草稿和队列，
+// 不能把任意新草稿视作非空，否则空白看板加一个字就会绕开删档保护。
+function isComposerShrink(existing: string, next: AppState, size: number) {
+  try {
+    const old = appStateSchema.parse(JSON.parse(existing))
+    if (old.sessionHistory.length || old.archivedDocks?.length) return false
+    let changed = false
+    for (const column of old.columns) {
+      const current = next.columns.find(c => c.id === column.id && c.workspacePath === column.workspacePath)
+      if (!current) return false
+      for (const card of Object.values(column.cards)) {
+        if (card.messages.length || !current.cards[card.id]) return false
+        if (card.draft || card.queuedSends.length || card.draftAttachments?.length) {
+          changed = true
+          card.draft = ''
+          card.queuedSends = []
+          card.draftAttachments = []
+        }
+      }
+    }
+    return changed && JSON.stringify(old, null, 2).length <= size * 2
+  } catch {
+    return false
+  }
+}
+
 const saveStateToDataDir = async (
   state: AppState,
   dataDir: string,
@@ -3123,23 +3160,24 @@ const saveStateToDataDir = async (
     console.warn('[state-store] Failed to record prompt vault:', error)
   })
 
-  // Safety: if the new state has no real content but the existing file does,
-  // backup and skip the write to avoid silent data loss.
+  // Preserve the old state and report refusal to the caller.
   const hasRealContent =
     safeState.columns.some((col) =>
       Object.values(col.cards).some((card) => card.messages.length > 0),
     ) || safeState.sessionHistory.some((entry) => getSessionHistoryMessageCount(entry) > 0) ||
     !!safeState.archivedDocks?.length
   if (!hasRealContent && !options.allowEmptyOverwrite) {
-    try {
-      const existing = await readFile(getStateFilePathForDir(dataDir), 'utf8')
-      if (existing.length > content.length * 2) {
-        await backupStateFile(dataDir)
-        console.warn('[state-store] Refusing to overwrite content-rich state with empty state.')
-        return safeState
+    const existing = await readFile(getStateFilePathForDir(dataDir), 'utf8').catch(error => {
+      if (error.code === 'ENOENT') return ''
+      throw error
+    })
+    if (existing.length > content.length * 2 && !isComposerShrink(existing, lightweightState, content.length)) {
+      // 计划任务依赖写入回执。拒写若返回成功，重启后同一指令仍会再次派发。
+      const fingerprint = createHash('sha256').update(existing).digest('hex')
+      if (lastRefusal?.dir !== dataDir || lastRefusal.fingerprint !== fingerprint) {
+        if (await backupStateFile(dataDir)) lastRefusal = { dir: dataDir, fingerprint }
       }
-    } catch {
-      // File doesn't exist yet — safe to write.
+      throw new RefusedStateWrite('Refusing to overwrite content-rich state with empty state.')
     }
   }
 
@@ -3159,6 +3197,7 @@ const saveStateToDataDir = async (
   if (hasRealContent) {
     clearDegradedStartup(dataDir)
   }
+  lastRefusal = undefined
   return setCachedState(lightweightState, dataDir, await getStateDiskStamp(dataDir))
 }
 
@@ -3178,8 +3217,15 @@ const saveCompactedStateIfDiskUnchanged = (state: AppState, dataDir: string, loa
 
 export const saveState = async (state: AppState) => {
   const dataDir = getAppDataDir()
-  latestImmediateSaveRevision = ++stateSaveRevision
-  return saveStateToDataDirWithLock(state, dataDir)
+  failedState = null
+  const revision = ++stateSaveRevision
+  latestImmediateSaveRevision = revision
+  try {
+    return await saveStateToDataDirWithLock(state, dataDir)
+  } catch (error) {
+    retainFailedWrite({ state, dataDir, revision }, error, true)
+    throw error
+  }
 }
 export const dismissRecentCrashRecovery = async () => dismissRecentCrashRecoveryForDataDir(getAppDataDir())
 
@@ -3786,6 +3832,26 @@ const maxPendingStateReplacements = 10
 const circuitStateSaveSnapshotMinIntervalMs = 60_000
 
 let pendingState: PendingStateWrite | null = null
+// 写失败后不能马上塞回 pending，否则持续故障会让 finally 无限重启写入。
+// 仅延时补写一次，仍失败则保留到退出刷新或下一份更新。
+let failedState: PendingStateWrite | null = null
+let retryTimer: ReturnType<typeof setTimeout> | undefined
+class RefusedStateWrite extends Error {}
+let lastRefusal: { dir: string; fingerprint: string } | undefined
+
+function retainFailedWrite(write: PendingStateWrite, error: unknown, retry: boolean) {
+  if (write.revision !== stateSaveRevision || error instanceof RefusedStateWrite) return
+  failedState = write
+  if (!retry) return
+  clearTimeout(retryTimer)
+  retryTimer = setTimeout(() => {
+    if (failedState === write && write.dataDir === getAppDataDir()) {
+      void waitForPendingStateWrites().catch(() => undefined)
+    }
+  }, 2000)
+  retryTimer.unref()
+}
+
 let latestQueuedStateWrite: Promise<void> = Promise.resolve()
 let activePendingStateDrain: Promise<void> | null = null
 let scheduledStateDrain: ScheduledStateDrain | null = null
@@ -4008,7 +4074,12 @@ const drainPendingStateWrites = (options: PendingStateDrainOptions = {}) => with
       continue
     }
     const startedAtMs = Date.now()
-    await saveStateToDataDir(toWrite.state, toWrite.dataDir)
+    try {
+      await saveStateToDataDir(toWrite.state, toWrite.dataDir)
+    } catch (error) {
+      retainFailedWrite(toWrite, error, !options.force)
+      throw error
+    }
     recordStateSaveFinished(Date.now() - startedAtMs)
   }
 })
@@ -4021,6 +4092,7 @@ export const queueSaveState = (state: AppState) => {
     recordPendingStateReplacement()
   }
 
+  failedState = null
   pendingState = {
     state,
     dataDir,
@@ -4035,6 +4107,11 @@ export const queueSaveState = (state: AppState) => {
 
 export const waitForPendingStateWrites = async () => {
   const scheduled = clearScheduledStateDrain()
+  if (failedState && failedState.revision === stateSaveRevision && failedState.dataDir === getAppDataDir()) {
+    clearTimeout(retryTimer)
+    pendingState = failedState
+    failedState = null
+  }
 
   try {
     while (activePendingStateDrain || pendingState) {
@@ -4067,6 +4144,7 @@ export const waitForPendingStateWrites = async () => {
 export const resetState = async () => {
   await dismissRecentCrashRecoveryForDataDir(getAppDataDir())
   const dataDir = getAppDataDir()
+  failedState = null
   latestImmediateSaveRevision = ++stateSaveRevision
   return withWriteLock(async () => {
     await rm(getClosedWorkspaceDirPath(dataDir), { recursive: true, force: true })

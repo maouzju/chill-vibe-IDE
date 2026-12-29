@@ -187,7 +187,7 @@ describe('state-store crash recovery', () => {
     await writeFile(path.join(tmpDir, 'state.json'), Buffer.alloc(200_000, 0))
 
     // 空看板 + 体积远大于新内容 → 触发 saveStateToDataDir 的空状态保护分支。
-    await saveState(createDefaultState('D:/quarantine'))
+    await assert.rejects(saveState(createDefaultState('D:/quarantine')), /Refusing to overwrite/)
 
     const files = await readdir(tmpDir)
     const corrupt = files.filter((f) => f.startsWith('state.corrupt-'))

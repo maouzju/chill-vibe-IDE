@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it, beforeEach, afterEach } from 'node:test'
-import { mkdir, writeFile, rm, readdir, readFile } from 'node:fs/promises'
+import { mkdir, utimes, rmdir, writeFile, rm, readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
 
@@ -1462,6 +1462,73 @@ describe('state-store persistence', () => {
     assert.deepEqual(leftovers, [], 'no temp or WAL file may be left behind by the two writers')
   })
 
+  it('retains a failed queued draft until flush without overwriting a newer save', async () => {
+    const { saveState, queueSaveState, waitForPendingStateWrites } = await import('../server/state-store.ts')
+    const state = createDefaultState('D:/draft')
+    await saveState(state)
+    const wall = path.join(tmpDir, 'state.wal')
+    for (const newer of [false,true]) {
+      const next = structuredClone(state)
+      getFirstCard(next)!.draft = 'changed'
+      await mkdir(wall)
+      await assert.rejects(queueSaveState(next))
+      await rmdir(wall)
+      if (newer) await saveState(state)
+      await waitForPendingStateWrites()
+      assert.equal(getFirstCard(JSON.parse(await readFile(path.join(tmpDir,'state.json'),'utf8')))?.draft, newer ? '' : 'changed')
+    }
+  })
+
+  it('retries a transient queued failure even without another edit or quit', async () => {
+    const {queueSaveState} = await import('../server/state-store.ts')
+    const wall = path.join(tmpDir,'state.wal')
+    await mkdir(wall)
+    const state = createDefaultState('D:/recover')
+    getFirstCard(state)!.draft = 'recover me'
+    await assert.rejects(queueSaveState(state))
+    await rmdir(wall)
+    const file = path.join(tmpDir,'state.json')
+    for (let i = 0; i < 50; i++) {
+      const data = await readFile(file,'utf8').catch(() => '')
+      if (data.includes('recover me')) return
+      await new Promise(resolve => setTimeout(resolve,100))
+    }
+    assert.fail('draft still missing after disk recovery')
+  })
+
+  it('allows shrinking draft and clearing queue on the same empty board', async () => {
+    const {saveState,queueSaveState} = await import('../server/state-store.ts')
+    const state = createDefaultState('D:/draft')
+    const card = getFirstCard(state)!
+    card.draft = 'a'.repeat(40000)
+    card.queuedSends = [{id:'q',prompt:'later',attachments:[]}]
+    await saveState(structuredClone(state))
+    card.draft = 'short'
+    card.queuedSends = []
+    await queueSaveState(state)
+    const saved = getFirstCard(JSON.parse(await readFile(path.join(tmpDir,'state.json'),'utf8')))!
+    assert.deepEqual([saved.draft,saved.queuedSends],['short',[]])
+  })
+
+  it('still recovers an older valid WAL when the newer main is damaged', async () => {
+    const {loadStateForRenderer} = await import('../server/state-store.ts')
+    const wal = path.join(tmpDir,'state.wal')
+    await writeFile(wal, JSON.stringify(createDefaultState('D:/survived')))
+    await utimes(wal,1,1)
+    await writeFile(path.join(tmpDir,'state.json'),Buffer.alloc(1000))
+    assert.equal((await loadStateForRenderer()).state.columns[0]?.workspacePath,'D:/survived')
+  })
+
+  it('keeps newer valid main file and preserves a stale WAL separately', async () => {
+    const {loadStateForRenderer} = await import('../server/state-store.ts')
+    const wal = path.join(tmpDir,'state.wal')
+    await writeFile(wal, JSON.stringify(createDefaultState('D:/old')))
+    await utimes(wal,1,1)
+    await writeFile(path.join(tmpDir,'state.json'),JSON.stringify(createDefaultState('D:/new')))
+    assert.equal((await loadStateForRenderer()).state.columns[0]?.workspacePath,'D:/new')
+    assert.ok((await readdir(tmpDir)).some(name => name.startsWith('state.wal.stale-')))
+  })
+
   it('saveState creates backup when overwriting real content with empty state', async () => {
     const { saveState } = await import('../server/state-store.ts')
 
@@ -1481,12 +1548,14 @@ describe('state-store persistence', () => {
 
     // Now save an empty state (no messages) through saveState
     const emptyState = createDefaultState('')
-    await saveState(emptyState)
+    await assert.rejects(saveState(emptyState), /Refusing to overwrite/)
+    await assert.rejects(saveState(emptyState), /Refusing to overwrite/)
+    assert.equal(await readFile(path.join(tmpDir, 'state.json'), 'utf8'), realContent)
 
     // Check that a backup was created
     const files = await readdir(tmpDir)
     const backups = files.filter(f => f.startsWith('state.backup-'))
-    assert.ok(backups.length > 0, 'a backup file should be created when overwriting real content')
+    assert.equal(backups.length, 1, 'repeated refusals should keep one backup of the same file')
   })
 
   it('saveState keeps recent successful snapshots and prunes older ones', async () => {

@@ -141,3 +141,16 @@ test('duration counts local dates inclusively across years', async () => {
   assert.deepEqual(scheduleDuration(1,first),{days:1,until:'2026-12-31'})
   assert.equal(scheduleDuration(undefined,first),undefined)
 })
+
+test('multiple local times survive reload, skip missed slots and merge Windows triggers', () => {
+  const multi = { ...task, time:'03:00', extraTimes:['07:00','05:15','04:00','06:00','04:00'] }
+  const settings = appSettingsSchema.parse({ ...createDefaultSettings(), projectSchedules:[multi] })
+  const saved = normalizeAppSettings(settings).projectSchedules![0]!
+  const friday = (hour:number, minute=0) => new Date(2026,11,11,hour,minute)
+  assert.equal(nextRun(saved, friday(3)), +friday(4))
+  assert.equal(nextRun(saved, friday(5,10)), +friday(5,15))
+  assert.equal(nextRun(saved, friday(7)), +new Date(2026,11,14,3))
+  assert.deepEqual(launchTimes([saved,{...task,time:'04:00',days:[0]}],[{workspacePath:task.path,cards:{}}]),
+    ['03:00/62','04:00/63','05:15/62','06:00/62','07:00/62'])
+  assert.equal(appSettingsSchema.safeParse({...settings, projectSchedules:[{...multi, extraTimes:['24:00']}]}).success,false)
+})

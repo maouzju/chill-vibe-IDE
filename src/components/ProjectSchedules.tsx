@@ -3,9 +3,9 @@ import type { AppSettings, BoardColumn, ProjectSchedule } from '../../shared/sch
 import { buildModelPickerOptions, getModelPickerOptionKey, getModelLabel, isToolCardModel, type ModelPickerCustomization } from '../../shared/models'
 import { getLocaleText } from '../../shared/i18n'
 import { getReasoningOptionsForModel } from '../../shared/reasoning'
-import { expired, nextRun, scheduleDuration, scheduleRunView } from '../project-schedules'
+import { expired, runTimes, nextRun, scheduleDuration, scheduleRunView } from '../project-schedules'
 import { isSameWorkspacePath } from '../workspace-entry-remap'
-import { CloseIcon, IconButton } from './Icons'
+import { CloseIcon, IconButton, PlusIcon } from './Icons'
 
 const week = [1, 2, 3, 4, 5, 6, 0]
 const workdays = week.slice(0, 5)
@@ -64,6 +64,20 @@ export function ProjectSchedules({ path, settings, customization, tasks, columns
       .find(e => e.value === selected.reasoningEffort)
     return effort ? model + ' · ' + effort.label : model
   }
+  const times = draft ? [draft.time, ...(draft.extraTimes ?? [])] : []
+  const duplicate = new Set(times).size !== times.length
+  const valid = draft?.prompt.trim() && draft.days.length && !times.includes('') && !duplicate
+  const setTimes = ([time, ...extraTimes]: string[]) => {
+    if (draft && time !== undefined) setDraft({ ...draft, time, extraTimes: extraTimes.length ? extraTimes : undefined })
+  }
+  const addTime = () => {
+    const [hour, minute] = times.at(-1)!.split(':').map(Number)
+    for (let offset = 0; offset < 1440; offset++) {
+      const total = ((hour! + 1) * 60 + minute! + offset) % 1440
+      const value = [Math.floor(total / 60), total % 60].map(n => String(n).padStart(2, '0')).join(':')
+      if (!times.includes(value)) return setTimes([...times, value])
+    }
+  }
   const cancel = label('取消','Cancel')
   const lastRun = (task: ProjectSchedule) => {
     const view = scheduleRunView(task, columns)
@@ -109,7 +123,7 @@ export function ProjectSchedules({ path, settings, customization, tasks, columns
       {!draft && items.map(t => (
         <article key={t.id}>
           <strong>{t.days.length === 7 ? daily : t.days.join() === workdays.join() ? weekdays :
-            (zh ? '每周' : '') + t.days.map(d => days[d]).join('、')} · {t.time}</strong>
+            (zh ? '每周' : '') + t.days.map(d => days[d]).join('、')} · {runTimes(t).join('  ·  ')}</strong>
           <div>{t.prompt}</div>
           <small>{describeAgent(t)}
             {t.planMode && ' · ' + plan}
@@ -134,6 +148,7 @@ export function ProjectSchedules({ path, settings, customization, tasks, columns
               <button onClick={() => {
                 setLimit(String(t.duration?.days ?? ''))
                 setDraft(t)
+                setRemoving('')
               }}>{expired(t,now) ? label('重新设置','Reschedule') : label('编辑','Edit')}</button>
             </>}
           </footer>
@@ -142,69 +157,94 @@ export function ProjectSchedules({ path, settings, customization, tasks, columns
       {!draft ? <button className="schedule-primary" onClick={() => { setLimit(''); setDraft(fresh(path)) }}>{label('添加任务','Add task')}</button> :
         <form onSubmit={event => {
           event.preventDefault()
-          if (!draft.prompt.trim() || !draft.days.length || !draft.time) return
+          if (!valid) return
+          const [time, ...extraTimes] = runTimes(draft)
           const next = nextRun(draft,new Date())
           const duration = draft.duration?.days === Number(limit) && !expired(draft,Date.now())
             ? draft.duration : scheduleDuration(limit ? Number(limit) : undefined,next)
-          change(draft.id, { ...draft, prompt: draft.prompt.trim(), next, duration })
+          change(draft.id, { ...draft, time: time!, extraTimes: extraTimes.length ? extraTimes : undefined, prompt: draft.prompt.trim(), next, duration })
           setDraft(null)
         }}>
-          <label>{label('让 Agent 做什么？','What should the agent do?')}
+          <label>{label('任务指令','What should the agent do?')}
             <textarea required maxLength={12000} rows={3} value={draft.prompt}
               placeholder={label('例如：检查昨天的提交，列出可能影响发布的问题。','Review yesterday’s commits for release risks.')}
               onChange={e => setDraft({...draft, prompt:e.target.value})} />
           </label>
-          <div className="schedule-model">
-            <label>{label('执行模型','Model')}
-              <select value={agent ? getModelPickerOptionKey(agent) : ''} onChange={e => {
-                const choice = models.find(m => getModelPickerOptionKey(m) === e.target.value)
-                setDraft({...draft,agent:choice ? {provider:choice.provider,model:choice.model} : undefined})
-              }}>
-                <option value="">{follow}</option>
-                {models.map(m => <option key={getModelPickerOptionKey(m)} value={getModelPickerOptionKey(m)}>{m.label}</option>)}
-              </select>
-            </label>
-            <label>{label('推理强度','Reasoning')}
-              <select disabled={!agent || !efforts.length} value={agent?.reasoningEffort ?? ''}
-                onChange={e => agent && setDraft({...draft,agent:{...agent,reasoningEffort:e.target.value || undefined}})}>
-                <option value="">{label('模型默认','Default')}</option>
-                {efforts.map(e => <option key={e.value} value={e.value}>{e.label}</option>)}
-              </select>
-            </label>
-          </div>
-          <div className="schedule-row">
-            <strong>{label('重复','Repeat')}</strong>
-            {[week, workdays].map((preset,i) =>
-              <button type="button" key={i} aria-pressed={draft.days.join() === preset.join()}
-                onClick={() => setDraft({...draft,days:preset})}>{i ? weekdays : daily}</button>)}
-            <input type="time" required aria-label={label('执行时间','Run at')} value={draft.time}
-              onChange={e => setDraft({...draft,time:e.target.value})} />
-          </div>
-          <div className="schedule-days">
-            {week.map(d => <button key={d} type="button" aria-pressed={draft.days.includes(d)}
-              onClick={() => setDraft({...draft,days:week.filter(day => draft.days.includes(day) !== (day === d))})}>
-              {days[d]}
-            </button>)}
-          </div>
-          <div className="schedule-row">
-            <label title={label('从首次计划执行当天起算，含周末','Calendar days from the first scheduled run')}>
-              {label('持续天数','Duration (days)')}
-              <input type="number" min={1} max={36500} placeholder={label('不限','No limit')}
-                value={limit} onChange={e => setLimit(e.target.value)} />
-            </label>
-            <label><input type="checkbox" checked={draft.planMode ?? false}
-              onChange={e => setDraft({...draft,planMode:e.target.checked})} />{plan}</label>
-          </div>
-          <label><input type="checkbox" checked={draft.idle} onChange={e => setDraft({...draft,idle:e.target.checked})} />
-            {label('等本项目的其他 Agent 都结束后再运行','Wait for all other agents in this project')}</label>
-          <label><input type="checkbox" disabled={!canLaunch && !draft.launch} checked={draft.launch}
-            onChange={e => setDraft({...draft,launch:e.target.checked})} />
-            {label('到点自动打开 Chill Vibe','Launch Chill Vibe at the scheduled time')}</label>
-          <small>{canLaunch ? label('需要已登录 Windows。错过的任务在下次打开时补跑一次。','Requires Windows sign-in. Missed runs are combined into one on opening.')
-            : label('自动打开仅支持 Windows 桌面正式版。','Auto-launch requires a packaged Windows app.')}</small>
+          <section>
+            <div className="schedule-row">
+              <strong>{label('重复日期','Repeat')}</strong>
+              {[week, workdays, week.slice(5)].map((preset,i) =>
+                <button type="button" key={i} aria-pressed={draft.days.join() === preset.join()}
+                  onClick={() => setDraft({...draft,days:preset})}>{[daily, weekdays, label('周末','Weekends')][i]}</button>)}
+            </div>
+            <div className="schedule-days">
+              {week.map(d => <button key={d} type="button" aria-pressed={draft.days.includes(d)}
+                onClick={() => setDraft({...draft,days:week.filter(day => draft.days.includes(day) !== (day === d))})}>
+                {days[d]}
+              </button>)}
+            </div>
+          </section>
+          <section>
+            <div className="schedule-row">
+              <strong>{label('执行时间','Run times')}</strong>
+              <button type="button" onClick={addTime} disabled={times.includes('') || times.length >= 1440}>
+                <PlusIcon />{label('添加时间','Add time')}
+              </button>
+            </div>
+            <div className="schedule-times">
+              {times.map((time,i) => <div key={i}>
+                <input type="time" required aria-label={label('执行时间 ','Run at ') + (i+1)} value={time}
+                  onChange={e => setTimes(times.map((v,j) => i === j ? e.target.value : v))} />
+                {times.length > 1 && <button type="button" aria-label={label('移除 ','Remove ') + time}
+                  onClick={() => setTimes(times.filter((_,j) => i !== j))}><CloseIcon /></button>}
+              </div>)}
+            </div>
+            {duplicate && <small role="alert">{label('时间重复了，请修改或移除。','Change or remove duplicate times.')}</small>}
+          </section>
+          <details>
+            <summary>{label('执行选项','Run options')}<small>{describeAgent(draft)}</small></summary>
+            <div className="schedule-model">
+              <label>{label('执行模型','Model')}
+                <select value={agent ? getModelPickerOptionKey(agent) : ''} onChange={e => {
+                  const choice = models.find(m => getModelPickerOptionKey(m) === e.target.value)
+                  setDraft({...draft,agent:choice ? {provider:choice.provider,model:choice.model} : undefined})
+                }}>
+                  <option value="">{follow}</option>
+                  {models.map(m => <option key={getModelPickerOptionKey(m)} value={getModelPickerOptionKey(m)}>{m.label}</option>)}
+                </select>
+              </label>
+              <label>{label('推理强度','Reasoning')}
+                <select disabled={!agent || !efforts.length} value={agent?.reasoningEffort ?? ''}
+                  onChange={e => agent && setDraft({...draft,agent:{...agent,reasoningEffort:e.target.value || undefined}})}>
+                  <option value="">{label('模型默认','Default')}</option>
+                  {efforts.map(e => <option key={e.value} value={e.value}>{e.label}</option>)}
+                </select>
+              </label>
+            </div>
+            <div className="schedule-options">
+              <label title={label('从首次计划执行当天起算，含周末','Calendar days from the first scheduled run')}>
+                {label('持续天数','Duration (days)')}
+                <input type="number" min={1} max={36500} placeholder={label('不限','No limit')}
+                  value={limit} onChange={e => setLimit(e.target.value)} />
+              </label>
+              <label><input type="checkbox" checked={draft.planMode ?? false}
+                onChange={e => setDraft({...draft,planMode:e.target.checked})} />{plan}</label>
+            </div>
+            <label><input type="checkbox" checked={draft.idle} onChange={e => setDraft({...draft,idle:e.target.checked})} />
+              {label('等本项目的其他 Agent 都结束后再运行','Wait for all other agents in this project')}</label>
+            <label><input type="checkbox" disabled={!canLaunch && !draft.launch} checked={draft.launch}
+              onChange={e => setDraft({...draft,launch:e.target.checked})} />
+              {label('到点自动打开 Chill Vibe','Launch Chill Vibe at the scheduled time')}</label>
+            <small>{canLaunch ? label('需要已登录 Windows。错过的任务在下次打开时补跑一次。','Requires Windows sign-in. Missed runs are combined into one on opening.')
+              : label('自动打开仅支持 Windows 桌面正式版。','Auto-launch requires a packaged Windows app.')}</small>
+          </details>
           <footer>
+            <small aria-live="polite">{!draft.days.length ? label('请选择日期','Select days') :
+              !duplicate && !times.includes('') && (draft.days.length === 7
+                ? label('每天 ' + times.length + ' 次', times.length + ' runs/day')
+                : label('每周 ' + draft.days.length * times.length + ' 次', draft.days.length * times.length + ' runs/week'))}</small>
             <button type="button" onClick={() => items.length ? setDraft(null) : close()}>{cancel}</button>
-            <button className="schedule-primary" disabled={!draft.prompt.trim() || !draft.days.length || !draft.time}>{label('保存任务','Save task')}</button>
+            <button className="schedule-primary" disabled={!valid}>{label('保存任务','Save task')}</button>
           </footer>
         </form>}
     </dialog>

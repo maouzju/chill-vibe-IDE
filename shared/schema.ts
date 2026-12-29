@@ -974,6 +974,8 @@ export type CodexPersonality = z.infer<typeof codexPersonalitySchema>
 export const closeBehaviorSchema = z.enum(['quit', 'minimize', 'tray'])
 export type CloseBehavior = z.infer<typeof closeBehaviorSchema>
 
+const scheduleTimeSchema = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/)
+
 export const projectScheduleSchema = z.object({
   agent: z.object({
     provider: providerSchema,
@@ -988,7 +990,8 @@ export const projectScheduleSchema = z.object({
   id: z.string().min(1),
   path: z.string().trim().min(1),
   prompt: z.string().trim().min(1).max(12000),
-  time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+  time: scheduleTimeSchema,
+  extraTimes: z.array(scheduleTimeSchema).optional(),
   days: z.array(z.number().int().min(0).max(6)).min(1).max(7),
   enabled: z.boolean(),
   idle: z.boolean(),

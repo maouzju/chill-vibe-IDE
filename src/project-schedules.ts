@@ -66,11 +66,21 @@ type Project = {
   cards: Record<string, { status: string; backgroundWorkPending?: boolean; messages?: ChatCard['messages']; agentPendingUntil?: string }>
 }
 
-export function nextRun(task: Pick<ProjectSchedule, 'days' | 'time'>, now: Date) {
-  const [hour, minute] = task.time.split(':').map(Number)
+type ScheduleTimes = Pick<ProjectSchedule, 'time' | 'extraTimes'>
+
+export const runTimes = (task: ScheduleTimes) =>
+  [...new Set([task.time, ...(task.extraTimes ?? [])])].sort()
+
+export function nextRun(task: ScheduleTimes & Pick<ProjectSchedule, 'days'>, now: Date) {
+  const times = runTimes(task)
   for (let offset = 0; offset <= 7; offset++) {
-    const date = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset, hour, minute)
-    if (date > now && task.days.includes(date.getDay())) return +date
+    let earliest = Infinity
+    for (const time of times) {
+      const [hour, minute] = time.split(':').map(Number)
+      const date = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset, hour, minute)
+      if (date > now && task.days.includes(date.getDay())) earliest = Math.min(earliest, +date)
+    }
+    if (Number.isFinite(earliest)) return earliest
   }
   throw new Error('Invalid schedule')
 }
@@ -108,8 +118,10 @@ export function launchTimes(tasks: ProjectSchedule[], columns: Project[], now = 
   for (const task of tasks) {
     if (!task.enabled || !task.launch || expired(task, now) || !columns.some(c => isSameWorkspacePath(c.workspacePath, task.path))) continue
     const mask = task.days.reduce((bits, day) => bits | (1 << day), 0)
-    const key = task.time + (task.duration ? '/' + task.duration.until : '')
-    times.set(key, (times.get(key) ?? 0) | mask)
+    for (const time of runTimes(task)) {
+      const key = time + (task.duration ? '/' + task.duration.until : '')
+      times.set(key, (times.get(key) ?? 0) | mask)
+    }
   }
   return Array.from(times, ([key, mask]) => key.slice(0,5) + '/' + mask + key.slice(5)).sort()
 }

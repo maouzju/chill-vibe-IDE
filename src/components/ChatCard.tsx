@@ -5288,6 +5288,7 @@ const ChatCardView = ({
       {isStickyNoteCard && (
         <div style={isCollapsed ? { display: 'none' } : { display: 'contents' }}>
           <StickyNoteCard
+            cardId={card.id}
             content={card.stickyNote}
             workspacePath={workspacePath}
             noteId={card.stickyNoteId ?? card.id}

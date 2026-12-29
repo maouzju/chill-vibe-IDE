@@ -160,6 +160,7 @@ describe('sticky note controls', () => {
   it('shows image insertion, history, and local-location actions without any delete action', () => {
     const html = renderToStaticMarkup(
       React.createElement(StickyNoteCard, {
+        cardId: 'card-a',
         content: '独立内容',
         workspacePath: 'D:/repo/one',
         noteId: 'note-a',

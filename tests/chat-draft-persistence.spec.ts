@@ -1,3 +1,5 @@
+import {listStickyNotes,loadStickyNote,saveStickyNote} from '../server/sticky-note-store.ts'
+import {STICKYNOTE_TOOL_MODEL} from '../shared/models.ts'
 import { expect, test, type Page } from '@playwright/test'
 
 import { createAutomationBoardCard, createCard, createDefaultState, createPane, createSplit } from '../shared/default-state.ts'
@@ -453,4 +455,115 @@ test('schedule waits for durable save and retries after failed reservation', asy
   expect(attempts).toEqual([])
   blocked = false
   await expect.poll(()=>attempts,{timeout:12000}).toEqual([false])
+})
+
+for (const mode of ['slow','quit','two','overlimit','quit-while-loading','switch']) test('note retains changes: ' + mode, async ({page}, testInfo) => {
+  test.setTimeout(100000)
+  const dataDir = testInfo.outputPath('note-data')
+  const slow = mode === 'slow' || mode === 'quit-while-loading'
+  const state = createDraftState(...(mode === 'two' ? ['A','B'] : ['A']))
+  const col = state.columns[0]!
+  const req = {workspacePath: col.workspacePath, noteId:'shared'}
+  for (const c of Object.values(col.cards)) Object.assign(c,{model:STICKYNOTE_TOOL_MODEL,stickyNoteId:req.noteId,stickyNote:'ORIGINAL'})
+  if (mode === 'two') col.layout = createSplit('horizontal',[createPane(['card-1'],'card-1','p1'),createPane(['card-2'],'card-2','p2')],[0.5,0.5],'s')
+  const attachments = [{id:'keep.png',fileName:'keep.png',mimeType:'image/png' as const,sizeBytes:1}]
+  await saveStickyNote({...req,title:'A',content:'ORIGINAL',attachments,checkpoint:true},{dataDir})
+  const other = {...req, noteId:'other'}
+  if (mode === 'switch') await saveStickyNote({...other,title:'B',content:'OTHER'}, {dataDir})
+  const disk = () => loadStickyNote(req,{dataDir})
+  await page.route('**/api/**',r=>r.fulfill({json:[]}))
+  await installMockApis(page,state)
+  const writes: string[] = []
+  let loads=0,finished=0
+  let release!:()=>void
+  const wait=new Promise<void>(r=>{release=r})
+  await page.route('**/note-audit/*',async r=>{
+    const op=r.request().url().split('/').at(-1)!
+    const data=r.request().postDataJSON()
+    if(op==='saveStickyNote') writes.push(data.content)
+    if(op==='loadStickyNote'){
+      const doc=await loadStickyNote(data,{dataDir})
+      loads++
+      if(slow || data.noteId === 'other') await wait
+      await r.fulfill({json:doc})
+      finished++
+      return
+    }
+    await r.fulfill({json:op==='saveStickyNote' ? await saveStickyNote(data,{dataDir}) : await listStickyNotes(data,{dataDir})})
+  })
+  await page.addInitScript(()=>{
+    const api = window.electronAPI!
+    const send = (op:string,data:unknown) => fetch('/note-audit/'+op,{method:'POST',body:JSON.stringify(data),headers:{'Content-Type':'application/json'}}).then(r=>r.json())
+    api.listStickyNotes = data=>send('listStickyNotes',data)
+    api.searchStickyNotes = data=>send('listStickyNotes',data)
+    api.loadStickyNote = data=>send('loadStickyNote',data)
+    api.saveStickyNote = data=>send('saveStickyNote',data)
+  })
+  await page.goto(appUrl)
+  const input=page.locator('.sticky-note-textarea').first()
+  await expect(input).toBeVisible()
+  await expect.poll(()=>loads).toBeGreaterThan(0)
+  if(!slow) await expect.poll(()=>finished).toBe(mode==='two'?2:1)
+  if(mode==='two') await expect(page.locator('.sticky-note-image-item')).toHaveCount(2)
+  const value = mode==='overlimit' ? 'x'.repeat(64000)+'Z' : 'NEW_TEXT'
+  if (mode === 'switch') {
+    await page.locator('.sticky-note-search-input').fill('OTHER')
+    await page.locator('.sticky-note-existing-entry').filter({hasText:'OTHER'}).click()
+    await expect.poll(()=>loads).toBeGreaterThan(1)
+  }
+  await input.fill(value)
+  if (mode === 'switch') {
+    release()
+    await expect.poll(()=>finished).toBeGreaterThan(1)
+    await page.waitForTimeout(900)
+    expect((await loadStickyNote(other,{dataDir})).content).toBe('OTHER')
+  }
+  if(mode==='slow'){await page.waitForTimeout(800);release()}
+  if(mode.startsWith('quit')){
+    const collected = await page.evaluate(() => {
+      const api = window.electronAPI!
+      const save = api.saveStickyNote!
+      let captured = false
+      api.saveStickyNote = data => {
+        captured = true
+        return save(data)
+      }
+      window.dispatchEvent(new Event('chill-vibe:flush-state-before-quit'))
+      return captured
+    })
+    release()
+    expect(collected).toBe(true)
+  }
+  if(mode==='two'){
+    await expect.poll(async()=> (await disk()).content).toBe(value)
+    await page.locator('.sticky-note-textarea').nth(1).focus()
+    await input.focus()
+    await page.waitForTimeout(700)
+    expect(writes.slice(writes.indexOf(value))).not.toContain('ORIGINAL')
+  }
+  await expect.poll(async()=> (await disk()).content === value).toBe(true)
+  await expect.poll(()=>finished).toBeGreaterThan(0)
+  expect((await disk()).attachments).toEqual(attachments)
+  expect(await input.inputValue() === value).toBe(true)
+})
+test('close and reopen sent with draft and queue',async({page})=>{
+ test.setTimeout(150000)
+ const state=createDraftState('DraftCase','Other')
+ const card=state.columns[0]!.cards['card-1']!
+ card.messages=[{id:'m1',role:'user',content:'SENT_MESSAGE',createdAt:new Date().toISOString()}]
+ card.queuedSends=[{id:'q',prompt:'LATER_PAYLOAD',attachments:[]}]
+ const mock=await installMockApis(page,state)
+ await page.route('**/api/session-history/*',async r=>r.fulfill({json:{entry:mock.readState().sessionHistory[0]}}))
+ await page.goto(appUrl)
+ const input=page.locator('.pane-tab-panel.is-active .composer textarea').first()
+ await input.fill('UNSENT_PAYLOAD')
+ await expect.poll(()=>mock.readState().columns[0]?.cards['card-1']?.draft,{timeout:15000}).toBe('UNSENT_PAYLOAD')
+ await input.fill('FINAL_PAYLOAD')
+ await input.press('Control+w')
+ await expect.poll(()=>mock.readState().sessionHistory.length,{timeout:12000}).toBe(1)
+ await page.locator('.column-actions-main .icon-button').last().click()
+ await page.locator('.session-history-item').first().dblclick({timeout:12000})
+ await expect(page.locator('.pane-tab-panel.is-active')).toContainText('SENT_MESSAGE')
+ await expect(input).toHaveValue('FINAL_PAYLOAD\n\nLATER_PAYLOAD')
+ await expect(page.locator('.composer-queued-send')).toHaveCount(0)
 })

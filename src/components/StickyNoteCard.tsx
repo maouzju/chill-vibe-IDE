@@ -9,6 +9,7 @@ import {
   useState,
 } from 'react'
 import { createPortal } from 'react-dom'
+import { collectCardDraftEvent, collectPendingStateEvent } from '../hooks/persistence-queue'
 
 import { getImageAttachmentUrl } from '../../shared/chat-attachments'
 import {
@@ -42,6 +43,7 @@ import {
 } from './sticky-note-images'
 
 type StickyNoteCardProps = {
+  cardId: string
   content: string
   workspacePath: string
   noteId: string
@@ -157,6 +159,7 @@ const StickyNoteImagePreviewDialog = ({
 }
 
 export function StickyNoteCard({
+  cardId,
   content,
   workspacePath,
   noteId,
@@ -204,6 +207,11 @@ export function StickyNoteCard({
   const onChangeTitleRef = useRef(onChangeTitle)
   const searchRequestRef = useRef(0)
   const uploadGenerationRef = useRef(0)
+  const noteAction = useRef(0)
+  const edits = useRef<{ content?: boolean; attachments?: boolean; title?: boolean }>({})
+  const checkpointNeeded = useRef(false)
+  const baseUpdatedAt = useRef<string | undefined>(undefined)
+  const typedDuringLoad = useRef(false)
 
   useEffect(() => {
     onChangeRef.current = onChange
@@ -211,7 +219,6 @@ export function StickyNoteCard({
     onChangeTitleRef.current = onChangeTitle
     latestLocalRef.current = local
     latestAttachmentsRef.current = attachments
-    latestTitleRef.current = title
     activeNoteIdRef.current = noteId
   })
 
@@ -226,16 +233,23 @@ export function StickyNoteCard({
     value: string,
     checkpoint: boolean,
     nextAttachments = latestAttachmentsRef.current,
+    flush = false,
   ) => {
     const effectiveNoteId = activeNoteIdRef.current.trim()
     if (!workspacePath.trim() || !effectiveNoteId) return null
-    if (!shouldPersistStickyNoteDocument({
+    const changes = edits.current
+    const dirty = changes.content || changes.attachments || changes.title
+    if (!dirty && !(checkpoint && checkpointNeeded.current)) return null
+    const loading = diskLoadPendingRef.current
+    if (!(loading && flush && dirty) && !shouldPersistStickyNoteDocument({
       diskLoadPending: diskLoadPendingRef.current,
       hasLocalDocument: hasLocalDocumentRef.current,
       content: value,
       attachments: nextAttachments,
     })) return null
 
+    edits.current = {}
+    checkpointNeeded.current = !checkpoint
     try {
       const document = await saveStickyNote({
         workspacePath,
@@ -244,13 +258,19 @@ export function StickyNoteCard({
         content: value,
         attachments: nextAttachments,
         checkpoint,
+        changes: { ...changes, appendImages: loading, baseUpdatedAt: baseUpdatedAt.current },
       })
+      if (effectiveNoteId !== activeNoteIdRef.current) return document
+      baseUpdatedAt.current = document.updatedAt
       hasLocalDocumentRef.current = true
       setVersions(document.versions)
       setLocalError('')
       void refreshSavedNotes().catch(() => undefined)
       return document
     } catch (error) {
+      if (effectiveNoteId !== activeNoteIdRef.current) return null
+      edits.current = { ...changes, ...edits.current }
+      checkpointNeeded.current = true
       setLocalError(`${text.stickyNoteLocalSaveError}: ${error instanceof Error ? error.message : String(error)}`)
       return null
     }
@@ -269,6 +289,8 @@ export function StickyNoteCard({
     const uploadGeneration = ++uploadGenerationRef.current
     hasLocalDocumentRef.current = false
     diskLoadPendingRef.current = true
+    typedDuringLoad.current = false
+    baseUpdatedAt.current = undefined
     activeNoteIdRef.current = noteId
     latestAttachmentsRef.current = []
     setAttachments([])
@@ -280,7 +302,8 @@ export function StickyNoteCard({
       if (cancelled) return
       if (!notes.some((entry) => entry.noteId === noteId)) {
         diskLoadPendingRef.current = false
-        if (latestLocalRef.current.trim() !== '') {
+        if (latestLocalRef.current.trim() !== '' || edits.current.attachments) {
+          edits.current.content = true
           await saveLocalDocument(latestLocalRef.current, true)
         }
         return
@@ -290,19 +313,25 @@ export function StickyNoteCard({
       if (cancelled || uploadGenerationRef.current !== uploadGeneration) return
       hasLocalDocumentRef.current = true
       diskLoadPendingRef.current = false
+      baseUpdatedAt.current = document.updatedAt
       setVersions(document.versions)
-      latestAttachmentsRef.current = document.attachments
-      setAttachments(document.attachments)
-      if (document.content !== latestLocalRef.current) {
+      // 慢读取返回时输入框可能已经有新内容。仍要接回磁盘图片，不能整份放弃旧文档。
+      const merged = mergeStickyNoteAttachments(document.attachments, latestAttachmentsRef.current, maxStickyNoteImages)
+      latestAttachmentsRef.current = merged
+      setAttachments(merged)
+      if (!typedDuringLoad.current && document.content !== latestLocalRef.current) {
         latestLocalRef.current = document.content
         setLocal(document.content)
         onChangeRef.current(document.content)
       }
-      if (document.title !== latestTitleRef.current) {
+      if (!edits.current.title && document.title !== latestTitleRef.current) {
         latestTitleRef.current = document.title
         onChangeTitleRef.current(document.title)
       }
       setLocalError('')
+      if (typedDuringLoad.current || edits.current.attachments || edits.current.title) {
+        await saveLocalDocument(latestLocalRef.current, true, merged)
+      }
     }).catch((error) => {
       if (!cancelled) {
         setLocalError(error instanceof Error ? error.message : String(error))
@@ -312,6 +341,7 @@ export function StickyNoteCard({
     return () => {
       cancelled = true
       uploadGenerationRef.current += 1
+      noteAction.current += 1
     }
   }, [noteId, refreshSavedNotes, saveLocalDocument, workspacePath])
 
@@ -387,13 +417,19 @@ export function StickyNoteCard({
   }, [content])
 
   useEffect(() => {
+    if (latestTitleRef.current === title) return
+    noteAction.current += 1
     latestTitleRef.current = title
+    edits.current.title = true
     if (hasLocalDocumentRef.current) {
       void saveLocalDocument(latestLocalRef.current, false)
     }
   }, [saveLocalDocument, title])
 
   const handleChange = (value: string) => {
+    noteAction.current += 1
+    edits.current.content = true
+    if (diskLoadPendingRef.current) typedDuringLoad.current = true
     latestLocalRef.current = value
     setLocal(value)
     pendingRef.current = value
@@ -407,18 +443,31 @@ export function StickyNoteCard({
     scheduleCheckpoint()
   }
 
-  useEffect(() => () => {
+  const collectNote = useCallback(() => {
     if (timerRef.current) clearTimeout(timerRef.current)
     if (checkpointTimerRef.current) clearTimeout(checkpointTimerRef.current)
-    if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current)
     if (pendingRef.current !== null) {
       onChangeRef.current(pendingRef.current)
       latestLocalRef.current = pendingRef.current
       pendingRef.current = null
     }
-    void saveLocalDocument(latestLocalRef.current, true)
+    timerRef.current = null
+    checkpointTimerRef.current = null
+    void saveLocalDocument(latestLocalRef.current, true, latestAttachmentsRef.current, true)
     flushViewState()
   }, [flushViewState, saveLocalDocument])
+
+  useEffect(() => {
+    const event = collectCardDraftEvent(cardId)
+    window.addEventListener(collectPendingStateEvent, collectNote)
+    window.addEventListener(event, collectNote)
+    return () => {
+      if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current)
+      window.removeEventListener(event, collectNote)
+      window.removeEventListener(collectPendingStateEvent, collectNote)
+      collectNote()
+    }
+  }, [cardId, collectNote])
 
   // Must run before activeNoteIdRef moves: saveLocalDocument reads the target note id synchronously.
   const flushPendingEditToActiveNote = async () => {
@@ -432,16 +481,20 @@ export function StickyNoteCard({
     timerRef.current = null
     checkpointTimerRef.current = null
     pendingRef.current = null
-    if (!flush) return
-    if (flush.propagateToCard) onChangeRef.current(flush.content)
-    await saveLocalDocument(flush.content, flush.checkpoint)
+    if (flush?.propagateToCard) onChangeRef.current(flush.content)
+    await saveLocalDocument(latestLocalRef.current, true, latestAttachmentsRef.current, true)
+    return !Object.keys(edits.current).length
   }
 
   const openSavedNote = async (summary: StickyNoteSummary) => {
-    await flushPendingEditToActiveNote()
+    // 切换过程中继续在旧笔记输入，迟到的读取不能改变这批输入的保存目标。
+    const action = ++noteAction.current
+    if (!await flushPendingEditToActiveNote() || action !== noteAction.current) return
     try {
       const document = await loadStickyNote({ workspacePath, noteId: summary.noteId })
+      if (action !== noteAction.current) return
       activeNoteIdRef.current = document.noteId
+      baseUpdatedAt.current = document.updatedAt
       hasLocalDocumentRef.current = true
       diskLoadPendingRef.current = false
       latestLocalRef.current = document.content
@@ -455,13 +508,16 @@ export function StickyNoteCard({
       setSearchQuery('')
       setLocalError('')
     } catch (error) {
+      if (action !== noteAction.current) return
       setLocalError(error instanceof Error ? error.message : String(error))
       void refreshSavedNotes().catch(() => undefined)
     }
   }
 
   const restoreLegacyArchive = async () => {
-    await flushPendingEditToActiveNote()
+    const action = ++noteAction.current
+    if (!await flushPendingEditToActiveNote() || action !== noteAction.current) return
+    edits.current.content = true
     latestLocalRef.current = archivedContent
     setLocal(archivedContent)
     onChangeRef.current(archivedContent)
@@ -485,14 +541,17 @@ export function StickyNoteCard({
   }
 
   const restoreVersion = async (version: StickyNoteVersionSummary) => {
+    const action = ++noteAction.current
     setLoadingHistory(true)
-    await flushPendingEditToActiveNote()
     try {
+      if (!await flushPendingEditToActiveNote() || action !== noteAction.current) return
       const document = await restoreStickyNoteVersion({
         workspacePath,
         noteId: activeNoteIdRef.current,
         versionId: version.id,
       })
+      if (action !== noteAction.current) return
+      baseUpdatedAt.current = document.updatedAt
       latestLocalRef.current = document.content
       latestAttachmentsRef.current = document.attachments
       latestTitleRef.current = document.title
@@ -561,6 +620,8 @@ export function StickyNoteCard({
   }
 
   const commitAttachments = useCallback((next: ImageAttachment[], checkpoint = false) => {
+    noteAction.current += 1
+    edits.current.attachments = true
     latestAttachmentsRef.current = next
     setAttachments(next)
     void saveLocalDocument(latestLocalRef.current, checkpoint, next)

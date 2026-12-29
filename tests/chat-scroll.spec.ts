@@ -321,6 +321,30 @@ const emitMockStreamEvent = async (
 }
 
 for (const theme of ['dark', 'light'] as const) {
+  test(`opening a pane respects an immediate small scroll up in ${theme} theme`, async ({ page }) => {
+    await installMockApis(page, theme)
+    // Move after the initial pin but before the pane's delayed layout retries.
+    await page.addInitScript(() => {
+      const observer = new MutationObserver(() => {
+        const list = document.querySelector<HTMLElement>('.pane-tab-panel.is-active .message-list')
+        if (!list || list.scrollTop < 100) return
+        observer.disconnect()
+        window.setTimeout(() => {
+          list.dispatchEvent(new WheelEvent('wheel', { deltaY: -1, bubbles: true }))
+          list.scrollTop -= 1
+          list.dataset.readerTop = String(list.scrollTop)
+          list.style.paddingBottom = '300px'
+          window.setTimeout(() => { list.dataset.settled = 'true' }, 800)
+        }, 100)
+      })
+      observer.observe(document, { subtree: true, childList: true })
+    })
+    await page.goto(appUrl)
+    const list = getActivePaneMessageList(page)
+    await expect(list).toHaveAttribute('data-settled', 'true')
+    expect(await list.evaluate(node => node.scrollTop - Number(node.dataset.readerTop))).toBe(0)
+  })
+
   test(`layout shrink cannot resume following after scrolling up in ${theme} theme`, async ({ page }) => {
     await installMockStreamingApis(page, theme)
     await page.goto(appUrl)

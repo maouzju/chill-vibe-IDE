@@ -658,6 +658,13 @@ const PaneViewView = ({
     const timeoutHandles: number[] = []
     let shouldKeepSyncing = true
     let lastAppliedScrollTop: number | null = null
+    const content = paneContentRef.current
+    const stopOnScrollUp = (event: WheelEvent) => {
+      if (event.deltaY < 0 && !event.ctrlKey && event.target instanceof Element &&
+          event.target.closest('.pane-tab-panel.is-active .message-list')) {
+        shouldKeepSyncing = false
+      }
+    }
 
     const syncActiveMessageListToBottom = () => {
       if (!shouldKeepSyncing) {
@@ -678,23 +685,28 @@ const PaneViewView = ({
 
       if (
         lastAppliedScrollTop !== null &&
-        Math.abs(activeMessageList.scrollTop - lastAppliedScrollTop) > 1
+        Math.abs(activeMessageList.scrollTop - lastAppliedScrollTop) >= 1
       ) {
         shouldKeepSyncing = false
         return false
       }
 
-      const nextScrollTop = syncMessageListElementToBottom(activeMessageList)
-      lastAppliedScrollTop = nextScrollTop
+      syncMessageListElementToBottom(activeMessageList)
+      // At 125% zoom a reflow alone moved the list by 0.8 CSS px. Keep that
+      // tolerance for layout, but let a wheel gesture cancel even before scroll fires.
+      lastAppliedScrollTop = activeMessageList.scrollTop
       return true
     }
 
-    const scheduleFrame = () => {
+    const detachWheel = () => content?.removeEventListener('wheel', stopOnScrollUp, true)
+    const scheduleFrame = (final = false) => {
       frameHandles.push(window.requestAnimationFrame(() => {
         syncActiveMessageListToBottom()
+        if (final) detachWheel()
       }))
     }
 
+    content?.addEventListener('wheel', stopOnScrollUp, { passive: true, capture: true })
     syncActiveMessageListToBottom()
     scheduleFrame()
 
@@ -702,13 +714,16 @@ const PaneViewView = ({
       timeoutHandles.push(
         window.setTimeout(() => {
           if (syncActiveMessageListToBottom()) {
-            scheduleFrame()
+            scheduleFrame(delayMs === 720)
+          } else if (delayMs === 720) {
+            detachWheel()
           }
         }, delayMs),
       )
     }
 
     return () => {
+      detachWheel()
       for (const frameHandle of frameHandles) {
         window.cancelAnimationFrame(frameHandle)
       }

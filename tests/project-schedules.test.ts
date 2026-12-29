@@ -4,7 +4,7 @@ import { appSettingsSchema } from '../shared/schema.ts'
 import { createDefaultSettings, createDefaultState, getFirstPane, normalizeAppSettings } from '../shared/default-state.ts'
 import { ideReducer } from '../src/state.ts'
 import { scheduleRunView, updateScheduleList } from '../src/project-schedules.ts'
-import { nextRun, dueTask, launchTimes } from '../src/project-schedules.ts'
+import { nextRun, dueTask, launchTimes, exceedsLaunchLimit } from '../src/project-schedules.ts'
 import { launchScript } from '../electron/project-launch.ts'
 
 const now = new Date(2026, 11, 11, 9)
@@ -162,4 +162,19 @@ test('schedules respect case-sensitive workspace roots and Windows paths', () =>
   assert.equal(dueTask([job],[lower,upper],+now)?.column,upper)
   assert.deepEqual(launchTimes([job],[lower],+now),[])
   assert.equal(dueTask([task],cols,+now)?.column,cols[0])
+})
+
+test('checks Windows launch capacity after merging active projects and replacing edits', () => {
+  const times = Array.from({length:49}, (_,i) => '00:' + String(i).padStart(2,'0'))
+  const full = {...task,time:times[0]!,extraTimes:times.slice(1,48)}
+  const more = {...task,id:'2',path:'D:/Git/b',time:times[48]!}
+  assert.equal(exceedsLaunchLimit([full],cols,more),true)
+  assert.equal(exceedsLaunchLimit([],cols,{...full,extraTimes:times.slice(1)}),true)
+  assert.equal(exceedsLaunchLimit([full],cols,{...more,time:full.time}),false)
+  assert.equal(exceedsLaunchLimit([full],cols,{...more,id:task.id}),false)
+  assert.equal(exceedsLaunchLimit([full],cols,{...more,launch:false}),false)
+  assert.equal(exceedsLaunchLimit([full],cols,{...more,enabled:false}),false)
+  assert.equal(exceedsLaunchLimit([full],cols,{...more,time:full.time,duration:{days:2,until:'2099-01-02'}}),true)
+  assert.doesNotThrow(() => launchScript(launchTimes([full],cols),'exe'))
+  assert.throws(() => launchScript(launchTimes([full,more],cols),'exe'),/trigger count/)
 })

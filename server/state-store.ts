@@ -3083,7 +3083,13 @@ const mergePersistedSessionHistory = async (state: AppState, dataDir: string): P
 function isComposerShrink(existing: string, next: AppState, size: number) {
   try {
     const old = appStateSchema.parse(JSON.parse(existing))
-    if (old.sessionHistory.length || old.archivedDocks?.length) return false
+    if (old.archivedDocks?.length) return false
+    // 纯草稿归档重启后只剩零消息预览。缩稿可保留这些索引，但不能借机丢失历史。
+    const retained = new Map(next.sessionHistory.map(entry => [entry.id, entry.workspacePath]))
+    if (old.sessionHistory.some(entry =>
+      !entry.messagesPreview || entry.archivedDraft || getSessionHistoryMessageCount(entry) > 0 ||
+      retained.get(entry.id) !== entry.workspacePath
+    )) return false
     let changed = false
     for (const column of old.columns) {
       const current = next.columns.find(c => c.id === column.id && c.workspacePath === column.workspacePath)

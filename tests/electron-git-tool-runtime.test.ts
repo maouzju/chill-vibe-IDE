@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
 
-import { _electron as electron, type Locator, type Page } from '@playwright/test'
+import { _electron as electron, type Locator } from '@playwright/test'
 
 import { createDefaultState, createPane } from '../shared/default-state.ts'
 import { GIT_TOOL_MODEL } from '../shared/models.ts'
@@ -13,7 +13,7 @@ import {
   ensureElectronRuntimeBuild,
   getElectronTestRendererUrl,
 } from './ensure-electron-runtime-build.ts'
-import { createHeadlessElectronRuntimeEnv } from './electron-test-env.ts'
+import { createHeadlessElectronRuntimeEnv, handleCliReminderDuringActions } from './electron-test-env.ts'
 
 const tempRoots: string[] = []
 
@@ -40,16 +40,6 @@ const runGit = async (cwd: string, args: string[]) => {
       reject(new Error(stderr.trim() || `git ${args.join(' ')} failed with code ${code}`))
     })
   })
-}
-
-// 2026-12-27 发布验证：本机 CLI 检查超过 5 秒，提醒在 Git 点击期间才弹出。
-// 关闭提醒是测试准备。Git 对话框已经打开时，提醒按钮可能在对话框后面。
-const handleCliReminderDuringActions = async (page: Page) => {
-  const remindLater = page.getByTestId('cli-reminder')
-    .getByRole('button', { name: /Remind me tomorrow|明天再提醒/ })
-  await page.addLocatorHandler(remindLater, (button) =>
-    button.evaluate((element) => (element as HTMLButtonElement).click()),
-  )
 }
 
 const readRect = async (locator: Locator) =>

@@ -1,3 +1,5 @@
+import type { Page } from '@playwright/test'
+
 export const createHeadlessElectronRuntimeEnv = (
   overrides: Record<string, string | undefined>,
 ) => {
@@ -15,4 +17,14 @@ export const createHeadlessElectronRuntimeEnv = (
   delete env.ELECTRON_RUN_AS_NODE
 
   return env
+}
+
+// CLI 检查可能超过 5 秒，提醒稍后才挡住添加会话按钮。操作期间持续监听。
+// Git 对话框打开时提醒可能在背后，直接触发提醒自身的按钮，其他交互仍用真实点击。
+export const handleCliReminderDuringActions = async (page: Page) => {
+  const remindLater = page.getByTestId('cli-reminder')
+    .getByRole('button', { name: /Remind me tomorrow|明天再提醒/ })
+  await page.addLocatorHandler(remindLater, (button) =>
+    button.evaluate((element) => (element as HTMLButtonElement).click()),
+  )
 }

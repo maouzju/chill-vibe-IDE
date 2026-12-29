@@ -2858,6 +2858,37 @@ export function getAccountText(language: AppLanguage, label: string, name: strin
 }
 
 type ArchiveReport = { keptOpen: number; docks: number; closed: number; skipped: number; failed: boolean }
+export const scheduleFormCopy = {
+  'zh-CN': {
+    prompt: '任务指令',
+    repeat: '重复日期',
+    weekends: '周末',
+    runTimes: '执行时间',
+    addTime: '添加时间',
+    runAt: (index: number) => `执行时间 ${index}`,
+    remove: (time: string) => `移除 ${time}`,
+    duplicate: '时间重复了，请修改或移除。',
+    options: '执行选项',
+    selectDays: '请选择日期',
+    runs: (count: number, daily: boolean) => `${daily ? '每天' : '每周'} ${count} 次`,
+    launchLimit: (limit: number) => `Windows 自动启动最多支持 ${limit} 种时间和截止日期组合。请减少时间或关闭自动启动。`,
+  },
+  en: {
+    prompt: 'What should the agent do?',
+    repeat: 'Repeat',
+    weekends: 'Weekends',
+    runTimes: 'Run times',
+    addTime: 'Add time',
+    runAt: (index: number) => `Run at ${index}`,
+    remove: (time: string) => `Remove ${time}`,
+    duplicate: 'Change or remove duplicate times.',
+    options: 'Run options',
+    selectDays: 'Select days',
+    runs: (count: number, daily: boolean) => `${count} ${count === 1 ? 'run' : 'runs'}/${daily ? 'day' : 'week'}`,
+    launchLimit: (limit: number) => `Windows auto-launch supports up to ${limit} distinct combinations of time and end date. Remove a time or turn off auto-launch.`,
+  },
+} as const
+
 export const delegationCopy = {
   'zh-CN': { title: '子智能体', wait: '等待结果', delegate: '派发任务' },
   en: { title: 'Sub-agents', wait: 'Wait for results', delegate: 'Delegate tasks' },

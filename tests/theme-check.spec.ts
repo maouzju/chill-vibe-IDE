@@ -11611,6 +11611,76 @@ for (const theme of ['light', 'dark'] as const) {
   })
 }
 
+test('project schedules reject Windows launch overflow on resume and save but allow shared times', async ({ page }) => {
+  const state = createMockState()
+  const task = {
+    path: state.columns[0]!.workspacePath, enabled: true, idle: true, launch: true,
+    time: '08:00', days: [1], next: Date.now() + 86400000,
+  }
+  state.settings.projectSchedules = [
+    { ...task, id: 'full', prompt: 'Existing', extraTimes: Array.from({ length: 47 }, (_, i) => '08:' + String(i + 1).padStart(2, '0')) },
+    { ...task, id: 'paused', prompt: 'Paused task', enabled: false, time: '09:00' },
+  ]
+  await mockAppApis(page, { state })
+  await page.addInitScript(() => {
+    if (window.electronAPI) window.electronAPI.syncProjectLaunch = async () => {}
+  })
+  await page.goto(appUrl)
+  await page.getByRole('button', { name: '项目设置 · 计划任务' }).first().click()
+  const panel = page.locator('.project-schedules')
+  const warning = panel.getByRole('alert').filter({ hasText: '48' })
+  const resume = panel.getByRole('button', { name: '恢复' })
+  await resume.click()
+  await expect(warning).toBeVisible()
+  await expect(resume).toBeVisible()
+  await panel.getByText('添加任务').click()
+  await expect(warning).toHaveCount(0)
+  await panel.locator('textarea').fill('Keep this draft')
+  await panel.locator('summary').click()
+  await panel.getByLabel('到点自动打开 Chill Vibe').check()
+  await panel.getByText('保存任务').click()
+  await expect(warning).toBeVisible()
+  await expect(panel.locator('textarea')).toHaveValue('Keep this draft')
+  await panel.locator('input[type=time]').fill('08:00')
+  await panel.getByLabel('持续天数').fill('2')
+  await panel.getByText('保存任务').click()
+  await expect(warning).toBeVisible()
+  await panel.getByLabel('持续天数').fill('')
+  await panel.getByText('添加时间').click()
+  await panel.getByText('保存任务').click()
+  await expect(warning).toBeVisible()
+  await panel.getByRole('button', { name: '移除 09:00' }).click()
+  await expect(warning).toHaveCount(0)
+  await panel.getByText('保存任务').click()
+  await expect(panel.locator('article')).toHaveCount(3)
+  await expect(warning).toHaveCount(0)
+})
+
+test('project schedules show English run counts and disable launch without desktop support', async ({ page }) => {
+  const state = createMockState()
+  state.settings.language = 'en'
+  await mockAppApis(page, { state })
+  await page.addInitScript(() => {
+    if (window.electronAPI) delete window.electronAPI.syncProjectLaunch
+  })
+  await page.goto(appUrl)
+  await page.getByRole('button', { name: 'Project settings · Scheduled tasks' }).first().click()
+  const panel = page.locator('.project-schedules')
+  const count = panel.locator('footer small')
+  await expect(count).toHaveText('1 run/day')
+  await panel.getByRole('button', { name: 'Add time' }).click()
+  await expect(count).toHaveText('2 runs/day')
+  await panel.getByRole('button', { name: 'Weekends' }).click()
+  await expect(count).toHaveText('4 runs/week')
+  await panel.getByRole('button', { name: 'Su', exact: true }).click()
+  await panel.getByRole('button', { name: 'Remove 10:00' }).click()
+  await expect(count).toHaveText('1 run/week')
+  await panel.getByRole('button', { name: 'Sa', exact: true }).click()
+  await expect(count).toHaveText('Select days')
+  await panel.locator('summary').click()
+  await expect(panel.getByLabel('Launch Chill Vibe at the scheduled time')).toBeDisabled()
+})
+
 for (const theme of ['dark', 'light'] as const) {
   test('project schedules ' + theme, async ({ page }) => {
     const state = createMockState()

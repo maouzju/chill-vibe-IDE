@@ -976,6 +976,8 @@ export type CloseBehavior = z.infer<typeof closeBehaviorSchema>
 
 const scheduleTimeSchema = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/)
 
+export const MAX_PROJECT_LAUNCH_TRIGGERS = 48
+
 export const projectScheduleSchema = z.object({
   agent: z.object({
     provider: providerSchema,

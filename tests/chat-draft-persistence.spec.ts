@@ -457,7 +457,7 @@ test('schedule waits for durable save and retries after failed reservation', asy
   await expect.poll(()=>attempts,{timeout:12000}).toEqual([false])
 })
 
-for (const mode of ['slow','quit','two','overlimit','quit-while-loading','switch']) test('note retains changes: ' + mode, async ({page}, testInfo) => {
+for (const mode of ['slow','quit','two','overlimit','quit-while-loading','switch','blur-failure','blur-typing','blur-restore','blur-checkpoint']) test('note retains changes: ' + mode, async ({page}, testInfo) => {
   test.setTimeout(100000)
   const dataDir = testInfo.outputPath('note-data')
   const slow = mode === 'slow' || mode === 'quit-while-loading'
@@ -469,7 +469,7 @@ for (const mode of ['slow','quit','two','overlimit','quit-while-loading','switch
   const attachments = [{id:'keep.png',fileName:'keep.png',mimeType:'image/png' as const,sizeBytes:1}]
   await saveStickyNote({...req,title:'A',content:'ORIGINAL',attachments,checkpoint:true},{dataDir})
   const other = {...req, noteId:'other'}
-  if (mode === 'switch') await saveStickyNote({...other,title:'B',content:'OTHER'}, {dataDir})
+  if (mode === 'switch' || mode.startsWith('blur-')) await saveStickyNote({...other,title:'B',content:'OTHER'}, {dataDir})
   const disk = () => loadStickyNote(req,{dataDir})
   await page.route('**/api/**',r=>r.fulfill({json:[]}))
   await installMockApis(page,state)
@@ -484,7 +484,7 @@ for (const mode of ['slow','quit','two','overlimit','quit-while-loading','switch
     if(op==='loadStickyNote'){
       const doc=await loadStickyNote(data,{dataDir})
       loads++
-      if(slow || data.noteId === 'other') await wait
+      if(slow || (mode === 'switch' && data.noteId === 'other')) await wait
       await r.fulfill({json:doc})
       finished++
       return
@@ -506,6 +506,73 @@ for (const mode of ['slow','quit','two','overlimit','quit-while-loading','switch
   if(!slow) await expect.poll(()=>finished).toBe(mode==='two'?2:1)
   if(mode==='two') await expect(page.locator('.sticky-note-image-item')).toHaveCount(2)
   const value = mode==='overlimit' ? 'x'.repeat(64000)+'Z' : 'NEW_TEXT'
+  if (mode.startsWith('blur-')) {
+    await expect(page.locator('.sticky-note-image-item')).toHaveCount(1)
+    const restore = mode === 'blur-restore'
+    if (restore) await page.locator('.sticky-note-history-button').click()
+    else await page.locator('.sticky-note-search-input').fill('OTHER')
+    const target = restore ? page.locator('.sticky-note-history-entry button').first()
+      : page.locator('.sticky-note-existing-entry').filter({hasText:'OTHER'})
+    await expect(target).toBeVisible()
+    await page.evaluate((checkpointOnly) => {
+      const api = window.electronAPI!
+      const original = api.saveStickyNote!
+      const load = api.loadStickyNote!
+      api.loadStickyNote = data => {
+        document.body.dataset.loadStarted = 'yes'
+        return load(data)
+      }
+      api.saveStickyNote = async data => {
+        if (checkpointOnly && !data.checkpoint) return original(data)
+        api.saveStickyNote = original
+        await new Promise<void>((resolve, reject) => {
+          window.addEventListener('test:finish-note', () => resolve(), {once:true})
+          window.addEventListener('test:fail-note', () => reject(new Error('disk unavailable')), {once:true})
+        })
+        return original(data)
+      }
+      api.restoreStickyNoteVersion = () => {
+        document.body.dataset.restoreCalled = 'yes'
+        return Promise.reject(new Error('unexpected restore'))
+      }
+    }, mode === 'blur-checkpoint')
+    await input.fill(value)
+    if (mode === 'blur-checkpoint') await expect.poll(async () => (await disk()).content).toBe(value)
+    await target.click()
+    if (mode === 'blur-failure') await target.click()
+    if (mode === 'blur-typing') {
+      await input.fill('STILL EDITING')
+      await page.evaluate(() => window.dispatchEvent(new Event('test:finish-note')))
+      await expect.poll(async () => (await disk()).content).toBe('STILL EDITING')
+      expect(loads).toBe(1)
+      return
+    }
+    await page.evaluate(() => window.dispatchEvent(new Event('test:fail-note')))
+    await expect(page.locator('.sticky-note-error')).toContainText('disk unavailable')
+    await expect(input).toHaveValue(value)
+    expect(loads).toBe(restore ? 2 : 1)
+    expect(await page.locator('body').getAttribute('data-restore-called')).toBeNull()
+    if (mode === 'blur-checkpoint') {
+      await page.evaluate(() => {
+        const api = window.electronAPI!
+        const original = api.saveStickyNote!
+        api.saveStickyNote = async () => {
+          api.saveStickyNote = original
+          throw new Error('checkpoint failed again')
+        }
+      })
+      await target.click()
+      await expect(page.locator('.sticky-note-error')).toContainText('checkpoint failed again')
+      await expect(input).toHaveValue(value)
+    }
+    expect(await page.locator('body').getAttribute('data-load-started')).toBeNull()
+    if (!restore) {
+      await target.click()
+      await expect(input).toHaveValue('OTHER')
+      expect((await disk()).content).toBe(value)
+    }
+    return
+  }
   if (mode === 'switch') {
     await page.locator('.sticky-note-search-input').fill('OTHER')
     await page.locator('.sticky-note-existing-entry').filter({hasText:'OTHER'}).click()

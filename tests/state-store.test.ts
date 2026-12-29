@@ -1611,6 +1611,55 @@ describe('state-store persistence', () => {
     assert.fail('draft still missing after disk recovery')
   })
 
+  it('allows shrinking a draft after restarting with a draft-only history preview', async () => {
+    const { rename } = await import('node:fs/promises')
+    const { saveState, loadStateForRenderer, loadSessionHistoryEntry } = await import('../server/state-store.ts')
+    const { ideReducer } = await import('../src/state.ts')
+    const original = path.join(tmpDir, 'original')
+    const restarted = path.join(tmpDir, 'restarted')
+    process.env.CHILL_VIBE_DATA_DIR = original
+    const state = createDefaultState('D:/draft')
+    const column = state.columns[0]!
+    const pane = getFirstPane(column.layout)
+    const archived = getFirstCard(state)!
+    archived.draft = 'archived draft'
+    const live = createCard('Live', 420, 'codex', DEFAULT_CODEX_MODEL)
+    live.draft = '文'.repeat(60_000)
+    column.cards[live.id] = live
+    pane.tabs.push(live.id)
+    await saveState(ideReducer(state, {
+      type: 'closeTabs', columnId: column.id, paneId: pane.id,
+      tabs: [{ tabId: archived.id, archiveEntryId: 'draft-only' }],
+    }))
+
+    // Move the complete profile to force a cold read without the in-process state cache.
+    await rename(original, restarted)
+    process.env.CHILL_VIBE_DATA_DIR = restarted
+    const { state: loaded } = await loadStateForRenderer()
+    const preview = loaded.sessionHistory[0]!
+    assert.equal(preview.messagesPreview, true)
+    assert.equal(preview.messageCount, 0)
+    assert.equal(preview.archivedDraft, undefined)
+    const active = loaded.columns[0]!.cards[live.id]!
+    assert.equal(active.messages.length, 0)
+    assert.equal(active.draft.length, 60_000)
+    active.draft = 'short'
+    for (const sessionHistory of [
+      [],
+      [{ ...preview, id: 'different-archive' }],
+      [{ ...preview, workspacePath: 'D:/other' }],
+    ]) {
+      await assert.rejects(saveState({ ...loaded, sessionHistory }), /Refusing to overwrite/)
+    }
+    const originalDisk = JSON.parse(await readFile(path.join(restarted, 'state.json'), 'utf8'))
+    assert.equal(originalDisk.columns[0].cards[live.id].draft.length, 60_000)
+    await saveState(loaded)
+    const disk = JSON.parse(await readFile(path.join(restarted, 'state.json'), 'utf8'))
+    assert.equal(disk.columns[0].cards[live.id].draft, 'short')
+    assert.equal(disk.sessionHistory[0].id, preview.id)
+    assert.equal((await loadSessionHistoryEntry({ entryId: preview.id })).entry.archivedDraft?.prompt, 'archived draft')
+  })
+
   it('allows shrinking draft and clearing queue on the same empty board', async () => {
     const {saveState,queueSaveState} = await import('../server/state-store.ts')
     const state = createDefaultState('D:/draft')

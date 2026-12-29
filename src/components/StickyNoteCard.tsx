@@ -208,6 +208,7 @@ export function StickyNoteCard({
   const searchRequestRef = useRef(0)
   const uploadGenerationRef = useRef(0)
   const noteAction = useRef(0)
+  const pendingWrites = useRef(new Set<ReturnType<typeof saveStickyNote>>())
   const edits = useRef<{ content?: boolean; attachments?: boolean; title?: boolean }>({})
   const checkpointNeeded = useRef(false)
   const baseUpdatedAt = useRef<string | undefined>(undefined)
@@ -250,16 +251,18 @@ export function StickyNoteCard({
 
     edits.current = {}
     checkpointNeeded.current = !checkpoint
+    const write = saveStickyNote({
+      workspacePath,
+      noteId: effectiveNoteId,
+      title: latestTitleRef.current,
+      content: value,
+      attachments: nextAttachments,
+      checkpoint,
+      changes: { ...changes, appendImages: loading, baseUpdatedAt: baseUpdatedAt.current },
+    })
+    pendingWrites.current.add(write)
     try {
-      const document = await saveStickyNote({
-        workspacePath,
-        noteId: effectiveNoteId,
-        title: latestTitleRef.current,
-        content: value,
-        attachments: nextAttachments,
-        checkpoint,
-        changes: { ...changes, appendImages: loading, baseUpdatedAt: baseUpdatedAt.current },
-      })
+      const document = await write
       if (effectiveNoteId !== activeNoteIdRef.current) return document
       baseUpdatedAt.current = document.updatedAt
       hasLocalDocumentRef.current = true
@@ -273,6 +276,8 @@ export function StickyNoteCard({
       checkpointNeeded.current = true
       setLocalError(`${text.stickyNoteLocalSaveError}: ${error instanceof Error ? error.message : String(error)}`)
       return null
+    } finally {
+      pendingWrites.current.delete(write)
     }
   }, [refreshSavedNotes, text.stickyNoteLocalSaveError, workspacePath])
 
@@ -482,8 +487,15 @@ export function StickyNoteCard({
     checkpointTimerRef.current = null
     pendingRef.current = null
     if (flush?.propagateToCard) onChangeRef.current(flush.content)
+    // 2026-12-29：失焦先提交并清空 edits，点击切换时仍可能写盘失败。
+    // 等所有在途回执，不能只看防抖定时器。等待时若又输入，交由新一轮保存处理。
+    const action = noteAction.current
+    while (pendingWrites.current.size) {
+      const results = await Promise.allSettled(pendingWrites.current)
+      if (action !== noteAction.current || results.some(result => result.status === 'rejected')) return false
+    }
     await saveLocalDocument(latestLocalRef.current, true, latestAttachmentsRef.current, true)
-    return !Object.keys(edits.current).length
+    return !checkpointNeeded.current && !Object.keys(edits.current).length
   }
 
   const openSavedNote = async (summary: StickyNoteSummary) => {

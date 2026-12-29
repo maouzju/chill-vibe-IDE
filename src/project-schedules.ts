@@ -1,5 +1,5 @@
 import { isWakeTimerPeerBackgroundBusy } from './components/wake-timer'
-import type { AppState, BoardColumn, ChatCard, ProjectSchedule } from '../shared/schema'
+import { MAX_PROJECT_LAUNCH_TRIGGERS, type AppState, type BoardColumn, type ChatCard, type ProjectSchedule } from '../shared/schema'
 import { getLayoutTabIds } from '../shared/default-state'
 import { latestResultSummary } from './session-result'
 import { isSameWorkspacePath } from './workspace-entry-remap'
@@ -111,6 +111,12 @@ export function dueTask<T extends Project>(tasks: ProjectSchedule[], columns: T[
       }))))) continue
     return { task, column: projects[0] }
   }
+}
+
+export function exceedsLaunchLimit(tasks: ProjectSchedule[], columns: Project[], candidate: ProjectSchedule) {
+  if (!candidate.enabled || !candidate.launch) return false
+  const updated = updateScheduleList(tasks, candidate.id, candidate)
+  return launchTimes(updated, columns).length > MAX_PROJECT_LAUNCH_TRIGGERS
 }
 
 export function launchTimes(tasks: ProjectSchedule[], columns: Project[], now = Date.now()) {

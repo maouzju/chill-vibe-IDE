@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
-import type { AppSettings, BoardColumn, ProjectSchedule } from '../../shared/schema'
+import { MAX_PROJECT_LAUNCH_TRIGGERS, type AppSettings, type BoardColumn, type ProjectSchedule } from '../../shared/schema'
 import { buildModelPickerOptions, getModelPickerOptionKey, getModelLabel, isToolCardModel, type ModelPickerCustomization } from '../../shared/models'
-import { getLocaleText } from '../../shared/i18n'
+import { getLocaleText, scheduleFormCopy } from '../../shared/i18n'
 import { getReasoningOptionsForModel } from '../../shared/reasoning'
-import { expired, runTimes, nextRun, scheduleDuration, scheduleRunView } from '../project-schedules'
+import { exceedsLaunchLimit, expired, runTimes, nextRun, scheduleDuration, scheduleRunView } from '../project-schedules'
 import { isSameWorkspacePath } from '../workspace-entry-remap'
 import { CloseIcon, IconButton, PlusIcon } from './Icons'
 
@@ -28,7 +28,12 @@ export function ProjectSchedules({ path, settings, customization, tasks, columns
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const items = tasks.filter(t => isSameWorkspacePath(path, t.path))
-  const [draft, setDraft] = useState<ProjectSchedule | null>(() => items.length ? null : fresh(path))
+  const [blockedId, setBlockedId] = useState('')
+  const [draft, updateDraft] = useState<ProjectSchedule | null>(() => items.length ? null : fresh(path))
+  const setDraft = (next: ProjectSchedule | null) => {
+    setBlockedId('')
+    updateDraft(next)
+  }
   const [limit, setLimit] = useState('')
   const agent = draft?.agent
   const models = buildModelPickerOptions({
@@ -46,12 +51,23 @@ export function ProjectSchedules({ path, settings, customization, tasks, columns
     const timer = window.setInterval(() => setNow(Date.now()), 5000)
     return () => { window.clearInterval(timer); node.close() }
   }, [])
-  const text = getLocaleText(zh ? 'zh-CN' : 'en')
+  const language = zh ? 'zh-CN' : 'en'
+  const text = getLocaleText(language)
+  const form = scheduleFormCopy[language]
   const label = (cn: string, en: string) => zh ? cn : en
   const days = zh ? [...'日一二三四五六'] : ['Su','Mo','Tu','We','Th','Fr','Sa']
   const daily = label('每天','Daily')
   const weekdays = label('工作日','Weekdays')
   const canLaunch = Boolean(window.electronAPI?.syncProjectLaunch)
+  const save = (candidate: ProjectSchedule) => {
+    if (canLaunch && exceedsLaunchLimit(tasks, columns, candidate)) {
+      setBlockedId(candidate.id)
+      return
+    }
+    change(candidate.id, candidate)
+    setDraft(null)
+  }
+  const launchWarning = <small role="alert">{form.launchLimit(MAX_PROJECT_LAUNCH_TRIGGERS)}</small>
   const follow = label('跟随新会话','New session defaults')
   const plan = label('计划模式','Plan mode')
   const describeAgent = (task: ProjectSchedule) => {
@@ -136,13 +152,14 @@ export function ProjectSchedules({ path, settings, customization, tasks, columns
             {t.launch && label(' · 自动启动',' · Auto-launch')}
           </small>
           {lastRun(t)}
+          {blockedId === t.id && launchWarning}
           <footer>
             {removing === t.id ? <>
               <button onClick={() => setRemoving('')}>{cancel}</button>
               <button onClick={() => { change(t.id); setRemoving('') }}>{label('确认删除','Confirm delete')}</button>
             </> : <>
               <button onClick={() => setRemoving(t.id)}>{label('删除','Delete')}</button>
-              {!expired(t,now) && <button onClick={() => change(t.id, { ...t, enabled: !t.enabled, next: nextRun(t,new Date()) })}>
+              {!expired(t,now) && <button onClick={() => save({ ...t, enabled: !t.enabled, next: nextRun(t,new Date()) })}>
                 {t.enabled ? label('暂停','Pause') : label('恢复','Resume')}
               </button>}
               <button onClick={() => {
@@ -162,20 +179,19 @@ export function ProjectSchedules({ path, settings, customization, tasks, columns
           const next = nextRun(draft,new Date())
           const duration = draft.duration?.days === Number(limit) && !expired(draft,Date.now())
             ? draft.duration : scheduleDuration(limit ? Number(limit) : undefined,next)
-          change(draft.id, { ...draft, time: time!, extraTimes: extraTimes.length ? extraTimes : undefined, prompt: draft.prompt.trim(), next, duration })
-          setDraft(null)
+          save({ ...draft, time: time!, extraTimes: extraTimes.length ? extraTimes : undefined, prompt: draft.prompt.trim(), next, duration })
         }}>
-          <label>{label('任务指令','What should the agent do?')}
+          <label>{form.prompt}
             <textarea required maxLength={12000} rows={3} value={draft.prompt}
               placeholder={label('例如：检查昨天的提交，列出可能影响发布的问题。','Review yesterday’s commits for release risks.')}
               onChange={e => setDraft({...draft, prompt:e.target.value})} />
           </label>
           <section>
             <div className="schedule-row">
-              <strong>{label('重复日期','Repeat')}</strong>
+              <strong>{form.repeat}</strong>
               {[week, workdays, week.slice(5)].map((preset,i) =>
                 <button type="button" key={i} aria-pressed={draft.days.join() === preset.join()}
-                  onClick={() => setDraft({...draft,days:preset})}>{[daily, weekdays, label('周末','Weekends')][i]}</button>)}
+                  onClick={() => setDraft({...draft,days:preset})}>{[daily, weekdays, form.weekends][i]}</button>)}
             </div>
             <div className="schedule-days">
               {week.map(d => <button key={d} type="button" aria-pressed={draft.days.includes(d)}
@@ -186,23 +202,23 @@ export function ProjectSchedules({ path, settings, customization, tasks, columns
           </section>
           <section>
             <div className="schedule-row">
-              <strong>{label('执行时间','Run times')}</strong>
+              <strong>{form.runTimes}</strong>
               <button type="button" onClick={addTime} disabled={times.includes('') || times.length >= 1440}>
-                <PlusIcon />{label('添加时间','Add time')}
+                <PlusIcon />{form.addTime}
               </button>
             </div>
             <div className="schedule-times">
               {times.map((time,i) => <div key={i}>
-                <input type="time" required aria-label={label('执行时间 ','Run at ') + (i+1)} value={time}
+                <input type="time" required aria-label={form.runAt(i + 1)} value={time}
                   onChange={e => setTimes(times.map((v,j) => i === j ? e.target.value : v))} />
-                {times.length > 1 && <button type="button" aria-label={label('移除 ','Remove ') + time}
+                {times.length > 1 && <button type="button" aria-label={form.remove(time)}
                   onClick={() => setTimes(times.filter((_,j) => i !== j))}><CloseIcon /></button>}
               </div>)}
             </div>
-            {duplicate && <small role="alert">{label('时间重复了，请修改或移除。','Change or remove duplicate times.')}</small>}
+            {duplicate && <small role="alert">{form.duplicate}</small>}
           </section>
           <details>
-            <summary>{label('执行选项','Run options')}<small>{describeAgent(draft)}</small></summary>
+            <summary>{form.options}<small>{describeAgent(draft)}</small></summary>
             <div className="schedule-model">
               <label>{label('执行模型','Model')}
                 <select value={agent ? getModelPickerOptionKey(agent) : ''} onChange={e => {
@@ -225,7 +241,7 @@ export function ProjectSchedules({ path, settings, customization, tasks, columns
               <label title={label('从首次计划执行当天起算，含周末','Calendar days from the first scheduled run')}>
                 {label('持续天数','Duration (days)')}
                 <input type="number" min={1} max={36500} placeholder={label('不限','No limit')}
-                  value={limit} onChange={e => setLimit(e.target.value)} />
+                  value={limit} onChange={e => { setBlockedId(''); setLimit(e.target.value) }} />
               </label>
               <label><input type="checkbox" checked={draft.planMode ?? false}
                 onChange={e => setDraft({...draft,planMode:e.target.checked})} />{plan}</label>
@@ -239,10 +255,11 @@ export function ProjectSchedules({ path, settings, customization, tasks, columns
               : label('自动打开仅支持 Windows 桌面正式版。','Auto-launch requires a packaged Windows app.')}</small>
           </details>
           <footer>
-            <small aria-live="polite">{!draft.days.length ? label('请选择日期','Select days') :
-              !duplicate && !times.includes('') && (draft.days.length === 7
-                ? label('每天 ' + times.length + ' 次', times.length + ' runs/day')
-                : label('每周 ' + draft.days.length * times.length + ' 次', draft.days.length * times.length + ' runs/week'))}</small>
+            {blockedId === draft.id ? launchWarning :
+              <small aria-live="polite">{!draft.days.length ? form.selectDays :
+                !duplicate && !times.includes('') && (draft.days.length === 7
+                  ? form.runs(times.length, true)
+                  : form.runs(draft.days.length * times.length, false))}</small>}
             <button type="button" onClick={() => items.length ? setDraft(null) : close()}>{cancel}</button>
             <button className="schedule-primary" disabled={!valid}>{label('保存任务','Save task')}</button>
           </footer>

@@ -1,9 +1,10 @@
+import { MAX_PROJECT_LAUNCH_TRIGGERS } from '../shared/schema.js'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 
 // Only schedule boundaries cross IPC. Neither user instructions nor project paths belong in Windows tasks.
 export function launchScript(times: string[], exe: string) {
-  if (!Array.isArray(times) || times.length > 48) throw new Error('Invalid trigger count (max 48)')
+  if (!Array.isArray(times) || times.length > MAX_PROJECT_LAUNCH_TRIGGERS) throw new Error(`Invalid trigger count (max ${MAX_PROJECT_LAUNCH_TRIGGERS})`)
   const triggers = times.map(value => {
     if (typeof value !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d\/[1-9]\d{0,2}(?:\/\d{4}-\d{2}-\d{2})?$/.test(value) ||
       Number(value.split('/')[1]) > 127) throw new Error('Invalid trigger')

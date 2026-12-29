@@ -11670,6 +11670,21 @@ for (const theme of ['dark', 'light'] as const) {
     await panel.getByText('删除').click()
     await panel.getByText('确认删除').click()
     await expect(panel.getByText('添加任务')).toBeVisible()
+    // A wrapping workspace path must not drag the close control below the title.
+    await panel.locator('header small').evaluate(el => { el.textContent = 'workspace/'.repeat(12) })
+    const close = panel.getByRole('button', { name: '关闭', exact: true })
+    const titleBox = (await panel.locator('h2').boundingBox())!
+    const closeBox = (await close.boundingBox())!
+    expect(Math.abs(closeBox.y + closeBox.height / 2 - titleBox.y - titleBox.height / 2)).toBeLessThan(1)
+    await close.hover()
+    await expect(close).toHaveCSS('border-top-width', '0px')
+    await expect(close).toHaveCSS('box-shadow', 'none')
+    await panel.getByText('添加任务').focus()
+    await page.keyboard.press('Shift+Tab')
+    await expect(close).toBeFocused()
+    await expect(close).toHaveCSS('outline-style', 'solid')
+    await page.keyboard.press('Enter')
+    await expect(panel).toHaveCount(0)
   })
 }
 

@@ -21021,8 +21021,24 @@ body.is-col-resizing .automation-board-lane-resize-handle::after {
 .project-schedules header, .project-schedules footer, .schedule-row, .schedule-days {
   display: flex; align-items: center; gap: 8px;
 }
-.project-schedules header { justify-content: space-between; margin-bottom: 20px; }
-.project-schedules h2 { font-size: 19px; margin: 0 0 4px; }
+.project-schedules header { align-items: flex-start; justify-content: space-between; margin-bottom: 20px; }
+.project-schedules h2 { font-size: 19px; line-height: 26px; margin: 0 0 4px; }
+:root .project-schedules header > .icon-button {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  margin: -3px -8px 0 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--ink-2);
+}
+.project-schedules header > .icon-button svg { width: 21px; height: 21px; }
+:root .project-schedules header > .icon-button:hover:enabled {
+  background: var(--panel-soft);
+  color: var(--ink-1);
+  box-shadow: none;
+}
 .project-schedules small { display: block; color: var(--ink-2); line-height: 1.55; font-size: 12px; }
 .project-schedules form, .project-schedules article { display: grid; gap: 13px; }
 .project-schedules article { padding-bottom: 14px; border-bottom: 1px solid var(--line); margin-bottom: 14px; gap: 7px; }

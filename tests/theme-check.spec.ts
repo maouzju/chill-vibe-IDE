@@ -12198,6 +12198,8 @@ for (const theme of ['light', 'dark'] as const) {
 }
 
 for (const action of ['暂停','删除']) test('project schedules cancel during reservation ' + action, async ({page}) => {
+  // 冷启动可能占满默认 30 秒，仍须观察保存回执和下一次五秒扫描。
+  test.setTimeout(90_000)
   const state = createMockState()
   state.settings.projectSchedules = [{
     id:'pending', path:state.columns[0].workspacePath, enabled:true, idle:true,

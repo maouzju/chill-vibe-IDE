@@ -375,6 +375,55 @@ for (const theme of ['dark', 'light'] as const) {
   })
 }
 
+test('a partial external commit and a later rejection supersede a delayed lock refresh', async ({ page }) => {
+  await installMockApis(page, 'dark')
+  const first = createGitChange('first.ts')
+  const second = createGitChange('second.ts')
+  let changes = [first, second]
+  let attempts = 0
+  let release!: () => void
+  const held = new Promise<void>((resolve) => { release = resolve })
+  let previewPending = false
+  await page.route('**/api/git/status/preview?workspacePath=*', async (route) => {
+    const snapshot = createGitStatus(changes)
+    if (attempts === 1) {
+      previewPending = true
+      await held
+    }
+    await route.fulfill({ json: snapshot })
+  })
+  await page.route('**/api/git/status?workspacePath=*', async (route) => {
+    await route.fulfill({ json: createGitStatus(changes) })
+  })
+  await page.route('**/api/git/stage', async (route) => {
+    await route.fulfill({ json: createGitStatus(changes.map((change) => applyStageState(change, true))) })
+  })
+  await page.route('**/api/git/commit', async (route) => {
+    attempts++
+    if (attempts === 2) changes.push(createGitChange('hook-output.ts'))
+    const message = attempts === 1 ? 'fatal: .git/index.lock: File exists' : 'hook declined'
+    await route.fulfill({ status: 409, json: { message } })
+  })
+  await page.goto(appUrl)
+  await selectModel(page, page.locator('.model-select').first(), 'Git')
+  const card = page.locator('.git-tool-card').first()
+  const commit = card.getByRole('button', { name: 'Commit new' })
+  await commit.click()
+  await expect(card).toContainText('index.lock')
+  await expect.poll(() => previewPending, { timeout: 7000 }).toBe(true)
+  changes = [second]
+  await commit.click()
+  await expect(card).toContainText('hook declined')
+  const response = page.waitForResponse('**/api/git/status/preview?workspacePath=*')
+  release()
+  await (await response).finished()
+  await expect(card).not.toContainText(first.path, { timeout: 6500 })
+  await expect(card).toContainText(second.path)
+  await expect(card).toContainText('hook-output.ts', { timeout: 7000 })
+  await expect(card).toContainText('hook declined')
+  expect(attempts).toBe(2)
+})
+
 const installMockApis = async (page: Page, theme: ThemeName, language: AppLanguage = 'en') => {
   await installMockElectronBridge(page)
 

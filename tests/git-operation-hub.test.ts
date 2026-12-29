@@ -780,3 +780,22 @@ test('analysis JSON is still found when the preamble has an unclosed brace', () 
   assert.equal(result?.summary, '一次小改动')
   assert.equal(result?.strategies.length, 1)
 })
+
+test('staging failure keeps the fresh pre-stage list, then a failed read preserves it', async () => {
+  const fake = createFakeDeps()
+  const hub = createGitOperationHub(fake.deps)
+  const fresh = createGitStatus()
+  const ws = fresh.workspacePath
+  rememberGitChangeSnapshot(ws, [])
+  hub.reportStatus(ws, createGitStatus({ clean: true, changes: [] }))
+  fake.deps.fetchGitStatus = async () => fresh
+  fake.deps.setGitStage = async () => { throw new Error('staging denied') }
+  await hub.runCommitNew(createContext(ws))
+  assert.equal(hub.getSnapshot(ws).notice?.message, 'staging denied')
+  assert.equal(hub.getSnapshot(ws).lastStatus, fresh)
+  fake.deps.fetchGitStatus = async () => { throw new Error('read denied') }
+  await hub.runCommitNew(createContext(ws))
+  assert.equal(hub.getSnapshot(ws).notice?.message, 'read denied')
+  assert.equal(hub.getSnapshot(ws).lastStatus, fresh)
+  assert.equal(fake.commitRequests.length, 0)
+})

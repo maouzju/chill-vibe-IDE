@@ -851,8 +851,11 @@ export const createGitOperationHub = (deps: GitOperationHubDeps) => {
 
     patch(nextWorkspacePath, { commitNewPending: true })
 
+    // 2026-12-29 复现：部分文件已在外部提交，下一次提交被拒，旧预览晚到又显示全部文件。
+    // 失败也交回最近一次成功读取的状态，和成功路径一样使更早的刷新失效。
+    let latestStatus: GitStatus | undefined
     try {
-      const latestStatus = await deps.fetchGitStatus(nextWorkspacePath)
+      latestStatus = await deps.fetchGitStatus(nextWorkspacePath)
       const { changedPaths, autoStagePaths } = getGitChangesSinceLastSnapshot(
         nextWorkspacePath,
         latestStatus.changes,
@@ -876,6 +879,7 @@ export const createGitOperationHub = (deps: GitOperationHubDeps) => {
               staged: true,
             })
           : latestStatus
+      latestStatus = stagedStatus
       const scopedChanges = stagedStatus.changes.filter((change) => changedPathSet.has(change.path))
       const commitPaths = scopedChanges
         .filter((change) => !change.conflicted)
@@ -907,6 +911,7 @@ export const createGitOperationHub = (deps: GitOperationHubDeps) => {
       })
     } catch (error) {
       patch(nextWorkspacePath, {
+        ...(latestStatus && { lastStatus: latestStatus }),
         notice: commitFailureNotice(error, language),
       })
     } finally {

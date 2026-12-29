@@ -416,7 +416,9 @@ export const GitToolCard = ({
     window.addEventListener('focus', pump)
 
     // 依赖变化（如提交 pending 翻转）会重跑本 effect 并清掉定时器，欠着的那一发在这里补上。
-    if (externalRefreshOwedRef.current) {
+    const recheckFailure = !commitNewPending && operationState.notice?.tone === 'error'
+      && !isIndexLockFailure(operationState.notice)
+    if (externalRefreshOwedRef.current || recheckFailure) {
       pump()
     }
 

@@ -898,3 +898,52 @@ test('Electron topbar tab pointer drag is wired from preload to a main-process c
   assert.match(preloadBody, /moveWindowPointerDrag: \(\) =>\s*\{?\s*ipcRenderer\.send\('window:pointer-drag-move'\)/)
   assert.match(preloadBody, /endWindowPointerDrag: \(\) =>\s*\{?\s*ipcRenderer\.send\('window:pointer-drag-end'\)/)
 })
+
+test('local Windows builds run the selected payload at one firewall path across upgrades and rollback', async (t) => {
+  const fs = await import('node:fs')
+  const root = await mkdtemp(path.join(tmpdir(), 'cv-local-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const dist = path.join(root, 'dist')
+  const live = path.join(dist, 'desktop-app')
+  const exe = 'Chill Vibe.exe'
+  const makeBuild = (id: string) => {
+    const dir = path.join(dist, id, 'win-unpacked')
+    fs.mkdirSync(path.join(dir, 'resources'), { recursive: true })
+    fs.writeFileSync(path.join(dir, exe), id)
+    fs.writeFileSync(path.join(dir, 'resources', 'app.asar'), id)
+    return path.join(dir, exe)
+  }
+  const one = makeBuild('release-20261229-220209')
+  const two = makeBuild('release-20261230-143926')
+  const { prepareLocalDesktopLaunch } = await import('../electron/local-desktop-launch.ts')
+  const launch = (source: string) => prepareLocalDesktopLaunch(source, fs)
+  assert.equal(launch(one), null)
+  fs.writeFileSync(path.join(dist, '.fixed-launch'), 'desktop-app')
+  for (const source of [one, one, two, one]) {
+    assert.equal(launch(source), path.join(live, exe))
+    const id = path.basename(path.dirname(path.dirname(source)))
+    for (const file of [exe, 'resources/app.asar', '.local-build']) {
+      assert.equal(fs.readFileSync(path.join(live, file), 'utf8'), id)
+    }
+    assert.equal(launch(path.join(live, exe)), null)
+  }
+  // A stale marker is not enough to trust an interrupted or partially cleaned copy.
+  fs.truncateSync(path.join(live, 'resources/app.asar'))
+  assert.equal(launch(one), path.join(live, exe))
+  assert.equal(fs.readFileSync(path.join(live, 'resources/app.asar'), 'utf8'), 'release-20261229-220209')
+
+  const interrupted = {
+    ...fs,
+    renameSync: (from: Parameters<typeof fs.renameSync>[0], to: Parameters<typeof fs.renameSync>[1]) => {
+      if (path.basename(String(from)).startsWith('desktop-stage-')) throw new Error('swap failed')
+      fs.renameSync(from, to)
+    },
+  }
+  assert.throws(() => prepareLocalDesktopLaunch(two, interrupted), /swap failed/)
+  assert.equal(fs.readFileSync(path.join(live, exe), 'utf8'), 'release-20261229-220209')
+  assert.equal(fs.readdirSync(dist).some((name) => name.startsWith('desktop-stage-')), false)
+
+  fs.unlinkSync(path.join(path.dirname(two), 'resources/app.asar'))
+  assert.equal(launch(two), null)
+  assert.equal(fs.readFileSync(path.join(live, exe), 'utf8'), 'release-20261229-220209')
+})

@@ -14,6 +14,7 @@ import {
   utilityProcess,
 } from 'electron'
 import { spawn } from 'node:child_process'
+import { createRequire } from 'node:module'
 import { createServer as createPipeServer } from 'node:net'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { readdir } from 'node:fs/promises'
@@ -118,6 +119,7 @@ import {
   type WindowCloseBehavior,
 } from './window-lifecycle.js'
 
+import { prepareLocalDesktopLaunch } from './local-desktop-launch.js'
 import { syncProjectLaunch } from './project-launch.js'
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
@@ -362,6 +364,19 @@ backendHost.onRequest(backendRpcChannels.workspaceAdminCommand, (command) =>
   broadcastToLiveRenderers('workspace-admin:command', command),
 )
 const hasSingleInstanceLock = bypassSingleInstanceLock ? true : app.requestSingleInstanceLock()
+
+if (hasSingleInstanceLock && !bypassSingleInstanceLock && !isDev && process.platform === 'win32') {
+  try {
+    // Copy app.asar as one file, before the backend opens any LAN sockets.
+    const target = prepareLocalDesktopLaunch(process.execPath, createRequire(import.meta.url)('original-fs'))
+    if (target) {
+      app.relaunch({ execPath: target, args: process.argv.slice(1) })
+      app.exit(0)
+    }
+  } catch (error) {
+    console.warn('[main] Could not stage local desktop copy, using the selected build.', error)
+  }
+}
 
 let quitTimer: NodeJS.Timeout | null = null
 let quitAfterFlushPending = false

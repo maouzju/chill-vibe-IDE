@@ -238,3 +238,7 @@ URL：`http://<host>:<port>/p/<encodeURIComponent(projectName)>?token=<token>`�
   - `LayoutRenderer.tsx` 在分栏中把全是对方会话的子树设 `display: none`（保持挂载照常跑；全为远程分栏时至少保留可见），并隐藏相邻失效的拖拽把手。
   - `App.tsx` 的 `Ctrl+Tab` / `Ctrl+Shift+Tab` 同步走 `resolveVisiblePaneTabIds`。
 - 验证：`tests/remote-tabs-visibility.test.ts`（纯逻辑 + 状态存储）与 `tests/theme-check.spec.ts`（双主题展开/收起交互与快照）。
+
+## 本地启动路径（2026-12-30）
+
+仅 Windows 本机明确启用固定目录的 dist/release-时间戳/win-unpacked 参与。拿到单实例锁后、创建后端之前，将用户选中的构建完整复制到临时目录，核对后切换到 desktop-app，通过 Electron 重启。复用桌面启动器的 .local-build 标记。固定目录自身、普通解压包、开发和绕过单实例锁的验证不跳转。切换失败保留原版并从所选路径启动，不改变服务恢复逻辑。

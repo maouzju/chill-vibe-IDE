@@ -1,7 +1,6 @@
 import { useEffect, useLayoutEffect, useState } from 'react'
 import type { CodexQuota, Provider } from '../../shared/schema'
 import { fetchCodexQuota, fetchProviderLoginStatus, openExternalLink } from '../api'
-import './ModelQuota.css'
 
 function period(minutes: number, en: boolean) {
   if (minutes === 10080) return en ? 'Weekly' : '每周'

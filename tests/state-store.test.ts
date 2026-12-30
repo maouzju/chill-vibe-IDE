@@ -2165,7 +2165,7 @@ describe('state-store persistence', () => {
       'the HTTP state route should not rehydrate the full app state just to build a lightweight startup payload',
     )
     assert.ok(
-      stateRouteBlock.includes('await loadStateForRenderer()'),
+      stateRouteBlock.includes('await loadStateForRenderer(') && stateRouteBlock.includes('chatManager.canReattach('),
       'the HTTP state route should share the same lightweight startup loader as the Electron bridge',
     )
   })

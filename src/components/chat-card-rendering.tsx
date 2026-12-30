@@ -1168,6 +1168,21 @@ const messageMarkdownUrlTransform = (value: string, key?: string) => {
 // of them would turn into a misfire target while the user is reading or copying.
 const InsideCodeBlockContext = createContext(false)
 
+// Overlay scrollbars and headless Chromium take no space. Measure the same
+// scrollbar once per document instead of assuming its CSS height is occupied.
+const measureCodeScrollbar = (block: HTMLPreElement | null) => {
+  if (!block) return
+  const doc = block.ownerDocument
+  const style = doc.documentElement.style
+  if (style.getPropertyValue('--code-scrollbar-space')) return
+  const probe = doc.createElement('div')
+  probe.className = 'code-scrollbar-probe'
+  doc.body.append(probe)
+  const space = probe.offsetHeight - probe.clientHeight
+  probe.remove()
+  style.setProperty('--code-scrollbar-space', space + 'px')
+}
+
 // react-markdown hands every custom component the hast `node`, and spreading it
 // onto the DOM element leaks `node="[object Object]"` into the markup. Strip it
 // in each override instead of forwarding blindly.
@@ -1356,7 +1371,7 @@ const createMarkdownComponents = (workspacePath?: string) => {
 
   const MarkdownPre = (props: WithMarkdownNode<ComponentProps<'pre'>>) => (
     <InsideCodeBlockContext.Provider value={true}>
-      <pre {...omitMarkdownNode(props)} />
+      <pre {...omitMarkdownNode(props)} ref={measureCodeScrollbar} tabIndex={0} />
     </InsideCodeBlockContext.Provider>
   )
 

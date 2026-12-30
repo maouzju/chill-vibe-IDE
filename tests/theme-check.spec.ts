@@ -6057,6 +6057,38 @@ test('message section headings stay quiet while nested bullets remain readable i
   await expectSectionGrouping('light')
 })
 
+test('typing leaves idle fenced code in the transcript and preserves horizontal access', async ({ page }) => {
+  test.slow()
+  const state = createQuietMarkdownState()
+  const line = 'const values = [' + '1234, '.repeat(50) + ']'
+  state.columns[0]!.cards[0]!.messages[0]!.content = ['```ts', line, '  return values', '```'].join('\n')
+  await mockAppApis(page, { state })
+  await page.goto(appUrl)
+  const block = page.locator('[data-renderable-id="assistant-inline-markdown-1"] pre').first()
+  const composer = page.locator('textarea.control.textarea').first()
+  for (const theme of ['dark', 'light'] as const) {
+    await page.evaluate(value => document.documentElement.dataset.theme = value, theme)
+    await composer.click()
+    await composer.pressSequentially('abc')
+    await expect(block).toHaveCSS('overflow-x', 'hidden')
+    const height = await block.evaluate(el => el.offsetHeight)
+    await block.hover()
+    await expect(block).toHaveCSS('overflow-x', 'scroll')
+    expect(await block.evaluate(el => el.offsetHeight)).toBe(height)
+    await block.evaluate(el => { el.scrollLeft = 80 })
+    await composer.click()
+    expect(await block.evaluate(el => el.scrollLeft)).toBe(80)
+    await block.click()
+    await page.mouse.move(0, 0)
+    await expect(block).toBeFocused()
+    await block.press('ArrowRight')
+    await expect.poll(() => block.evaluate(el => el.scrollLeft)).toBeGreaterThan(80)
+    await composer.click()
+    await block.evaluate(el => { el.scrollLeft = 0 })
+    await expect(block).toHaveScreenshot('fenced-code-' + theme + '.png', { animations: 'disabled' })
+  }
+})
+
 test('assistant markdown inline code and file links stay quiet in both themes', async ({ page }) => {
   await mockAppApis(page, { state: createQuietMarkdownState() })
   await page.goto(appUrl)

@@ -6974,6 +6974,28 @@ div.changes-summary-file[data-open-file-path]:hover {
   line-height: calc(1.5 * var(--ui-line-height-scale));
   scrollbar-width: thin;
 }
+/* 4K six-column typing can evict the text layer of each horizontal scroller.
+   Paint idle code with the transcript. Keep scrollLeft and reserve the same
+   space as the active scrollbar so hovering never shifts later messages. */
+@media (hover: hover) and (pointer: fine) {
+  .message-content pre {
+    overflow: hidden;
+    padding-bottom: calc(0.4em + var(--code-scrollbar-space, 0px));
+    scrollbar-width: auto;
+    scrollbar-color: auto;
+  }
+  .code-scrollbar-probe {
+    position: fixed;
+    visibility: hidden;
+    overflow-x: scroll;
+    width: 100px;
+    height: 32px;
+  }
+  .message-content pre:is(:hover, :focus-within) {
+    overflow-x: scroll;
+    padding-bottom: 0.4em;
+  }
+}
 .message-user .message-content pre {
   background: rgba(20, 28, 22, 0.06);
   border: 1px solid var(--accent-line);

@@ -522,14 +522,23 @@ test('packaged Windows builds use CPU rasterization without a special ZIP marker
   assert.match(main, /else if \(\s*!isDev && process\.platform === 'win32' &&\s*!app\.commandLine\.hasSwitch\('enable-gpu-rasterization'\)\s*\)\s*{[^}]*app\.commandLine\.appendSwitch\('disable-gpu-rasterization'\)/)
 })
 
-test('Windows CPU raster uses smaller tiles without overriding explicit tile dimensions', async () => {
+test('Windows CPU raster reduces edge waste without overriding explicit tile dimensions', async () => {
   const main = await readFile(path.join(process.cwd(), 'electron', 'main.ts'), 'utf8')
   const start = main.indexOf("app.commandLine.appendSwitch('disable-gpu-rasterization')")
   const policy = main.slice(start, main.indexOf('const devClientUrl', start))
-  for (const axis of ['width', 'height']) {
+  const [width, height] = ['width', 'height'].map(axis => {
     const flag = 'default-tile-' + axis
     assert.ok(policy.includes("!app.commandLine.hasSwitch('" + flag + "')"), flag)
-    assert.ok(policy.includes("app.commandLine.appendSwitch('" + flag + "', '128')"), flag)
+    const size = Number(policy.match(new RegExp("appendSwitch\\('" + flag + "', '(\\d+)'\\)"))?.[1])
+    assert.ok(size > 2 && size % 4 === 0, flag)
+    return size
+  })
+  // Adjacent tiles share one texel on each side. Account for partial rows
+  // and columns rather than treating every allocated pixel as visible.
+  const allocated = (w: number, h: number, x: number, y: number) =>
+    Math.ceil((w - 2) / (x - 2)) * Math.ceil((h - 2) / (y - 2)) * x * y
+  for (const [w, h] of [[1920, 1080], [2560, 1440], [3840, 2160]]) {
+    assert.ok(allocated(w, h, width, height) < allocated(w, h, 128, 128), `tile waste at ${w}×${h}`)
   }
 })
 

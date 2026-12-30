@@ -3667,7 +3667,7 @@ button.idle-archive-row:focus-visible {
   --card-status-shadow: inset 0 0 0 1px var(--stream-border);
 }
 
-.card-shell.is-streaming:focus-within {
+:where(:root:not([data-shared-scroll-paint])) .card-shell.is-streaming:focus-within {
   --card-status-shadow: inset 0 0 0 1px var(--stream-border-active);
 }
 
@@ -3675,7 +3675,7 @@ button.idle-archive-row:focus-visible {
   --card-status-shadow: inset 0 0 0 1px color-mix(in srgb, var(--stream-border) 55%, transparent);
 }
 
-.card-shell.is-subagents-running:focus-within {
+:where(:root:not([data-shared-scroll-paint])) .card-shell.is-subagents-running:focus-within {
   --card-status-shadow: inset 0 0 0 1px color-mix(in srgb, var(--stream-border-active) 55%, transparent);
 }
 
@@ -5169,13 +5169,16 @@ button.idle-archive-row:focus-visible {
     box-shadow 140ms var(--ease);
 }
 
-.composer-input-row:focus-within {
+/* Changing the entire footer's paint on focus alongside a tab restore
+   dropped adjacent drafts at 4K. The shared desktop surface keeps focus
+   on the tab, caret and send action. Retain the standalone field cues. */
+.composer-input-row:focus-within:not(:where([data-shared-scroll-paint] .board:has(> .workspace-column ~ .workspace-column, .split-container) *)) {
   border-color: color-mix(in srgb, var(--accent) 12%, var(--line-strong));
   background: color-mix(in srgb, var(--panel-strong) 92%, var(--page-bg));
   box-shadow: none;
 }
 
-:where(.board:has(> .workspace-column ~ .workspace-column, .split-container)) .composer-input-row:has(> :where(textarea):focus) {
+:where(:root:not([data-shared-scroll-paint]) .board:has(> .workspace-column ~ .workspace-column, .split-container)) .composer-input-row:has(> :where(textarea):focus) {
   border-color: color-mix(in srgb, var(--accent) 68%, var(--line-strong));
 }
 
@@ -5411,6 +5414,8 @@ button.idle-archive-row:focus-visible {
   background: var(--accent);
 }
 
+/* Keep inactive send buttons stable when focus moves between panes. */
+:root[data-shared-scroll-paint] .board:has(> .workspace-column ~ .workspace-column, .split-container) .composer-input-row:not(:focus-within) .composer-actions .icon-button.is-primary:enabled:not(:hover),
 .board:has(.composer-input-row > textarea:focus) .composer-input-row:not(:focus-within) .composer-actions .icon-button.is-primary:enabled:not(:hover) {
   background: color-mix(in srgb, var(--accent) 9%, var(--panel-strong));
   color: var(--accent);
@@ -15918,6 +15923,21 @@ body.is-pane-resizing-vertical * {
   padding-bottom: 0;
 }
 
+/* 4K Electron, 2026-12-29: typing exposed the page colour in rectangular
+   patches behind neighbouring transcripts. Give the board a continuous
+   pane backing. Separate opaque scrollers lost image tiles under pressure. */
+.board:has(> .workspace-column) {
+  background-color: var(--panel-strong);
+}
+
+.board > .workspace-column:not(:last-child) {
+  box-shadow: var(--board-column-gap) 0 var(--page-bg);
+}
+
+.board > .workspace-column > .column-header {
+  background-color: var(--page-bg);
+}
+
 .workspace-column {
   display: flex;
   flex-direction: column;
@@ -16025,10 +16045,59 @@ body.is-pane-resizing .split-resize-handle::before {
 :where(.board:has(> .workspace-column ~ .workspace-column, .split-container)) {
   /* Without its own layer the pinned prompt merged with bottom controls
      into a 621 × 1935 texture per pane instead of 651 × 239 at 4K. */
-  & .message-sticky-overlay,
-  & .pane-tab-bar,
-  & .card-footer {
+  :where(:root:not([data-shared-scroll-paint])) & .message-sticky-overlay,
+  :where(:root:not([data-shared-scroll-paint])) & .pane-tab-bar,
+  :where(:root:not([data-shared-scroll-paint])) & .card-shell:not(:has(.message-sticky-overlay)) > .card-footer {
     will-change: opacity;
+  }
+
+  /* 2026-12-30: at 4K a growing composited footer evicted the pinned
+     prompt above it. Keep the layer choice stable across focus changes.
+     Pulsing a neighbouring card's shadow also repainted the whole board. */
+  & .card-shell.is-pane-embedded {
+    transition-property: background, opacity;
+  }
+
+  & .card-shell.is-complete-unread {
+    animation: none;
+  }
+}
+
+/* Blink can still promote a native scrollbar and everything overlapping it.
+   Use the existing themed scrollbar and put the caret above sibling buttons,
+   so typing cannot merge those controls with unrelated panes. */
+:root[data-shared-scroll-paint] {
+  & .message-list,
+  & .composer-input-row > textarea {
+    scrollbar-width: auto;
+    scrollbar-color: auto;
+  }
+
+  & .composer-input-row > textarea {
+    position: relative;
+    z-index: 1;
+  }
+
+  & .pane-content:not(.is-drop-left, .is-drop-right, .is-drop-top, .is-drop-bottom)::before {
+    content: none;
+  }
+
+  /* A fixed notice and transient tab/control layers exhausted the remaining
+     raster space during distant tab switches (4K, 2026-12-30). Desktop
+     scrolls inside the board, so the notice can share the window surface. */
+  & .app-update-notice,
+  & .cli-reminder {
+    position: absolute;
+  }
+
+  & .pane-tab-bar :is(.pane-tab, .pane-tab-close, .pane-add-tab),
+  & .pane-tab-bar :is(.pane-tab, .pane-add-tab)::before,
+  & .composer-actions .icon-button.is-primary {
+    transition: none;
+  }
+
+  & .composer-actions .icon-button.is-primary {
+    box-shadow: none;
   }
 }
 

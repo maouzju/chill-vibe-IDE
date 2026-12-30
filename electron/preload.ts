@@ -3,6 +3,12 @@ import type { IpcRendererEvent } from 'electron'
 
 import { getAttachmentProtocolUrl } from '../shared/attachment-protocol.js'
 
+if (process.argv.includes('--shared-scroll-paint')) {
+  document.addEventListener('DOMContentLoaded', () => {
+    document.documentElement.dataset.sharedScrollPaint = 'true'
+  }, { once: true })
+}
+
 ipcRenderer.on('chat:stream-event', (_event, payload) => {
   // 主进程按 16ms 窗口把流式事件合并成数组投递（见 electron/chat-stream-batcher.ts）。
   // 仍接受单条对象：任何未经批处理的直发路径都不能被静默丢掉。

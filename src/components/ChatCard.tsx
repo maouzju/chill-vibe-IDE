@@ -1261,18 +1261,27 @@ const ChatTranscript = memo(
         window.cancelAnimationFrame(stickySyncFrameRef.current)
       }
 
+      // PaneView restores scrollTop after the child layout effects. Its scroll
+      // notification must run at layout priority: React onScroll and rAF both
+      // exposed a bare reply for one frame on tab activation (2026-12-30).
+      const list = messageListRef.current
+      const syncRestoredPin = (event: Event) => {
+        if (!event.isTrusted) syncStickyMessageId()
+      }
+      list?.addEventListener('scroll', syncRestoredPin)
       stickySyncFrameRef.current = window.requestAnimationFrame(() => {
         stickySyncFrameRef.current = null
         syncStickyMessageId()
       })
 
       return () => {
+        list?.removeEventListener('scroll', syncRestoredPin)
         if (stickySyncFrameRef.current !== null) {
           window.cancelAnimationFrame(stickySyncFrameRef.current)
           stickySyncFrameRef.current = null
         }
       }
-    }, [isActive, syncStickyMessageId])
+    }, [isActive, messageListRef, syncStickyMessageId])
 
     // 只在这里持有 watcher，读 scrollTop 的节奏由它决定 —— 见
     // chat-scroll-drift-watcher.ts 顶部那段：每帧读会在流式下变成每帧强制重排。

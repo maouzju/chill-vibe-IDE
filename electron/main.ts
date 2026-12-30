@@ -145,12 +145,12 @@ if (!shouldEnableHardwareAcceleration) {
   // 2026-12-27: 4K tab switches lost text under GPU tile pressure. Normal
   // updates lack the stable ZIP marker. Keep GPU compositing for streams (#189).
   app.commandLine.appendSwitch('disable-gpu-rasterization')
-  // 2026-12-28: CPU raster alone still dropped whole composer tiles on a
-  // constrained 4K board. Smaller tiles reduce edge waste on narrow layers
-  // without forcing a higher GPU memory budget or disabling compositing.
+  // 2026-12-30: 128px squares lost drafts on cross-pane focus changes.
+  // Narrow, taller tiles leave fewer unused edge pixels at 1080p through
+  // 4K. See probe-packaged-chat-paint.mjs. Keep the GPU budget unchanged.
   if (!app.commandLine.hasSwitch('default-tile-width') && !app.commandLine.hasSwitch('default-tile-height')) {
-    app.commandLine.appendSwitch('default-tile-width', '128')
-    app.commandLine.appendSwitch('default-tile-height', '128')
+    app.commandLine.appendSwitch('default-tile-width', '112')
+    app.commandLine.appendSwitch('default-tile-height', '184')
   }
 }
 const devClientUrl = process.env.VITE_DEV_SERVER_URL ?? 'http://localhost:5173'
@@ -1802,6 +1802,12 @@ function registerDesktopHandlers() {
 }
 
 function createWindow() {
+  // 4K Windows (2026-12-30): separate transcript surfaces evicted pinned
+  // prompts while typing. Pair Blink's scrolling preference with the matching
+  // CSS in preload. Keep GPU compositing and the user's memory budget intact.
+  const sharedScrollPaint = process.platform === 'win32' &&
+    !app.commandLine.getSwitchValue('disable-blink-features').split(',').includes('PreferNonCompositedScrolling') &&
+    process.env.CHILL_VIBE_SHARED_SCROLL_PAINT !== '0'
   const titleBarStyle = getTitleBarStyleForPlatform(process.platform)
   const useCustomWindowFrame = shouldUseCustomWindowFrameForPlatform(process.platform)
   const icon = getWindowIconPathForPlatform(process.platform, projectRoot, isDev)
@@ -1818,7 +1824,11 @@ function createWindow() {
     ...(titleBarStyle ? { titleBarStyle } : {}),
     webPreferences: {
       preload: path.join(moduleDir, 'preload.cjs'),
-      additionalArguments: !isDev && process.platform === 'win32' ? ['--can-schedule-launch'] : [],
+      ...(sharedScrollPaint ? { enableBlinkFeatures: 'PreferNonCompositedScrolling' } : {}),
+      additionalArguments: [
+        ...(!isDev && process.platform === 'win32' ? ['--can-schedule-launch'] : []),
+        ...(sharedScrollPaint ? ['--shared-scroll-paint'] : []),
+      ],
       offscreen: shouldUseOffscreenValidationRendering,
       // Throttling turns every occlusion misjudgment into a full rAF/timer
       // stall (investigation §2.2; forensics 2026-07-02T13-52-09). An IDE

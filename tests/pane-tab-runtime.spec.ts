@@ -563,6 +563,38 @@ test('long pane tab switching stays interactive while hidden streams and fresh r
   await expect(activePane.locator('.message-list')).toBeVisible()
 })
 
+test('a restored tab paints its pinned question on the first scrolled frame', async ({ page }) => {
+  test.setTimeout(90_000)
+  const mock = await installMockApis(page)
+  mock.setState(state => {
+    const card = state.columns[0]!.cards['card-3']!
+    card.messages = [createHistoryMessage('question', 0), {
+      ...createHistoryMessage('answer', 1), content: 'A long reply.\n\n'.repeat(80),
+    }]
+    return state
+  })
+  await page.goto(appUrl)
+  const tab = page.locator('.pane-tab').filter({ hasText: 'History 2' })
+  await expect(tab).toBeVisible()
+  const firstFrame = await tab.evaluate(button => new Promise<string | null>((resolve, reject) => {
+    const deadline = performance.now() + 5000
+    const sample = () => {
+      const panel = document.querySelector('.pane-tab-panel.is-active')
+      const list = panel?.querySelector('.message-list')
+      if (button.classList.contains('is-active') && list && list.scrollTop > list.clientHeight) {
+        resolve(panel?.querySelector('[data-sticky-message-id]')?.getAttribute('data-sticky-message-id') ?? null)
+      } else if (performance.now() > deadline) {
+        reject(new Error('The history tab did not restore its scroll position'))
+      } else {
+        requestAnimationFrame(sample)
+      }
+    }
+    requestAnimationFrame(sample)
+    if (button instanceof HTMLElement) button.click()
+  }))
+  expect(firstFrame).toBe('question-message-1')
+})
+
 test('switching a tab and focusing a composer keep paint damage local on a multi-pane board', async ({ page }) => {
   const mock = await installMockApis(page)
   mock.setState((state) => {

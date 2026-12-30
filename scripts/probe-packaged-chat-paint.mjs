@@ -1,0 +1,184 @@
+// node --import tsx scripts/probe-packaged-chat-paint.mjs "<exe>" dark 40 [notice] [inset]
+// Sample presented frames. A DOM assertion or a settled screenshot misses a dropped tile.
+import assert from 'node:assert/strict'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { _electron as electron } from '@playwright/test'
+import { createChatStreamStressState } from '../tests/chat-stream-performance-fixture.ts'
+import { createHeadlessElectronRuntimeEnv, handleCliReminderDuringActions } from '../tests/electron-test-env.ts'
+
+const [exe, theme = 'dark', budget = '40', overlay = 'none', size = 'full'] = process.argv.slice(2)
+assert.ok(['full', 'inset'].includes(size))
+assert.ok(['none', 'notice'].includes(overlay))
+assert.ok(exe && ['dark', 'light'].includes(theme) && /^(default|[1-9]\d*)$/.test(budget))
+const root = await mkdtemp(path.join(tmpdir(), 'cv-paint-'))
+const profile = path.join(root, 'profile')
+const state = createChatStreamStressState(root)
+state.settings.theme = theme
+const icon = (await readFile('build/icon.png')).toString('base64')
+for (const [i, column] of state.columns.entries()) {
+  column.workspacePath = path.join(root, 'workspace-' + i)
+  await mkdir(column.workspacePath)
+  column.layout.tabs = column.layout.tabs.slice(0, 3)
+  column.cards = Object.fromEntries(column.layout.tabs.map((id, index) => {
+    const card = column.cards[id]
+    card.title = 'Chat ' + index
+    card.draft = '保留这行草稿'
+    card.messages = Array.from({ length: 80 }, (_, n) => ({
+      id: id + '-' + n, createdAt: state.updatedAt, role: n % 2 ? 'assistant' : 'user',
+      content: n % 2 === 0 ? '检查消息列表的显示效果。' : n === 79
+        ? '正文继续显示。\n\n'.repeat(40) + '![icon](data:image/png;base64,' + icon + ')\n\nEnd of reply'
+        : 'Previous reply\n\nMore text',
+    }))
+    return [id, card]
+  }))
+}
+await writeFile(path.join(root, 'state.json'), JSON.stringify(state))
+const env = createHeadlessElectronRuntimeEnv({
+  CHILL_VIBE_DISABLE_SINGLE_INSTANCE_LOCK: '1', CHILL_VIBE_DISABLE_CRASH_RECOVERY: '1',
+  CHILL_VIBE_OFFSCREEN_RUNTIME_TESTS: '0', CHILL_VIBE_ALLOW_SHARED_DATA_DIR: '1',
+  CHILL_VIBE_DATA_DIR: root, CHILL_VIBE_RUNTIME_PROFILE_ROOT: profile, CHILL_VIBE_DEFAULT_WORKSPACE: root,
+})
+delete env.VITE_DEV_SERVER_URL
+const app = await electron.launch({
+  executablePath: path.resolve(exe), env,
+  args: ['--user-data-dir=' + profile, '--force-device-scale-factor=2',
+    ...(budget === 'default' ? [] : ['--force-gpu-mem-available-mb=' + budget])],
+})
+try {
+  const page = await app.firstWindow()
+  await handleCliReminderDuringActions(page)
+  await app.evaluate(({ BrowserWindow }, inset) => {
+    const win = BrowserWindow.getAllWindows()[0]
+    if (inset) win.setSize(1910, 1061)
+    else win.setSize(1920, 1075)
+  }, size === 'inset')
+  const panes = page.locator('.pane-view')
+  const input = panes.nth(1).locator('textarea.control.textarea')
+  await page.waitForFunction(() => document.querySelectorAll('.message-sticky-overlay').length === 6)
+  // A real update check completing during capture changes two panes. Use a
+  // stable notice in the isolated profile to exercise the extra surface.
+  await page.addStyleTag({ content: '.cli-reminder,.app-update-notice:not([data-probe]){display:none!important}' })
+  if (overlay === 'notice') {
+    await page.evaluate(() => {
+      const notice = document.createElement('aside')
+      notice.className = 'app-update-notice'
+      notice.dataset.probe = 'true'
+      notice.style.height = '140px'
+      notice.textContent = 'Update available'
+      document.querySelector('.app-shell').append(notice)
+    })
+  }
+  await page.evaluate(() => document.querySelectorAll('.card-shell').forEach((el, i) =>
+    el.classList.add(['is-streaming', 'is-subagents-running', 'is-complete-unread'][i % 3])))
+  await input.click()
+  await page.waitForTimeout(1200)
+  await input.click()
+  await page.keyboard.press('Control+End')
+  await page.waitForTimeout(400)
+  const boxes = await panes.evaluateAll(nodes => nodes.flatMap((pane, i) => {
+    const pin = pane.querySelector('.message-sticky-overlay').getBoundingClientRect()
+    const list = pane.querySelector('.message-list').getBoundingClientRect()
+    // The typing pane scrolls and the first pane switches tabs. Other bodies must stay still.
+    const draft = pane.querySelector('textarea.control.textarea').getBoundingClientRect()
+    const model = pane.querySelector('.composer-model-select').getBoundingClientRect()
+    const rects = {
+      pin: [list.left + 12, pin.top + 6, list.right - 12, pin.bottom - 2],
+      draft: [draft.left + 8, draft.top + 1, draft.left + 68, draft.bottom - 1],
+      model: [model.left + 4, model.top + 3, model.right - 4, model.bottom - 3],
+    }
+    if (i > 1) rects.body = [list.left + 12, pin.bottom + 20, list.right - 12, list.bottom - 16]
+    return Object.entries(rects).map(([part, rect]) => ({
+      name: i + '-' + part,
+      rect: rect.map(x => Math.round(x * devicePixelRatio)),
+    }))
+  }))
+  await app.evaluate(({ BrowserWindow }, { regions, dark }) => {
+    const wc = BrowserWindow.getAllWindows()[0].webContents
+    const probe = globalThis.paintProbe = { phase: 'warm', rows: [] }
+    wc.beginFrameSubscription(false, image => {
+      const pixels = image.getBitmap()
+      const { width, height } = image.getSize()
+      if (probe.phase === 'warm') probe.reference = pixels
+      if (!probe.reference || width < 3800 || height < 2100) return
+      const row = { phase: probe.phase }
+      for (const { name, rect: [left, top, right, bottom] } of regions) {
+        let changed = 0
+        let ink = 0
+        const step = name.endsWith('-body') ? 4 : 2
+        for (let y = top; y < bottom; y += step) {
+          for (let x = left; x < right; x += step) {
+            const k = (y * width + x) * 4 + 1
+            if (Math.abs(pixels[k] - probe.reference[k]) > 5) changed++
+            if (name === '1-draft' && (dark ? pixels[k] > 135 : pixels[k] < 120)) ink++
+          }
+        }
+        row[name] = changed
+        if (name === '1-draft') row.ink = ink
+      }
+      probe.rows.push(row)
+    })
+    wc.invalidate()
+  }, { regions: boxes, dark: theme === 'dark' })
+  const phase = name => app.evaluate((_, value) => { globalThis.paintProbe.phase = value }, name)
+  await page.waitForTimeout(500)
+  await phase('single')
+  await page.keyboard.type('typing test', { delay: 45 })
+  const client = await page.context().newCDPSession(page)
+  for (const text of ['pin', 'pin yin', '拼音']) {
+    await client.send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length })
+    await page.waitForTimeout(120)
+  }
+  await client.send('Input.insertText', { text: '拼音' })
+  await client.detach()
+  assert.ok((await input.inputValue()).includes('拼音'))
+  await phase('typing')
+  for (let i = 0; i < 18; i++) {
+    await page.keyboard.insertText('长句输入测试自动换行看看其他会话')
+    await page.waitForTimeout(70)
+  }
+  assert.ok(await input.evaluate(el => el.scrollHeight > el.clientHeight))
+  await page.waitForTimeout(1400)
+  await input.fill('保留这行草稿')
+  await page.waitForTimeout(500)
+  for (const i of [0, 5]) {
+    await phase('switch-' + i)
+    for (const index of [2, 1, 2, 0]) {
+      await panes.nth(i).locator('.pane-tab').nth(index).click()
+      await page.waitForTimeout(350)
+      await input.click()
+      await page.waitForTimeout(350)
+    }
+  }
+  await phase('control')
+  await page.addStyleTag({ content: '.message-sticky-overlay,.message-list,.composer-input-row{visibility:hidden!important}' })
+  await page.waitForTimeout(500)
+  const rows = await app.evaluate(({ BrowserWindow }) => {
+    BrowserWindow.getAllWindows()[0].webContents.endFrameSubscription()
+    return globalThis.paintProbe.rows
+  })
+  for (const { name } of boxes) {
+    assert.ok(rows.some(r => r.phase === 'control' && r[name] > 50), 'Invalid control: ' + name)
+  }
+  assert.ok(rows.some(row => row.phase === 'control' && row.ink === 0), 'Hidden draft was not detected')
+  const failures = []
+  for (const stage of ['single', 'typing', 'switch-0', 'switch-5']) {
+    const samples = rows.filter(r => r.phase === stage)
+    assert.ok(samples.length >= (stage === 'typing' ? 15 : 2), 'Insufficient frames: ' + stage)
+    for (const { name } of boxes) {
+      if (stage === 'switch-' + name.split('-')[0]) continue
+      // A wrapping draft legitimately changes its glyphs. Check for actual
+      // text in its last line, excluding the caret and focus border.
+      const missing = samples.filter(row =>
+        stage === 'typing' && name === '1-draft' ? row.ink < 24 : row[name] > 10,
+      ).length
+      if (missing) failures.push({ stage, name, missing })
+    }
+    console.log({ theme, budget, overlay, size, stage, frames: samples.length })
+  }
+  assert.deepEqual(failures, [])
+} finally {
+  await app.close()
+  await rm(root, { recursive: true, force: true, maxRetries: 3 })
+}

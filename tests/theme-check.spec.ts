@@ -6721,6 +6721,30 @@ for (const theme of ['dark', 'light'] as const) {
     }
   })
 
+  test(`manual reflection action in ${theme} theme`, async ({ page }) => {
+    const state = createMockState()
+    state.settings.language = 'zh-CN'
+    state.settings.theme = theme
+    state.settings.reflectionEnabled = 'manual'
+    state.settings.reflectionRules = [{ id: 'review', modelMatch: 'gpt', prompt: '检查一下。' }]
+    const card = state.columns[0].cards[0]
+    card.manualReflectionModel = card.model
+    const createdAt = '2026-12-23T02:00:00.000Z'
+    card.messages = [
+      { id: 'question', role: 'user', createdAt, content: '保存时连续点两次会怎样？' },
+      { id: 'answer', role: 'assistant', createdAt, content: '只会提交一次。保存完成前，按钮会暂时禁用。' },
+    ]
+    await mockAppApis(page, { state })
+    await page.setViewportSize({ width: 420, height: 740 })
+    await page.goto(appUrl)
+    const action = page.getByRole('button', { name: '反思', exact: true })
+    await expect(action).toBeInViewport()
+    await expect(action).toHaveScreenshot(`reflection-action-${theme}.png`)
+    await action.hover()
+    await action.focus()
+    await expect(action).toBeFocused()
+  })
+
   test(`GPT reflection rules in ${theme} theme`, async ({ page }) => {
     const state = createMockState()
     state.settings.language = 'zh-CN'
@@ -6729,9 +6753,12 @@ for (const theme of ['dark', 'light'] as const) {
     await page.goto(appUrl)
     await page.locator('#app-tab-settings').click()
     const group = await revealSettingsItem(page, 'auto-urge')
-    const toggle = group.locator('#reflection-toggle')
-    await expect(toggle).not.toBeChecked()
-    await toggle.check()
+    const modes = group.getByRole('group', { name: '自动反思', exact: true })
+    await expect(modes.getByText('关闭')).toHaveAttribute('aria-pressed', 'true')
+    await modes.getByText('开启').click()
+    await expect(modes.getByText('开启')).toHaveAttribute('aria-pressed', 'true')
+    await modes.getByText('手动').click()
+    await expect(modes.getByText('手动')).toHaveAttribute('aria-pressed', 'true')
     await page.mouse.move(0, 0)
     await expect(group.locator('[data-reflection-settings]')).toHaveScreenshot(`reflection-toggle-${theme}.png`)
     await group.getByText('编辑反思规则').click()
@@ -6746,6 +6773,11 @@ for (const theme of ['dark', 'light'] as const) {
     await editor.getByText('保存规则').click()
     await group.getByText('编辑反思规则').click()
     await expect(editor.locator('textarea')).toHaveValue('换个角度检查。')
+    await editor.locator('.model-prompt-rule-actions button').click()
+    await editor.getByText('保存规则').click()
+    await expect(modes.getByText('关闭')).toHaveAttribute('aria-pressed', 'true')
+    await expect(modes.getByText('手动')).toBeDisabled()
+    await expect(modes.getByText('开启')).toBeDisabled()
   })
 
   test(`settings panel shows named auto urge profiles in ${theme} theme`, async ({ page }) => {

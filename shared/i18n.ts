@@ -2909,8 +2909,10 @@ export const delegationCopy = {
 export const reflectionCopy = {
   'zh-CN': {
     label: '自动反思',
-    hint: '仅普通会话答完后自动反思一次，结束后再通知你。看板任务和 Agent 派发的子会话不反思。无需开启鞭策。',
-    frequency: '每次回答后反思一次 · ',
+    modes: ['关闭', '手动', '开启'],
+    action: '反思',
+    hint: '手动时，答完后点击「反思」即可检查这次回答。开启后，每次自动反思一次再通知你。仅适用于匹配规则的普通会话。',
+    models: '匹配模型 · ',
     edit: '编辑反思规则',
     title: '自动反思规则',
     description: '模型名包含关键字就会匹配，不区分大小写。多条规则命中时，按顺序合成一条消息，只反思一次。',
@@ -2923,8 +2925,10 @@ export const reflectionCopy = {
   },
   en: {
     label: 'Auto reflection',
-    hint: 'Matching chat tabs reflect once before notifying you. Board tasks and agent-created sessions are excluded. Auto Urge is not required.',
-    frequency: 'Once per answer · ',
+    modes: ['Off', 'Manual', 'On'],
+    action: 'Reflect',
+    hint: 'In Manual mode, click Reflect after a reply. When on, matching chats reflect once before notifying you. Board tasks and agent-created sessions are excluded.',
+    models: 'Matching models · ',
     edit: 'Edit reflection rules',
     title: 'Reflection rules',
     description: 'Keywords match any part of a model name, ignoring case. Matching prompts are sent together in one follow-up.',

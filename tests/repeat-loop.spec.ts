@@ -2,11 +2,12 @@ import { expect, test, type Page } from '@playwright/test'
 
 import { installMockElectronBridge } from './electron-bridge.ts'
 import { createPlaywrightState } from './playwright-state.ts'
+import { revealSettingsItem } from './settings-panel-helpers.ts'
 import { appUrl } from './playwright-app-url.ts'
 
 const installMockApis = async (
   page: Page,
-  options: { card?: Record<string, unknown>; archivedMessages?: unknown[]; globalUrge?: boolean; reflect?: boolean } = {},
+  options: { card?: Record<string, unknown>; archivedMessages?: unknown[]; globalUrge?: boolean; reflect?: boolean | 'manual' } = {},
 ) => {
   await installMockElectronBridge(page)
 
@@ -17,7 +18,7 @@ const installMockApis = async (
       theme: 'dark' as const,
       repeatLoopEnabled: true,
       agentDoneSoundEnabled: !!options.reflect,
-      reflectionEnabled: !!options.reflect,
+      reflectionEnabled: options.reflect ?? false,
       reflectionRules: [
         { id: 'one', modelMatch: 'GPT', prompt: 'Reflect now' },
         { id: 'two', modelMatch: 'gpt-', prompt: 'Improve it' },
@@ -186,6 +187,58 @@ const readPrompts = (page: Page) =>
     const win = window as Window & { __repeatLoopPrompts?: string[] }
     return win.__repeatLoopPrompts ?? []
   })
+
+test('manual reflection waits for a click and preserves the draft', async ({ page }) => {
+  await installMockApis(page, { reflect: 'manual' })
+  await page.goto(appUrl)
+  await installMockChatBridge(page)
+  const panel = page.locator('.pane-tab-panel.is-active')
+  const input = panel.locator('.composer textarea')
+  const reflect = panel.getByRole('button', { name: 'Reflect', exact: true })
+  await input.fill('Check the release')
+  await panel.getByRole('button', { name: 'Send message' }).click()
+  await expect(reflect).toBeInViewport()
+  expect(await readPrompts(page)).toEqual(['Check the release'])
+  await input.fill('Unsent draft')
+  await reflect.evaluate(button => { button.click(); button.click() })
+  await finishPendingRun(page)
+  await expect(panel.getByText('Completed repeat iteration 2.')).toBeVisible()
+  await expect(reflect).toHaveCount(0)
+  await expect(input).toHaveValue('Unsent draft')
+  expect(await readPrompts(page)).toEqual(['Check the release', 'Reflect now\n\nImprove it'])
+  await panel.getByRole('button', { name: 'Send message' }).click()
+  await expect(reflect).toHaveCount(0)
+  await finishPendingRun(page, true)
+  await expect(panel.getByRole('button', { name: 'Send message' })).toBeVisible()
+  await expect(reflect).toHaveCount(0)
+})
+
+test('manual reflection follows live settings after a lost completion event', async ({ page }) => {
+  await installMockApis(page)
+  await page.route('**/api/chat/native-turn-completion', route =>
+    route.fulfill({ json: { completion: 'completed' } }))
+  await page.goto(appUrl)
+  await installMockChatBridge(page, true)
+  const selectMode = async (mode: string) => {
+    await page.locator('#app-tab-settings').click()
+    const group = await revealSettingsItem(page, 'auto-urge')
+    await group.locator('[data-reflection-settings]').getByRole('button', { name: mode, exact: true }).click()
+    await page.locator('#app-tab-ambience').click()
+  }
+  await selectMode('Manual')
+  await page.locator('.composer textarea').fill('Check once')
+  await page.getByRole('button', { name: 'Send message' }).click()
+  const reflect = page.getByRole('button', { name: 'Reflect', exact: true })
+  await expect(reflect).toBeVisible({ timeout: 12000 })
+  await selectMode('Off')
+  await expect(reflect).toHaveCount(0)
+  await selectMode('Manual')
+  expect(await readPrompts(page)).toEqual(['Check once'])
+  await reflect.click()
+  await finishPendingRun(page)
+  await expect(reflect).toHaveCount(0)
+  expect(await readPrompts(page)).toEqual(['Check once', 'Reflect now\n\nImprove it'])
+})
 
 test('GPT reflects exactly once per user turn in the original session without eating drafts', async ({ page }) => {
   await installMockApis(page, { reflect: true })

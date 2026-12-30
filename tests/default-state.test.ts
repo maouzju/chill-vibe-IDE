@@ -548,6 +548,10 @@ describe('default-state helpers', () => {
 
   it('keeps model prompt rules empty by default and trims valid saved rules', () => {
     assert.equal(normalizeAppSettings({}).reflectionEnabled, false)
+    for (const mode of [false, 'manual', true] as const) {
+      const parsed = appSettingsSchema.parse({ reflectionEnabled: mode })
+      assert.equal(normalizeAppSettings(parsed).reflectionEnabled, mode)
+    }
     assert.equal(createDefaultSettings().reflectionRules?.[0]?.modelMatch, 'gpt')
     assert.deepEqual(normalizeAppSettings({ reflectionRules: [
       { id: 'a', modelMatch: ' GPT ', prompt: ' review ' },

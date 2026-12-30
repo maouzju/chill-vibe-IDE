@@ -998,7 +998,7 @@ export const normalizeAppSettings = (settings?: Partial<AppSettings> | null): Ap
     ],
     systemPrompt: normalizeStoredSystemPrompt(settings?.systemPrompt),
     modelPromptRules: normalizeModelPromptRules(settings?.modelPromptRules),
-    reflectionEnabled: settings?.reflectionEnabled === true,
+    reflectionEnabled: settings?.reflectionEnabled === 'manual' ? 'manual' : settings?.reflectionEnabled === true,
     reflectionRules: normalizeModelPromptRules(settings?.reflectionRules ?? defaults.reflectionRules),
     codexPersonality: normalizeCodexPersonality(settings?.codexPersonality),
     codexFastMode: typeof settings?.codexFastMode === 'boolean' ? settings.codexFastMode : false,

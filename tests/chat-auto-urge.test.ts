@@ -754,6 +754,14 @@ test('reflection uses the actual model, never a prompt keyword or the previous t
   const messages = [createUserMessage('GPT'), createAssistantMessage('YES')]
   const card = { ...createCard(), model: 'GPT-6.3-astra', reflectionModel: 'GPT-6.3-astra', messages }
   assert.ok(planReflection(card, settings, true))
+  const manual = { ...settings, reflectionEnabled: 'manual' as const }
+  assert.equal(planReflection(card, manual, true), '')
+  assert.equal(planReflection(card, manual, true, 'manual'), '')
+  const ready = { ...card, reflectionModel: undefined, manualReflectionModel: card.model }
+  assert.ok(planReflection(ready, manual, true, 'manual'))
+  assert.equal(planReflection(ready, settings, true, 'manual'), '')
+  assert.equal(planReflection({ ...ready, status: 'streaming' }, manual, true, 'manual'), '')
+  assert.equal(planReflection({ ...ready, backgroundWorkPending: true }, manual, true, 'manual'), '')
   assert.equal(planReflection({ ...card, spawnedByAgent: true }, settings, true), '')
   assert.equal(planReflection({ ...card, parentCardId: 'parent' }, settings, true), '')
   assert.equal(planReflection(card, settings, false), '')

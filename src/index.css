@@ -4456,6 +4456,24 @@ button.idle-archive-row:focus-visible {
   padding: 0.5rem 0.9rem;
 }
 
+.message-reflect {
+  align-self: flex-start;
+  flex-shrink: 0;
+}
+
+[data-reflection-settings] .settings-actions {
+  align-items: center;
+}
+
+[data-reflection-settings] strong {
+  margin-right: auto;
+  font-size: 0.9rem;
+}
+
+[data-reflection-settings] .theme-chip {
+  padding: 0.35rem 0.65rem;
+}
+
 .message-reflection-notice {
   width: fit-content;
   margin-inline: auto;

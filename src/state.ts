@@ -827,6 +827,7 @@ export type IdeAction =
           | 'replySuggestions'
           | 'autoUrgeActive'
           | 'reflectionModel'
+          | 'manualReflectionModel'
           | 'autoUrgeProfileId'
           | 'repeatLoopActive'
           | 'repeatLoopRemaining'

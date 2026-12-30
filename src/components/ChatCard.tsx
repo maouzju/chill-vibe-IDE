@@ -1,6 +1,6 @@
 import { ModelQuota } from './ModelQuota'
 import { canInterpretAssistantMarkers, splitReplySuggestion } from '../../shared/assistant-control-markers'
-import { engineText } from '../../shared/i18n'
+import { engineText, reflectionCopy } from '../../shared/i18n'
 import { isMessageWindowTrimmed, type ContinueLoopRun } from './repeat-loop'
 import {
   buildPendingRouteSwitchNotice,
@@ -124,6 +124,8 @@ import {
   type ProgrammaticScrollIntent,
 } from './chat-scroll'
 import { syncComposerTextareaHeight } from './chat-composer-textarea'
+import { ManualReflectionContext } from './manual-reflection-context'
+import { AppButton } from './AppButton'
 import { PiSetupContext } from './pi-setup-context'
 import { ComposerSettingsRow } from './ComposerSettingsRow'
 import { WakeTimerSettingsPanel } from './WakeTimerSettingsPanel'
@@ -180,6 +182,7 @@ import { collectCardDraftEvent, collectPendingStateEvent } from '../hooks/persis
 import { useComposerIme } from './useComposerIme'
 import {
   evaluateAutoUrge,
+  planReflection,
   getLatestAssistantTurnText,
   getNextAutoUrgeToggleState,
   resolveEffectiveAutoUrge,
@@ -1011,6 +1014,7 @@ const areChatCardPropsEqual = (previous: ChatCardProps, next: ChatCardProps) =>
   previous.onManualRecoverStream === next.onManualRecoverStream
 
 type ChatTranscriptProps = {
+  onReflect?: () => void
   isActive: boolean
   language: AppLanguage
   workspacePath: string
@@ -1074,6 +1078,7 @@ const ChatTranscript = memo(
     cardStatus,
     recoveryStatus,
     onManualRecoverStream,
+    onReflect,
     messages,
     messageListRef,
     renderableMessages,
@@ -1590,6 +1595,11 @@ const ChatTranscript = memo(
                 />
               )
             })}
+            {onReflect && (
+              <AppButton type="button" className="message-reflect" onClick={onReflect}>
+                {reflectionCopy[language].action}
+              </AppButton>
+            )}
             {restoreBottomSpacerPx > 0 ? (
               <div
                 aria-hidden="true"
@@ -4941,6 +4951,16 @@ const ChatCardView = ({
     requestAnimationFrame(() => titleInputRef.current?.select())
   }
 
+  const manualReflection = useContext(ManualReflectionContext)
+  const reflectionPrompt = manualReflection && card.manualReflectionModel && providerReady && workspacePath.trim()
+    ? planReflection(card, manualReflection, true, 'manual') : ''
+  const handleReflect = useCallback(() => {
+    const manualReflectionTailId = card.messages.at(-1)?.id
+    if (!reflectionPrompt || !manualReflectionTailId) return
+    void onSendRef.current(reflectionPrompt, [], {
+      origin: 'reflection', skipLocalSlashCommands: true, manualReflectionTailId,
+    })
+  }, [card.messages, reflectionPrompt])
   const latestReply = !isToolCard && card.status === 'idle' && resolveReplySuggestions(card, codexChatSettings)
     ? card.messages.findLast(message => message.role === 'user' ||
       (message.role === 'assistant' && !message.meta?.kind && message.content.trim()))
@@ -5376,6 +5396,7 @@ const ChatCardView = ({
                 />
               ) : null}
               <ChatTranscript
+                onReflect={reflectionPrompt ? handleReflect : undefined}
                 isActive={!suspendPaneRuntimeEffects}
                 language={language}
                 workspacePath={workspacePath}

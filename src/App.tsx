@@ -532,6 +532,7 @@ import {
   type HealthFix,
 } from './components/settings/settings-model'
 import { getSettingsPanelText } from './components/settings/settings-text'
+import { ManualReflectionContext } from './components/manual-reflection-context'
 import { PiSetupContext } from './components/pi-setup-context'
 import { cliCompatNeedsAction, compatibleCliVersions, type CliCompatStatus } from '../shared/cli-compat'
 import { findChildCards, getSubagentNavigationActions } from './components/subagent-cross-column-navigation'
@@ -615,6 +616,17 @@ const stopSettleFallbackGraceMs = 750
 // 左键打断的本地兜底在 stop 回执未到时按这个节奏复查，最多等到上限仍无回执才按硬杀收尾。
 const interruptFallbackPollMs = 250
 const interruptFallbackAckWaitCapMs = 5000
+
+const prepareReflection = (
+  card: ChatCard | undefined, column: AppState['columns'][number] | undefined,
+  settings: AppState['settings'], canReflect: boolean,
+) => {
+  const eligible = canReflect && card && column && findPaneForTab(column.layout, card.id)
+  return {
+    reflection: eligible ? planReflection(card, settings, true) : '',
+    manualReflectionModel: eligible && settings.reflectionEnabled === 'manual' ? card.reflectionModel : undefined,
+  }
+}
 
 // 正常完成和原生断线补确认共用结算。看板内部项仍遵循原先的标签边界。
 const prepareRepeatLoop = (
@@ -2737,29 +2749,37 @@ function App() {
     ],
   )
 
+  const manualReflection = useMemo(() => appState.settings.reflectionEnabled === 'manual'
+    ? { reflectionEnabled: 'manual' as const, reflectionRules: appState.settings.reflectionRules }
+    : null, [appState.settings.reflectionEnabled, appState.settings.reflectionRules])
+
   const renderReflectionSettings = () => {
     const { language, reflectionEnabled, reflectionRules = [] } = appState.settings
     const copy = reflectionCopy[language]
     return (
       <div className="settings-hover-detail" data-reflection-settings="">
-        <label className="settings-toggle" htmlFor="reflection-toggle">
-          <span>{copy.label}</span>
-          <input
-            id="reflection-toggle"
-            type="checkbox"
-            aria-describedby="reflection-note"
-            checked={reflectionEnabled}
-            disabled={!reflectionRules.length}
-            onChange={event => applyAction({ type: 'updateSettings', patch: { reflectionEnabled: event.target.checked } })}
-          />
-        </label>
+        <div className="settings-actions" role="group" aria-label={copy.label} aria-describedby="reflection-note">
+          <strong>{copy.label}</strong>
+          {([false, 'manual', true] as const).map((mode, index) => (
+            <button
+              key={String(mode)}
+              type="button"
+              className={`theme-chip${reflectionEnabled === mode ? ' is-active' : ''}`}
+              aria-pressed={reflectionEnabled === mode}
+              disabled={mode !== false && !reflectionRules.length}
+              onClick={() => applyAction({ type: 'updateSettings', patch: { reflectionEnabled: mode } })}
+            >
+              {copy.modes[index]}
+            </button>
+          ))}
+        </div>
         <p id="reflection-note" className="settings-note settings-hover-note" role="tooltip">
           {copy.hint}
         </p>
         <div className="settings-actions">
           <span className="settings-note">
             {reflectionRules.length
-              ? copy.frequency + reflectionRules.map(rule => rule.modelMatch).join(' / ')
+              ? copy.models + reflectionRules.map(rule => rule.modelMatch).join(' / ')
               : getModelPromptRulesSummary([], language)}
           </span>
           <AppButton type="button" onClick={() => openModelPromptRulesDialog('reflectionRules')}>
@@ -6835,9 +6855,11 @@ function App() {
           })
           const liveColumn = getColumnById(activityFlushedState.columns, columnId)
           const target = liveColumn?.cards[card.id]
-          const reflection = donePlan.runSuccessCallbacks && !isAutoCompactRun && !interrupted &&
+          const canReflect = donePlan.runSuccessCallbacks && !isAutoCompactRun && !interrupted &&
             target?.streamId === card.streamId && !queuedSendRequestsRef.current.get(card.id)?.length
-            ? planReflection(target, activityFlushedState.settings, Boolean(liveColumn && findPaneForTab(liveColumn.layout, card.id))) : ''
+          const { reflection, manualReflectionModel } = prepareReflection(
+            target, liveColumn, activityFlushedState.settings, canReflect,
+          )
           const runSuccessCallbacks = donePlan.runSuccessCallbacks && !isAutoCompactRun && !reflection
 
           const repeatLoopPlan = !isAutoCompactRun && !reflection
@@ -6961,6 +6983,7 @@ function App() {
                 streamId: undefined,
                 // 自动压缩回合没有「新结果」可读，也不算跑完：不标未读、不亮完成光。
                 reflectionModel: undefined,
+                manualReflectionModel,
                 ...(isAutoCompactRun || reflection ? {} : { unread }),
                 completionGlow: !isAutoCompactRun && !reflection,
                 backgroundWorkPending: false,
@@ -8578,6 +8601,12 @@ function App() {
       return
     }
 
+    // 反思跳过异步会话探测，同步占用卡片前复核按钮对应的回合，避免连点变成排队追问。
+    if (options.manualReflectionTailId && (
+      card.messages.at(-1)?.id !== options.manualReflectionTailId ||
+      queuedSendRequestsRef.current.get(cardId)?.length ||
+      planReflection(card, appStateRef.current.settings, !!findPaneForTab(column.layout, cardId), 'manual') !== prompt
+    )) return
     const providerStatus = card.agentEngine ? undefined : providerByName[card.provider] as ProviderStatus | undefined
     const resolvedModel = normalizeModel(
       card.provider,
@@ -9119,6 +9148,7 @@ function App() {
         cardId,
         patch: {
           model: resolvedModel,
+          manualReflectionModel: undefined,
           reflectionModel: sendOrigin === 'user' || sendOrigin === 'wake-timer-release'
             ? (isManualCodexCompactRequest ? undefined : resolvedModel)
             : sendOrigin === 'agent-pending-checkin' ? card.reflectionModel : undefined,
@@ -9773,9 +9803,11 @@ function App() {
         const activityFlushedState = flushBufferedActivitiesForCard(cardId)
         const flushedColumn = getColumnById(activityFlushedState.columns, columnId)
         const flushedCard = flushedColumn?.cards[cardId]
-        const reflection = !queuedSendRequestsRef.current.get(cardId)?.length &&
+        const canReflect = !queuedSendRequestsRef.current.get(cardId)?.length &&
           !parseAgentPendingMarker(getLatestAssistantReply(flushedCard?.messages ?? []))
-          ? planReflection(flushedCard, activityFlushedState.settings, Boolean(flushedColumn && findPaneForTab(flushedColumn.layout, cardId))) : ''
+        const { reflection, manualReflectionModel } = prepareReflection(
+          flushedCard, flushedColumn, activityFlushedState.settings, canReflect,
+        )
         const repeatLoopPlan = reflection ? null : prepareRepeatLoop(activityFlushedState, columnId, cardId, 'terminal')
         // 事后才从 CLI 的转录确认「早就跑完了」的回合也是收尾：占用照记。挂着的压缩边界和原来
         // 一样撤掉——「压缩完成」的事件没到过这边，不能当它压成了。
@@ -9794,7 +9826,10 @@ function App() {
             type: 'updateCard',
             columnId,
             cardId,
-            patch: { status: 'idle', streamId: undefined, backgroundWorkPending: false, reflectionModel: undefined },
+            patch: {
+              status: 'idle', streamId: undefined, backgroundWorkPending: false, reflectionModel: undefined,
+              manualReflectionModel,
+            },
           },
         ]
         if (runEnd.durationMessage) {
@@ -15147,6 +15182,7 @@ function App() {
         hidden={activeTab !== 'ambience'}
         ref={bindBoardWheel}
       >
+        <ManualReflectionContext.Provider value={manualReflection}>
         <PiSetupContext.Provider value={piNeedsSetup ? openPiSetup : null}>
         {visibleColumns.map((column) => {
           const sessionHistory =
@@ -15468,6 +15504,7 @@ function App() {
           )
         })}
         </PiSetupContext.Provider>
+        </ManualReflectionContext.Provider>
       </main>
 
       {cliMissingProvider ? (() => {

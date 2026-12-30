@@ -132,9 +132,19 @@ export const getLatestAssistantTurnText = (messages: ChatMessage[]) => {
 }
 
 // 资格跟随请求而非提示词文本；即使提示完全相同，下一次手动提问也应重新反思。
-export const planReflection = (card: ChatCard | undefined, settings: AppSettings, isSessionTab: boolean) => {
-  if (!settings.reflectionEnabled || !isSessionTab || !card?.reflectionModel ||
-      isAgentSession(card) || card.reflectionModel !== card.model ||
+export type ReflectionSettings = Pick<AppSettings, 'reflectionEnabled' | 'reflectionRules'>
+
+export const planReflection = (
+  card: ChatCard | undefined,
+  settings: ReflectionSettings,
+  isSessionTab: boolean,
+  trigger: 'auto' | 'manual' = 'auto',
+) => {
+  const model = trigger === 'manual' ? card?.manualReflectionModel : card?.reflectionModel
+  const enabled = settings.reflectionEnabled === (trigger === 'manual' ? 'manual' : true)
+  if (!enabled || !isSessionTab || !card || !model ||
+      (trigger === 'manual' && (card.status !== 'idle' || card.backgroundWorkPending || card.streamId)) ||
+      isAgentSession(card) || model !== card.model ||
       isToolCardModel(card.model) || card.queuedSends.length || card.wakeTimerQueuedSends?.length ||
       latestTurnHasPendingAskUser(card.messages) || latestTurnEndedByManualStop(card.messages) ||
       !getLatestAssistantTurnText(card.messages)) return ''

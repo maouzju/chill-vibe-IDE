@@ -88,10 +88,11 @@ export const createCodexSilenceTimer = (callbacks: {
     // 只缩短第一次断线后的剩余等待。重复通知不能续期，也不能跳过原生完成核验。
     reconnecting = () => {
       reconnecting = undefined
+      // 即使原截止时间更早，也要保留断线原因，避免部分回答后的超时误触发会话分叉。
+      reconnectTimeout = true
       const remaining = start + limit - Date.now()
       if (remaining <= 90_000) return
       clearTimeout(timer)
-      reconnectTimeout = true
       timer = setTimeout(expire, 90_000)
     }
     const scale = Math.min(1, limit / 600_000)

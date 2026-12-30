@@ -5649,7 +5649,7 @@ test('codex silence ignores other turns, blank deltas, keepalives and native ret
         onError: (message, _, recovery) => { events.push(message, recovery?.recoveryMode ?? ''); resolve() },
       }).catch(reject)
     })
-    assert.deepEqual(events, ['slow', 'retry', 'clear', 'Codex stalled without emitting stream output.', 'resume-session'])
+    assert.deepEqual(events, ['slow', 'retry', 'clear', 'Codex stalled without emitting stream output after native reconnect.', 'resume-session'])
   })
 })
 
@@ -7790,3 +7790,23 @@ test('launchProviderRun for Gemini falls back to a fresh session when --resume f
   }
 })
 
+
+test('codex native retry after partial output stays a transport failure even with a shorter silence deadline', async () => {
+  const script = buildFakeCodexSilentAfterTurnStartScript().replace('setInterval(() => {}, 1000)', `
+    const ids = { threadId: 'thread-silent-stall', turnId: 'turn-1' }
+    reply({method:'turn/started', params:{...ids,turn:{id:ids.turnId}}})
+    reply({method:'item/agentMessage/delta',params:{...ids,itemId:'m1',delta:'partial answer'}})
+    reply({method:'error',params:{...ids,willRetry:true,error:{message:'Reconnecting... 1/5'}}})
+    setInterval(() => {}, 1000)
+  `)
+  const outcome = await withFakeProviderCommand('codex', script, async workspacePath => {
+    process.env.CHILL_VIBE_LOCAL_PROVIDER_STALL_TIMEOUT_MS = '400'
+    return captureProviderRecoveryFailureWithin(createRequest({ provider: 'codex', language: 'en', workspacePath }), 3000)
+  })
+  assert.equal(outcome.kind, 'error')
+  assert.equal(outcome.recovery.recoveryMode, 'resume-session')
+  const { resolveNextFailedResumeSessionAttempt } = await import('../src/stream-recovery.ts')
+  assert.equal(resolveNextFailedResumeSessionAttempt({
+    previousAttempt: 1, madeMeaningfulProgress: true, message: outcome.message,
+  }), 1, outcome.message)
+})

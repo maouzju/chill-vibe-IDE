@@ -1170,8 +1170,7 @@ const InsideCodeBlockContext = createContext(false)
 
 // Overlay scrollbars and headless Chromium take no space. Measure the same
 // scrollbar once per document instead of assuming its CSS height is occupied.
-const measureCodeScrollbar = (block: HTMLPreElement | null) => {
-  if (!block) return
+const measureCodeScrollbar = (block: HTMLPreElement) => {
   const doc = block.ownerDocument
   const style = doc.documentElement.style
   if (style.getPropertyValue('--code-scrollbar-space')) return
@@ -1181,6 +1180,36 @@ const measureCodeScrollbar = (block: HTMLPreElement | null) => {
   const space = probe.offsetHeight - probe.clientHeight
   probe.remove()
   style.setProperty('--code-scrollbar-space', space + 'px')
+}
+
+// Watch both widths: a pane can resize without new text, and a streamed
+// line can grow without resizing its pane. Share one observer across history.
+let codeWidthObserver: ResizeObserver | undefined
+const observeCodeOverflow = (block: HTMLPreElement | null) => {
+  const code = block?.firstElementChild
+  if (!block || !code || typeof ResizeObserver === 'undefined') return
+  measureCodeScrollbar(block)
+  codeWidthObserver ??= new ResizeObserver(entries => {
+    const blocks = new Set(entries.map(({ target }) => target.closest('pre')))
+    const changes = new Map<HTMLPreElement, boolean>()
+    for (const pre of blocks) {
+      if (!pre || !pre.clientWidth) continue
+      const wide = pre.scrollWidth > pre.clientWidth
+      if (wide !== pre.hasAttribute('tabindex')) changes.set(pre, wide)
+    }
+    // Applying the scrollbar gutter before finishing the reads forces layout per block.
+    for (const [pre, wide] of changes) {
+      if (wide) pre.tabIndex = 0
+      else pre.removeAttribute('tabindex')
+    }
+  })
+  const observer = codeWidthObserver
+  observer.observe(block)
+  observer.observe(code)
+  return () => {
+    observer.unobserve(block)
+    observer.unobserve(code)
+  }
 }
 
 // react-markdown hands every custom component the hast `node`, and spreading it
@@ -1371,7 +1400,7 @@ const createMarkdownComponents = (workspacePath?: string) => {
 
   const MarkdownPre = (props: WithMarkdownNode<ComponentProps<'pre'>>) => (
     <InsideCodeBlockContext.Provider value={true}>
-      <pre {...omitMarkdownNode(props)} ref={measureCodeScrollbar} tabIndex={0} />
+      <pre {...omitMarkdownNode(props)} ref={observeCodeOverflow} />
     </InsideCodeBlockContext.Provider>
   )
 

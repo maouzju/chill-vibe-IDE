@@ -6980,9 +6980,15 @@ div.changes-summary-file[data-open-file-path]:hover {
 @media (hover: hover) and (pointer: fine) {
   .message-content pre {
     overflow: hidden;
-    padding-bottom: calc(0.4em + var(--code-scrollbar-space, 0px));
     scrollbar-width: auto;
     scrollbar-color: auto;
+  }
+  .message-content pre > code {
+    display: block;
+    width: max-content;
+  }
+  .message-content pre[tabindex] {
+    padding-bottom: calc(0.4em + var(--code-scrollbar-space, 0px));
   }
   .code-scrollbar-probe {
     position: fixed;
@@ -6991,8 +6997,8 @@ div.changes-summary-file[data-open-file-path]:hover {
     width: 100px;
     height: 32px;
   }
-  .message-content pre:is(:hover, :focus-within) {
-    overflow-x: scroll;
+  .message-content pre[tabindex]:is(:hover, :focus-within) {
+    overflow-x: auto;
     padding-bottom: 0.4em;
   }
 }

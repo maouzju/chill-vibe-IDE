@@ -7696,6 +7696,40 @@ for (const theme of ['dark', 'light'] as const) {
   })
 
   for (const width of [1280, 440]) {
+    test(`Codex agent messages share one line while streaming in ${theme} at ${width}px`, async ({ page }) => {
+      const state = createCodexSubAgentStatusState(theme, true)
+      state.settings.language = 'zh-CN'
+      const card = state.columns[0]!.cards[0]!
+      const template = card.messages[0]!
+      card.messages = Array.from({ length: 4 }, (_, index) => ({
+        ...template,
+        id: `send-${index}`,
+        meta: {
+          ...template.meta,
+          structuredData: JSON.stringify({
+            itemId: `send-${index}`, kind: 'agents', status: 'completed',
+            tool: index % 2 ? 'sendInput' : 'sendMessage', callStatus: 'completed',
+            prompt: '请核对改过的木板能否接回旧存档。',
+            agents: [{ threadId: `child-${index}`, nickname: `检查员 ${index + 1}`, status: 'running' }],
+          }),
+        },
+      }))
+      await mockAppApis(page, { state })
+      await page.setViewportSize({ width, height: 800 })
+      await page.goto(appUrl)
+      const list = page.locator('.pane-tab-panel.is-active .message-list').first()
+      const toggle = list.getByRole('button', { name: '向 4 个子智能体发送了 4 条消息' })
+      await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+      await expect(list.locator('.structured-command-group')).toHaveCount(1)
+      await expect(list.locator('.structured-agents-card')).toHaveCount(0)
+      await expectChildToFitWithinParent(list, toggle, 'agent summary')
+      await toggle.click()
+      await expect(list.locator('.structured-agents-prompt')).toHaveCount(4)
+      await expect(list).toContainText('检查员 4')
+      await toggle.press('Space')
+      await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    })
+
     test(`Codex empty wait history stays hidden in ${theme} at ${width}px`, async ({ page }) => {
       const state = createCodexSubAgentStatusState(theme, true)
       state.settings.language = 'zh-CN'
@@ -7756,16 +7790,21 @@ for (const theme of ['dark', 'light'] as const) {
       const list = page.locator('.pane-tab-panel.is-active .message-list').first()
       const agents = list.locator('.structured-agents-card')
       await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
-      await expect(agents).toHaveCount(2)
-      await expect(list.locator('.message-entry-assistant')).toHaveCount(2)
-      await expect(list).not.toContainText('0 个后台智能体')
-      await expect(agents.first()).toContainText('Reviewer')
-      await expect(agents.last().locator('.structured-agents-call-status')).toHaveClass(/is-failed/)
-      await expectChildToFitWithinParent(list, agents.first(), 'valid agent wait')
+      const toggle = list.getByRole('button', { name: '子智能体 · 2 次操作，1 次失败' })
+      await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+      await expect(agents).toHaveCount(0)
       await expect(list).toHaveScreenshot(`codex-empty-wait-filtered-${theme}-${width}.png`, {
         animations: 'disabled',
         caret: 'hide',
       })
+      await toggle.click()
+      await expect(agents).toHaveCount(2)
+      await expect(list).not.toContainText('0 个后台智能体')
+      await expect(agents.first()).toContainText('Reviewer')
+      await expect(agents.last().locator('.structured-agents-call-status')).toHaveClass(/is-failed/)
+      await expectChildToFitWithinParent(list, agents.first(), 'valid agent wait')
+      await toggle.press('Enter')
+      await expect(agents).toHaveCount(0)
     })
   }
 

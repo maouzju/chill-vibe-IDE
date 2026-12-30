@@ -1,6 +1,7 @@
 import { isReflectionPrompt } from '../../shared/reflection'
 import {
   streamAgentStatusSchema,
+  streamAgentToolSchema,
   type ChatMessage,
   type Provider,
   type StreamAgentEntry,
@@ -91,6 +92,7 @@ export type StructuredAskUserMessage = {
 }
 
 export type StructuredToolGroupItem =
+  | { kind: 'agents'; message: ChatMessage; data: StructuredAgentsMessage }
   | { kind: 'command'; message: ChatMessage; data: StructuredCommandMessage }
   | { kind: 'tool'; message: ChatMessage; data: StructuredToolMessage }
   | { kind: 'edits'; message: ChatMessage; data: StructuredEditsMessage }
@@ -542,13 +544,7 @@ export const parseStructuredAskUserMessage = (message: ChatMessage): StructuredA
   }
 }
 
-const structuredAgentTools = new Set<StreamAgentTool>([
-  'spawnAgent',
-  'sendInput',
-  'resumeAgent',
-  'wait',
-  'closeAgent',
-])
+const structuredAgentTools = new Set<StreamAgentTool>(streamAgentToolSchema.options)
 
 const structuredAgentCallStatuses = new Set<StreamAgentToolCallStatus>([
   'inProgress',
@@ -1391,7 +1387,7 @@ export const buildRenderableMessages = (messages: ChatMessage[]): RenderableMess
     const raw = messages[index]!
     const tool = getToolGroupItem(raw)
     if (tool) {
-      if (!group) {
+      if (!group || group[0]?.kind === 'agents') {
         group = []
         items.push({ type: 'tool-group', items: group })
       }
@@ -1414,16 +1410,22 @@ export const buildRenderableMessages = (messages: ChatMessage[]): RenderableMess
     }
 
     if (agents) {
-      group = null
-      // Codex 的 spawn/close 通知在保存的历史里会因 itemId 不同而重复出现，紧邻且内容相同时只保留第一条。
-      const previous = items.at(-1)
-      if (message.meta?.provider === 'codex' && agents.agents.length > 0
-        && (agents.tool === 'spawnAgent' || agents.tool === 'closeAgent')
-        && previous?.type === 'message' && previous.message.meta?.provider === 'codex') {
-        const prior = parseStructuredAgentsMessage(previous.message)
-        if (prior && JSON.stringify({ ...prior, itemId: agents.itemId }) === JSON.stringify(agents)) continue
+      if (message.meta?.provider !== 'codex') {
+        group = null
+        items.push({ type: 'message', message })
+        continue
       }
-      items.push({ type: 'message', message })
+
+      if (!group || group[0]?.kind !== 'agents') {
+        group = []
+        items.push({ type: 'tool-group', items: group })
+      }
+      // spawn/close 会以不同 itemId 回显同一通知。发送给不同子任务的相同指令则要保留。
+      const previous = group.at(-1)
+      if (previous?.kind === 'agents' && agents.agents.length > 0
+        && (agents.tool === 'spawnAgent' || agents.tool === 'closeAgent')
+        && JSON.stringify({ ...previous.data, itemId: agents.itemId }) === JSON.stringify(agents)) continue
+      group.push({ kind: 'agents', message, data: agents })
       continue
     }
 

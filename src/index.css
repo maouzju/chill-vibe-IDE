@@ -7257,6 +7257,21 @@ div.changes-summary-file[data-open-file-path]:hover {
   font-weight: 500;
 }
 
+.structured-group-summary-row.is-agents {
+  min-height: 1.5rem;
+}
+
+.structured-group-summary-row.is-agents.is-failed .structured-group-summary-text {
+  color: var(--danger);
+}
+
+.structured-group-summary-row.is-agents .structured-group-summary-text {
+  color: var(--ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .structured-group-summary-count {
   display: none;
 }
@@ -7703,9 +7718,14 @@ div.changes-summary-file[data-open-file-path]:hover {
   line-height: 1.35;
 }
 
+.structured-agents-prompt,
+.structured-agent-message {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .structured-agents-prompt {
   padding-left: 1.42rem;
-  overflow-wrap: anywhere;
 }
 
 .structured-agents-call-status {

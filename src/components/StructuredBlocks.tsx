@@ -13,7 +13,7 @@ import type {
   StructuredToolGroupItem,
   StructuredToolMessage,
 } from './chat-card-parsing'
-import { buildCommandPreview, cleanCommandDisplay, buildToolGroupSummary, getStructuredLabels, summarizeCommandDisplay, useFileReferenceOpener } from './chat-card-rendering'
+import { buildCommandPreview, cleanCommandDisplay, buildToolGroupSummary, getStructuredLabels, isFailedAgentCall, summarizeCommandDisplay, useFileReferenceOpener } from './chat-card-rendering'
 import { isMessageImageReferencePath } from './message-file-reference'
 import { resolveReportedModelLabel } from '../../shared/models'
 import { resolveOpenableFilePath } from './structured-file-paths'
@@ -37,11 +37,6 @@ import {
   structuredToolGroupRevealBatchCount,
 } from './structured-tool-group-window'
 import { buildStructuredDiffPreviewLines } from './structured-diff-preview'
-
-const truncateStructuredInlineText = (text: string, maxLength = 180) => {
-  const normalized = text.split(/\s+/).join(' ').trim()
-  return normalized.length > maxLength ? `${normalized.slice(0, maxLength - 1)}…` : normalized
-}
 
 const StructuredDialog = ({
   language,
@@ -619,7 +614,6 @@ export const StructuredAgentsCard = ({
   const title = isWaitGroup
     ? (data.agents.length > 0 ? labels.agentsCount(data.agents.length) : labels.agents)
     : `${labels.agentTool[tool]} ${data.agents.length === 1 ? formatAgentName(data.agents[0]!) : labels.agents}`
-  const promptPreview = data.prompt ? truncateStructuredInlineText(data.prompt) : ''
 
   return (
     <section className="structured-agents-card">
@@ -635,9 +629,9 @@ export const StructuredAgentsCard = ({
         </div>
       </div>
 
-      {promptPreview ? (
-        <div className="structured-agents-prompt" title={data.prompt ?? undefined}>
-          {promptPreview}
+      {data.prompt ? (
+        <div className="structured-agents-prompt">
+          {data.prompt}
         </div>
       ) : null}
 
@@ -649,12 +643,12 @@ export const StructuredAgentsCard = ({
             return (
               <div key={agent.threadId} className={`structured-agent-row is-${agent.status}`}>
                 <div className="structured-agent-main">
-                  <span className="structured-agent-name">{agentName}</span>
+                  <span className="structured-agent-name" title={agent.threadId}>{agentName}</span>
                   {tool === 'spawnAgent' && agent.status === 'pendingInit' ? null : (
                     <span className="structured-agent-status">{statusLabel}</span>
                   )}
                   {agent.message ? (
-                    <span className="structured-agent-message">{truncateStructuredInlineText(agent.message, 96)}</span>
+                    <span className="structured-agent-message">{agent.message}</span>
                   ) : null}
                 </div>
               </div>
@@ -669,8 +663,8 @@ export const StructuredAgentsCard = ({
 const StructuredToolGroupCardView = ({
   language,
   items,
-  collapsed,
-  onToggle,
+  collapsed: groupCollapsed,
+  onToggle: toggleGroup,
   entryId,
   entryRef,
   workspacePath,
@@ -687,6 +681,12 @@ const StructuredToolGroupCardView = ({
   onOpenFile?: (relativePath: string, options?: { line?: number }) => void
   skillPaths?: SkillFilePathLookup
 }) => {
+  // 普通命令在流式尾部强制展开，子智能体已有实时面板，历史仅在用户点击时展开。
+  const isAgentGroup = items[0]?.kind === 'agents'
+  const hasFailure = isAgentGroup && items.some(item => item.kind === 'agents' && isFailedAgentCall(item.data))
+  const [showAgents, setShowAgents] = useState(false)
+  const collapsed = isAgentGroup ? !showAgents : groupCollapsed
+  const onToggle = isAgentGroup ? () => setShowAgents(open => !open) : toggleGroup
   const summary = buildToolGroupSummary(items, language)
   const labels = getStructuredLabels(language)
   const [revealedOlderItemCount, setRevealedOlderItemCount] = useState(0)
@@ -699,7 +699,8 @@ const StructuredToolGroupCardView = ({
   const header = (
     <div className="structured-group-header">
       <div
-        className="structured-group-summary-row"
+        className={`structured-group-summary-row${isAgentGroup ? ' is-agents' : ''}${hasFailure ? ' is-failed' : ''}`}
+        aria-expanded={!collapsed}
         role="button"
         tabIndex={0}
         onClick={onToggle}
@@ -754,7 +755,9 @@ const StructuredToolGroupCardView = ({
       ) : null}
       <div className="structured-command-stack">
         {visibleItems.map((item) =>
-          item.kind === 'command' ? (
+          item.kind === 'agents' ? (
+            <StructuredAgentsCard key={item.message.id} language={language} data={item.data} />
+          ) : item.kind === 'command' ? (
             <StructuredCommandCard
               key={item.message.id}
               language={language}

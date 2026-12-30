@@ -1042,9 +1042,13 @@ test('renders Codex multi-agent activity as a compact agent list', () => {
     },
   ]
 
-  const markup = renderCard(card)
-
-  assert.match(markup, /structured-agents-card/)
+  const summary = renderCard(card)
+  assert.match(summary, /aria-expanded="false"/)
+  assert.doesNotMatch(summary, /structured-agents-card/)
+  assert.match(summary, /3 sub-agents/)
+  const markup = renderToStaticMarkup(
+    <StructuredAgentsCard language="en" data={parseStructuredAgentsMessage(card.messages[0]!)!} />,
+  )
   assert.match(markup, /3 background agents/)
   assert.doesNotMatch(markup, /mention agents/)
   assert.match(markup, /Lorentz \[explorer\]/)
@@ -1099,8 +1103,8 @@ test('keeps empty failed and running waits visible without claiming a zero-agent
     const card = createEmptyAgentWaitCard({ callStatus })
     const markup = renderCard(card)
     assert.equal(buildRenderableMessages(card.messages).length, 1)
-    assert.match(markup, /structured-agents-card/)
-    assert.match(markup, new RegExp(`structured-agents-call-status is-${callStatus}`))
+    assert.match(markup, callStatus === 'failed' ? /Failed/ : /In progress/)
+    assert.doesNotMatch(markup, /structured-agents-card/)
     assert.doesNotMatch(markup, /0 background agents/)
   }
 })
@@ -1118,9 +1122,8 @@ test('keeps meaningful empty agent waits and non-wait calls visible', () => {
     const card = createEmptyAgentWaitCard(overrides)
     const markup = renderCard(card)
     assert.notEqual(parseStructuredAgentsMessage(card.messages[0]!), null)
-    assert.match(markup, /structured-agents-card/)
-    assert.doesNotMatch(markup, /0 background agents/)
-    if (overrides.prompt) assert.match(markup, /The review timed out/)
+    assert.match(markup, /Sub-agents/)
+    assert.doesNotMatch(markup, /structured-agents-card|0 background agents|The review timed out/)
   }
 })
 

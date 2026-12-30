@@ -17,7 +17,7 @@ import { openExternalLink, openMessageLocalLink } from '../api'
 import { describeFileActionError } from './file-action-errors'
 import { previewLinkLabels } from '../markdown-preview'
 import { parseStructuredAgentsMessage, readStructuredData, stripLeakedClaudeToolXml } from './chat-card-parsing'
-import type { StructuredToolGroupItem } from './chat-card-parsing'
+import type { StructuredAgentsMessage, StructuredToolGroupItem } from './chat-card-parsing'
 import { MessageFileOpenContext } from './message-file-open-context'
 import type {
   MessageFileOpenHandler,
@@ -1989,11 +1989,42 @@ export const summarizeCommandDisplay = (command: string, language: AppLanguage) 
   return en ? `${commandName} command` : `${commandName} \u547D\u4EE4`
 }
 
+export const isFailedAgentCall = (call: StructuredAgentsMessage) =>
+  call.callStatus === 'failed' ||
+  call.agents.some(agent => agent.status === 'errored' || agent.status === 'notFound')
+
 export const buildToolGroupSummary = (
   items: StructuredToolGroupItem[],
   language: AppLanguage,
 ): string => {
   const labels = getStructuredLabels(language)
+  if (items[0]?.kind === 'agents') {
+    const calls = items.filter(item => item.kind === 'agents').map(item => item.data)
+    const en = language === 'en'
+    const count = new Set(calls.flatMap(call => call.agents.map(agent => agent.threadId))).size
+    const subject = count
+      ? (en ? `${count} sub-agent${count === 1 ? '' : 's'}` : `${count} 个子智能体`)
+      : (en ? 'Sub-agents' : '子智能体')
+    const failed = calls.filter(isFailedAgentCall).length
+    if (failed) return en
+      ? `Sub-agents · Failed ${failed}/${calls.length}`
+      : `子智能体 · ${calls.length} 次操作，${failed} 次失败`
+    if (calls.some(call => call.callStatus === 'inProgress')) {
+      return `${subject} · ${labels.agentCallStatus.inProgress}`
+    }
+    if (calls.every(call => call.tool === 'spawnAgent') && count) {
+      return en ? `Spawned ${subject}` : `已派发 ${subject}`
+    }
+    if (count && calls.every(call => call.tool === 'sendMessage' || call.tool === 'sendInput')) {
+      return en ? `Sent ${calls.length} message${calls.length === 1 ? '' : 's'} to ${subject}`
+        : `向 ${subject}发送了 ${calls.length} 条消息`
+    }
+    const action = calls.length === 1 && calls[0]?.tool
+      ? (calls[0].tool === 'wait' ? (en ? 'Wait finished' : '等待结束') : labels.agentTool[calls[0].tool])
+      : (en ? `${calls.length} actions` : `${calls.length} 次操作`)
+    return `${subject} · ${action}`
+  }
+
   let commandCount = 0
   let toolCount = 0
   let editsFileCount = 0

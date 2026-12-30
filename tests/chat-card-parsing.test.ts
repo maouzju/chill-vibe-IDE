@@ -315,7 +315,7 @@ test('selectDockedAgentStatus ignores toolCall-view agents cards and keeps them 
     },
   })
   assert.equal(selectDockedAgentStatus([waitCard]), null)
-  assert.deepEqual(buildRenderableMessages([waitCard]).map((entry) => entry.type), ['message'])
+  assert.deepEqual(buildRenderableMessages([waitCard]).map((entry) => entry.type), ['tool-group'])
 })
 
 test('buildRenderableMessages still drops an agents card with no structuredData', () => {
@@ -1428,5 +1428,30 @@ test('deduplicates adjacent Codex spawn and close echoes without hiding distinct
     card('1', 'spawnAgent'), card('2', 'spawnAgent'), card('3', 'spawnAgent', 'other'),
     card('4', 'closeAgent'), card('5', 'closeAgent'),
   ])
-  assert.deepEqual(result.map(entry => entry.type === 'message' && entry.message.id), ['1', '3', '4'])
+  assert.equal(result.length, 1)
+  assert.ok(result[0]?.type === 'tool-group')
+  assert.deepEqual(result[0].items.map(item => item.message.id), ['1', '3', '4'])
+
+  const sends = buildRenderableMessages([
+    card('a', 'sendMessage'), card('b', 'sendMessage'),
+    makeMessage({ id: 'reply', content: 'Update' }), card('c', 'wait'),
+  ])
+  assert.deepEqual(sends.map(entry => entry.type === 'message' ? entry.message.id :
+    entry.items.map(item => item.message.id)), [['a', 'b'], 'reply', ['c']])
+})
+
+test('Codex agent history crosses live snapshots but stays separate from ordinary tools', () => {
+  const send = (id: string) => makeMessage({
+    id, content: '',
+    meta: { provider: 'codex', kind: 'agents', structuredData: JSON.stringify({
+      itemId: id, kind: 'agents', status: 'completed', tool: 'sendInput', callStatus: 'completed',
+      agents: [{ threadId: 'same-child', status: 'running' }],
+    }) },
+  })
+  const entries = buildRenderableMessages([
+    makeToolMessage('Read', 'a.ts'), send('first'), makeAgentsStatusMessage([{ threadId: 'same-child' }]),
+    send('second'), makeToolMessage('Write', 'b.ts'), send('third'),
+  ])
+  assert.deepEqual(entries.map(entry => entry.type === 'tool-group' && entry.items.map(item => item.kind)),
+    [['tool'], ['agents', 'agents'], ['tool'], ['agents']])
 })

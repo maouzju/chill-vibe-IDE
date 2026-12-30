@@ -153,3 +153,7 @@ Add Codex-native local aliases `agent` and `subagents` to the provider slash-com
 - narrow Playwright/Electron flow with a fake app-server emitting root plus child notifications;
 - broader regression only as justified by the provider-stream and UI surface risk;
 - `pnpm electron:build` after the bug-risk changes are verified.
+
+## 2026-12-30 子智能体操作摘要
+
+将相邻的 Codex 历史调用编为独立工具组，沿用命令摘要的交互、窗口和定位。保留 spawn/close 回声过滤，按调用区分发送记录，不改存储、实时面板及普通命令的自动展开。

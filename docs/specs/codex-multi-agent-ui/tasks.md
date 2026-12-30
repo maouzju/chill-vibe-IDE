@@ -89,3 +89,7 @@ Verification: the new provider regression failed before the fix and passed after
 - [x] Run focused tracker/renderer tests and the full Node manifest; document the compatibility path in the design.
 
 Verification: 68 focused tracker/structured-renderer tests and the full 3,162-test Node manifest passed. Theme coverage now exercises the idle-card/sub-agent-running border path in both themes; snapshot review remains part of the release gate.
+
+## 2026-12-30 子智能体操作摘要
+
+- [x] 验证连续调用、空等待与失败、展开收起和两种主题下的窄屏显示。

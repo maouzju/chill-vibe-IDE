@@ -127,9 +127,9 @@ test('Codex native reconnect cannot silently consume the whole normal thinking w
     diagnose() {}, completed: async () => false, settle: done => settled.push(done),
   })
   timer.restart(600_000)
-  timer.reconnecting()
+  timer.reconnecting(90_000)
   t.mock.timers.tick(89_999)
-  timer.reconnecting()
+  timer.reconnecting(90_000)
   assert.deepEqual(settled, [])
   t.mock.timers.tick(1)
   await new Promise(resolve => setImmediate(resolve))
@@ -147,19 +147,37 @@ test('Codex reconnect deadline yields to progress, stop, native completion and e
     await new Promise(resolve => setImmediate(resolve))
   }
   timer.restart(600_000)
-  timer.reconnecting()
+  timer.reconnecting(90_000)
   await tick(89_000)
   timer.restart(600_000, false, 'item/reasoning/textDelta')
   await tick(91_000)
-  timer.reconnecting()
+  timer.reconnecting(90_000)
   timer.clear()
   await tick(100_000)
   timer.restart(1_800_000, true)
-  timer.reconnecting()
+  timer.reconnecting(90_000)
   await tick(100_000)
   assert.deepEqual(settled, [])
   timer.restart(600_000)
-  timer.reconnecting()
+  timer.reconnecting(90_000)
   await tick(90_000)
   assert.deepEqual(settled, [[true, true]])
+})
+
+test('Codex reconnect honors both shorter and longer configured waits without extending normal silence', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  const settled: boolean[] = []
+  const timer = createCodexSilenceTimer({
+    diagnose() {}, completed: async () => false, settle: (_, retry) => settled.push(retry),
+  })
+  for (const [configured, expected] of [[15_000, 15_000], [140_000, 140_000], [300_000, 180_000]] as const) {
+    timer.restart(180_000)
+    timer.reconnecting(configured)
+    t.mock.timers.tick(expected - 1)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(settled, [])
+    t.mock.timers.tick(1)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(settled.splice(0), [true])
+  }
 })

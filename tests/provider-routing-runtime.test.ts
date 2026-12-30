@@ -292,6 +292,8 @@ describe('provider runtime routing', () => {
           },
         },
       ])
+      assert.equal(runtime.codexTimeouts?.reconnectFirstByteMs, 234_000)
+      assert.equal(runtime.codexTimeouts?.reconnectStallMs, 123_000)
       assert.match(runtime.args.join(' '), /stream_idle_timeout_ms = 660000/)
       setProviderRuntimeSettingsOverride({ ...state.settings, codexSilenceTimeoutMinutes: 1 })
       const short = await resolveProviderRuntime('codex')

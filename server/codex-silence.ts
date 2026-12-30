@@ -51,7 +51,7 @@ export const createCodexSilenceTimer = (callbacks: {
   let generation = 0
   let timer: ReturnType<typeof setTimeout> | undefined
   let showing = false
-  let reconnecting: (() => void) | undefined
+  let reconnecting: ((waitMs: number) => void) | undefined
   const toolInput = createToolInputProgress(callbacks.onWait)
   const resetDeadline = () => {
     generation++
@@ -86,14 +86,14 @@ export const createCodexSilenceTimer = (callbacks: {
     }
     // Codex 0.177.3 在 503 后会先报重连，下一次请求可能挂满普通思考时限。
     // 只缩短第一次断线后的剩余等待。重复通知不能续期，也不能跳过原生完成核验。
-    reconnecting = () => {
+    reconnecting = waitMs => {
       reconnecting = undefined
       // 即使原截止时间更早，也要保留断线原因，避免部分回答后的超时误触发会话分叉。
       reconnectTimeout = true
       const remaining = start + limit - Date.now()
-      if (remaining <= 90_000) return
+      if (remaining <= waitMs) return
       clearTimeout(timer)
-      timer = setTimeout(expire, 90_000)
+      timer = setTimeout(expire, waitMs)
     }
     const scale = Math.min(1, limit / 600_000)
     schedule(90_000 * scale, () => {
@@ -109,7 +109,7 @@ export const createCodexSilenceTimer = (callbacks: {
       })
     })
   }
-  return { restart, clear, clearToolInput: toolInput.clear, reconnecting: () => reconnecting?.() }
+  return { restart, clear, clearToolInput: toolInput.clear, reconnecting: (waitMs: number) => reconnecting?.(waitMs) }
 }
 
 const cliDeltas = new Set([

@@ -27,6 +27,7 @@ import {
   normalizeLanguage,
 } from '../shared/i18n.js'
 import {
+  createDefaultSettings,
   getActiveProviderProfile,
   getConfiguredModel,
   getModelBoundProviderProfile,
@@ -942,7 +943,7 @@ const resolveProviderRuntimeCore = async (
     // hydrates every session-history sidecar (974MB / 8,863 files observed on
     // 2026-08-06) and can turn a harmless status check into a main-process OOM.
     const settings = providerRuntimeSettingsOverride ?? (await loadStateForRenderer()).state.settings
-    const timing = provider === 'codex' ? { codexTimeouts: codexTimeoutsFor(settings.codexSilenceTimeoutMinutes) } : {}
+    const timing = provider === 'codex' ? { codexTimeouts: codexTimeoutsFor(settings) } : {}
 
     // 本地模型条目走自己的端点，绕开全局 active profile —— 这是「这张卡用本地、那张卡用
     // 云端」能成立的唯一原因（SPEC local-model-entries 需求 #4）。条目查不到时**不能**
@@ -1961,10 +1962,18 @@ const getLocalProviderStallTimeoutMs = () =>
 
 // 2026-12-18 实测成功请求首输出最慢 302 秒。CLI 与代理要给本地判定留余量，
 // 否则二者会抢先断开，再从头生成。每次启动只取一次设置，避免回合中途改变时限。
-const codexTimeoutsFor = (minutes = 10) => {
+const codexTimeoutsFor = (settings = createDefaultSettings()) => {
+  const minutes = settings.codexSilenceTimeoutMinutes
   const firstByteTimeoutMs = getLocalProviderTimeoutMs('CHILL_VIBE_LOCAL_PROVIDER_FIRST_BYTE_TIMEOUT_MS', minutes * 60_000)
   const stallTimeoutMs = getLocalProviderTimeoutMs('CHILL_VIBE_LOCAL_PROVIDER_STALL_TIMEOUT_MS', minutes * 60_000)
-  return { firstByteTimeoutMs, stallTimeoutMs, transportMs: Math.max(firstByteTimeoutMs, stallTimeoutMs) + 60_000 }
+  return {
+    firstByteTimeoutMs,
+    stallTimeoutMs,
+    transportMs: Math.max(firstByteTimeoutMs, stallTimeoutMs) + 60_000,
+    // 明确断线后按用户设置接手，不能复用上面为长思考放宽的传输时限。
+    reconnectFirstByteMs: settings.resilientProxyFirstByteTimeoutSec * 1000,
+    reconnectStallMs: settings.resilientProxyStallTimeoutSec * 1000,
+  }
 }
 
 // Absolute last-resort ceiling that bounds even the intentionally-disarmed
@@ -3846,7 +3855,7 @@ const launchCodexAppServerRun = async (
         // 只复用 stats 控制信号；不标 placeholder-only，避免绕过有限重试预算。见 stream-recovery-feedback。
         if (notification.willRetry) {
           if (activeTurnId && sourceThread === emittedSessionId && sourceTurn === activeTurnId) {
-            silence.reconnecting()
+            silence.reconnecting(sawVisibleStreamOutput ? timeouts.reconnectStallMs : timeouts.reconnectFirstByteMs)
           }
           reportTransientPlaceholderDisconnectStats()
           return

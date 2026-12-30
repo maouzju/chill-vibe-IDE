@@ -150,7 +150,7 @@ app.use((request, response, next) => {
 })
 
 app.get('/api/state', async (_request, response) => {
-  const { state } = await loadStateForRenderer()
+  const { state } = await loadStateForRenderer((cardId, streamId) => chatManager.canReattach(cardId, streamId))
   response.json(state)
 })
 

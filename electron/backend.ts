@@ -221,7 +221,7 @@ type ChatManagerLike = Pick<
   'closeAll' | 'createStream' | 'stop' | 'subscribe' | 'tapAll' | 'listActiveStreams'
 > &
   // 可选：测试替身不实现时，插话一律视为失败，渲染端退回排队路径。
-  Partial<Pick<ChatManager, 'injectMessage'>>
+  Partial<Pick<ChatManager, 'injectMessage' | 'canReattach'>>
 type SetupManagerLike = Pick<SetupManager, 'dispose' | 'getStatus' | 'start'>
 type OllamaManagerLike = Pick<OllamaManager, 'dispose' | 'getStatus' | 'startInstall' | 'startPull' | 'judge'>
 type MusicManagerLike = Pick<
@@ -407,7 +407,7 @@ export const createDesktopBackend = (deps: DesktopBackendDependencies = {}) => {
 
   return {
     async fetchState() {
-      return loadStateForRenderer()
+      return loadStateForRenderer((cardId, streamId) => chatManager?.canReattach?.(cardId, streamId) ?? false)
     },
     async loadSessionHistoryEntry(request: InternalSessionHistoryLoadRequest) {
       return loadInternalSessionHistoryEntry(internalSessionHistoryLoadRequestSchema.parse(request))

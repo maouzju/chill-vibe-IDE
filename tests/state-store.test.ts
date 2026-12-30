@@ -3227,6 +3227,19 @@ describe('state-store persistence', () => {
     assert.equal(loaded.sessionHistory[0]?.messages[9]?.content, 'Archived save merge message 10')
   })
 
+  it('reconnects only a matching background stream after renderer reload', async () => {
+    const { saveState, loadStateForRenderer } = await import('../server/state-store.ts')
+    const state = createDefaultState('D:/reload')
+    const card = getFirstCard(state)!
+    Object.assign(card, { status: 'streaming', streamId: 'live', sessionId: 'session' })
+    await saveState(state)
+    const loaded = await loadStateForRenderer((owner, id) => owner === card.id && id === 'live')
+    assert.equal(getFirstCard(loaded.state)?.streamId, 'live')
+    assert.equal(getFirstCard(loaded.state)?.status, 'streaming')
+    assert.equal(loaded.recovery.interruptedSessions, null)
+    assert.equal(getFirstCard((await loadStateForRenderer(() => false)).state)?.status, 'idle')
+  })
+
   it('loadStateForRenderer exposes interrupted running sessions for startup recovery', async () => {
     const { saveState, loadStateForRenderer } = await import('../server/state-store.ts')
     const state = createDefaultState('D:/resume-recovery')

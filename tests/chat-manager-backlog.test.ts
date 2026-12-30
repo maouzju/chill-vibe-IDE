@@ -67,6 +67,32 @@ const getCommandActivity = (payload: StreamEnvelope): CommandActivityEnvelope =>
   return payload as CommandActivityEnvelope
 }
 
+test('renderer reload can subscribe through completion without restarting the provider', async (t) => {
+  let provider!: ProviderSink
+  let launches = 0
+  const manager = new ChatManager({
+    workspaceSnapshotter: async () => null,
+    providerLauncher: async (_, sink) => { launches++; provider = sink; return null },
+  })
+  t.after(() => manager.closeAll())
+  const id = manager.createStream(buildChatRequest({ streamId: 'live', cardId: 'card', prompt: 'test' }))
+  await waitFor(() => Boolean(provider), 'missing provider')
+  const detach = manager.subscribe(id, () => {})
+  detach?.()
+  assert.equal(manager.canReattach('card', id), true)
+  assert.equal(manager.canReattach('other', id), false)
+  assert.equal(manager.canReattach('card', 'missing'), false)
+  provider.onDelta('during reload')
+  provider.onDone()
+  await waitFor(() => !manager.listActiveStreams().length, 'not finished')
+  assert.equal(manager.canReattach('card', id), true)
+  const events: StreamEnvelope[] = []
+  manager.subscribe(id, event => events.push(event))
+  assert.ok(events.some(item => item.event === 'delta'))
+  assert.equal(events.at(-1)?.event, 'done')
+  assert.equal(launches, 1)
+})
+
 test('Codex wait reaches both SSE and desktop subscribers, expires on progress and guards a late retry', async (t) => {
   let provider!: ProviderSink
   const manager = new ChatManager({

@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict'
 import os from 'node:os'
+import { mkdtemp, rm } from 'node:fs/promises'
+import path from 'node:path'
+import { createCard, createDefaultState, createPane } from '../shared/default-state.ts'
+import { saveState } from '../server/state-store.ts'
 import test from 'node:test'
 
 import { createDesktopBackend } from '../electron/backend.ts'
@@ -69,6 +73,39 @@ const createBackendHarness = () => {
     getSink: () => sink,
   }
 }
+
+test('desktop reload attaches live work alongside a genuinely interrupted tab', async (t) => {
+  const previous = process.env.CHILL_VIBE_DATA_DIR
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'desktop-reattach-'))
+  process.env.CHILL_VIBE_DATA_DIR = dir
+  const { backend, manager, getSink, events } = createBackendHarness()
+  t.after(async () => {
+    manager.closeAll()
+    if (previous === undefined) delete process.env.CHILL_VIBE_DATA_DIR
+    else process.env.CHILL_VIBE_DATA_DIR = previous
+    await rm(dir, { recursive: true, force: true })
+  })
+  const state = createDefaultState(dir)
+  const column = state.columns[0]!
+  const live = Object.values(column.cards)[0]!
+  const lost = createCard('missing')
+  column.cards[lost.id] = lost
+  column.layout = createPane([live.id, lost.id], live.id)
+  const { streamId } = await backend.requestChat({ ...buildRequest('live'), cardId: live.id, prompt: 'work' })
+  Object.assign(live, { status: 'streaming', streamId, sessionId: 'live-session' })
+  Object.assign(lost, { status: 'streaming', streamId: 'old', sessionId: 'lost-session' })
+  await saveState(state)
+  await waitFor(() => Boolean(getSink()), 'provider missing')
+  getSink()!.onDelta('during reload')
+  const loaded = await backend.fetchState()
+  assert.deepEqual(loaded.recovery.interruptedSessions?.entries.map(entry => entry.cardId), [lost.id])
+  assert.equal(loaded.state.columns[0]?.cards[live.id]?.streamId, streamId)
+  assert.equal(loaded.state.columns[0]?.cards[lost.id]?.status, 'idle')
+  assert.equal(backend.subscribeChatStream(streamId, 'new-window').subscribed, true)
+  getSink()!.onDone()
+  await waitFor(() => events.some(e => e.event === 'done'), 'lost completion')
+  assert.equal(events.filter(e => e.event === 'delta').length, 1)
+})
 
 test('subscribeChatStream reports a missing stream through a serializable result', () => {
   const harness = createBackendHarness()

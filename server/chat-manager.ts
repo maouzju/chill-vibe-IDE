@@ -633,6 +633,12 @@ export class ChatManager {
     })
   }
 
+  // A renderer can disappear between the last delta and done. A retained
+  // terminal backlog is still subscribable and must not trigger a new turn.
+  canReattach(cardId: string, streamId: string) {
+    return this.streams.get(streamId)?.cardId === cardId
+  }
+
   subscribe(streamId: string, subscriber: StreamSubscriber) {
     const stream = this.streams.get(streamId)
 

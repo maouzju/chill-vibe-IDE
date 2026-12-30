@@ -8044,7 +8044,7 @@ function App() {
         }
       })
 
-      if (!recovery.startup && !recovery.interruptedSessions) {
+      if (!recovery.startup && !recovery.recentCrash) {
         attachStreamsForState(state)
       }
     } catch (error) {
@@ -10623,7 +10623,7 @@ function App() {
     try {
       const response = await resolveStateRecoveryOption({ optionId })
       commitLoadedState(response.state, response.recovery)
-      if (!response.recovery.startup && !response.recovery.interruptedSessions) {
+      if (!response.recovery.startup && !response.recovery.recentCrash) {
         attachStreamsForState(response.state)
       }
     } catch (error) {

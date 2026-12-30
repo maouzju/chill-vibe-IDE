@@ -1658,10 +1658,10 @@ const isIdleClaudeCardWithBackgroundAgents = (card: ChatCard) =>
   card.sessionId.trim().length > 0 &&
   collectInterruptedAgents(card.messages).length > 0
 
-const inspectInterruptedSessionRecovery = (state: AppState): InterruptedSessionRecovery | null => {
+const inspectInterruptedSessionRecovery = (state: AppState, attached: Set<ChatCard>): InterruptedSessionRecovery | null => {
   const entries = state.columns.flatMap((column) =>
     getOrderedColumnCards(column)
-      .filter((card) => card.status === 'streaming' || isIdleClaudeCardWithBackgroundAgents(card))
+      .filter((card) => !attached.has(card) && (card.status === 'streaming' || isIdleClaudeCardWithBackgroundAgents(card)))
       .map((card) => {
         const resumePayload = getInterruptedSessionResumePayload(card)
 
@@ -3275,7 +3275,9 @@ export const captureRendererCrash = async (
   return taggedRecovery
 }
 
-export const loadStateForRenderer = async (): Promise<AppStateLoadResponse> => {
+export const loadStateForRenderer = async (
+  canReattach?: (cardId: string, streamId: string) => boolean,
+): Promise<AppStateLoadResponse> => {
   const dataDir = getAppDataDir()
   // State recovery must win over dock-repair.  Repair writes state.json; doing it
   // before the recovery prompt can make a newer temp state look stale and hide it.
@@ -3285,7 +3287,17 @@ export const loadStateForRenderer = async (): Promise<AppStateLoadResponse> => {
     state = await loadRendererStartupState(dataDir)
   }
   const recentCrash = await readRecentCrashRecovery(dataDir)
-  const interruptedSessions = recentCrash ? null : inspectInterruptedSessionRecovery(state)
+  // 2026-12-30: renderer-only recovery kept the backend alive. Treating
+  // every streaming card as interrupted started a second Codex writer.
+  const attached = new Set<ChatCard>()
+  if (canReattach) {
+    for (const column of state.columns) {
+      for (const card of Object.values(column.cards)) {
+        if (card.status === 'streaming' && card.streamId && canReattach(card.id, card.streamId)) attached.add(card)
+      }
+    }
+  }
+  const interruptedSessions = recentCrash ? null : inspectInterruptedSessionRecovery(state, attached)
   const recoveredState = renderInterruptedSessionsAsIdle(state, interruptedSessions)
   // 启动快照不拥有上一进程的时钟。旧版 idle 卡也可能残留 running，不能只修 streaming 卡。
   // 保留历史耗时并标中断；新进程的状态推送会另行恢复真实追踪，见 claude-subagent-progress。
@@ -3293,7 +3305,7 @@ export const loadStateForRenderer = async (): Promise<AppStateLoadResponse> => {
     ...recoveredState,
     columns: recoveredState.columns.map((column) => ({
       ...column,
-      cards: Object.fromEntries(Object.entries(column.cards).map(([id, card]) => [id, {
+      cards: Object.fromEntries(Object.entries(column.cards).map(([id, card]) => [id, attached.has(card) ? card : {
         ...card, messages: retireUntrackedClaudeAgents(card.messages),
       }])),
     })),

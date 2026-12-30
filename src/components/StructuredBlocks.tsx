@@ -499,7 +499,8 @@ export const StructuredToolCard = ({
 }
 
 const formatAgentName = (agent: StructuredAgentsMessage['agents'][number]) => {
-  const shortId = agent.threadId.length > 8 ? agent.threadId.slice(0, 8) : agent.threadId
+  // 同时创建的 Codex 线程常有相同的时间前缀，详情保留随机尾段以便区分。
+  const shortId = agent.threadId.length > 12 ? `${agent.threadId.slice(0, 4)}…${agent.threadId.slice(-6)}` : agent.threadId
   const name = agent.nickname || shortId || 'agent'
   // shell 派发没写 description 时昵称就是角色名，别显示成「Codex [Codex]」。
   return agent.role && agent.role !== name ? `${name} [${agent.role}]` : name
@@ -610,10 +611,21 @@ export const StructuredAgentsCard = ({
 
   const tool = data.tool ?? 'wait'
   const callStatus = data.callStatus ?? 'completed'
-  const isWaitGroup = tool === 'wait'
-  const title = isWaitGroup
-    ? (data.agents.length > 0 ? labels.agentsCount(data.agents.length) : labels.agents)
-    : `${labels.agentTool[tool]} ${data.agents.length === 1 ? formatAgentName(data.agents[0]!) : labels.agents}`
+  const isSend = tool === 'sendInput' || tool === 'sendMessage'
+  const delivered = isSend && callStatus === 'completed'
+  const count = data.agents.length
+  let title: string
+  if (delivered) {
+    title = language === 'en'
+      ? (count ? `Message sent to ${count} sub-agent${count === 1 ? '' : 's'}` : 'Message sent')
+      : (count ? `消息已发给 ${count} 个子智能体` : '消息已发送')
+  } else if (isSend) {
+    title = language === 'en' ? 'Send message' : '发送消息'
+  } else if (tool === 'wait') {
+    title = count ? labels.agentsCount(count) : labels.agents
+  } else {
+    title = `${labels.agentTool[tool]} ${count === 1 ? formatAgentName(data.agents[0]!) : labels.agents}`
+  }
 
   return (
     <section className="structured-agents-card">
@@ -622,9 +634,11 @@ export const StructuredAgentsCard = ({
         <div className="structured-agents-heading">
           <div className="structured-agents-title-row">
             <span className="structured-agents-title">{title}</span>
-            <span className={`structured-agents-call-status is-${callStatus}`}>
-              {labels.agentCallStatus[callStatus]}
-            </span>
+            {!delivered && (
+              <span className={`structured-agents-call-status is-${callStatus}`}>
+                {labels.agentCallStatus[callStatus]}
+              </span>
+            )}
           </div>
         </div>
       </div>
@@ -658,6 +672,33 @@ export const StructuredAgentsCard = ({
       ) : null}
     </section>
   )
+}
+
+// 只合并展开窗口内发给不同收件人的同一条指令。原始调用保留用于计数、定位及重发记录。
+const groupAgentSends = (items: StructuredToolGroupItem[]) => {
+  const result: StructuredToolGroupItem[] = []
+  for (const item of items) {
+    const last = result.at(-1)
+    if (last?.kind === 'agents' && item.kind === 'agents') {
+      const prior = last.data
+      const call = item.data
+      const target = call.agents[0]
+      if (target && call.agents.length === 1 && prior.agents.length &&
+        (call.tool === 'sendInput' || call.tool === 'sendMessage') && prior.tool === call.tool &&
+        call.prompt?.trim() && prior.prompt === call.prompt &&
+        prior.model === call.model && prior.reasoningEffort === call.reasoningEffort &&
+        prior.callStatus === 'completed' && call.callStatus === 'completed' &&
+        !isFailedAgentCall(prior) && !isFailedAgentCall(call) &&
+        !prior.agents.some(agent => agent.threadId === target.threadId)) {
+        result[result.length - 1] = {
+          ...last, data: { ...prior, agents: [...prior.agents, target] },
+        }
+        continue
+      }
+    }
+    result.push(item)
+  }
+  return result
 }
 
 const StructuredToolGroupCardView = ({
@@ -754,7 +795,7 @@ const StructuredToolGroupCardView = ({
         </div>
       ) : null}
       <div className="structured-command-stack">
-        {visibleItems.map((item) =>
+        {(isAgentGroup ? groupAgentSends(visibleItems) : visibleItems).map((item) =>
           item.kind === 'agents' ? (
             <StructuredAgentsCard key={item.message.id} language={language} data={item.data} />
           ) : item.kind === 'command' ? (

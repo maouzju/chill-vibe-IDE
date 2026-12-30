@@ -93,3 +93,5 @@ Verification: 68 focused tracker/structured-renderer tests and the full 3,162-te
 ## 2026-12-30 子智能体操作摘要
 
 - [x] 验证连续调用、空等待与失败、展开收起和两种主题下的窄屏显示。
+
+- [x] 验证同前缀编号的批量发送、重复收件人与状态变化。

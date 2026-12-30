@@ -1417,3 +1417,17 @@ test('sub-agent hover details list only the values that exist', () => {
   assert.deepEqual(buildSubagentDetailRows('en', { threadId: 'c-2', status: 'running' }, 0), [])
   assert.equal(buildSubagentDetailRows('en', { threadId: 'm', status: 'running', usage: { totalTokens: 2_500_000 } }, 0)[0]?.value, '2.5M')
 })
+
+test('a delivered message does not mark the recipient as completed', () => {
+  const card = createEmptyAgentWaitCard({
+    tool: 'sendInput', prompt: 'Check this', agents: [{ threadId: 'child', status: 'running' }],
+  })
+  const data = parseStructuredAgentsMessage(card.messages[0]!)!
+  const html = renderToStaticMarkup(<StructuredAgentsCard language="en" data={data} />)
+  assert.match(html, /Message sent to 1 sub-agent</)
+  assert.doesNotMatch(html, /Completed/)
+  assert.match(html, /Running/)
+  const failed = renderToStaticMarkup(<StructuredAgentsCard language="en" data={{ ...data, callStatus: 'failed' }} />)
+  assert.doesNotMatch(failed, /Message sent|Sent input/)
+  assert.match(failed, /Failed/)
+})

@@ -97,3 +97,5 @@ The source of truth for this SPEC is the installed Codex CLI (`codex-cli 0.144.1
 ## 2026-12-30 子智能体操作摘要
 
 连续的 Codex 子智能体操作默认只占一行，运行时也保持收起。点击查看每次操作，再点收起。失败及进行中的调用在摘要可见。
+
+相同指令连续发给不同子节点时，展开后指令只出现一次，逐个列出收件人。

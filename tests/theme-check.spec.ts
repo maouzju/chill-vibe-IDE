@@ -2130,7 +2130,7 @@ const createCodexSubAgentStatusState = (theme: 'dark' | 'light', empty = false):
   return state
 }
 
-const createChangesSummaryState = (): AppState => {
+const createChangesSummaryState = (extraFiles = 0): AppState => {
   const state = createMockState()
   state.settings.language = 'zh-CN'
   state.columns[0]!.cards[0]!.messages = [
@@ -2158,6 +2158,11 @@ const createChangesSummaryState = (): AppState => {
             addedLines: 5,
             removedLines: 6,
           },
+          ...Array.from({ length: extraFiles }, (_, i) => ({
+            path: 'D:\\Git\\chill-vibe\\tests\\case-' + (i + 4) + '.ts',
+            addedLines: 1,
+            removedLines: 0,
+          })),
         ]),
       },
     },
@@ -8184,6 +8189,36 @@ test('Codex /agent snapshots the live panel locally without launching another mo
   await expect(activePane.locator('.message-list .structured-agents-card.is-status')).toHaveCount(0)
   expect(chatRequests).toEqual([])
 })
+
+for (const theme of ['dark', 'light'] as const) {
+  test(`changes summary folds long lists in ${theme}`, async ({ page }) => {
+    const state = createChangesSummaryState(81)
+    state.settings.theme = theme
+    await mockAppApis(page, { state })
+    await page.setViewportSize({ width: theme === 'dark' ? 760 : 420, height: 900 })
+    await page.goto(appUrl)
+    const card = page.locator('.changes-summary-card').first()
+    const rows = card.locator('.changes-summary-file')
+    const toggle = card.getByRole('button', { name: /展开其余|收起/ })
+    await expect(card).toContainText('共变更 84 个文件，144 行插入')
+    await expect(rows).toHaveCount(5)
+    await expect(toggle).toHaveText('展开其余 79 个文件')
+    await expect(card).toHaveScreenshot(`changes-summary-folded-${theme}.png`)
+    await toggle.click()
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    await expect(rows).toHaveCount(84)
+    await rows.last().scrollIntoViewIfNeeded()
+    await expect(rows.last()).toBeInViewport()
+    await expect(toggle).toBeInViewport()
+    await toggle.press('Enter')
+    await expect(rows).toHaveCount(5)
+    await expect(rows.first()).toBeInViewport()
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    await toggle.press('Space')
+    await expect(rows.nth(5)).toBeInViewport()
+    await expect(rows.first()).toBeInViewport()
+  })
+}
 
 test('changes summary cards keep file hierarchy readable across themes', async ({ page }) => {
   await mockAppApis(page, { state: createChangesSummaryState() })

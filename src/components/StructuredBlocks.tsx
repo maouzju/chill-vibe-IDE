@@ -1497,6 +1497,8 @@ const splitChangesSummaryPath = (path: string) => {
   }
 }
 
+const CHANGE_PREVIEW_LIMIT = 5
+
 export const ChangesSummaryCard = ({
   language,
   files,
@@ -1510,6 +1512,11 @@ export const ChangesSummaryCard = ({
 }) => {
   const labels = getStructuredLabels(language)
   const openFileReference = useFileReferenceOpener(workspacePath, onOpenFile)
+  const [expanded, setExpanded] = useState(false)
+  const listId = useId()
+  const listRef = useRef<HTMLDivElement>(null)
+  const remaining = files.length - CHANGE_PREVIEW_LIMIT
+  const visibleFiles = expanded ? files : files.slice(0, CHANGE_PREVIEW_LIMIT)
   const totalAdded = files.reduce((sum, f) => sum + f.addedLines, 0)
   const totalRemoved = files.reduce((sum, f) => sum + f.removedLines, 0)
   const omittedFileCount = files.filter((file) => file.patchOmittedReason).length
@@ -1521,8 +1528,8 @@ export const ChangesSummaryCard = ({
           {labels.totalChanges(files.length, totalAdded, totalRemoved, omittedFileCount)}
         </span>
       </div>
-      <div className="changes-summary-list">
-        {files.map((file) => {
+      <div ref={listRef} id={listId} className="changes-summary-list" data-expanded={expanded}>
+        {visibleFiles.map((file) => {
           const { fileName, directory } = splitChangesSummaryPath(file.path)
           const openPath = onOpenFile ? resolveOpenableFilePath(workspacePath, file.path) : null
           const fileContent = (
@@ -1572,6 +1579,21 @@ export const ChangesSummaryCard = ({
           )
         })}
       </div>
+      {remaining > 0 && (
+        <button
+          type="button"
+          className="changes-summary-toggle"
+          aria-expanded={expanded}
+          aria-controls={listId}
+          onClick={() => {
+            if (expanded && listRef.current) listRef.current.scrollTop = 0
+            setExpanded(!expanded)
+          }}
+        >
+          <ChevronDownIcon aria-hidden="true" />
+          {expanded ? labels.collapseFiles : labels.showMoreFiles(remaining)}
+        </button>
+      )}
     </section>
   )
 }

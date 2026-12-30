@@ -957,6 +957,28 @@ test('renders right-clickable rows for changes-summary paths outside the workspa
   assert.match(markup, /data-open-file-path="C:\/Users\/demo\/\.claude\/projects\/demo\/MEMORY\.md"/)
 })
 
+test('changes summary only folds past five files and counts hidden files without diffs', () => {
+  const card = createChangesSummaryCard()
+  const files = Array.from({ length: 5 }, (_, i) => ({
+    path: `src/file-${i}.ts`,
+    addedLines: 1,
+    removedLines: 0,
+  }))
+  card.messages[0]!.meta!.structuredData = JSON.stringify(files)
+  const short = renderCard(card)
+  assert.match(short, /file-4\.ts/)
+  assert.doesNotMatch(short, /changes-summary-toggle/)
+
+  card.messages[0]!.meta!.structuredData = JSON.stringify([
+    ...files,
+    { path: 'large.bin', addedLines: 0, removedLines: 0, patchOmittedReason: 'file-too-large' },
+  ])
+  const long = renderCard(card)
+  assert.match(long, /6 files changed · 1 without diff details/)
+  assert.match(long, /Show 1 more file</)
+  assert.doesNotMatch(long, /large\.bin/)
+})
+
 test('changes summary keeps filename-only edits without claiming zero changed lines', () => {
   const card = createChangesSummaryCard()
   card.messages[0]!.meta!.structuredData = JSON.stringify([

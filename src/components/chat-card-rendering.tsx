@@ -1628,6 +1628,8 @@ export const getStructuredLabels = (language: AppLanguage) => {
       closeDetails: 'Close details',
       toolSummary: (toolName: string) => `${toolName} summary`,
       filePatch: (path: string) => `${path} patch`,
+      collapseFiles: 'Collapse file list',
+      showMoreFiles: (count: number) => `Show ${count} more file${count === 1 ? '' : 's'}`,
       patchOmittedShort: 'Diff omitted',
       patchOmitted: (reason: NonNullable<StreamEditedFile['patchOmittedReason']>) => ({
         'file-too-large': 'Diff omitted because this file is too large.',
@@ -1715,6 +1717,8 @@ export const getStructuredLabels = (language: AppLanguage) => {
     closeDetails: '\u5173\u95ED\u8BE6\u60C5',
       toolSummary: (toolName: string) => `${toolName} \u6458\u8981`,
       filePatch: (path: string) => `${path} \u8865\u4E01`,
+    collapseFiles: '收起文件列表',
+    showMoreFiles: (count: number) => `展开其余 ${count} 个文件`,
       patchOmittedShort: '\u5DEE\u5F02\u5DF2\u7701\u7565',
       patchOmitted: (reason: NonNullable<StreamEditedFile['patchOmittedReason']>) => ({
         'file-too-large': '\u6587\u4EF6\u8FC7\u5927\uFF0C\u5DF2\u4FDD\u7559\u6587\u4EF6\u540D\uFF0C\u672A\u751F\u6210\u5DEE\u5F02\u3002',

@@ -3,6 +3,7 @@ import type { ProviderModelDiscovery } from '../shared/model-discovery'
 import type {
   Provider,
   ProviderLoginRun,
+  CodexQuota,
   ProviderLoginStatus,
   AppSettings,
   AppState,
@@ -145,6 +146,7 @@ declare global {
       captureRendererCrash?: (request: RendererCrashCaptureRequest) => Promise<RecentCrashRecovery | null>
       dismissRecentCrashRecovery?: () => Promise<void>
       fetchProviders?: () => Promise<ProviderStatus[]>
+      readCodexQuota?: () => Promise<CodexQuota>
       providerLoginStatus?: (provider: Provider) => Promise<ProviderLoginStatus>
       startProviderLogin?: (provider: Provider) => Promise<ProviderLoginRun>
       cancelProviderLogin?: (provider: Provider, startedAt: string) => Promise<ProviderLoginRun>

@@ -38,6 +38,13 @@ export const providerLoginRunSchema = z.object({
 
 export type ProviderLoginRun = z.infer<typeof providerLoginRunSchema>
 
+export const codexQuotaSchema = z.array(z.object({
+  minutes: z.number().int().positive(),
+  remaining: z.number().min(0).max(100),
+  resetAt: z.number().nullable(),
+}))
+export type CodexQuota = z.infer<typeof codexQuotaSchema>
+
 export const providerLoginStatusSchema = z.object({
   login: providerLoginStateSchema,
   run: providerLoginRunSchema,

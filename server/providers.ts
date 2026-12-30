@@ -6321,7 +6321,7 @@ export const readCodexManagementPolicy = async (): Promise<CodexManagementPolicy
 export const readCodexStartupValue = async (
   command: string,
   runtime: ProviderRuntime,
-  request: { method: 'configRequirements/read' } | { method: 'getAuthStatus'; params: { includeToken: true; refreshToken: boolean } },
+  request: { method: 'configRequirements/read' | 'account/rateLimits/read' } | { method: 'getAuthStatus'; params: { includeToken: true; refreshToken: boolean } },
 ) => {
   const launch = await resolveProviderCommandLaunch({
     command,
@@ -6345,7 +6345,7 @@ export const readCodexStartupValue = async (
 
     try {
       child = spawn(launch.command, launch.args, {
-        cwd: request.method === 'getAuthStatus' ? os.homedir() : process.cwd(),
+        cwd: request.method === 'configRequirements/read' ? process.cwd() : os.homedir(),
         env: runtime.env,
         stdio: ['pipe', 'pipe', 'ignore'],
         windowsHide: true,

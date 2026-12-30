@@ -12674,3 +12674,57 @@ for (const action of ['暂停','删除']) test('project schedules cancel during 
   await page.waitForTimeout(5500)
   expect(requests).toBe(0)
 })
+
+for (const theme of ['dark', 'light'] as const) {
+  test(`official quota in model menu ${theme}`, async ({ page }) => {
+    const state = createMockState()
+    state.settings.theme = theme
+    state.settings.language = 'zh-CN'
+    await mockAppApis(page, { state })
+    await page.setViewportSize({ width: theme === 'dark' ? 390 : 1280, height: 900 })
+    await page.goto(appUrl)
+    const select = page.locator('.pane-tab-panel.is-active .composer-input-row .model-select').first()
+    await expect(select).toBeVisible()
+    await page.evaluate(() => {
+      window.electronAPI!.providerLoginStatus = async provider => ({
+        login: { provider, supported: true, loggedIn: provider === 'codex', mode: provider === 'codex' ? 'chatgpt' : 'none', checkedAt: '', message: '' },
+        run: { state: 'idle' },
+      })
+      window.electronAPI!.readCodexQuota = async () => [
+        { minutes: 300, remaining: 82, resetAt: new Date(2030, 0, 2, 18, 30).getTime() },
+        { minutes: 10080, remaining: 36, resetAt: new Date(2030, 0, 5, 9, 0).getTime() },
+      ]
+    })
+    await select.click()
+    const quota = page.locator('.model-quota')
+    await expect(quota).toContainText('82%')
+    await expect(quota).toContainText('36%')
+    await expect(quota).toBeInViewport({ ratio: 1 })
+    await expect(quota).toHaveScreenshot(`model-quota-${theme}.png`)
+    await page.keyboard.press('Escape')
+    await expect(quota).toHaveCount(0)
+    await page.evaluate(() => { window.electronAPI!.readCodexQuota = async () => { throw Error('offline') } })
+    await select.click()
+    await expect(quota).toContainText('暂时查不到额度')
+    await expect(quota.getByRole('button')).toBeEnabled()
+    await page.evaluate(() => {
+      window.electronAPI!.openExternalLink = async url => { document.title = url }
+    })
+    await quota.getByRole('button').click()
+    await expect(page).toHaveTitle('https://chatgpt.com/codex/settings/usage')
+    await expect(quota).toBeVisible()
+    await page.keyboard.press('Escape')
+    await page.evaluate(() => {
+      window.electronAPI!.providerLoginStatus = async provider => ({
+        login: { provider, supported: true, loggedIn: provider !== 'codex', mode: provider === 'codex' ? 'api-key' : 'oauth', checkedAt: '', message: '' },
+        run: { state: 'idle' },
+      })
+    })
+    await select.click()
+    await expect(quota).toContainText('Claude')
+    await expect(quota).toContainText('/stats model')
+    await expect(quota).not.toContainText('Codex')
+    await page.locator('.model-dropdown-option').first().click()
+    await expect(quota).toHaveCount(0)
+  })
+}

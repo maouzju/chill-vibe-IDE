@@ -1,3 +1,4 @@
+import { ModelQuota } from './ModelQuota'
 import { canInterpretAssistantMarkers, splitReplySuggestion } from '../../shared/assistant-control-markers'
 import { engineText } from '../../shared/i18n'
 import { isMessageWindowTrimmed, type ContinueLoopRun } from './repeat-loop'
@@ -5057,6 +5058,7 @@ const ChatCardView = ({
                     }
               }
             >
+              <ModelQuota english={language === 'en'} onResize={updateModelMenuPosition} />
               {selectOptions.map((option) => {
                 const value = `${option.provider}:${option.model}`
                 const label = getModelOptionLabel(option)

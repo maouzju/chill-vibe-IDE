@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, describe, it } from 'node:test'
-import { mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
+import { parseCodexQuota, readCodexQuota } from '../server/codex-quota.ts'
 import {
   inspectProviderLogin,
   isStaleLoginRun,
@@ -224,5 +225,54 @@ describe('ProviderLoginManager', () => {
     const manager = new ProviderLoginManager()
     assert.equal(manager.getRun('codex').state, 'idle')
     manager.dispose()
+  })
+})
+
+describe('official model picker quota', () => {
+  it('shows exhausted and full windows without inventing missing values', () => {
+    assert.deepEqual(parseCodexQuota({ rateLimits: {
+      primary: { usedPercent: 100, windowDurationMins: 300, resetsAt: 1900000000 },
+      secondary: { usedPercent: 0, windowDurationMins: 10080, resetsAt: null },
+    } }), [
+      { minutes: 300, remaining: 0, resetAt: 1900000000000 },
+      { minutes: 10080, remaining: 100, resetAt: null },
+    ])
+    assert.deepEqual(parseCodexQuota({ rateLimits: { primary: { usedPercent: null, windowDurationMins: 300 } } }), [])
+    assert.deepEqual(parseCodexQuota(null), [])
+  })
+
+  it('discards an in-flight result when a different account logs in', async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), 'quota-'))
+    try {
+      const auth = path.join(home, 'auth.json')
+      await writeFile(auth, JSON.stringify({ tokens: { id_token: 'one' } }))
+      const result = await readCodexQuota(home, async () => {
+        await writeFile(auth, JSON.stringify({ tokens: { id_token: 'another' } }))
+        return { rateLimits: { primary: { usedPercent: 99, windowDurationMins: 300 } } }
+      })
+      assert.deepEqual(result, [])
+    } finally {
+      await rm(home, { recursive: true, force: true })
+    }
+  })
+
+  it('coalesces reads and hides cached quota after switching to an API key', async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), 'quota-'))
+    let calls = 0
+    const read = () => readCodexQuota(home, async () => {
+      calls++
+      return { rateLimits: { primary: { usedPercent: 21, windowDurationMins: 300 } } }
+    })
+    try {
+      const auth = path.join(home, 'auth.json')
+      await writeFile(auth, JSON.stringify({ tokens: { id_token: 'mock' } }))
+      await Promise.all([read(), read()])
+      assert.equal((await read())[0]?.remaining, 79)
+      await writeFile(auth, JSON.stringify({ auth_mode: 'apikey' }))
+      assert.deepEqual(await read(), [])
+      assert.equal(calls, 1)
+    } finally {
+      await rm(home, { recursive: true, force: true })
+    }
   })
 })

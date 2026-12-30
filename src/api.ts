@@ -4,6 +4,7 @@ import { z } from 'zod'
 
 import {
   providerLoginRunSchema,
+  codexQuotaSchema,
   providerLoginStatusSchema,
   type ProviderLoginRun,
   type ProviderLoginStatus,
@@ -524,6 +525,9 @@ export const openExternalLink = async (href: string) => {
 
 export const fetchProviders = async (): Promise<ProviderStatus[]> =>
   readDesktop(requireDesktopAction(getDesktopApi()?.fetchProviders), providerStatusSchema.array())
+
+export const fetchCodexQuota = async () =>
+  readDesktop(requireDesktopAction(getDesktopApi()?.readCodexQuota), codexQuotaSchema)
 
 export const fetchProviderLoginStatus = async (provider: Provider): Promise<ProviderLoginStatus> =>
   readDesktop(

@@ -1429,6 +1429,7 @@ function registerDesktopHandlers() {
     desktopBackend.dismissRecentCrashRecovery(),
   )
   ipcMain.handle('desktop:fetch-providers', () => desktopBackend.fetchProviders())
+  ipcMain.handle('desktop:codex-quota', () => desktopBackend.readCodexQuota())
   ipcMain.handle('desktop:provider-login-status', (_event, provider) =>
     desktopBackend.providerLoginStatus(provider as 'claude' | 'codex' | 'gemini'),
   )

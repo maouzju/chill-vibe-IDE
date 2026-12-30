@@ -59,6 +59,7 @@ import {
   setProviderRuntimeSettingsOverride,
   validateWorkspacePath,
 } from '../server/providers.ts'
+import { readCodexQuota } from '../server/codex-quota.ts'
 import { inspectProviderLogin, ProviderLoginManager } from '../server/provider-login.ts'
 import { proxyStats } from '../server/proxy-stats-store.ts'
 import { turnWasteLedger } from '../server/turn-waste-ledger.ts'
@@ -485,6 +486,7 @@ export const createDesktopBackend = (deps: DesktopBackendDependencies = {}) => {
     async fetchProviders() {
       return getProviderStatuses()
     },
+    readCodexQuota,
     async providerLoginStatus(provider: 'claude' | 'codex' | 'gemini') {
       return {
         login: await inspectProviderLogin(provider),

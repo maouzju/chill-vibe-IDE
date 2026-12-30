@@ -64,3 +64,7 @@ modelPickerCustomModels: z.array(modelPickerCustomModelSchema).default([])
 
 - 下拉菜单里直接右键「隐藏此项」：发现性差，且用户明确要「在设置里」。
 - 把自定义项并进 `localModelEntries`：本地条目带端点/密钥并以令牌进卡，语义是「另一个服务」；自定义项只是同一路由下多一个模型名，走现有的自定义模型名路径（`getCustomModelOption` 同形）。
+
+## 官号额度
+
+菜单展开时复用登录检测。Codex 通过只读 IPC 和官方 CLI account/rateLimits/read 取数，不发聊天、不传令牌。按登录文件变更隔离短缓存。查询失败仍可打开官方用量页。异步更新时重算菜单位置。

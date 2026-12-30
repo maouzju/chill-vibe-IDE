@@ -120,6 +120,24 @@ export async function patchWindowsExecutableIcon({
     iconFile.icons.map((item) => item.data),
   )
 
+  // signAndEditExecutable stays disabled (Known Pitfalls 14). Without this
+  // Windows reports Electron's version even when app.getVersion() is correct.
+  const { version, build: { productName } } = JSON.parse(fs.readFileSync(path.join(projectRoot, 'package.json'), 'utf8'))
+  const versions = ResEdit.Resource.VersionInfo.fromEntries(resources.entries)
+  if (!versions.length) throw new Error('Missing Windows version resource')
+  for (const info of versions) {
+    info.setFileVersion(version)
+    info.setProductVersion(version)
+    for (const language of info.getAllLanguagesForStringValues()) {
+      info.setStringValues(language, {
+        FileVersion: version, ProductVersion: version,
+        ProductName: productName, FileDescription: productName,
+        OriginalFilename: path.basename(executablePath),
+      })
+    }
+    info.outputToResourceEntries(resources.entries)
+  }
+
   resources.outputResource(executable)
   fs.writeFileSync(executablePath, Buffer.from(executable.generate()))
 

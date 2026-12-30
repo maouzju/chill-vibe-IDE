@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import fs from 'node:fs'
@@ -247,6 +248,14 @@ test('packaging patch rewrites a copied electron executable to the packaged app 
 
     const after = await readWindowsExecutableIconSummary(tempExePath)
     const afterHash = hashFile(tempExePath)
+    const metadata = JSON.parse(execFileSync('powershell.exe', [
+      '-NoProfile', '-Command',
+      '(Get-Item -LiteralPath $env:TEST_APP_EXE).VersionInfo | Select-Object FileVersion,ProductVersion,ProductName | ConvertTo-Json',
+    ], { encoding: 'utf8', env: { ...process.env, TEST_APP_EXE: tempExePath } }))
+    const manifest = JSON.parse(fs.readFileSync('package.json', 'utf8'))
+    assert.equal(metadata.FileVersion, manifest.version)
+    assert.equal(metadata.ProductVersion, manifest.version)
+    assert.equal(metadata.ProductName, manifest.build.productName)
 
     assert.deepEqual(after.groups[0]?.sizes, expectedIcon.sizes)
     assert.equal(after.groups[0]?.count, expectedIcon.count)

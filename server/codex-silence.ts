@@ -46,14 +46,16 @@ export const createCodexSilenceTimer = (callbacks: {
   diagnose: (elapsedMs: number) => void
   onWait?: (event: CodexWaitEvent) => void
   completed: () => Promise<boolean>
-  settle: (completed: boolean) => void
+  settle: (completed: boolean, reconnectTimeout: boolean) => void
 }) => {
   let generation = 0
   let timer: ReturnType<typeof setTimeout> | undefined
   let showing = false
+  let reconnecting: (() => void) | undefined
   const toolInput = createToolInputProgress(callbacks.onWait)
   const resetDeadline = () => {
     generation++
+    reconnecting = undefined
     clearTimeout(timer)
     if (showing) callbacks.onWait?.({ stage: 'clear' })
     showing = false
@@ -71,14 +73,26 @@ export const createCodexSilenceTimer = (callbacks: {
     const schedule = (at: number, action: () => void) => {
       timer = setTimeout(action, Math.max(0, start + at - Date.now()))
     }
+    let reconnectTimeout = false
     const expire = async () => {
+      reconnecting = undefined
       // 原生完成核验要读磁盘，期间若已有新进展，旧检查不得结束当前流。
       const done = await callbacks.completed().catch(() => false)
-      if (current === generation) callbacks.settle(done)
+      if (current === generation) callbacks.settle(done, reconnectTimeout)
     }
     if (executing) {
       schedule(limit, expire)
       return
+    }
+    // Codex 0.177.3 在 503 后会先报重连，下一次请求可能挂满普通思考时限。
+    // 只缩短第一次断线后的剩余等待。重复通知不能续期，也不能跳过原生完成核验。
+    reconnecting = () => {
+      reconnecting = undefined
+      const remaining = start + limit - Date.now()
+      if (remaining <= 90_000) return
+      clearTimeout(timer)
+      reconnectTimeout = true
+      timer = setTimeout(expire, 90_000)
     }
     const scale = Math.min(1, limit / 600_000)
     schedule(90_000 * scale, () => {
@@ -94,7 +108,7 @@ export const createCodexSilenceTimer = (callbacks: {
       })
     })
   }
-  return { restart, clear, clearToolInput: toolInput.clear }
+  return { restart, clear, clearToolInput: toolInput.clear, reconnecting: () => reconnecting?.() }
 }
 
 const cliDeltas = new Set([

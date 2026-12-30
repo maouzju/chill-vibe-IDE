@@ -2914,11 +2914,12 @@ const launchCodexAppServerRun = async (
       })
     },
     completed: async () => !!emittedSessionId && await getCodexNativeTurnCompletion(emittedSessionId) === 'completed',
-    settle: completed => {
+    settle: (completed, reconnectTimeout) => {
       void writeServerLog('WARN', '[codex-silence] deadline', {
-        sessionId: emittedSessionId, turnId: activeTurnId, completed, lastProgress,
+        sessionId: emittedSessionId, turnId: activeTurnId, completed, lastProgress, reconnectTimeout,
       })
       if (completed) finishWithDone()
+      else if (reconnectTimeout) finishWithError('Codex stalled without emitting stream output after native reconnect.')
       else finishWithError(sawVisibleStreamOutput
         ? 'Codex stalled after emitting stream output.'
         : 'Codex stalled without emitting stream output.')
@@ -3844,6 +3845,9 @@ const launchCodexAppServerRun = async (
         // 根因：2026-09-06 回放的 willRetry:true 仍属于活跃回合，不能当作聊天输出。
         // 只复用 stats 控制信号；不标 placeholder-only，避免绕过有限重试预算。见 stream-recovery-feedback。
         if (notification.willRetry) {
+          if (activeTurnId && sourceThread === emittedSessionId && sourceTurn === activeTurnId) {
+            silence.reconnecting()
+          }
           reportTransientPlaceholderDisconnectStats()
           return
         }

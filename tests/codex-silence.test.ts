@@ -119,3 +119,47 @@ test('Responses progress is limited to nonempty generation events of the subscri
   report?.(tool, 'late')
   assert.deepEqual(events, [tool, 'response.function_call_arguments.delta', 'response.reasoning_summary_text.delta'])
 })
+
+test('Codex native reconnect cannot silently consume the whole normal thinking window', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  const settled: boolean[] = []
+  const timer = createCodexSilenceTimer({
+    diagnose() {}, completed: async () => false, settle: done => settled.push(done),
+  })
+  timer.restart(600_000)
+  timer.reconnecting()
+  t.mock.timers.tick(89_999)
+  timer.reconnecting()
+  assert.deepEqual(settled, [])
+  t.mock.timers.tick(1)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(settled, [false])
+})
+
+test('Codex reconnect deadline yields to progress, stop, native completion and executing work', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  const settled: boolean[][] = []
+  const timer = createCodexSilenceTimer({
+    diagnose() {}, completed: async () => true, settle: (done, retry) => settled.push([done, retry]),
+  })
+  const tick = async (ms: number) => {
+    t.mock.timers.tick(ms)
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  timer.restart(600_000)
+  timer.reconnecting()
+  await tick(89_000)
+  timer.restart(600_000, false, 'item/reasoning/textDelta')
+  await tick(91_000)
+  timer.reconnecting()
+  timer.clear()
+  await tick(100_000)
+  timer.restart(1_800_000, true)
+  timer.reconnecting()
+  await tick(100_000)
+  assert.deepEqual(settled, [])
+  timer.restart(600_000)
+  timer.reconnecting()
+  await tick(90_000)
+  assert.deepEqual(settled, [[true, true]])
+})

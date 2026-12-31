@@ -1052,11 +1052,12 @@ export const renderRemoteMonitorPage = (accessToken = '') => `<!DOCTYPE html>
     view.el.addEventListener('focusin', function () { focusPane(view) })
     view.addBtn.addEventListener('click', function () { createSession(view) })
     view.body.addEventListener('scroll', function () {
-      view.follow = isNearBottom(view)
+      view.followFrom = isNearBottom(view) ? view.body.scrollTop : null
       updateJump(view)
     }, { passive: true })
     view.body.addEventListener('load', function () {
-      if (view.follow) scrollToBottom(view)
+      // GIF 定格帧可能在同一帧的 scroll 事件前加载好。用户已经上翻时不能再把他推回底部。
+      if (view.followFrom != null && view.body.scrollTop >= view.followFrom - 1) scrollToBottom(view)
       else updateJump(view)
     }, true)
     view.jump.addEventListener('click', function () { scrollToBottom(view) })
@@ -1435,7 +1436,7 @@ export const renderRemoteMonitorPage = (accessToken = '') => `<!DOCTYPE html>
   }
 
   function isNearBottom(view) {
-    return view.body.scrollTop + view.body.clientHeight >= view.body.scrollHeight - 160
+    return view.body.scrollTop + view.body.clientHeight >= view.body.scrollHeight - 2
   }
 
   function updateJump(view) {
@@ -1443,8 +1444,8 @@ export const renderRemoteMonitorPage = (accessToken = '') => `<!DOCTYPE html>
   }
 
   function scrollToBottom(view) {
-    view.follow = true
     view.body.scrollTop = view.body.scrollHeight
+    view.followFrom = view.body.scrollTop
     updateJump(view)
   }
 
@@ -1489,9 +1490,11 @@ export const renderRemoteMonitorPage = (accessToken = '') => `<!DOCTYPE html>
     var lastStream = known.length ? streams.get(known[known.length - 1]) : null
     var streamingActive = Boolean(lastStream && lastStream.state === 'streaming')
     renderBlocks(view, buildDetailBlocks(history || null, known, echoes), streamingActive, card)
-    view.follow = nearBottom
-    if (nearBottom) { view.body.scrollTop = view.body.scrollHeight }
-    updateJump(view)
+    if (nearBottom) scrollToBottom(view)
+    else {
+      view.followFrom = null
+      updateJump(view)
+    }
   }
 
   // 一个会话的内容变了：所有含它的分栏更新 tab 状态，正显示它的分栏重画对话区。

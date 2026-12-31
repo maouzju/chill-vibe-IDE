@@ -12891,6 +12891,16 @@ for (const theme of ['dark', 'light'] as const) {
       await page.reload()
       await expect(image).toHaveJSProperty('naturalWidth', 540)
       await expect(image).toHaveCSS('width', '540px')
+      // A GIF swaps posters on scroll. Its load can arrive before the scroll event in the same frame.
+      expect(await image.evaluate(img => {
+        const pane = img.closest<HTMLElement>('.pane-body')!
+        pane.style.height = '70px'
+        pane.scrollTop = pane.scrollHeight
+        pane.dispatchEvent(new Event('scroll'))
+        pane.scrollTop = 0
+        img.dispatchEvent(new Event('load'))
+        return pane.scrollTop
+      })).toBe(0)
     } finally {
       await manager.stop()
     }

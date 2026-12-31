@@ -124,6 +124,7 @@ import {
   type ProgrammaticScrollIntent,
 } from './chat-scroll'
 import { syncComposerLayout } from './chat-composer-textarea'
+import { canConsumeVerticalWheel } from '../board-wheel'
 import { ManualReflectionContext } from './manual-reflection-context'
 import { AppButton } from './AppButton'
 import { PiSetupContext } from './pi-setup-context'
@@ -3062,6 +3063,25 @@ const ChatCardView = ({
     wakeTimerEnabled,
     wakeTimerMode,
   ])
+
+  useLayoutEffect(() => {
+    const list = messageListRef.current
+    if (!list || suspendPaneRuntimeEffects || isToolCard) return
+
+    // 2026-12-31：wheel 到原生 scroll 之间一次输出可把正文下推 522px。
+    // 提前暂停跟随，位移仍交给浏览器，避免重复滚动（Known Pitfalls 588）。
+    const pauseFollowing = (event: WheelEvent) => {
+      if (!shouldAutoScrollRef.current || event.defaultPrevented || event.ctrlKey || event.shiftKey ||
+          event.deltaY >= 0 || Math.abs(event.deltaX) > -event.deltaY || list.scrollTop <= 0) return
+      for (const target of event.composedPath()) {
+        if (target === list) break
+        if (target instanceof HTMLElement && canConsumeVerticalWheel(target, event.deltaY)) return
+      }
+      shouldAutoScrollRef.current = false
+    }
+    list.addEventListener('wheel', pauseFollowing, { passive: true })
+    return () => list.removeEventListener('wheel', pauseFollowing)
+  }, [card.id, isToolCard, suspendPaneRuntimeEffects])
 
   const syncAutoScrollPreference = useCallback(() => {
     if (suspendPaneRuntimeEffects) {

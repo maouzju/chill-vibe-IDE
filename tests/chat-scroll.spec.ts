@@ -321,6 +321,50 @@ const emitMockStreamEvent = async (
 }
 
 for (const theme of ['dark', 'light'] as const) {
+  test(`wheel up takes priority before native scroll lands during output in ${theme} theme`, async ({ page }) => {
+    await installMockStreamingApis(page, theme)
+    await page.goto(appUrl)
+    const list = getActivePaneMessageList(page)
+    await getActiveComposerTextarea(page).fill('Start a reply')
+    await page.getByRole('button', { name: /send/i }).click()
+    await expect.poll(() => readMockStreamSourceCount(page)).toBe(1)
+    await expect.poll(async () => (await readScrollMetrics(page)).distanceToBottom).toBeLessThanOrEqual(1)
+    const before = await readScrollMetrics(page)
+    // Hold back the native displacement so a stream commit wins the race with scroll.
+    await list.evaluate(node => node.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -100 })))
+    await emitMockStreamEvent(page, 'delta', { content: 'Concurrent output '.repeat(300) })
+    await expect.poll(async () => (await readScrollMetrics(page)).maxScrollTop).toBeGreaterThan(before.maxScrollTop + 100)
+    expect((await readScrollMetrics(page)).scrollTop).toBeCloseTo(before.scrollTop, 0)
+    await list.hover()
+    await page.mouse.wheel(0, -100)
+    await expect.poll(async () => (await readScrollMetrics(page)).scrollTop).toBeCloseTo(before.scrollTop - 100, 0)
+  })
+
+  test(`zoom, horizontal and nested scrolling leave output following in ${theme} theme`, async ({ page }) => {
+    await installMockStreamingApis(page, theme)
+    await page.goto(appUrl)
+    const list = getActivePaneMessageList(page)
+    await getActiveComposerTextarea(page).fill('Start a reply')
+    await page.getByRole('button', { name: /send/i }).click()
+    await expect.poll(() => readMockStreamSourceCount(page)).toBe(1)
+    await expect.poll(async () => (await readScrollMetrics(page)).distanceToBottom).toBeLessThanOrEqual(1)
+    await list.evaluate(node => {
+      node.dispatchEvent(new WheelEvent('wheel', { bubbles: true, ctrlKey: true, deltaY: -100 }))
+      node.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaX: 100, deltaY: -2 }))
+      const nested = document.createElement('div')
+      nested.style.cssText = 'position:absolute;height:40px;overflow:auto'
+      nested.innerHTML = '<div style="height:300px"></div>'
+      node.append(nested)
+      nested.scrollTop = 100
+      nested.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -50 }))
+      nested.remove()
+    })
+    const before = await readScrollMetrics(page)
+    await emitMockStreamEvent(page, 'delta', { content: 'Still following '.repeat(300) })
+    await expect.poll(async () => (await readScrollMetrics(page)).maxScrollTop).toBeGreaterThan(before.maxScrollTop + 100)
+    await expect.poll(async () => (await readScrollMetrics(page)).distanceToBottom).toBeLessThanOrEqual(1)
+  })
+
   test(`opening a pane respects an immediate small scroll up in ${theme} theme`, async ({ page }) => {
     await installMockApis(page, theme)
     // Move after the initial pin but before the pane's delayed layout retries.

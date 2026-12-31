@@ -126,7 +126,6 @@ import {
 import { syncComposerLayout } from './chat-composer-textarea'
 import { canConsumeVerticalWheel } from '../board-wheel'
 import { ManualReflectionContext } from './manual-reflection-context'
-import { AppButton } from './AppButton'
 import { PiSetupContext } from './pi-setup-context'
 import { ComposerSettingsRow } from './ComposerSettingsRow'
 import { WakeTimerSettingsPanel } from './WakeTimerSettingsPanel'
@@ -1597,9 +1596,9 @@ const ChatTranscript = memo(
               )
             })}
             {onReflect && (
-              <AppButton type="button" className="message-reflect" onClick={onReflect}>
+              <button type="button" className="btn btn-ghost message-reflect" onClick={onReflect}>
                 {reflectionCopy[language].action}
-              </AppButton>
+              </button>
             )}
             {restoreBottomSpacerPx > 0 ? (
               <div

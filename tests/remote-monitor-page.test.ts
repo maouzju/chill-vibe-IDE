@@ -1859,3 +1859,13 @@ test('监工结束后已存前言不代表之后的工具已经落盘', async ()
   assert.equal(page.countInDetail('git diff'), 1)
   page.assertNoPageErrors()
 })
+
+test('monitor keeps surrounding text and valid attachments after broken references', () => {
+  const address = { token: 'demo', cardId: 'c', messageId: 'm', streamId: '', key: 'k' }
+  const html = renderToStaticMarkup(monitorMarkdown(
+    'before ![bad](chill-vibe-attachment://local:abc/id) [empty](chill-vibe-attachment://local/) after [ok](chill-vibe-attachment://local/good)',
+    address, false,
+  ))
+  assert.match(html, /before.*empty.*after/s)
+  assert.deepEqual(html.match(/\/api\/attachment[^"]*/g), ['/api/attachment?token=demo&amp;id=good'])
+})

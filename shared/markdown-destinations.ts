@@ -86,8 +86,7 @@ export const transformMarkdownOutsideCode = (
 }
 
 // CommonMark treats backslashes in link destinations as escapes and silently
-// drops them, so `[file](D:\proj\note.md)` reaches the <a> as `D:projnote.md`
-// and `![preview](D:\proj\shot.png)` breaks the same way. Rewrite Windows-style
+// drops them from Windows file links and image references. Rewrite Windows-style
 // destinations to forward slashes before parsing; path.win32 resolution in the
 // main process accepts both separators.
 const MARKDOWN_REFERENCE_LINK_PREFIX_PATTERN = /^(\s{0,3}\[[^\]\n]+\]:\s*)/

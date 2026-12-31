@@ -13,7 +13,13 @@ function resource(raw: string | undefined, address: ResourceAddress, image: bool
   if (!raw) return
   if (/^https?:\/\//i.test(raw) || (image && /^data:image\//i.test(raw))) return raw
   if (/^chill-vibe-attachment:\/\//i.test(raw)) {
-    const id = new URL(raw).pathname.slice(1)
+    let id: string
+    try {
+      id = new URL(raw).pathname.slice(1)
+    } catch {
+      return
+    }
+    if (!id) return
     return '/api/attachment?' + new URLSearchParams({ token: address.token, id })
   }
   const file = raw.split(/[?#]/, 1)[0]!

@@ -298,3 +298,30 @@ test('a hidden board preserves its last draft size and remeasures on return at t
     globalThis.window = original
   }
 })
+
+test('rounded scrollHeight does not add a pixel to the first line on desktop', () => {
+  const original = globalThis.window
+  const node = {
+    style: { height: '', maxHeight: '', overflowY: '', marginBottom: '' },
+    value: '', clientWidth: 350, scrollHeight: 35,
+  }
+  const field = node as unknown as HTMLTextAreaElement
+  try {
+    globalThis.window = {
+      getComputedStyle: () => ({ minHeight: '30px', lineHeight: '24.75px', paddingTop: '5px', paddingBottom: '5px' }),
+    } as unknown as typeof window
+    const sync = () => syncComposerTextareaHeight(field, { alignGrowth: true })
+    assert.equal(sync(), 0)
+    node.value = '字'
+    assert.equal(sync(), 0)
+    assert.equal(node.style.height, '34.75px')
+    node.value = '字\n字'
+    node.scrollHeight = 60
+    assert.equal(sync(), 26)
+    node.value = '字'
+    node.scrollHeight = 35
+    assert.equal(sync(), 0)
+  } finally {
+    globalThis.window = original
+  }
+})

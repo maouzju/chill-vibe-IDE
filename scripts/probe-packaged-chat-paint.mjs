@@ -1,6 +1,7 @@
 // node --import tsx scripts/probe-packaged-chat-paint.mjs "<exe>" dark 40 [none|notice] [full|inset|workarea|wide|fractional]
 // Sample presented frames. A DOM assertion or a settled screenshot misses a dropped tile.
 // Use light and dark 36 none workarea (or wide) --typing-only to isolate stationary transcripts.
+// Append --retune to change font and line spacing on the mounted board, then clear and retype.
 import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -15,6 +16,8 @@ const fractional = size === 'fractional'
 const typingPane = fractional ? 2 : 1
 const workarea = size === 'workarea' || size === 'wide' || fractional
 const typingOnly = process.argv.includes('--typing-only')
+const retune = process.argv.includes('--retune')
+assert.ok(!retune || (typingOnly && workarea), '--retune needs a four-pane --typing-only run')
 assert.ok(['none', 'notice'].includes(overlay))
 assert.ok(exe && ['dark', 'light'].includes(theme) && /^(default|[1-9]\d*)$/.test(budget))
 const root = await mkdtemp(path.join(tmpdir(), 'cv-paint-'))
@@ -44,7 +47,9 @@ for (const [i, column] of state.columns.entries()) {
       const [prompt, reply] = card.messages
       card.messages = Array.from({ length: 30 }, (_, n) => [
         { ...prompt, id: id + '-prompt-' + n },
-        { ...reply, id: id + '-reply-' + n, content: '执行检查中。' },
+        // A typography change can leave the previous prompt fully on screen.
+        // Keep the final turn taller than the viewport for the pin control.
+        { ...reply, id: id + '-reply-' + n, content: retune && n === 29 ? '执行检查中。\n\n'.repeat(26) : '执行检查中。' },
         ...Array.from({ length: 4 }, (_, j) => {
           const itemId = id + '-cmd-' + n + '-' + j
           return {
@@ -106,6 +111,21 @@ try {
     el.classList.add(['is-streaming', 'is-subagents-running', 'is-complete-unread'][i % 3])))
   await input.click()
   await page.waitForTimeout(1200)
+  if (retune) {
+    await page.locator('#app-tab-settings').click()
+    await page.locator('#settings-nav-appearance').click()
+    await page.locator('#font-scale-range').fill('1.35')
+    await page.locator('#line-height-range').fill('1.35')
+    await page.waitForFunction(() => document.documentElement.style.getPropertyValue('--ui-line-height-scale') === '1.35')
+    await page.locator('#app-tab-ambience').click()
+    await input.click()
+    await page.waitForTimeout(900)
+    await page.locator('.message-list').evaluateAll(lists => {
+      for (const list of lists) list.scrollTop = list.scrollHeight
+    })
+    await page.waitForFunction(count => document.querySelectorAll('.message-sticky-overlay').length === count, state.columns.length)
+    await page.waitForTimeout(700)
+  }
   await input.click()
   await page.keyboard.press('Control+End')
   await page.waitForTimeout(400)
@@ -168,6 +188,18 @@ try {
     }
   })
   const single = await measure()
+  if (retune) {
+    await phase('retype')
+    await input.fill('')
+    await page.waitForTimeout(250)
+    const empty = await measure()
+    await page.keyboard.insertText('保留这行草稿')
+    await page.waitForTimeout(350)
+    assert.equal(empty.viewport, single.viewport, 'first input resized the transcript after retuning')
+    assert.equal(empty.first, single.first, 'first input moved stationary messages after retuning')
+    assert.equal(empty.field, single.field, 'first input moved the composer after retuning')
+    assert.deepEqual(await measure(), single, 'retyping failed to restore the draft layout')
+  }
   await phase('single')
   await page.keyboard.type('typing test', { delay: 45 })
   const client = await page.context().newCDPSession(page)
@@ -221,11 +253,12 @@ try {
   }
   assert.ok(rows.some(row => row.phase === 'control' && row.ink === 0), 'Hidden draft was not detected')
   const failures = []
-  for (const stage of ['single', 'typing', ...switches.map(i => 'switch-' + i)]) {
+  for (const stage of [...(retune ? ['retype'] : []), 'single', 'typing', ...switches.map(i => 'switch-' + i)]) {
     const samples = rows.filter(r => r.phase === stage)
     assert.ok(samples.length >= (stage === 'typing' ? 15 : 2), 'Insufficient frames: ' + stage)
     for (const { name } of boxes) {
       if (stage === 'switch-' + name.split('-')[0]) continue
+      if (stage === 'retype' && name === typingPane + '-draft') continue
       // Wide panes place the model beside the growing field, vertically centered.
       if (workarea && stage === 'typing' && name === typingPane + '-model') continue
       // A wrapping draft legitimately changes its glyphs. Check for actual

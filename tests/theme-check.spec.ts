@@ -5663,8 +5663,11 @@ test('desktop composer follows live font and line spacing changes without shifti
     await input.fill('')
     await expect.poll(() => heightError(1)).toBeLessThanOrEqual(1)
     const start = (await readRect(list)).height
+    const oneLine = (await readRect(input)).height
     await input.fill('字')
-    await expect.poll(() => heightError(1)).toBeLessThanOrEqual(1)
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+    expect((await readRect(input)).height).toBe(oneLine)
+    expect((await readRect(list)).height).toBe(start)
     await input.fill(draft)
     await expect.poll(() => heightError(8)).toBeLessThanOrEqual(1)
     expect((await readRect(list)).height).toBe(start)

@@ -121,10 +121,11 @@ export const syncComposerTextareaHeight = (
   const scrollHeight = currentValue ? node.scrollHeight : 0
   if (reserve) node.style.marginBottom = margin
 
-  // 空草稿不信 scrollHeight：瞬态布局（面板拖拽/隐藏期/拉伸对齐）可以让空
-  // textarea 报出多行高度，而 (value, clientWidth) 记忆化会把这次误测永久锁住。
+  // Empty drafts can report stale heights while resizing. On desktop the
+  // first line also has to tolerate integer scrollHeight (34.65 → 35):
+  // rounding that difference up again would move the whole footer by 1px.
   const layout =
-    currentValue === ''
+    currentValue === '' || (alignGrowth && scrollHeight <= Math.ceil(minHeight))
       ? ({ height: minHeight, overflowY: 'hidden' } as const)
       : getAutoSizedTextareaLayout({
           scrollHeight,

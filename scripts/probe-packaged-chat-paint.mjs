@@ -1,4 +1,4 @@
-// node --import tsx scripts/probe-packaged-chat-paint.mjs "<exe>" dark 40 [notice] [inset]
+// node --import tsx scripts/probe-packaged-chat-paint.mjs "<exe>" dark 40 [none|notice] [full|inset|workarea]
 // Sample presented frames. A DOM assertion or a settled screenshot misses a dropped tile.
 import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -9,18 +9,22 @@ import { createChatStreamStressState } from '../tests/chat-stream-performance-fi
 import { createHeadlessElectronRuntimeEnv, handleCliReminderDuringActions } from '../tests/electron-test-env.ts'
 
 const [exe, theme = 'dark', budget = '40', overlay = 'none', size = 'full'] = process.argv.slice(2)
-assert.ok(['full', 'inset'].includes(size))
+assert.ok(['full', 'inset', 'workarea'].includes(size))
+const workarea = size === 'workarea'
 assert.ok(['none', 'notice'].includes(overlay))
 assert.ok(exe && ['dark', 'light'].includes(theme) && /^(default|[1-9]\d*)$/.test(budget))
 const root = await mkdtemp(path.join(tmpdir(), 'cv-paint-'))
 const profile = path.join(root, 'profile')
 const state = createChatStreamStressState(root)
 state.settings.theme = theme
+if (workarea) state.columns.length = 4
+const lastPane = state.columns.length - 1
 const icon = (await readFile('build/icon.png')).toString('base64')
 for (const [i, column] of state.columns.entries()) {
   column.workspacePath = path.join(root, 'workspace-' + i)
   await mkdir(column.workspacePath)
-  column.layout.tabs = column.layout.tabs.slice(0, 3)
+  if (workarea) column.width = [517, 610, 610, 660][i]
+  column.layout.tabs = column.layout.tabs.slice(0, workarea ? [4, 6, 5, 4][i] : 3)
   column.cards = Object.fromEntries(column.layout.tabs.map((id, index) => {
     const card = column.cards[id]
     card.title = 'Chat ' + index
@@ -31,6 +35,25 @@ for (const [i, column] of state.columns.entries()) {
         ? '正文继续显示。\n\n'.repeat(40) + '![icon](data:image/png;base64,' + icon + ')\n\nEnd of reply'
         : 'Previous reply\n\nMore text',
     }))
+    if (workarea && i !== lastPane) {
+      const [prompt, reply] = card.messages
+      card.messages = Array.from({ length: 30 }, (_, n) => [
+        { ...prompt, id: id + '-prompt-' + n },
+        { ...reply, id: id + '-reply-' + n, content: '执行检查中。' },
+        ...Array.from({ length: 4 }, (_, j) => {
+          const itemId = id + '-cmd-' + n + '-' + j
+          return {
+            ...reply, id: itemId, content: '',
+            meta: {
+              kind: 'command', provider: 'codex', itemId,
+              structuredData: JSON.stringify({
+                itemId, status: 'completed', command: 'node --test tests/long-filename-for-testing-something.test.ts ' + 'x'.repeat(160), output: 'ok', exitCode: 0,
+              }),
+            },
+          }
+        }),
+      ]).flat()
+    }
     return [id, card]
   }))
 }
@@ -49,14 +72,16 @@ const app = await electron.launch({
 try {
   const page = await app.firstWindow()
   await handleCliReminderDuringActions(page)
-  await app.evaluate(({ BrowserWindow }, inset) => {
+  await app.evaluate(({ BrowserWindow }, mode) => {
     const win = BrowserWindow.getAllWindows()[0]
-    if (inset) win.setSize(1910, 1061)
+    if (mode === 'workarea') win.setSize(1920, 1032)
+    else if (mode === 'inset') win.setSize(1910, 1061)
     else win.setSize(1920, 1075)
-  }, size === 'inset')
+  }, size)
   const panes = page.locator('.pane-view')
   const input = panes.nth(1).locator('textarea.control.textarea')
-  await page.waitForFunction(() => document.querySelectorAll('.message-sticky-overlay').length === 6)
+  await page.waitForFunction(count => document.querySelectorAll('.message-sticky-overlay').length === count, state.columns.length)
+  if (workarea) await panes.nth(2).locator('.structured-command-group').last().waitFor()
   // A real update check completing during capture changes two panes. Use a
   // stable notice in the isolated profile to exercise the extra surface.
   await page.addStyleTag({ content: '.cli-reminder,.app-update-notice:not([data-probe]){display:none!important}' })
@@ -80,7 +105,7 @@ try {
   const boxes = await panes.evaluateAll(nodes => nodes.flatMap((pane, i) => {
     const pin = pane.querySelector('.message-sticky-overlay').getBoundingClientRect()
     const list = pane.querySelector('.message-list').getBoundingClientRect()
-    // The typing pane scrolls and the first pane switches tabs. Other bodies must stay still.
+    // Switching is excluded only for the pane that changes its content.
     const draft = pane.querySelector('textarea.control.textarea').getBoundingClientRect()
     const model = pane.querySelector('.composer-model-select').getBoundingClientRect()
     const rects = {
@@ -88,20 +113,20 @@ try {
       draft: [draft.left + 8, draft.top + 1, draft.left + 68, draft.bottom - 1],
       model: [model.left + 4, model.top + 3, model.right - 4, model.bottom - 3],
     }
-    if (i > 1) rects.body = [list.left + 12, pin.bottom + 20, list.right - 12, list.bottom - 16]
+    if (i !== 1) rects.body = [list.left + 6, pin.bottom + 20, list.right - 6, list.bottom - 8]
     return Object.entries(rects).map(([part, rect]) => ({
       name: i + '-' + part,
       rect: rect.map(x => Math.round(x * devicePixelRatio)),
     }))
   }))
-  await app.evaluate(({ BrowserWindow }, { regions, dark }) => {
+  await app.evaluate(({ BrowserWindow }, { regions, dark, minHeight }) => {
     const wc = BrowserWindow.getAllWindows()[0].webContents
     const probe = globalThis.paintProbe = { phase: 'warm', rows: [] }
     wc.beginFrameSubscription(false, image => {
       const pixels = image.getBitmap()
       const { width, height } = image.getSize()
       if (probe.phase === 'warm') probe.reference = pixels
-      if (!probe.reference || width < 3800 || height < 2100) return
+      if (!probe.reference || width < 3800 || height < minHeight) return
       const row = { phase: probe.phase }
       for (const { name, rect: [left, top, right, bottom] } of regions) {
         let changed = 0
@@ -120,7 +145,7 @@ try {
       probe.rows.push(row)
     })
     wc.invalidate()
-  }, { regions: boxes, dark: theme === 'dark' })
+  }, { regions: boxes, dark: theme === 'dark', minHeight: workarea ? 2064 : 2100 })
   const phase = name => app.evaluate((_, value) => { globalThis.paintProbe.phase = value }, name)
   await page.waitForTimeout(500)
   await phase('single')
@@ -142,7 +167,7 @@ try {
   await page.waitForTimeout(1400)
   await input.fill('保留这行草稿')
   await page.waitForTimeout(500)
-  for (const i of [0, 5]) {
+  for (const i of [0, lastPane]) {
     await phase('switch-' + i)
     for (const index of [2, 1, 2, 0]) {
       await panes.nth(i).locator('.pane-tab').nth(index).click()
@@ -163,11 +188,13 @@ try {
   }
   assert.ok(rows.some(row => row.phase === 'control' && row.ink === 0), 'Hidden draft was not detected')
   const failures = []
-  for (const stage of ['single', 'typing', 'switch-0', 'switch-5']) {
+  for (const stage of ['single', 'typing', 'switch-0', 'switch-' + lastPane]) {
     const samples = rows.filter(r => r.phase === stage)
     assert.ok(samples.length >= (stage === 'typing' ? 15 : 2), 'Insufficient frames: ' + stage)
     for (const { name } of boxes) {
       if (stage === 'switch-' + name.split('-')[0]) continue
+      // Wide panes place the model beside the growing field, vertically centered.
+      if (workarea && stage === 'typing' && name === '1-model') continue
       // A wrapping draft legitimately changes its glyphs. Check for actual
       // text in its last line, excluding the caret and focus border.
       const missing = samples.filter(row =>

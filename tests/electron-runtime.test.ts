@@ -540,6 +540,12 @@ test('Windows CPU raster reduces edge waste without overriding explicit tile dim
   for (const [w, h] of [[1920, 1080], [2560, 1440], [3840, 2160]]) {
     assert.ok(allocated(w, h, width, height) < allocated(w, h, 128, 128), `tile waste at ${w}×${h}`)
   }
+  // Maximize leaves space for the taskbar. A full extra tile row can
+  // evict the adjacent transcript while a growing draft invalidates its pane.
+  for (const h of [2064, 2080, 2100, 2122, 2150, 2160]) {
+    assert.ok(allocated(3840, h, width, height) <= allocated(3840, h, 112, 184), `4K regression at ${h}`)
+  }
+  assert.ok(allocated(3840, 2064, width, height) < allocated(3840, 2064, 128, 128))
 })
 
 test('Electron can opt into hardware acceleration for raster performance validation', async () => {

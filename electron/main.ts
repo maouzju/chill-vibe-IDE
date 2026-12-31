@@ -145,12 +145,12 @@ if (!shouldEnableHardwareAcceleration) {
   // 2026-12-27: 4K tab switches lost text under GPU tile pressure. Normal
   // updates lack the stable ZIP marker. Keep GPU compositing for streams (#189).
   app.commandLine.appendSwitch('disable-gpu-rasterization')
-  // 2026-12-30: 128px squares lost drafts on cross-pane focus changes.
-  // Narrow, taller tiles leave fewer unused edge pixels at 1080p through
-  // 4K. See probe-packaged-chat-paint.mjs. Keep the GPU budget unchanged.
+  // 2026-12-31: at 3840×2064, wrapping a draft with 112×184 tiles blanked
+  // the next pane. Shorter rows reduce taskbar-edge waste while retaining
+  // headroom for a second copy of the dirty column (probe: workarea).
   if (!app.commandLine.hasSwitch('default-tile-width') && !app.commandLine.hasSwitch('default-tile-height')) {
-    app.commandLine.appendSwitch('default-tile-width', '112')
-    app.commandLine.appendSwitch('default-tile-height', '184')
+    app.commandLine.appendSwitch('default-tile-width', '156')
+    app.commandLine.appendSwitch('default-tile-height', '92')
   }
 }
 const devClientUrl = process.env.VITE_DEV_SERVER_URL ?? 'http://localhost:5173'

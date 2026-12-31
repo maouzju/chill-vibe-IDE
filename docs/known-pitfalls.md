@@ -811,3 +811,5 @@ A living list of traps that have wasted time before. **When you hit a new pitfal
 - **换行让邻栏短暂缺字（2026-12-31）** 只改绘制分块会随栏宽、任务栏和 DPI 复发。桌面端保持裁剪区和滚动视口稳定，输入区与滚动末尾共用增量，测高期间也保留占位。只看取整的 clientHeight 或允许 1px 误差会漏报。用 probe-packaged-chat-paint.mjs 的 workarea、wide 和 fractional 三组 --typing-only 测相邻栏像素及本栏消息坐标，见 multi-pane-streaming-performance-hardening。
 
 - **改字号后首次输入闪动（2026-12-31）** 设置页会保留旧输入节点。相同内容、列宽和行数不足以证明字号或行高仍然有效。零宽度时保留原占位，回到看板在首帧前刷新。单行整数 scrollHeight 不可再向上取整一次。用 probe-packaged-chat-paint.mjs 的 --typing-only --retune 和 theme-check 中的 live font 用例验收，单独在两种字号下重启应用会漏掉此问题。
+
+- **远程把助手贴的图变成“图片 · 标题”（2026-12-31）** 监工和派发曾共用一套简化 Markdown，主机附件能看，正文中的本地路径却只留标签。桌面和远程共用正文、GIF、灯箱和样式，主机按可见助手消息验证资源，再按消息编号取同一份快照。不可直接把文件路径作为远程读盘授权。回归要覆盖流式、已存、删掉原图和派发收权。独立 HTML 预览还要测选择后刷新，单测打开看不出沙盒存储丢失。见 remote-monitor、remote-monitor-page、theme-check。

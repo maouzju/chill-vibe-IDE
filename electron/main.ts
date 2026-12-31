@@ -452,6 +452,7 @@ function configureDesktopEnvironment() {
     process.chdir(desktopWorkingDirectory)
   }
 
+  process.env.CHILL_VIBE_IMAGE_SNAPSHOT_DIR = path.join(app.getPath('userData'), 'image-snapshots')
   process.env.CHILL_VIBE_RUNTIME_KIND = desktopRuntimeKind
   process.env.CHILL_VIBE_DATA_DIR = resolveDesktopDataDir({
     isDev,

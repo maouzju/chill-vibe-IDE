@@ -26,6 +26,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
+import * as React from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { monitorMarkdown } from '../src/monitor-markdown.tsx'
+
+;(globalThis as typeof globalThis & { React: typeof React }).React = React
 
 import type { RemoteMonitorSnapshot } from '../server/remote-monitor.ts'
 import { renderRemoteMonitorPage } from '../server/remote-monitor-page.ts'
@@ -781,7 +786,17 @@ const bootMonitorPage = async (
 
   const vibrations: unknown[] = []
   const windowListeners = new Map<string, Listener[]>()
+  const markup: string[] = []
   const sandbox: Record<string, unknown> = {
+    monitorRenderer: {
+      appearance() {},
+      dispose() {},
+      render(node: FakeElement, ...args: Parameters<typeof monitorMarkdown>) {
+        const html = renderToStaticMarkup(monitorMarkdown(...args))
+        markup.push(html)
+        node.innerHTML = decodeEntities(html)
+      },
+    },
     document: fakeDocument,
     location: {
       search: '?token=t',
@@ -876,7 +891,7 @@ const bootMonitorPage = async (
   const noticeTexts = () => byId('notice').textHistory.filter((text) => text !== '')
 
   return {
-    server,
+    server, markup,
     get confirmAnswer() {
       return controls.confirmAnswer
     },
@@ -1247,7 +1262,12 @@ test('监工保留残缺链接，后面的链接与图片仍正常处理', async
     itemId: 'a', content: '[未完](https://bad path [说明](https://example.test) ![图例](local.png) [原文](local.txt)',
   }))
   page.assertNoPageErrors()
-  assert.ok(page.detailText().includes('[未完](https://bad path 说明 图片 · 图例 [原文](local.txt)'))
+  const html = page.markup.at(-1)!
+  assert.match(html, /未完/)
+  assert.match(html, /href="https:\/\/example.test"/)
+  assert.match(html, /<img [^>]*src="\/api\/chat-resource\?[^"]*src=local.png"/)
+  assert.match(html, /alt="图例"/)
+  assert.doesNotMatch(html, /图片 ·|href="local.txt"/)
 })
 
 test('监工断线重挂：回放只接新字，真实重复字、交错回答和开场消息各归原位', async () => {

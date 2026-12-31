@@ -13,6 +13,9 @@ test('isGifImageSrc recognises gif sources across every src shape the chat uses'
   assert.equal(isGifImageSrc('data:image/png;base64,iVBOR'), false)
   assert.equal(isGifImageSrc('/api/attachments/abc123', 'image/gif'), true)
   assert.equal(isGifImageSrc('/api/attachments/abc123', 'image/png'), false)
+  assert.equal(isGifImageSrc('/api/chat-resource?cardId=chat&src=focus.gif'), true)
+  assert.equal(isGifImageSrc('http://localhost:8791/api/chat-resource?src=focus.gif'), true)
+  assert.equal(isGifImageSrc('https://example.org/?src=focus.gif'), false)
   assert.equal(isGifImageSrc(undefined), false)
 })
 

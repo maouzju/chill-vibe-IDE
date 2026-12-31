@@ -12834,3 +12834,65 @@ for (const theme of ['dark', 'light'] as const) {
     await expect(quota).toHaveCount(0)
   })
 }
+
+
+for (const theme of ['dark', 'light'] as const) {
+  test('remote assistant displays local images, gallery and sandboxed HTML in ' + theme, async ({ page }, testInfo) => {
+    const { createRemoteMonitorManager } = await import('../server/remote-monitor.ts')
+    const { mkdir, writeFile } = await import('node:fs/promises')
+    const workspacePath = testInfo.outputPath('remote')
+    await mkdir(workspacePath, { recursive: true })
+    await writeFile(testInfo.outputPath('remote', 'diagram.svg'),
+      '<svg xmlns="http://www.w3.org/2000/svg" width="540" height="120" viewBox="0 0 540 120">' +
+      '<rect width="540" height="120" fill="#253347"/><path d="M0 94 85 40 165 83 260 20 400 85 540 45" fill="none" stroke="#92dfba" stroke-width="4"/></svg>')
+    await writeFile(testInfo.outputPath('remote', 'review.html'),
+      '<button onclick="this.textContent=document.baseURI;localStorage.setItem(&quot;choice&quot;,&quot;已保存&quot;)">打开</button>' +
+      '<script>document.querySelector("button").textContent=localStorage.getItem("choice")||"打开"</script>')
+    const messages = [{ id: 'answer', role: 'assistant',
+      content: '### 趋势图\n\n![趋势图](diagram.svg)\n\n[打开预览](review.html)\n\n`![示例](missing.png)`' }]
+    const manager = createRemoteMonitorManager({
+      loadSnapshot: async () => ({
+        generatedAt: 1, appearance: { theme, fontFamily: 'default', fontScale: 1, lineHeightScale: 1 },
+        columns: [{ id: 'column', title: '工作区', cards: [
+          { id: 'card', provider: 'codex', model: 'codex', title: '图表', status: 'idle' },
+        ] }],
+      }),
+      loadCardHistory: async () => messages,
+      loadResourceCard: async () => ({ messages, workspacePath, columnId: 'column' }),
+      listActiveStreams: () => [],
+      tapStreams: () => () => {},
+      dispatchCommand: () => false,
+    })
+    try {
+      const { port, token } = await manager.start({ host: '127.0.0.1', port: 0 })
+      await page.setViewportSize({ width: 390, height: 720 })
+      await page.goto('http://127.0.0.1:' + port + '/?token=' + token)
+      const message = page.locator('.msg.message-assistant')
+      const image = message.locator('img')
+      await expect(image).toHaveCount(1)
+      await expect(image).toHaveJSProperty('naturalWidth', 540)
+      await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
+      await expect(message).toHaveScreenshot('monitor-markdown-' + theme + '.png')
+      await image.focus()
+      await image.press('Enter')
+      await expect(page.getByRole('dialog')).toBeVisible()
+      await page.keyboard.press('Escape')
+      await expect(page.getByRole('dialog')).toBeHidden()
+      const [popup] = await Promise.all([page.waitForEvent('popup'), message.getByText('打开预览').click()])
+      const button = popup.frameLocator('iframe').getByRole('button')
+      await button.click()
+      await expect(button).toHaveText(/preview/)
+      await expect(button).not.toContainText(token)
+      await popup.reload()
+      await expect(button).toHaveText('已保存', { timeout: 2500 })
+      expect(await popup.evaluate(() => localStorage.getItem('choice'))).toBeNull()
+      await popup.close()
+      await page.setViewportSize({ width: 1100, height: 800 })
+      await page.reload()
+      await expect(image).toHaveJSProperty('naturalWidth', 540)
+      await expect(image).toHaveCSS('width', '540px')
+    } finally {
+      await manager.stop()
+    }
+  })
+}

@@ -10,10 +10,12 @@ export const isGifImageSrc = (src: string | null | undefined, mimeType?: string)
   const value = src?.trim()
   if (!value) return false
   if (/^data:image\/gif[;,]/i.test(value)) return true
-  if (value.toLowerCase().startsWith(`${localImageProtocolScheme}:`)) {
+  if (value.toLowerCase().startsWith(`${localImageProtocolScheme}:`) || value.includes('/api/chat-resource?')) {
     // 本地路径走自定义协议，真正的文件名在 src 查询参数里
     try {
-      return gifExtensionPattern.test(new URL(value).searchParams.get('src')?.trim() ?? '')
+      const url = new URL(value, 'http://localhost')
+      if (url.protocol !== localImageProtocolScheme + ':' && url.pathname !== '/api/chat-resource') return false
+      return gifExtensionPattern.test(url.searchParams.get('src')?.trim().split(/[?#]/u, 1)[0] ?? '')
     } catch {
       return false
     }

@@ -232,7 +232,7 @@ test('remote monitor page renders every activity kind with real content, not a b
     assert.match(html, /条命令/, 'group summary must count commands like the desktop UI')
     assert.match(html, /使用了 /, 'group summary must count tool calls like the desktop UI')
     // 转录格式对齐电脑端：助手正文走 Markdown、组头不带条数徽章、思考块收成一行摘要。
-    assert.match(html, /renderMarkdown\(msg, block\.content\)/, 'assistant text must render markdown like the desktop UI')
+    assert.match(html, /monitorRenderer\.render\(entry\.node, text, address/, 'assistant text must render markdown like the desktop UI')
     assert.doesNotMatch(html, /tool-group-count/, 'group header must not show the desktop-hidden count badge')
     assert.match(html, /reasoningPreview\(/, 'reasoning must collapse to a one-line preview')
     // 阅读历史时新输出不得强制拉回底部：nearBottom 判定必须发生在清空
@@ -1118,4 +1118,100 @@ test('remote monitor owner close-tab is stamped byOwner by the server', async ()
   } finally {
     await harness.manager.stop()
   }
+})
+
+
+test('assistant resources follow the message, historical snapshot and current project access', async (t) => {
+  const { mkdtemp, writeFile, rm, mkdir } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const path = await import('node:path')
+  const root = await mkdtemp(path.join(tmpdir(), 'monitor-output-'))
+  const workspacePath = path.join(root, 'project')
+  await mkdir(workspacePath)
+  const gif = path.join(workspacePath, '对比 (1).gif')
+  await writeFile(gif, 'GIF89a-original')
+  await writeFile(path.join(root, 'other.png'), 'outside')
+  await writeFile(path.join(workspacePath, 'example.png'), 'example')
+  await writeFile(path.join(workspacePath, 'index.html'), '<button>选稿</button><script>document.title="ok"</script>')
+  const content = '![对比](<' + gif + '>)\n[选稿](index.html#all)\n![工作区外](../other.png)\n\n' +
+    '\x60\x60\x60md\n![示例](example.png)\n\x60\x60\x60'
+  const messages = [{ id: 'a', role: 'assistant', content }, { id: 'u', role: 'user', content: '![示例](example.png)' }]
+  const manager = createRemoteMonitorManager({
+    loadSnapshot: async () => sampleSnapshot,
+    loadCardHistory: async () => messages,
+    loadResourceCard: async (id) => id === 'card-1' ? { workspacePath, columnId: 'col-1', messages } : null,
+    snapshotDir: path.join(root, 'snapshots'),
+    tapStreams: () => () => {},
+    listActiveStreams: () => [],
+    dispatchCommand: () => false,
+  })
+  t.after(async () => {
+    await manager.stop()
+    await rm(root, { recursive: true, force: true })
+  })
+  const info = await manager.start({ host: '127.0.0.1', port: 0 })
+  const resource = (src: string, token = info.token, messageId = 'a') =>
+    fetch('http://127.0.0.1:' + info.port + '/api/chat-resource?' +
+      new URLSearchParams({ token, cardId: 'card-1', messageId, src }))
+  const image = await resource(encodeURI(gif.replaceAll('\\', '/')))
+  assert.equal(image.status, 200)
+  assert.equal(image.headers.get('content-type'), 'image/gif')
+  assert.equal(await image.text(), 'GIF89a-original')
+  await rm(gif)
+  assert.equal(await (await resource(encodeURI(gif.replaceAll('\\', '/')))).text(), 'GIF89a-original')
+  const html = await resource('index.html#all')
+  assert.equal(html.status, 200)
+  assert.match(await html.text(), /选稿/)
+  assert.equal((await resource('example.png')).status, 404)
+  assert.equal((await resource('example.png', info.token, 'u')).status, 404)
+  assert.equal((await resource('index.html#all', '')).status, 401)
+  const link = await manager.createDispatchLink({ columnId: 'col-1', access: 'project' })
+  const token = new URL(link.url).searchParams.get('token')!
+  assert.equal((await resource('index.html#all', token)).status, 200)
+  assert.equal((await resource('../other.png', token)).status, 404)
+  manager.setDispatchLinkAccess(link.id, 'own')
+  assert.equal((await resource('index.html#all', token)).status, 404)
+})
+
+test('monitor page uses desktop Markdown and does not substitute image labels for local images', async (t) => {
+  const harness = createHarness()
+  const info = await startOnLoopback(harness)
+  t.after(() => harness.manager.stop())
+  const page = await (await fetch('http://127.0.0.1:' + info.port + '/?token=' + info.token)).text()
+  assert.ok(page.includes('/api/monitor-renderer.js'))
+  assert.equal(page.includes('md-img-note'), false)
+  const script = await fetch('http://127.0.0.1:' + info.port + '/api/monitor-renderer.js?token=' + info.token)
+  assert.equal(script.status, 200)
+  assert.match(await script.text(), /message-zoomable-image/)
+})
+
+test('remote streams resolve split image references before history catches up and stop when retracted', async t => {
+  const { mkdtemp, writeFile, rm } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const path = await import('node:path')
+  const workspacePath = await mkdtemp(path.join(tmpdir(), 'monitor-stream-'))
+  const backlog = [
+    { event: 'delta', data: { itemId: 'img', content: '![对比](lo' } },
+    { event: 'delta', data: { itemId: 'img', content: 'op.gif)' } },
+  ] as ChatStreamTapEvent['envelope'][]
+  await writeFile(path.join(workspacePath, 'loop.gif'), 'GIF89a-loop')
+  const manager = createRemoteMonitorManager({
+    loadSnapshot: async () => sampleSnapshot,
+    loadCardHistory: async () => [],
+    loadResourceCard: async () => ({ workspacePath, provider: 'codex', columnId: 'col-1', messages: [] }),
+    tapStreams: () => () => {},
+    listActiveStreams: () => [{ streamId: 's-1', cardId: 'card-1', backlog }],
+    dispatchCommand: () => false,
+  })
+  t.after(async () => {
+    await manager.stop()
+    await rm(workspacePath, { recursive: true, force: true })
+  })
+  const { token, port } = await manager.start({ host: '127.0.0.1', port: 0 })
+  const image = (key = 'item:img') => fetch('http://127.0.0.1:' + port + '/api/chat-resource?' +
+    new URLSearchParams({ token, cardId: 'card-1', streamId: 's-1', key, src: 'loop.gif' }))
+  assert.equal(await (await image()).text(), 'GIF89a-loop')
+  assert.equal((await image('item:other')).status, 404)
+  backlog.push({ event: 'assistant_message', data: { itemId: 'img', content: '' } })
+  assert.equal((await image()).status, 404)
 })

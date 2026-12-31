@@ -1,35 +1,47 @@
-// 远程网页（手机监工 / 局域网派发共用）：单文件内联 HTML/CSS/JS，零外部依赖，不进 Vite 构建管线。
+// 远程网页（手机监工 / 局域网派发共用）：内联工作区外壳，离线加载与桌面共用的正文组件。
 // 可互动：发需求 / 停止 / 新建 / 关闭会话 / 调模型档位，全部 POST /api/actions，由渲染进程复用电脑端 handler 执行；
 // 贴图先 POST /api/attachments 存进主机附件目录，再随消息带回执。
 // 布局（2026-12-02 起，用户要求和电脑端统一）：tab + 可任意切分的分栏。每个分栏一条 tab 栏（tab 带 ×）、
 // 一块对话区、一个输入框；把 tab 拖到别的分栏边缘就切分，拖到中间 / tab 栏就并进去。布局只存在这台设备的
 // localStorage 里，不回写主机。窄屏（手机）只显示一个分栏，tab 栏里列出全部会话。
 // 对话区以落库历史为准，实时流只补「历史里还没有的那一截」（见 buildDetailBlocks）。
-// 所有会话文本一律走 textContent 渲染，绝不 innerHTML 插值 agent 输出。
+// 助手正文由 React 渲染，其余文本走 textContent。
 // 页内脚本刻意避免模板字符串和反斜杠，绕开外层 TS 模板的转义。
-export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
-<html lang="zh-CN">
+export const renderRemoteMonitorPage = (accessToken = '') => `<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-<meta name="color-scheme" content="dark">
+<meta name="color-scheme" content="dark light">
+<meta name="referrer" content="no-referrer">
 <title>Chill Vibe 监工</title>
 <style>
   /* 配色取自电脑端深色主题（src/index.css :root[data-theme='dark']），两边看着是同一个应用。 */
   :root {
-    --page: #111620; --strip: #0c1018; --panel: rgba(28,34,46,0.96); --panel-soft: rgba(21,26,36,0.78);
+    color-scheme: dark; --ui-line-height-scale: 1;
+    font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+    --page: #161b22; --strip: #0d1117; --panel: #161b22; --panel-soft: #0d1117;
     --line: rgba(226,234,255,0.1); --line-strong: rgba(226,234,255,0.18);
-    --ink-1: #eef2ff; --ink-2: #ced6eb; --ink-3: #99a6c3; --ink-4: #68738b;
-    --accent: #7e9df0; --accent-soft: rgba(126,157,240,0.15); --accent-line: rgba(126,157,240,0.42);
+    --ink-1: #e6edf3; --ink-2: #c9d1d9; --ink-3: #8b949e; --ink-4: #6e7681;
+    --accent: #7e9df0; --accent-2: #58a6ff; --contrast: #0d1424; --accent-soft: rgba(126,157,240,0.15); --accent-line: rgba(126,157,240,0.42);
     --ok: #6fcf97; --run: #d7a276; --err: #ff826b;
     --text: var(--ink-1); --muted: var(--ink-3); --border: var(--line-strong);
+  }
+  :root[data-theme="light"] {
+    color-scheme: light;
+    --page: #fff; --strip: #f6f8fa; --panel: #fff; --panel-soft: #f6f8fa;
+    --line: rgba(31,35,40,0.12); --line-strong: rgba(31,35,40,0.18);
+    --ink-1: #1f2328; --ink-2: #57606a; --ink-3: #6e7781; --ink-4: #8c959f;
+    --accent: #0969da; --accent-2: #0550ae; --contrast: #fff;
+    --accent-soft: rgba(9,105,218,0.08); --accent-line: rgba(9,105,218,0.2);
+    --ok: #1a7f37; --run: #9a6700; --err: #cf222e;
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body { height: 100%; }
   body {
     display: flex; flex-direction: column; overflow: hidden;
     background: var(--page); color: var(--text);
-    font: 14px/1.6 -apple-system, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+    font-size: 14px; line-height: 1.6;
   }
   button, select, textarea { font: inherit; }
   button { cursor: pointer; }
@@ -128,7 +140,7 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
   .attach-btn { border: 1px solid var(--line); background: transparent; color: var(--muted); }
   .stop-btn { background: transparent; color: var(--err); border: 1px solid var(--err); }
   .stop-btn[hidden] { display: none; }
-  .send-btn { border: none; background: var(--accent); color: #0d1424; font-weight: 600; }
+  .send-btn { border: none; background: var(--accent); color: var(--contrast); font-weight: 600; }
   .send-btn:disabled { opacity: 0.45; }
   .composer-attachments { max-width: 860px; margin: 0 auto 6px; display: flex; flex-wrap: wrap; gap: 8px; }
   .composer-attachments[hidden] { display: none; }
@@ -138,21 +150,9 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
   .attach-remove { position: absolute; top: 2px; right: 2px; width: 18px; height: 18px; padding: 0; border: none; border-radius: 50%; background: rgba(0,0,0,0.7); color: #fff; font-size: 12px; line-height: 18px; }
   /* 转录格式对齐电脑端：助手正文不套气泡、按 Markdown 渲染，只有用户消息是右对齐的浅色气泡。 */
   .msg { margin-bottom: 8px; white-space: normal; word-break: break-word; overflow-wrap: anywhere; color: var(--text); font-size: 14px; line-height: 1.55; }
-  .msg p { margin: 0 0 8px; }
-  .msg p:last-child { margin-bottom: 0; }
-  .msg .md-h { margin: 12px 0 5px; font-weight: 600; color: var(--text); line-height: 1.35; }
-  .msg .md-h1 { font-size: 17px; }
-  .msg .md-h2 { font-size: 16px; }
-  .msg .md-h3, .msg .md-h4, .msg .md-h5, .msg .md-h6 { font-size: 15px; }
-  .msg ul, .msg ol { margin: 0 0 8px; padding-left: 1.35em; }
-  .msg li { margin: 2px 0; }
-  .msg pre { overflow-x: auto; background: #0a0d12; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin: 0 0 8px; }
-  .msg pre code { background: transparent; padding: 0; white-space: pre; font-size: 12px; line-height: 1.5; }
-  .msg code { font-family: ui-monospace, Consolas, monospace; background: rgba(126,157,240,0.1); border-radius: 4px; padding: 1px 4px; font-size: 12.5px; }
-  .msg a { color: var(--accent); }
-  .md-img-note { color: var(--ink-4); font-size: 12.5px; }
-  .msg table { border-collapse: collapse; margin: 0 0 8px; font-size: 12.5px; }
-  .msg th, .msg td { border: 1px solid var(--line); padding: 4px 8px; text-align: left; vertical-align: top; }
+  .msg.message-assistant { font-size: .81rem; line-height: calc(1.35 * var(--ui-line-height-scale)); }
+  .message-content img:focus-visible { outline: 2px solid var(--accent-2); outline-offset: 2px; }
+  .message-streaming-plain { white-space: pre-wrap; }
   .msg.user {
     width: max-content; max-width: 86%; margin-left: auto; padding: 7px 11px; white-space: pre-wrap;
     border-radius: 12px 12px 4px 12px; background: rgba(126,157,240,0.12); border: 1px solid var(--line-strong);
@@ -194,7 +194,7 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
   .ask-option:disabled:not(.is-selected) { opacity: 0.5; }
   .ask-option-label { font-weight: 600; }
   .ask-option-desc { font-size: 12px; color: var(--muted); }
-  .ask-submit { border: none; border-radius: 8px; padding: 6px 14px; background: var(--accent); color: #0d1424; font-weight: 600; }
+  .ask-submit { border: none; border-radius: 8px; padding: 6px 14px; background: var(--accent); color: var(--contrast); font-weight: 600; }
   .ask-submit:disabled { opacity: 0.45; cursor: default; }
   .act-line { padding: 1px 0; }
   .tool-input { font-family: ui-monospace, Consolas, monospace; font-size: 12px; padding: 1px 0; word-break: break-all; }
@@ -204,7 +204,7 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
   .lines-del { color: var(--err); flex: none; }
   details.patch { margin-top: 4px; }
   details.patch summary { color: var(--accent); font-size: 12px; cursor: pointer; }
-  details.patch pre { overflow-x: auto; font-size: 11px; line-height: 1.45; background: #0a0d12; border-radius: 6px; padding: 8px; margin-top: 6px; }
+  details.patch pre { overflow-x: auto; font-size: 11px; line-height: 1.45; background: var(--strip); border-radius: 6px; padding: 8px; margin-top: 6px; }
   .empty { color: var(--muted); text-align: center; padding: 48px 16px; display: flex; flex-direction: column; align-items: center; gap: 14px; }
   .empty-add {
     border: 1px solid var(--accent-line); background: var(--accent-soft); color: var(--accent);
@@ -214,7 +214,7 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
   .msg-text + .msg-images { margin-top: 8px; }
   .msg-images img {
     display: block; max-width: 220px; max-height: 160px; border-radius: 8px;
-    border: 1px solid var(--line-strong); cursor: zoom-in; background: #0a0d12;
+    border: 1px solid var(--line-strong); cursor: zoom-in; background: var(--strip);
   }
   .notice { position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%); background: var(--panel); border: 1px solid var(--ok); color: var(--text); border-radius: 10px; padding: 10px 16px; font-size: 14px; box-shadow: 0 8px 24px rgba(0,0,0,0.5); opacity: 0; pointer-events: none; transition: opacity .25s; max-width: 90vw; z-index: 30; }
   .notice.show { opacity: 1; }
@@ -249,6 +249,7 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
   <div class="revoked-title">链接已失效</div>
   <div class="revoked-body">主机已经收回了这条链接，需要的话请找对方重新要一条。</div>
 </div>
+<script src="/api/monitor-renderer.js?token=${encodeURIComponent(accessToken)}"></script>
 <script>
 (function () {
   'use strict'
@@ -287,6 +288,8 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
   function markRevoked() {
     if (revoked) { return }
     revoked = true
+    paneViews.forEach(disposeMessages)
+    lightbox.hidden = true
     revokedView.hidden = false
     connDot.classList.remove('is-on')
     if (eventSource) { eventSource.close() }
@@ -392,7 +395,7 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
   function getStream(streamId, cardId, origin) {
     var entry = streams.get(streamId)
     if (!entry) {
-      entry = { cardId: cardId, items: [], texts: new Map(), acts: new Map(), state: 'streaming', endedAt: 0 }
+      entry = { streamId: streamId, cardId: cardId, items: [], texts: new Map(), acts: new Map(), state: 'streaming', endedAt: 0 }
       streams.set(streamId, entry)
       scheduleSnapshot()
     }
@@ -427,6 +430,7 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
       entry.items.push(item)
     }
     entry.texts.set(key, item)
+    item.key = key
     item.live = delta
     if (!delta) {
       item.spans = [{ start: 0, content: text }]
@@ -491,7 +495,7 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
       followUpSnapshots()
     }
 
-    if (entry.cardId) { refreshCard(entry.cardId) }
+    if (entry.cardId && !revoked) { refreshCard(entry.cardId) }
     // 工作区下拉里的「N 个运行中」跟着变。
     if (kind === 'done' || kind === 'error') { renderWorkspaceSelect() }
   }
@@ -649,159 +653,41 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
       .trim()
   }
 
-  var BACKTICK = String.fromCharCode(96)
-  var FENCE = BACKTICK + BACKTICK + BACKTICK
-  var INLINE_CODE_RE = new RegExp(BACKTICK + '([^' + BACKTICK + ']+)' + BACKTICK, 'g')
 
-  function escapeHtml(text) {
-    return String(text)
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
+  function disposeMessages(view) {
+    if (!view.messages) return
+    view.messages.forEach(function (entry) {
+      if (window.monitorRenderer) window.monitorRenderer.dispose(entry.node)
+    })
+    view.messages.clear()
   }
 
-  // 2026-12-18：低于 20 万字上限的残缺链接也会卡住监工。先取到下一个 ]，
-  // 网址遇到空白就记下失败范围，不从每个内层 [ 或 ]( 起反复查找同一个结尾。
-  function replaceInlineLinks(text, image) {
-    var labels = image ? /!\\[([^\\]]*)/g : /\\[([^\\]]+)/g
-    var end = /[)\\s]/g
-    var result = ''
-    var cursor = 0
-    var invalidUntil = 0
-    var label
-    while ((label = labels.exec(text))) {
-      var start = labels.lastIndex + 2
-      if (text.slice(labels.lastIndex, start) !== '](' || start < invalidUntil) { continue }
-      var external = /^https?:\\/\\//.test(text.slice(start, start + 8))
-      if (!image && !external) { continue }
-      end.lastIndex = start
-      var close = end.exec(text)
-      if (!close) { break }
-      if (close[0] !== ')') { invalidUntil = close.index; continue }
-      if (close.index === start) { continue }
-      var url = text.slice(start, close.index)
-      if (!image && (url === 'http://' || url === 'https://')) { continue }
-      result += text.slice(cursor, label.index)
-      if (!image) {
-        result += '<a href="' + url + '" target="_blank" rel="noopener noreferrer">' + label[1] + '</a>'
-      } else if (external || url.indexOf('data:image/') === 0) {
-        result += '<img src="' + url + '" alt="' + label[1] + '" />'
+  // 只更新变化的气泡。整个转录每来一个字就拆掉重挂，会让 GIF、选择和放大的图一起重置。
+  function assistantMessage(previous, current, card, block, index) {
+    var id = JSON.stringify([card.id, block.messageId || [block.streamId, block.key, index]])
+    var entry = previous.get(id)
+    if (!entry) {
+      entry = { shell: el('div', 'msg message-assistant'), node: el('div', 'message-content') }
+      entry.shell.appendChild(entry.node)
+    }
+    previous.delete(id)
+    current.set(id, entry)
+    entry.shell.classList.toggle('live', block.type === 'live')
+    var text = block.content || ''
+    var address = { cardId: card.id, messageId: block.messageId || '', streamId: block.streamId || '', key: block.key || '', token: token }
+    if (entry.text !== text || entry.streamId !== address.streamId || entry.gap !== block.gap) {
+      if (window.monitorRenderer && text.length <= 200000) {
+        window.monitorRenderer.render(entry.node, text, address, !block.gap)
       } else {
-        result += '<span class="md-img-note">图片 · ' + (label[1] || url) + '</span>'
+        if (window.monitorRenderer) window.monitorRenderer.dispose(entry.node)
+        entry.node.textContent = ''
+        entry.node.appendChild(el('pre', 'message-streaming-plain', text))
       }
-      cursor = labels.lastIndex = end.lastIndex
+      entry.text = text
+      entry.streamId = address.streamId
+      entry.gap = block.gap
     }
-    return result + text.slice(cursor)
-  }
-
-  // 与电脑端一样按 Markdown 渲染助手正文（先转义再拼安全的少量标签）。
-  function inlineMarkdown(text) {
-    var escaped = escapeHtml(text)
-      .replace(INLINE_CODE_RE, function (_, code) { return '<code>' + code + '</code>' })
-    var images = replaceInlineLinks(escaped, true)
-      .replace(/\\*\\*([^*]+)\\*\\*/g, '<strong>$1</strong>')
-    return replaceInlineLinks(images, false)
-      .replace(/(^|[^*])\\*([^*\\n]+)\\*/g, '$1<em>$2</em>')
-  }
-
-  function isTableRow(line) {
-    return /^\\s*\\|/.test(line)
-  }
-
-  function isTableSeparator(line) {
-    return /^\\s*\\|[\\s:|-]+$/.test(line)
-  }
-
-  // 单条超长正文（中转站把整页网页塞进一条消息时可达几十万字）不再逐段跑 Markdown 正则：
-  // 流式期间每个增量都全量重建，正则成本会随长度线性放大，手机端持续掉帧。
-  var MARKDOWN_RENDER_MAX = 200000
-  function renderMarkdown(node, text) {
-    var raw = String(text || '')
-    if (raw.length > MARKDOWN_RENDER_MAX) {
-      var plainPre = document.createElement('pre')
-      var plainCode = document.createElement('code')
-      plainCode.textContent = raw
-      plainPre.appendChild(plainCode)
-      node.appendChild(plainPre)
-      return
-    }
-    var lines = raw.replace(/\\r\\n?/g, '\\n').split('\\n')
-    var i = 0
-    while (i < lines.length) {
-      var line = lines[i]
-      if (line.slice(0, FENCE.length) === FENCE) {
-        var buf = []
-        i += 1
-        while (i < lines.length && lines[i].slice(0, FENCE.length) !== FENCE) {
-          buf.push(lines[i])
-          i += 1
-        }
-        i += 1
-        var pre = document.createElement('pre')
-        var code = document.createElement('code')
-        code.textContent = buf.join('\\n')
-        pre.appendChild(code)
-        node.appendChild(pre)
-        continue
-      }
-      if (!line.trim()) { i += 1; continue }
-      var heading = /^(#{1,6})\\s+(.*)$/.exec(line)
-      if (heading) {
-        var head = document.createElement('div')
-        head.className = 'md-h md-h' + heading[1].length
-        head.innerHTML = inlineMarkdown(heading[2])
-        node.appendChild(head)
-        i += 1
-        continue
-      }
-      if (isTableRow(line) && i + 1 < lines.length && isTableSeparator(lines[i + 1])) {
-        var rows = []
-        while (i < lines.length && isTableRow(lines[i])) { rows.push(lines[i]); i += 1 }
-        var table = document.createElement('table')
-        rows.forEach(function (rowText, rowIndex) {
-          if (rowIndex === 1) { return }
-          var tr = document.createElement('tr')
-          var cells = rowText.trim().replace(/^\\|/, '').replace(/\\|$/, '').split('|')
-          cells.forEach(function (cell) {
-            var cellNode = document.createElement(rowIndex === 0 ? 'th' : 'td')
-            cellNode.innerHTML = inlineMarkdown(cell.trim())
-            tr.appendChild(cellNode)
-          })
-          table.appendChild(tr)
-        })
-        node.appendChild(table)
-        continue
-      }
-      var listMatch = /^\\s*([-*+]|\\d+\\.)\\s+/.exec(line)
-      if (listMatch) {
-        var ordered = /\\d+\\./.test(listMatch[1])
-        var list = document.createElement(ordered ? 'ol' : 'ul')
-        while (i < lines.length && /^\\s*([-*+]|\\d+\\.)\\s+/.test(lines[i])) {
-          var li = document.createElement('li')
-          li.innerHTML = inlineMarkdown(lines[i].replace(/^\\s*([-*+]|\\d+\\.)\\s+/, ''))
-          list.appendChild(li)
-          i += 1
-        }
-        node.appendChild(list)
-        continue
-      }
-      var para = [line]
-      i += 1
-      while (
-        i < lines.length && lines[i].trim() &&
-        lines[i].slice(0, FENCE.length) !== FENCE &&
-        !/^(#{1,6})\\s+/.test(lines[i]) &&
-        !/^\\s*([-*+]|\\d+\\.)\\s+/.test(lines[i]) &&
-        !isTableRow(lines[i])
-      ) {
-        para.push(lines[i])
-        i += 1
-      }
-      var p = document.createElement('p')
-      p.innerHTML = inlineMarkdown(para.join('\\n'))
-      node.appendChild(p)
-    }
+    return entry.shell
   }
 
   function makePane(tabs, active) {
@@ -1009,6 +895,7 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
     workspaceEl.textContent = ''
     var used = new Set()
     if (!column) {
+      paneViews.forEach(disposeMessages)
       paneViews.clear()
       workspaceEl.appendChild(el('div', 'empty', scope ? '这个项目已经不在了' : '还没有会话卡片'))
       return
@@ -1018,7 +905,7 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
     } else {
       workspaceEl.appendChild(buildNode(layout.root, layout, used))
     }
-    paneViews.forEach(function (view, id) { if (!used.has(id)) { paneViews.delete(id) } })
+    paneViews.forEach(function (view, id) { if (!used.has(id)) { disposeMessages(view); paneViews.delete(id) } })
   }
 
   function buildNode(node, layout, used) {
@@ -1164,7 +1051,14 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
     view.el.addEventListener('pointerdown', function () { focusPane(view) })
     view.el.addEventListener('focusin', function () { focusPane(view) })
     view.addBtn.addEventListener('click', function () { createSession(view) })
-    view.body.addEventListener('scroll', function () { updateJump(view) }, { passive: true })
+    view.body.addEventListener('scroll', function () {
+      view.follow = isNearBottom(view)
+      updateJump(view)
+    }, { passive: true })
+    view.body.addEventListener('load', function () {
+      if (view.follow) scrollToBottom(view)
+      else updateJump(view)
+    }, true)
     view.jump.addEventListener('click', function () { scrollToBottom(view) })
     view.modelSelect.addEventListener('change', function () {
       var card = activeCardOf(view)
@@ -1549,6 +1443,7 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
   }
 
   function scrollToBottom(view) {
+    view.follow = true
     view.body.scrollTop = view.body.scrollHeight
     updateJump(view)
   }
@@ -1571,10 +1466,11 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
 
   function renderBody(view) {
     var nearBottom = isNearBottom(view)
-    view.body.textContent = ''
     var card = activeCardOf(view)
     view.bodyCardId = view.model ? view.model.active : null
     if (!card) {
+      disposeMessages(view)
+      view.body.textContent = ''
       renderEmptyPane(view)
       updateJump(view)
       return
@@ -1584,19 +1480,23 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
     var known = streamIdsForCard(card).filter(function (id) { return streams.has(id) })
     var echoes = pendingEchoes(card.id)
     if (known.length === 0 && !hasHistory && echoes.length === 0) {
+      disposeMessages(view)
+      view.body.textContent = ''
       view.body.appendChild(el('div', 'empty', '这个会话还没有任何输出，输入需求即可开始'))
       updateJump(view)
       return
     }
     var lastStream = known.length ? streams.get(known[known.length - 1]) : null
     var streamingActive = Boolean(lastStream && lastStream.state === 'streaming')
-    renderBlocks(view.body, buildDetailBlocks(history || null, known, echoes), streamingActive, card)
+    renderBlocks(view, buildDetailBlocks(history || null, known, echoes), streamingActive, card)
+    view.follow = nearBottom
     if (nearBottom) { view.body.scrollTop = view.body.scrollHeight }
     updateJump(view)
   }
 
   // 一个会话的内容变了：所有含它的分栏更新 tab 状态，正显示它的分栏重画对话区。
   function refreshCard(cardId, scrollBottom) {
+    if (revoked) return
     paneViews.forEach(function (view) {
       if (!view.model || view.model.tabs.indexOf(cardId) < 0) { return }
       renderStrip(view)
@@ -2217,9 +2117,12 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
     }
     function showText(entry, item, saved) {
       var content = joinedStreamText(item, saved)
-      blocks.push(item.live && entry.state === 'streaming'
-        ? { type: 'live', text: content }
-        : { type: 'msg', role: 'assistant', content: content })
+      var key = item.key || ''
+      var messageId = saved ? saved.id : key.indexOf('segment:') === 0 ? key.slice(8)
+        : key.indexOf('item:') === 0 ? (cardsById.get(entry.cardId) || {}).provider + ':' + entry.streamId + ':' + key : ''
+      blocks.push({ type: item.live && entry.state === 'streaming' ? 'live' : 'msg',
+        role: 'assistant', content: content, messageId: messageId, streamId: entry.streamId, key: key,
+        gap: saved && saved.streamGap, images: saved && attachmentUrls(saved.attachments) })
     }
     entries.forEach(function (row) {
       var id = liveIds.find(function (key) { return entryBelongsToStream(row, key) })
@@ -2240,7 +2143,7 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
         shown.add(item)
         showText(entry, item, row)
       } else {
-        blocks.push({ type: 'msg', role: row.role, content: row.content, images: attachmentUrls(row.attachments) })
+        blocks.push({ type: 'msg', role: row.role, messageId: row.id, gap: row.streamGap, content: row.content, images: attachmentUrls(row.attachments) })
       }
     })
     if (history && history.loading) { blocks.push({ type: 'loading' }) }
@@ -2302,7 +2205,15 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
     return contexts
   }
 
-  function renderBlocks(container, blocks, streamingActive, card) {
+  function renderBlocks(view, blocks, streamingActive, card) {
+    var previous = view.messages || new Map()
+    var current = new Map()
+    var body = view.body
+    var position = 0
+    var container = { appendChild: function (node) {
+      var next = body.children[position++]
+      if (node !== next) body.insertBefore(node, next || null)
+    } }
     var asks = askContexts(blocks, card)
     var i = 0
     while (i < blocks.length) {
@@ -2323,21 +2234,16 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
       }
       if (block.type === 'act') {
         renderActivity(container, block.act, asks.get(i))
-      } else if (block.type === 'msg') {
-        var msg = document.createElement('div')
-        msg.className = (block.role === 'user' ? 'msg user' : block.role === 'system' ? 'msg sys' : 'msg') +
-          (block.pending ? ' pending' : '')
+      } else if (block.type === 'msg' || block.type === 'live') {
+        var msg
+        if (block.role === 'assistant') {
+          msg = assistantMessage(previous, current, card, block, i)
+          if (msg.children.length > 1) msg.lastChild.remove()
+        } else {
+          msg = el('div', (block.role === 'user' ? 'msg user' : 'msg sys') + (block.pending ? ' pending' : ''))
+          if (block.content) msg.appendChild(el('div', 'msg-text', block.content))
+        }
         if (block.images && block.images.length) {
-          if (block.content) {
-            if (block.role === 'assistant') {
-              renderMarkdown(msg, block.content)
-            } else {
-              var msgText = document.createElement('div')
-              msgText.className = 'msg-text'
-              msgText.textContent = block.content
-              msg.appendChild(msgText)
-            }
-          }
           var gallery = document.createElement('div')
           gallery.className = 'msg-images'
           block.images.forEach(function (src) {
@@ -2349,17 +2255,8 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
             gallery.appendChild(image)
           })
           msg.appendChild(gallery)
-        } else if (block.role === 'assistant') {
-          renderMarkdown(msg, block.content)
-        } else {
-          msg.textContent = block.content
         }
         container.appendChild(msg)
-      } else if (block.type === 'live') {
-        var live = document.createElement('div')
-        live.className = 'msg live'
-        renderMarkdown(live, block.text)
-        container.appendChild(live)
       } else if (block.type === 'loading') {
         var loading = document.createElement('div')
         loading.className = 'history-loading'
@@ -2373,6 +2270,9 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
       }
       i += 1
     }
+    while (body.children.length > position) body.removeChild(body.lastChild)
+    disposeMessages(view)
+    view.messages = current
   }
 
   function loadSnapshot() {
@@ -2382,7 +2282,8 @@ export const renderRemoteMonitorPage = () => `<!DOCTYPE html>
         return response.json()
       })
       .then(function (snapshot) {
-        if (!snapshot) { return }
+        if (!snapshot || revoked) { return }
+        if (window.monitorRenderer) window.monitorRenderer.appearance(snapshot.appearance)
         applyScope(snapshot.scope)
         columns = snapshot.columns || []
         // 派发范围会变（权限被收回、会话被主机关掉）：不在快照里的卡不能留在本地。

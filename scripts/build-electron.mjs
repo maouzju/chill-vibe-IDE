@@ -1,3 +1,4 @@
+import { buildMonitorRenderer } from './build-monitor.mjs'
 import { spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import fs from 'node:fs/promises'
@@ -202,6 +203,7 @@ async function main() {
   ])
   await compilePreload()
   await finalizeElectronMain()
+  await fs.writeFile(path.join(serverOutDir, 'monitor-renderer.js'), await buildMonitorRenderer())
 }
 
 main().catch((error) => {

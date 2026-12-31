@@ -15,6 +15,8 @@ import {
 import type { AttachmentUploadRequest, ChatMessage, ImageAttachment, Provider, ProviderTurnUsage } from '../shared/schema.js'
 import type { ActiveStreamView, ChatStreamTapEvent } from './chat-stream-tap.js'
 import { compactSessionHistoryMessagesForTransfer } from './session-history-compaction.js'
+import { readFile } from 'node:fs/promises'
+import { serveChatResource, type ResourceCard } from './remote-chat-resource.js'
 import { renderRemoteMonitorPage } from './remote-monitor-page.js'
 
 // 手机远程监工模式：主进程内的 HTTP/SSE 服务。手机浏览器扫码打开后实时
@@ -39,6 +41,7 @@ export type RemoteMonitorCardSnapshot = {
 }
 
 export type RemoteMonitorSnapshot = {
+  appearance?: { theme: string; fontFamily: string; fontScale: number; lineHeightScale: number }
   generatedAt: number
   columns: Array<{
     id: string
@@ -67,6 +70,8 @@ export type RemoteMonitorHistoryEntry = {
 }
 
 export type RemoteMonitorDeps = {
+  loadResourceCard?: (cardId: string) => Promise<ResourceCard | null>
+  snapshotDir?: string
   loadSnapshot: () => Promise<RemoteMonitorSnapshot>
   // 返回 null 表示卡不存在（HTTP 层回 404）。
   loadCardHistory: (cardId: string) => Promise<RemoteMonitorHistoryEntry[] | null>
@@ -147,6 +152,7 @@ type SnapshotSourceCard = {
 
 // AppState 的 column.cards 是 Record<cardId, card>，不是数组。
 type SnapshotSourceState = {
+  settings?: RemoteMonitorSnapshot['appearance']
   columns: Array<{
     id: string
     title: string
@@ -217,7 +223,12 @@ const sanitizeAddTabModelPick = (command: {
   return { provider, model, ...(effortKnown ? { reasoningEffort } : {}) }
 }
 
+const appearanceOf = ({ settings }: SnapshotSourceState) => settings && ({
+  theme: settings.theme, fontFamily: settings.fontFamily, fontScale: settings.fontScale, lineHeightScale: settings.lineHeightScale,
+})
+
 export const buildRemoteMonitorSnapshot = (state: SnapshotSourceState): RemoteMonitorSnapshot => ({
+  appearance: appearanceOf(state),
   generatedAt: Date.now(),
   columns: state.columns.map((column) => ({
     id: column.id,
@@ -254,7 +265,7 @@ export const buildRemoteMonitorSnapshot = (state: SnapshotSourceState): RemoteMo
 // 不为它反复让手机整份重拉。
 export const buildRemoteMonitorStateFingerprint = (state: SnapshotSourceState) =>
   JSON.stringify(
-    state.columns.map((column) => {
+    [appearanceOf(state), state.columns.map((column) => {
       const cards = Object.values(column.cards).map((card) => {
         const last = card.messages.at(-1)
         const progress =
@@ -264,7 +275,7 @@ export const buildRemoteMonitorStateFingerprint = (state: SnapshotSourceState) =
         return [card.id, card.title, card.status, card.model, card.reasoningEffort ?? '', card.streamId ?? '', progress]
       })
       return [column.id, columnDisplayTitle(column), ...cards]
-    }),
+    })],
   )
 
 // 历史转录出门前统一走 session-history-compaction 的 transfer 压缩（消息数
@@ -726,6 +737,7 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
     const column = snapshot.columns.find((entry) => entry.id === link.columnId)
     return {
       generatedAt: snapshot.generatedAt,
+      appearance: snapshot.appearance,
       columns: column
         ? [
             {
@@ -1136,6 +1148,16 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
     request.on('close', () => closeSseClient(response))
   }
 
+  let renderer: Promise<string> | undefined
+  const loadRenderer = async () => {
+    // tsx runs directly from source. Installed builds ship the offline bundle beside this module.
+    if (import.meta.url.endsWith('.ts')) {
+      const builder = new URL('../scripts/build-monitor.mjs', import.meta.url)
+      return (await import(builder.href)).buildMonitorRenderer() as Promise<string>
+    }
+    return readFile(new URL('./monitor-renderer.js', import.meta.url), 'utf8')
+  }
+
   const handleRequest = (request: http.IncomingMessage, response: http.ServerResponse) => {
     const url = new URL(request.url ?? '/', 'http://localhost')
 
@@ -1186,6 +1208,38 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
       return
     }
 
+    if (url.pathname === '/api/monitor-renderer.js') {
+      renderer ??= loadRenderer()
+      void renderer.then(script => {
+        response.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' })
+        response.end(script)
+      }).catch(() => {
+        renderer = undefined
+        writeJson(response, 500, { message: 'Renderer unavailable.' })
+      })
+      return
+    }
+
+    if (url.pathname === '/api/chat-resource') {
+      const cardId = url.searchParams.get('cardId')
+      const stillAllowed = () => {
+        const current = resolveAccess(url.searchParams.get('token'))
+        return link ? current?.kind === 'dispatch' && current.link === link && !!cardId && cardVerdict(link, cardId) === 'allow'
+          : current?.kind === 'owner'
+      }
+      void (async () => {
+        if (!cardId || !deps.loadResourceCard || (link && !(await isCardInScope(link, cardId)))) return false
+        const card = await deps.loadResourceCard(cardId)
+        if (!card || (link && card.columnId !== link.columnId) || !stillAllowed()) return false
+        const streamId = url.searchParams.get('streamId')
+        const stream = streamId ? deps.listActiveStreams().find(s => s.streamId === streamId && s.cardId === cardId) : undefined
+        return serveChatResource(request, response, url.searchParams, card, stream, deps.snapshotDir, !!link, stillAllowed)
+      })().catch(() => false).then(served => {
+        if (!served && !response.headersSent) writeJson(response, 404, { message: 'Not found.' })
+      })
+      return
+    }
+
     if (url.pathname === '/api/attachment') {
       void serveAttachment(response, link, url.searchParams.get('id') ?? '').catch(() => {
         if (!response.headersSent) {
@@ -1201,9 +1255,10 @@ export const createRemoteMonitorManager = (deps: RemoteMonitorDeps) => {
     if (url.pathname === '/' || url.pathname.startsWith('/p/')) {
       response.writeHead(200, {
         'Content-Type': 'text/html; charset=utf-8',
+        'Referrer-Policy': 'no-referrer',
         'Cache-Control': 'no-store',
       })
-      response.end(renderRemoteMonitorPage())
+      response.end(renderRemoteMonitorPage(url.searchParams.get('token')!))
       return
     }
 

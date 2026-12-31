@@ -807,3 +807,5 @@ A living list of traps that have wasted time before. **When you hit a new pitfal
 - **??????2026-12-30?**??????????????????????? streaming ????????? active writer????????????????????????????????? chat-stream-subscription-protocol.test.ts?
 
 - **多栏闪烁与吸顶首帧**（2026-12-30）切回会话时，PaneView 在子组件布局之后才恢复滚动，React 的滚动回调会晚一帧。另有节点仍在但像素丢失的情况，单看 DOM、静态截图或只看未输入栏都会漏报。用 pane-tab-runtime 的首帧断言和 scripts/probe-packaged-chat-paint.mjs 的正式包逐帧对照一起验证，详见 multi-pane-streaming-performance-hardening。
+
+- **换行让邻栏短暂缺字（2026-12-31）** 只改绘制分块会随栏宽、任务栏和 DPI 复发。桌面端保持裁剪区和滚动视口稳定，输入区与滚动末尾共用增量，测高期间也保留占位。只看取整的 clientHeight 或允许 1px 误差会漏报。用 probe-packaged-chat-paint.mjs 的 workarea、wide 和 fractional 三组 --typing-only 测相邻栏像素及本栏消息坐标，见 multi-pane-streaming-performance-hardening。

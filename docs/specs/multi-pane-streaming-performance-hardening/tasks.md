@@ -182,4 +182,6 @@
 ## 输入期间的重绘边界
 
 - [x] 上一包强制 36 MB，输入时相邻正文 7 帧缺失。独立记录默认预算下的绘制矩形和消息位置。
-- [ ] 验证静止正文重绘范围、滚动下限、删除回缩和不同窗口正式包连续性。
+- [x] 验证静止正文位置、滚动下限、删除回缩和不同窗口正式包连续性。
+
+正式包逐帧复测用 node --import tsx scripts/probe-packaged-chat-paint.mjs "<exe>"，深浅主题分别带 36 none workarea --typing-only、36 none wide --typing-only、default none fractional --typing-only。另跑 dark 40 notice inset 和 light 40 notice full。2026-12-31 10:18 包八组共 392 帧通过。对照 150% 系统缩放、115% 字号，修复前首条消息坐标从 -9468.28 移至 -9466.95，修复后完全一致。另测 125% 字号、第二栏长回复，43 帧通过。长草稿下滚轮到末条能留出 6.36px，拖动滚动条及点击吸顶消息都能回跳。LayerTree 给出的是矩形外界，不能据此推断每个像素均重画，最终以实际帧、几何和操作合验。测试未接管用户窗口。

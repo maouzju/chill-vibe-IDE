@@ -123,7 +123,7 @@ import {
   shouldPinToBottomAfterContentGrowth,
   type ProgrammaticScrollIntent,
 } from './chat-scroll'
-import { syncComposerTextareaHeight } from './chat-composer-textarea'
+import { syncComposerLayout } from './chat-composer-textarea'
 import { ManualReflectionContext } from './manual-reflection-context'
 import { AppButton } from './AppButton'
 import { PiSetupContext } from './pi-setup-context'
@@ -2103,7 +2103,7 @@ const ChatCardView = ({
   }
   const scheduleComposerResize = useCallback(() => {
     if (typeof window === 'undefined') {
-      syncComposerTextareaHeight(textareaRef.current)
+      syncComposerLayout(textareaRef.current, messageListRef.current?.parentElement)
       return
     }
 
@@ -2113,14 +2113,7 @@ const ChatCardView = ({
 
     composerResizeFrameRef.current = window.requestAnimationFrame(() => {
       composerResizeFrameRef.current = null
-      const sharedPaint = document.documentElement.hasAttribute('data-shared-scroll-paint')
-      const growth = syncComposerTextareaHeight(textareaRef.current, { alignGrowth: sharedPaint })
-      const transcript = messageListRef.current?.parentElement
-      if (!transcript || !sharedPaint) return
-      const value = growth > 0 ? `${growth}px` : ''
-      if (transcript.style.getPropertyValue('--composer-growth') !== value) {
-        transcript.style.setProperty('--composer-growth', value)
-      }
+      syncComposerLayout(textareaRef.current, messageListRef.current?.parentElement)
     })
   }, [])
   const syncDraftDerivedState = useCallback((nextValue: string) => {

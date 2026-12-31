@@ -5621,6 +5621,56 @@ for (const theme of ['dark', 'light'] as const) {
   })
 }
 
+test('desktop composer follows live font and line spacing changes without shifting the transcript', async ({ page }) => {
+  const state = createMockState()
+  state.columns[0]!.cards[0]!.messages = [{
+    id: 'long-reply', role: 'assistant', content: '在这个窗口里调整字体和行距。\n\n'.repeat(45),
+    createdAt: '2026-04-05T12:09:00.000Z',
+  }]
+  await mockAppApis(page, { state })
+  await page.setViewportSize({ width: 1280, height: 960 })
+  await page.goto(appUrl)
+  await page.evaluate(() => { document.documentElement.dataset.sharedScrollPaint = 'true' })
+  const input = page.locator('.composer-input-row textarea').first()
+  const list = page.locator('.message-list').first()
+  const draft = '保留草稿\n'.repeat(10)
+  await input.fill(draft)
+  await expect.poll(async () => (await readRect(input)).height).toBeGreaterThan(120)
+  for (const [scale, spacing] of [[1, 1.35], [1.35, 1.35], [1, 1]] as const) {
+    await page.locator('#app-tab-settings').click()
+    await revealSettingsItem(page, 'typography')
+    await page.locator('#font-scale-range').fill(String(scale))
+    await page.locator('#line-height-range').fill(String(spacing))
+    const firstHeight = await input.evaluate(node => new Promise<number>((resolve, reject) => {
+      const deadline = performance.now() + 4000
+      const sample = () => {
+        if (node.clientWidth) resolve(node.getBoundingClientRect().height)
+        else if (performance.now() >= deadline) reject(new Error('Board did not become visible'))
+        else requestAnimationFrame(sample)
+      }
+      document.querySelector<HTMLElement>('#app-tab-ambience')!.click()
+      requestAnimationFrame(sample)
+    }))
+    await expect(input).toHaveValue(draft)
+    const heightError = (lines: number) => input.evaluate((node, count) => {
+      const css = getComputedStyle(node)
+      const target = Math.max(parseFloat(css.minHeight),
+        count * parseFloat(css.lineHeight) + parseFloat(css.paddingTop) + parseFloat(css.paddingBottom))
+      return Math.abs(node.getBoundingClientRect().height - target)
+    }, lines)
+    await expect.poll(() => heightError(8)).toBeLessThanOrEqual(1)
+    expect(firstHeight).toBe((await readRect(input)).height)
+    await input.fill('')
+    await expect.poll(() => heightError(1)).toBeLessThanOrEqual(1)
+    const start = (await readRect(list)).height
+    await input.fill('字')
+    await expect.poll(() => heightError(1)).toBeLessThanOrEqual(1)
+    await input.fill(draft)
+    await expect.poll(() => heightError(8)).toBeLessThanOrEqual(1)
+    expect((await readRect(list)).height).toBe(start)
+  }
+})
+
 test('sticky user prompts keep image attachments compact while reading the reply in both themes', async ({ page }) => {
   const state = createAttachmentPreviewState()
   state.settings.language = 'en'

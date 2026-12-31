@@ -15,6 +15,7 @@ import { isRemoteTabsHidden, resolveVisiblePaneTabIds, shouldSuppressRemoteCompl
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useReducer,
   useRef,
@@ -477,6 +478,7 @@ import {
 } from './components/repeat-loop'
 import { getAutoReadCardIdsForVisiblePanes, shouldMarkCardUnreadOnStreamDone } from './components/pane-read-state'
 import { clearFileTreeCacheForCard } from './components/tool-card-state'
+import { refreshBoardComposers } from './components/chat-composer-textarea'
 import { evictTextEditorModel, retargetTextEditorPaths } from './components/text-editor-model-cache'
 import { normalizeWorkspaceRoot as normalizeWorkspaceHistoryKey, isSameWorkspacePath, WORKSPACE_ENTRY_MOVED_EVENT, type WorkspaceEntryMovedDetail } from './workspace-entry-remap'
 import { setPendingEditorReveal } from './components/text-editor-reveal'
@@ -8235,6 +8237,18 @@ function App() {
       }),
     [applyAction],
   )
+
+  // Settings keeps the board mounted. ResizeObserver + rAF left the old
+  // draft height visible for a frame (158px instead of 211px after a line
+  // spacing change). Refresh on reveal, never on the keystroke path.
+  const previousTopTab = useRef(activeTab)
+  useLayoutEffect(() => {
+    const returning = previousTopTab.current !== 'ambience' && activeTab === 'ambience'
+    previousTopTab.current = activeTab
+    if (!returning) return
+    const board = document.getElementById('app-panel-ambience')
+    if (board) refreshBoardComposers(board)
+  }, [activeTab])
 
   useEffect(() => {
     if (activeTab === 'ambience') {

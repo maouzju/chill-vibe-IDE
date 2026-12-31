@@ -271,3 +271,30 @@ test('desktop growth stays in whole pixels even at a fractional one-line height 
     globalThis.window = original
   }
 })
+
+test('a hidden board preserves its last draft size and remeasures on return at the same width', () => {
+  const original = globalThis.window
+  const node = {
+    style: { height: '', maxHeight: '', overflowY: '' },
+    value: 'unchanged draft', clientWidth: 350, scrollHeight: 300,
+  }
+  const field = node as unknown as HTMLTextAreaElement
+  let lineHeight = '18px'
+  try {
+    globalThis.window = {
+      getComputedStyle: () => ({ minHeight: '32px', lineHeight, paddingTop: '7px', paddingBottom: '7px' }),
+    } as unknown as typeof window
+    assert.equal(syncComposerTextareaHeight(field), 126)
+    node.clientWidth = 0
+    node.scrollHeight = 0
+    lineHeight = '24px'
+    assert.equal(syncComposerTextareaHeight(field), 126)
+    assert.equal(node.style.height, '158px')
+    node.clientWidth = 350
+    node.scrollHeight = 300
+    assert.equal(syncComposerTextareaHeight(field), 168)
+    assert.equal(node.style.height, '206px')
+  } finally {
+    globalThis.window = original
+  }
+})

@@ -3,20 +3,18 @@ const readPixelValue = (value: string) => {
   return Number.isFinite(parsed) ? parsed : 0
 }
 
-type CachedTextareaLayout = {
+type TextareaMetrics = {
   minHeight: number
   maxHeight: number
   maxVisibleLines: number
 }
-
-const cachedTextareaLayouts = new WeakMap<HTMLTextAreaElement, CachedTextareaLayout>()
 
 type AppliedTextareaLayout = {
   alignGrowth: boolean
   growth: number
   value: string
   clientWidth: number
-  maxVisibleLines: number
+  metrics: TextareaMetrics | null
   maxHeightStyle: string
   heightStyle: string
   overflowY: 'auto' | 'hidden'
@@ -24,15 +22,10 @@ type AppliedTextareaLayout = {
 
 const appliedTextareaLayouts = new WeakMap<HTMLTextAreaElement, AppliedTextareaLayout>()
 
-const readCachedTextareaLayout = (
+const readTextareaMetrics = (
   node: HTMLTextAreaElement,
   maxVisibleLines: number,
 ) => {
-  const cached = cachedTextareaLayouts.get(node)
-  if (cached && cached.maxVisibleLines === maxVisibleLines) {
-    return cached
-  }
-
   const computed = window.getComputedStyle(node)
   const lineHeight = readPixelValue(computed.lineHeight)
   const paddingY = readPixelValue(computed.paddingTop) + readPixelValue(computed.paddingBottom)
@@ -42,14 +35,11 @@ const readCachedTextareaLayout = (
     0,
   )
   const maxHeight = Math.max(minHeight, lineHeight * maxVisibleLines + paddingY)
-  const next = {
+  return {
     minHeight,
     maxHeight,
     maxVisibleLines,
   }
-
-  cachedTextareaLayouts.set(node, next)
-  return next
 }
 
 export const getAutoSizedTextareaLayout = ({
@@ -80,23 +70,24 @@ export const syncComposerTextareaHeight = (
     return 0
   }
 
-  const maxVisibleLines = Math.max(options?.maxVisibleLines ?? 8, 1)
-  const { minHeight, maxHeight: limit } = readCachedTextareaLayout(node, maxVisibleLines)
-  // Blink rounded the field and its negative margin differently (854.15625 →
-  // 854.1484375 px), moving the transcript by half a pixel on the next key.
-  // Preserve the fractional baseline, including when the field reaches its cap.
-  const alignGrowth = options?.alignGrowth === true
-  const maxHeight = alignGrowth ? minHeight + Math.ceil(limit - minHeight) : limit
-  const currentValue = node.value
   const clientWidth = node.clientWidth
   const previous = appliedTextareaLayouts.get(node)
+  // Settings hides the board but retains its textareas. A zero-width reading
+  // cannot size a draft, and even the same width can return with a new font.
+  if (clientWidth === 0) {
+    if (previous) previous.metrics = null
+    return previous?.growth ?? 0
+  }
+  const maxVisibleLines = Math.max(options?.maxVisibleLines ?? 8, 1)
+  const alignGrowth = options?.alignGrowth === true
+  const currentValue = node.value
 
   if (
     previous &&
     previous.alignGrowth === alignGrowth &&
     previous.value === currentValue &&
     previous.clientWidth === clientWidth &&
-    previous.maxVisibleLines === maxVisibleLines &&
+    previous.metrics?.maxVisibleLines === maxVisibleLines &&
     node.style.maxHeight === previous.maxHeightStyle &&
     node.style.height === previous.heightStyle &&
     node.style.overflowY === previous.overflowY
@@ -104,6 +95,14 @@ export const syncComposerTextareaHeight = (
     return previous.growth
   }
 
+  const metrics = previous?.metrics?.maxVisibleLines === maxVisibleLines
+    ? previous.metrics
+    : readTextareaMetrics(node, maxVisibleLines)
+  const { minHeight, maxHeight: limit } = metrics
+  // Blink rounded the field and its negative margin differently (854.15625 →
+  // 854.1484375 px), moving the transcript by half a pixel on the next key.
+  // Preserve the fractional baseline, including when the field reaches its cap.
+  const maxHeight = alignGrowth ? minHeight + Math.ceil(limit - minHeight) : limit
   const nextMaxHeight = `${maxHeight}px`
   if (node.style.maxHeight !== nextMaxHeight) {
     node.style.maxHeight = nextMaxHeight
@@ -147,10 +146,30 @@ export const syncComposerTextareaHeight = (
     growth,
     value: currentValue,
     clientWidth,
-    maxVisibleLines,
+    metrics,
     maxHeightStyle: nextMaxHeight,
     heightStyle: nextHeight,
     overflowY: layout.overflowY,
   })
   return growth
+}
+
+export const syncComposerLayout = (node: HTMLTextAreaElement | null, transcript?: HTMLElement | null) => {
+  if (!node) return
+  const alignGrowth = node.ownerDocument.documentElement.hasAttribute('data-shared-scroll-paint')
+  const growth = syncComposerTextareaHeight(node, { alignGrowth })
+  if (!transcript || !alignGrowth) return
+  const value = growth > 0 ? `${growth}px` : ''
+  if (transcript.style.getPropertyValue('--composer-growth') !== value) {
+    transcript.style.setProperty('--composer-growth', value)
+  }
+}
+
+export const refreshBoardComposers = (board: HTMLElement) => {
+  for (const node of board.querySelectorAll<HTMLTextAreaElement>('textarea[data-composer-card-id]')) {
+    const prior = appliedTextareaLayouts.get(node)
+    if (prior) prior.metrics = null
+    const transcript = node.closest('.card-shell')?.querySelector<HTMLElement>(':scope > .message-transcript-shell')
+    syncComposerLayout(node, transcript)
+  }
 }

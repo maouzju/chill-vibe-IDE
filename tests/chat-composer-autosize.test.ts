@@ -234,3 +234,31 @@ test('chat composer skips DOM writes when autosize layout is already current', (
     globalWithWindow.window = originalWindow
   }
 })
+
+test('desktop growth stays in whole pixels even at a fractional one-line height and cap', () => {
+  const original = globalThis.window
+  const node = {
+    style: { height: '', maxHeight: '', overflowY: '' },
+    value: 'wrapped',
+    clientWidth: 400,
+    scrollHeight: 47,
+  }
+  const field = node as unknown as HTMLTextAreaElement
+  try {
+    globalThis.window = {
+      getComputedStyle: () => ({ minHeight: '30.4px', lineHeight: '18.56px', paddingTop: '4.8px', paddingBottom: '4.8px' }),
+    } as unknown as typeof window
+    assert.equal(syncComposerTextareaHeight(field, { alignGrowth: true }), 17)
+    assert.equal(node.style.height, '47.4px')
+    node.value = 'long'
+    node.scrollHeight = 301
+    assert.equal(syncComposerTextareaHeight(field, { alignGrowth: true }), 128)
+    assert.equal(node.style.height, '158.4px')
+    assert.equal(node.style.maxHeight, node.style.height)
+    assert.equal(node.style.overflowY, 'auto')
+    syncComposerTextareaHeight(field)
+    assert.equal(Number.parseFloat(node.style.height).toFixed(2), '158.08')
+  } finally {
+    globalThis.window = original
+  }
+})

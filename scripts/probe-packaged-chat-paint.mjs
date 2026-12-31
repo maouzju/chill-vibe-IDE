@@ -1,6 +1,6 @@
-// node --import tsx scripts/probe-packaged-chat-paint.mjs "<exe>" dark 40 [none|notice] [full|inset|workarea]
+// node --import tsx scripts/probe-packaged-chat-paint.mjs "<exe>" dark 40 [none|notice] [full|inset|workarea|wide]
 // Sample presented frames. A DOM assertion or a settled screenshot misses a dropped tile.
-// Use light and dark 36 none workarea --typing-only to isolate stationary transcripts.
+// Use light and dark 36 none workarea (or wide) --typing-only to isolate stationary transcripts.
 import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -10,8 +10,8 @@ import { createChatStreamStressState } from '../tests/chat-stream-performance-fi
 import { createHeadlessElectronRuntimeEnv, handleCliReminderDuringActions } from '../tests/electron-test-env.ts'
 
 const [exe, theme = 'dark', budget = '40', overlay = 'none', size = 'full'] = process.argv.slice(2)
-assert.ok(['full', 'inset', 'workarea'].includes(size))
-const workarea = size === 'workarea'
+assert.ok(['full', 'inset', 'workarea', 'wide'].includes(size))
+const workarea = size === 'workarea' || size === 'wide'
 const typingOnly = process.argv.includes('--typing-only')
 assert.ok(['none', 'notice'].includes(overlay))
 assert.ok(exe && ['dark', 'light'].includes(theme) && /^(default|[1-9]\d*)$/.test(budget))
@@ -25,7 +25,7 @@ const icon = (await readFile('build/icon.png')).toString('base64')
 for (const [i, column] of state.columns.entries()) {
   column.workspacePath = path.join(root, 'workspace-' + i)
   await mkdir(column.workspacePath)
-  if (workarea) column.width = [517, 610, 610, 660][i]
+  if (workarea) column.width = (size === 'wide' ? [350, 890, 690, 320] : [517, 610, 610, 660])[i]
   column.layout.tabs = column.layout.tabs.slice(0, workarea ? [4, 6, 5, 4][i] : 3)
   column.cards = Object.fromEntries(column.layout.tabs.map((id, index) => {
     const card = column.cards[id]
@@ -76,7 +76,8 @@ try {
   await handleCliReminderDuringActions(page)
   await app.evaluate(({ BrowserWindow }, mode) => {
     const win = BrowserWindow.getAllWindows()[0]
-    if (mode === 'workarea') win.setSize(1920, 1032)
+    if (mode === 'wide') win.setSize(1880, 1012)
+    else if (mode === 'workarea') win.setSize(1920, 1032)
     else if (mode === 'inset') win.setSize(1910, 1061)
     else win.setSize(1920, 1075)
   }, size)
@@ -128,7 +129,7 @@ try {
       const pixels = image.getBitmap()
       const { width, height } = image.getSize()
       if (probe.phase === 'warm') probe.reference = pixels
-      if (!probe.reference || width < 3800 || height < minHeight) return
+      if (!probe.reference || width < 3750 || height < minHeight) return
       const row = { phase: probe.phase }
       for (const { name, rect: [left, top, right, bottom] } of regions) {
         let changed = 0
@@ -147,14 +148,14 @@ try {
       probe.rows.push(row)
     })
     wc.invalidate()
-  }, { regions: boxes, dark: theme === 'dark', minHeight: workarea ? 2064 : 2100 })
+  }, { regions: boxes, dark: theme === 'dark', minHeight: size === 'wide' ? 2024 : workarea ? 2064 : 2100 })
   const phase = name => app.evaluate((_, value) => { globalThis.paintProbe.phase = value }, name)
   await page.waitForTimeout(500)
   const measure = () => panes.nth(1).evaluate(pane => {
     const list = pane.querySelector('.message-list')
     const field = pane.querySelector('textarea.control.textarea')
     return {
-      viewport: list.clientHeight,
+      viewport: list.getBoundingClientRect().height,
       range: list.scrollHeight - list.clientHeight,
       field: field.getBoundingClientRect().height,
       first: list.firstElementChild.getBoundingClientRect().top,
@@ -172,7 +173,7 @@ try {
   await client.detach()
   assert.ok((await input.inputValue()).includes('拼音'))
   await phase('typing')
-  for (let i = 0; i < 18; i++) {
+  for (let i = 0; i < (size === 'wide' ? 28 : 18); i++) {
     await page.keyboard.insertText('长句输入测试自动换行看看其他会话')
     await page.waitForTimeout(70)
   }
@@ -181,7 +182,7 @@ try {
   const multi = await measure()
   if (typingOnly) {
     assert.ok(multi.field > single.field + 50, 'composer must still grow')
-    assert.ok(Math.abs(multi.viewport - single.viewport) <= 1, 'wrapping resized the transcript scrollport')
+    assert.equal(multi.viewport, single.viewport, 'wrapping resized the transcript scrollport')
     assert.equal(multi.first, single.first, 'wrapping moved stationary messages')
     assert.ok(Math.abs(multi.range - single.range - (multi.field - single.field)) <= 2, 'lost scroll range')
     for (let n = 0; n < 5; n++) {

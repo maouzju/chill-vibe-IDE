@@ -12,6 +12,7 @@ type CachedTextareaLayout = {
 const cachedTextareaLayouts = new WeakMap<HTMLTextAreaElement, CachedTextareaLayout>()
 
 type AppliedTextareaLayout = {
+  alignGrowth: boolean
   growth: number
   value: string
   clientWidth: number
@@ -72,6 +73,7 @@ export const syncComposerTextareaHeight = (
   node: HTMLTextAreaElement | null,
   options?: {
     maxVisibleLines?: number
+    alignGrowth?: boolean
   },
 ) => {
   if (!node) {
@@ -79,13 +81,19 @@ export const syncComposerTextareaHeight = (
   }
 
   const maxVisibleLines = Math.max(options?.maxVisibleLines ?? 8, 1)
-  const { minHeight, maxHeight } = readCachedTextareaLayout(node, maxVisibleLines)
+  const { minHeight, maxHeight: limit } = readCachedTextareaLayout(node, maxVisibleLines)
+  // Blink rounded the field and its negative margin differently (854.15625 →
+  // 854.1484375 px), moving the transcript by half a pixel on the next key.
+  // Preserve the fractional baseline, including when the field reaches its cap.
+  const alignGrowth = options?.alignGrowth === true
+  const maxHeight = alignGrowth ? minHeight + Math.ceil(limit - minHeight) : limit
   const currentValue = node.value
   const clientWidth = node.clientWidth
   const previous = appliedTextareaLayouts.get(node)
 
   if (
     previous &&
+    previous.alignGrowth === alignGrowth &&
     previous.value === currentValue &&
     previous.clientWidth === clientWidth &&
     previous.maxVisibleLines === maxVisibleLines &&
@@ -113,10 +121,11 @@ export const syncComposerTextareaHeight = (
       : getAutoSizedTextareaLayout({
           scrollHeight: node.scrollHeight,
           minHeight,
-          maxHeight,
+          maxHeight: limit,
         })
 
-  const nextHeight = `${layout.height}px`
+  const growth = alignGrowth ? Math.ceil(layout.height - minHeight) : layout.height - minHeight
+  const nextHeight = `${alignGrowth ? minHeight + growth : layout.height}px`
   if (node.style.height !== nextHeight) {
     node.style.height = nextHeight
   }
@@ -124,8 +133,8 @@ export const syncComposerTextareaHeight = (
     node.style.overflowY = layout.overflowY
   }
 
-  const growth = layout.height - minHeight
   appliedTextareaLayouts.set(node, {
+    alignGrowth,
     growth,
     value: currentValue,
     clientWidth,

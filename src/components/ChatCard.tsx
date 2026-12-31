@@ -2113,9 +2113,10 @@ const ChatCardView = ({
 
     composerResizeFrameRef.current = window.requestAnimationFrame(() => {
       composerResizeFrameRef.current = null
-      const growth = syncComposerTextareaHeight(textareaRef.current)
+      const sharedPaint = document.documentElement.hasAttribute('data-shared-scroll-paint')
+      const growth = syncComposerTextareaHeight(textareaRef.current, { alignGrowth: sharedPaint })
       const transcript = messageListRef.current?.parentElement
-      if (!transcript || !document.documentElement.hasAttribute('data-shared-scroll-paint')) return
+      if (!transcript || !sharedPaint) return
       const value = growth > 0 ? `${growth}px` : ''
       if (transcript.style.getPropertyValue('--composer-growth') !== value) {
         transcript.style.setProperty('--composer-growth', value)

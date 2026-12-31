@@ -251,8 +251,17 @@ test('desktop growth stays in whole pixels even at a fractional one-line height 
     assert.equal(syncComposerTextareaHeight(field, { alignGrowth: true }), 17)
     assert.equal(node.style.height, '47.4px')
     node.value = 'long'
-    node.scrollHeight = 301
+    Object.defineProperty(node, 'scrollHeight', {
+      get: () => {
+        assert.equal(field.style.height, 'auto')
+        assert.equal(field.style.marginBottom, '17px', 'measurement must not collapse the previous row')
+        return 301
+      },
+      configurable: true,
+    })
     assert.equal(syncComposerTextareaHeight(field, { alignGrowth: true }), 128)
+    assert.equal(field.style.marginBottom, '')
+    Object.defineProperty(node, 'scrollHeight', { value: 301 })
     assert.equal(node.style.height, '158.4px')
     assert.equal(node.style.maxHeight, node.style.height)
     assert.equal(node.style.overflowY, 'auto')

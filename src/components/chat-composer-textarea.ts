@@ -113,13 +113,22 @@ export const syncComposerTextareaHeight = (
     node.style.height = 'auto'
   }
 
+  // Reading scrollHeight forces layout while height is auto. At 150% DPI that
+  // temporary collapse clamped the transcript's scrollTop before the next
+  // height was applied. Reserve the old growth only for this measurement.
+  const reserve = currentValue && alignGrowth && previous?.growth
+  const margin = node.style.marginBottom ?? ''
+  if (reserve) node.style.marginBottom = `${reserve}px`
+  const scrollHeight = currentValue ? node.scrollHeight : 0
+  if (reserve) node.style.marginBottom = margin
+
   // 空草稿不信 scrollHeight：瞬态布局（面板拖拽/隐藏期/拉伸对齐）可以让空
   // textarea 报出多行高度，而 (value, clientWidth) 记忆化会把这次误测永久锁住。
   const layout =
     currentValue === ''
       ? ({ height: minHeight, overflowY: 'hidden' } as const)
       : getAutoSizedTextareaLayout({
-          scrollHeight: node.scrollHeight,
+          scrollHeight,
           minHeight,
           maxHeight: limit,
         })

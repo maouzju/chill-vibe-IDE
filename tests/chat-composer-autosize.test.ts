@@ -62,12 +62,13 @@ test('chat composer shrinks back to its minimum height after multiline content i
   } as unknown as Window & typeof globalThis
 
   try {
-    syncComposerTextareaHeight(fakeNode)
+    assert.equal(syncComposerTextareaHeight(fakeNode), 86)
+    assert.equal(syncComposerTextareaHeight(fakeNode), 86, 'cached drafts retain their scroll allowance')
     assert.equal(fakeNode.style.height, '118px')
 
     scrollHeight = 32
     fakeNode.value = ''
-    syncComposerTextareaHeight(fakeNode)
+    assert.equal(syncComposerTextareaHeight(fakeNode), 0)
 
     assert.equal(fakeNode.style.height, '32px')
     assert.equal(fakeNode.style.overflowY, 'hidden')

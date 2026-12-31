@@ -2113,7 +2113,13 @@ const ChatCardView = ({
 
     composerResizeFrameRef.current = window.requestAnimationFrame(() => {
       composerResizeFrameRef.current = null
-      syncComposerTextareaHeight(textareaRef.current)
+      const growth = syncComposerTextareaHeight(textareaRef.current)
+      const transcript = messageListRef.current?.parentElement
+      if (!transcript || !document.documentElement.hasAttribute('data-shared-scroll-paint')) return
+      const value = growth > 0 ? `${growth}px` : ''
+      if (transcript.style.getPropertyValue('--composer-growth') !== value) {
+        transcript.style.setProperty('--composer-growth', value)
+      }
     })
   }, [])
   const syncDraftDerivedState = useCallback((nextValue: string) => {

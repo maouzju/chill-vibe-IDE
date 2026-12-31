@@ -12,6 +12,7 @@ type CachedTextareaLayout = {
 const cachedTextareaLayouts = new WeakMap<HTMLTextAreaElement, CachedTextareaLayout>()
 
 type AppliedTextareaLayout = {
+  growth: number
   value: string
   clientWidth: number
   maxVisibleLines: number
@@ -74,7 +75,7 @@ export const syncComposerTextareaHeight = (
   },
 ) => {
   if (!node) {
-    return
+    return 0
   }
 
   const maxVisibleLines = Math.max(options?.maxVisibleLines ?? 8, 1)
@@ -92,7 +93,7 @@ export const syncComposerTextareaHeight = (
     node.style.height === previous.heightStyle &&
     node.style.overflowY === previous.overflowY
   ) {
-    return
+    return previous.growth
   }
 
   const nextMaxHeight = `${maxHeight}px`
@@ -123,7 +124,9 @@ export const syncComposerTextareaHeight = (
     node.style.overflowY = layout.overflowY
   }
 
+  const growth = layout.height - minHeight
   appliedTextareaLayouts.set(node, {
+    growth,
     value: currentValue,
     clientWidth,
     maxVisibleLines,
@@ -131,4 +134,5 @@ export const syncComposerTextareaHeight = (
     heightStyle: nextHeight,
     overflowY: layout.overflowY,
   })
+  return growth
 }

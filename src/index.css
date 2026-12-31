@@ -11365,7 +11365,8 @@ body.is-col-resizing .column-resize-handle::after {
 }
 
 .message-list {
-  gap: 0.3rem;
+  --message-row-gap: 0.3rem;
+  gap: var(--message-row-gap);
 }
 
 .message-user {
@@ -16085,6 +16086,43 @@ body.is-pane-resizing .split-resize-handle::before {
    Use the existing themed scrollbar and put the caret above sibling buttons,
    so typing cannot merge those controls with unrelated panes. */
 :root[data-shared-scroll-paint] {
+  /* 2026-12-31: Blink shifted stationary text by 1px on the first wrap
+     even with a stable scrollport. Keep native anchoring when reading. */
+  & .card-shell:has(.composer-input-row > textarea:focus) .message-list {
+    overflow-anchor: none;
+  }
+
+  /* Resizing the clip or scroller invalidated the entire column. Keep both
+     stable and reserve equal space at the scroll end and scrollbar track. */
+  & .message-transcript-shell:has(> .message-list:not(.is-empty-state)) {
+    --draft-inset: var(--composer-growth, 0px);
+    margin-bottom: calc(-1 * var(--draft-inset));
+    z-index: -1;
+
+    &::after {
+      content: '';
+      position: absolute;
+      inset: auto 1px 0;
+      height: var(--draft-inset);
+      background: var(--panel-strong);
+      z-index: 4;
+    }
+
+    & > .message-list {
+      scroll-padding-bottom: var(--draft-inset);
+
+      &::-webkit-scrollbar-track {
+        margin-bottom: var(--draft-inset);
+      }
+
+      &::after {
+        content: '';
+        flex: 0 0 var(--draft-inset);
+        margin-top: calc(-1 * var(--message-row-gap));
+      }
+    }
+  }
+
   & .message-list,
   & .composer-input-row > textarea {
     scrollbar-width: auto;

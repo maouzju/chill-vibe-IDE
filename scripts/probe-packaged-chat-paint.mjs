@@ -1,5 +1,6 @@
 // node --import tsx scripts/probe-packaged-chat-paint.mjs "<exe>" dark 40 [none|notice] [full|inset|workarea]
 // Sample presented frames. A DOM assertion or a settled screenshot misses a dropped tile.
+// Use light and dark 36 none workarea --typing-only to isolate stationary transcripts.
 import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -11,6 +12,7 @@ import { createHeadlessElectronRuntimeEnv, handleCliReminderDuringActions } from
 const [exe, theme = 'dark', budget = '40', overlay = 'none', size = 'full'] = process.argv.slice(2)
 assert.ok(['full', 'inset', 'workarea'].includes(size))
 const workarea = size === 'workarea'
+const typingOnly = process.argv.includes('--typing-only')
 assert.ok(['none', 'notice'].includes(overlay))
 assert.ok(exe && ['dark', 'light'].includes(theme) && /^(default|[1-9]\d*)$/.test(budget))
 const root = await mkdtemp(path.join(tmpdir(), 'cv-paint-'))
@@ -148,6 +150,17 @@ try {
   }, { regions: boxes, dark: theme === 'dark', minHeight: workarea ? 2064 : 2100 })
   const phase = name => app.evaluate((_, value) => { globalThis.paintProbe.phase = value }, name)
   await page.waitForTimeout(500)
+  const measure = () => panes.nth(1).evaluate(pane => {
+    const list = pane.querySelector('.message-list')
+    const field = pane.querySelector('textarea.control.textarea')
+    return {
+      viewport: list.clientHeight,
+      range: list.scrollHeight - list.clientHeight,
+      field: field.getBoundingClientRect().height,
+      first: list.firstElementChild.getBoundingClientRect().top,
+    }
+  })
+  const single = await measure()
   await phase('single')
   await page.keyboard.type('typing test', { delay: 45 })
   const client = await page.context().newCDPSession(page)
@@ -165,9 +178,22 @@ try {
   }
   assert.ok(await input.evaluate(el => el.scrollHeight > el.clientHeight))
   await page.waitForTimeout(1400)
+  const multi = await measure()
+  if (typingOnly) {
+    assert.ok(multi.field > single.field + 50, 'composer must still grow')
+    assert.ok(Math.abs(multi.viewport - single.viewport) <= 1, 'wrapping resized the transcript scrollport')
+    assert.equal(multi.first, single.first, 'wrapping moved stationary messages')
+    assert.ok(Math.abs(multi.range - single.range - (multi.field - single.field)) <= 2, 'lost scroll range')
+    for (let n = 0; n < 5; n++) {
+      await page.keyboard.press('Shift+Home')
+      await page.keyboard.press('Backspace')
+    }
+  }
   await input.fill('保留这行草稿')
   await page.waitForTimeout(500)
-  for (const i of [0, lastPane]) {
+  if (typingOnly) assert.deepEqual(await measure(), single, 'shrinking failed to restore transcript geometry')
+  const switches = typingOnly ? [] : [0, lastPane]
+  for (const i of switches) {
     await phase('switch-' + i)
     for (const index of [2, 1, 2, 0]) {
       await panes.nth(i).locator('.pane-tab').nth(index).click()
@@ -188,7 +214,7 @@ try {
   }
   assert.ok(rows.some(row => row.phase === 'control' && row.ink === 0), 'Hidden draft was not detected')
   const failures = []
-  for (const stage of ['single', 'typing', 'switch-0', 'switch-' + lastPane]) {
+  for (const stage of ['single', 'typing', ...switches.map(i => 'switch-' + i)]) {
     const samples = rows.filter(r => r.phase === stage)
     assert.ok(samples.length >= (stage === 'typing' ? 15 : 2), 'Insufficient frames: ' + stage)
     for (const { name } of boxes) {

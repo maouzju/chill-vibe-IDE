@@ -352,10 +352,11 @@ for (const theme of ['dark', 'light'] as const) {
       node.dispatchEvent(new WheelEvent('wheel', { bubbles: true, ctrlKey: true, deltaY: -100 }))
       node.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaX: 100, deltaY: -2 }))
       const nested = document.createElement('div')
-      nested.style.cssText = 'position:absolute;height:40px;overflow:auto'
+      nested.style.cssText = 'position:absolute;width:80px;height:40px;overflow:auto'
       nested.innerHTML = '<div style="height:300px"></div>'
       node.append(nested)
       nested.scrollTop = 100
+      if (nested.scrollTop !== 100) throw new Error('Nested fixture must be able to scroll up')
       nested.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -50 }))
       nested.remove()
     })

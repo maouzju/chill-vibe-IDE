@@ -27,6 +27,7 @@ const root = await mkdtemp(path.join(tmpdir(), 'cv-paint-'))
 const profile = path.join(root, 'profile')
 const state = createChatStreamStressState(root)
 state.settings.theme = theme
+if (durations) state.settings.language = 'zh-CN'
 if (fractional) state.settings.fontScale = 1.15
 if (workarea) state.columns.length = 4
 const lastPane = state.columns.length - 1
@@ -52,7 +53,7 @@ for (const [i, column] of state.columns.entries()) {
         { ...prompt, id: id + '-prompt-' + n },
         // A typography change can leave the previous prompt fully on screen.
         // Keep the final turn taller than the viewport for the pin control.
-        { ...reply, id: id + '-reply-' + n, content: retune && n === 29 ? '执行检查中。\n\n'.repeat(26) : '执行检查中。' },
+        { ...reply, id: id + '-reply-' + n, content: (retune || durations) && n === 29 ? '执行检查中。\n\n'.repeat(durations ? 64 : 26) : '执行检查中。' },
         ...Array.from({ length: 4 }, (_, j) => {
           const itemId = id + '-cmd-' + n + '-' + j
           return {
@@ -100,6 +101,7 @@ try {
   const panes = page.locator('.pane-view')
   const input = panes.nth(typingPane).locator('textarea.control.textarea')
   await page.waitForFunction(count => document.querySelectorAll('.message-sticky-overlay').length === count, state.columns.length)
+  if (durations) assert.equal(await panes.nth(typingPane).locator('.message-run-duration').innerText(), '已运行 3分钟24秒')
   if (workarea) await panes.nth(2).locator('.structured-command-group').last().waitFor()
   // A real update check completing during capture changes two panes. Use a
   // stable notice in the isolated profile to exercise the extra surface.
@@ -136,6 +138,10 @@ try {
   await input.click()
   await page.keyboard.press('Control+End')
   await page.waitForTimeout(400)
+  // Enabling LayerTree itself triggers a full-window paint. Do that before
+  // warming the reference so it cannot be counted as an input frame.
+  const paint = durations ? await page.context().newCDPSession(page) : null
+  await paint?.send('LayerTree.enable')
   const boxes = await panes.evaluateAll((nodes, { active, durations }) => nodes.flatMap((pane, i) => {
     const pin = pane.querySelector('.message-sticky-overlay').getBoundingClientRect()
     const list = pane.querySelector('.message-list').getBoundingClientRect()
@@ -205,14 +211,7 @@ try {
     }
   })
   const single = await measure()
-  if (durations) {
-    // A height query can remove and reattach the pin during layout, with
-    // identical DOM and final pixels. Check repeated invalidations as well.
-    const paint = await page.context().newCDPSession(page)
-    const clips = []
-    paint.on('LayerTree.layerPainted', ({ clip }) => clips.push(clip))
-    await paint.send('LayerTree.enable')
-    await page.waitForTimeout(350)
+  if (paint) {
     await phase('empty')
     for (let j = 0; j < 3; j++) {
       await input.fill('')
@@ -223,10 +222,13 @@ try {
     await input.fill('保留这行草稿')
     await page.waitForTimeout(400)
     assert.deepEqual(await measure(), single)
-    clips.length = 0
+    // A height query can remove and reattach the pin during layout, with
+    // identical DOM and final pixels. Check repeated invalidations as well.
+    const clips = []
+    paint.on('LayerTree.layerPainted', ({ clip }) => clips.push(clip))
     await page.keyboard.type('abcd', { delay: 120 })
     await page.waitForTimeout(200)
-    await paint.detach()
+    paint.removeAllListeners('LayerTree.layerPainted')
     assert.ok(clips.length >= 2, 'Missing key paint samples')
     const pin = boxes.find(b => b.name === typingPane + '-pin').rect
     const time = boxes.find(b => b.name === typingPane + '-time').rect
@@ -301,6 +303,7 @@ try {
     BrowserWindow.getAllWindows()[0].webContents.endFrameSubscription()
     return globalThis.paintProbe.rows
   })
+  await paint?.detach()
   for (const { name } of boxes) {
     assert.ok(rows.some(r => r.phase === 'control' && r[name] > 50), 'Invalid control: ' + name)
   }

@@ -1,3 +1,5 @@
+更新（2027-01-01）[项目默认接口](../project-codex-accounts/requirements.md)可为新卡预选接口。独立 Codex 账号被移除时停止并提示用户重新选，避免回落到另一账号。
+
 # 单个会话切换接口（供应商配置）— Requirements
 
 ## 背景

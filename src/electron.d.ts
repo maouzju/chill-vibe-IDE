@@ -146,10 +146,10 @@ declare global {
       captureRendererCrash?: (request: RendererCrashCaptureRequest) => Promise<RecentCrashRecovery | null>
       dismissRecentCrashRecovery?: () => Promise<void>
       fetchProviders?: () => Promise<ProviderStatus[]>
-      readCodexQuota?: () => Promise<CodexQuota>
-      providerLoginStatus?: (provider: Provider) => Promise<ProviderLoginStatus>
-      startProviderLogin?: (provider: Provider) => Promise<ProviderLoginRun>
-      cancelProviderLogin?: (provider: Provider, startedAt: string) => Promise<ProviderLoginRun>
+      readCodexQuota?: (accountId?: string) => Promise<CodexQuota>
+      providerLoginStatus?: (provider: Provider, accountId?: string) => Promise<ProviderLoginStatus>
+      startProviderLogin?: (provider: Provider, accountId?: string) => Promise<ProviderLoginRun>
+      cancelProviderLogin?: (provider: Provider, startedAt: string, accountId?: string) => Promise<ProviderLoginRun>
       fetchCodexManagementPolicy?: () => Promise<{
         supported: boolean
         allowedSandboxModes: Array<'read-only' | 'workspace-write' | 'danger-full-access'>

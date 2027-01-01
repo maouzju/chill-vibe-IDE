@@ -2778,6 +2778,8 @@ button.idle-archive-row:focus-visible {
 }
 
 .provider-account-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
   display: grid;
   gap: 0.15rem;
   font-size: 0.88rem;
@@ -20758,6 +20760,27 @@ body.is-col-resizing .automation-board-lane-resize-handle::after {
   overflow-wrap: anywhere;
   accent-color: var(--accent);
 }
+.project-tabs { display: flex; gap: 18px; margin: 0 0 18px; border-bottom: 1px solid var(--line); }
+.project-schedules .project-tabs button[role=tab] {
+  color: var(--ink-2); background: none; border: none; border-radius: 0;
+  border-bottom: 2px solid transparent; padding: 0 2px 10px; cursor: pointer;
+}
+.project-schedules .project-tabs button[role=tab]:hover { color: var(--ink-1); }
+.project-schedules .project-tabs button[aria-selected=true] {
+  border-bottom-color: var(--accent); font-weight: 600; color: var(--ink-1);
+}
+.project-profiles:last-child { border: none; margin-bottom: 0; padding-bottom: 0; }
+.project-schedules h3 { margin: 0 0 12px; font-size: 15px; }
+.project-profiles { border-bottom: 1px solid var(--line); padding-bottom: 16px; margin-bottom: 18px; }
+.project-schedules .project-profiles label {
+  display: grid;
+  grid-template-columns: minmax(5em, 30%) minmax(0, 1fr);
+  gap: 10px;
+  align-items: center;
+  margin-bottom: 10px;
+}
+.project-profiles select { min-width: 0; width: 100%; text-overflow: ellipsis; }
+.project-profiles select:hover:enabled { border-color: var(--accent); }
 .project-schedules::backdrop { background: rgb(0 0 0 / 38%); }
 .project-schedules header, .project-schedules footer, .schedule-row, .schedule-days {
   display: flex; align-items: center; gap: 8px;

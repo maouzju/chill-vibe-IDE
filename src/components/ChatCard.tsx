@@ -1,3 +1,5 @@
+import { projectChatSettings, projectPreferencesFor } from '../../shared/codex-chat-settings'
+import { isCodexAccount } from '../../shared/schema'
 import { ModelQuota } from './ModelQuota'
 import { canInterpretAssistantMarkers, splitReplySuggestion } from '../../shared/assistant-control-markers'
 import { engineText, reflectionCopy } from '../../shared/i18n'
@@ -601,12 +603,13 @@ const getModelOptionIcon = (option: ModelOption): ReactNode => {
   return <GptIcon className="model-option-icon" aria-hidden="true" />
 }
 
-const SessionToggle = ({ label, hint, className, text, value, globalValue, onChange }: {
+const SessionToggle = ({ label, hint, className, text, value, globalValue, project, onChange }: {
   label: string
   hint: string
   className: string
   text: ReturnType<typeof getLocaleText>
   value: boolean | undefined
+  project?: boolean
   globalValue: boolean
   onChange: (next: boolean | undefined) => void
 }) => (
@@ -620,7 +623,7 @@ const SessionToggle = ({ label, hint, className, text, value, globalValue, onCha
         onChange(selected === 'global' ? undefined : selected === 'true')
       }}
     >
-      <option value="global">{text.sessionFastGlobal(globalValue)}</option>
+      <option value="global">{project ? text.sessionFollowProject(globalValue) : text.sessionFastGlobal(globalValue)}</option>
       <option value="true">{text.sessionFastOn}</option>
       <option value="false">{text.sessionFastOff}</option>
     </select>
@@ -1652,7 +1655,7 @@ const ChatCardView = ({
   language,
   systemPrompt,
   modelPromptRules = [],
-  codexChatSettings = defaultCodexChatSettings,
+  codexChatSettings: baseChatSettings = defaultCodexChatSettings,
   crossProviderSkillReuseEnabled,
   musicAlbumCoverEnabled,
   weatherCity,
@@ -1711,6 +1714,8 @@ const ChatCardView = ({
   onOpenChildTab,
   onReturnToParent,
 }: ChatCardProps) => {
+  const localDefaults = projectPreferencesFor(baseChatSettings, workspacePath)
+  const codexChatSettings = useMemo(() => projectChatSettings(baseChatSettings, workspacePath), [baseChatSettings, workspacePath])
   const text = useMemo(() => getLocaleText(language), [language])
   const localSlashCommands = useMemo(() => getLocalSlashCommands(language), [language])
   const localSlashCommandsRef = useRef(localSlashCommands)
@@ -4091,11 +4096,14 @@ const ChatCardView = ({
           // 与 getCardPinnedProviderProfile 同口径：没密钥的配置钉了也会回落全局，干脆不列。
           (profile) => profile.authMode === 'cli-login' || profile.apiKey.trim(),
         )
-  const showCardProfilePicker = cardProviderProfiles.length >= 2
+  const showCardProfilePicker = cardProviderProfiles.length >= 2 || Boolean(card.profileId) || cardProviderProfiles.some(p => isCodexAccount(p.id))
   const pinnedCardProfile = card.profileId
     ? cardProviderProfiles.find((profile) => profile.id === card.profileId)
     : undefined
   const activeProviderProfileId = modelPickerCustomization?.providerProfiles?.[effectiveProvider]?.activeProfileId ?? ''
+  const selectedCodexId = effectiveProvider === 'codex' && card.profileId
+    ? card.profileId : modelPickerCustomization?.codexRouting
+      ? modelPickerCustomization.providerProfiles?.codex.activeProfileId : undefined
   const getProviderProfileLabel = (profile: { name: string; baseUrl: string }) => {
     const name = profile.name.trim()
     if (name) return name
@@ -5106,7 +5114,9 @@ const ChatCardView = ({
                     }
               }
             >
-              <ModelQuota english={language === 'en'} onResize={updateModelMenuPosition} />
+              <ModelQuota english={language === 'en'} onResize={updateModelMenuPosition}
+                accountId={isCodexAccount(selectedCodexId) ? selectedCodexId : undefined}
+                key={selectedCodexId} />
               {selectOptions.map((option) => {
                 const value = `${option.provider}:${option.model}`
                 const label = getModelOptionLabel(option)
@@ -5138,7 +5148,7 @@ const ChatCardView = ({
                     ) },
                     ...cardProviderProfiles.map((profile) => ({ id: profile.id, label: getProviderProfileLabel(profile), detail: '' })),
                   ].map((entry) => {
-                    const selected = (pinnedCardProfile?.id ?? '') === entry.id
+                    const selected = (card.profileId ?? '') === entry.id
                     return (
                       <button
                         key={`profile:${entry.id}`}
@@ -5888,6 +5898,7 @@ const ChatCardView = ({
                               hint={text.sessionFastHint}
                               className="session-fast-select"
                               text={text}
+                              project={localDefaults?.codexFastMode !== undefined}
                               value={card.codexFastMode}
                               globalValue={codexChatSettings.codexFastMode}
                               onChange={next => {
@@ -5904,6 +5915,7 @@ const ChatCardView = ({
                               hint={text.replyHint}
                               className="session-reply-select"
                               text={text}
+                              project={localDefaults?.replySuggestions !== undefined}
                               value={card.replySuggestions}
                               globalValue={codexChatSettings.replySuggestions ?? true}
                               onChange={replySuggestions => onPatchCard({ replySuggestions })}

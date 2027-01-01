@@ -1,3 +1,4 @@
+import { accountHome } from './codex-accounts.js'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -19,6 +20,7 @@ export type SessionForkPoint = {
 }
 
 export type ForkProviderSessionOptions = {
+  accountId?: string
   provider: 'claude' | 'codex' | 'gemini'
   workspacePath: string
   sessionId: string
@@ -745,9 +747,10 @@ export const findClaudeSessionFile = (sessionId: string) => {
   return null
 }
 
-export const findCodexRolloutFile = (sessionId: string) => {
-  for (const homeDir of resolveHomeDirs()) {
-    const sessionsDir = path.join(homeDir, '.codex', 'sessions')
+export const findCodexRolloutFile = (sessionId: string, codexHome?: string) => {
+  const roots = codexHome ? [codexHome] : resolveHomeDirs().map(home => path.join(home, '.codex'))
+  for (const root of roots) {
+    const sessionsDir = path.join(root, 'sessions')
     for (const yearDir of listSubdirectories(sessionsDir)) {
       for (const monthDir of listSubdirectories(yearDir)) {
         for (const dayDir of listSubdirectories(monthDir)) {
@@ -894,7 +897,7 @@ export const forkProviderSession = async (
     }
 
     const sourcePath = (dependencies.findCodexRolloutFile ?? findCodexRolloutFile)(
-      options.sessionId,
+      options.sessionId, accountHome('codex', options.accountId),
     )
     if (!sourcePath) {
       return null

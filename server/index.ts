@@ -1052,7 +1052,7 @@ app.post('/api/chat/native-turn-completion', async (request, response) => {
 
   // Fail-open by contract: 'unknown' keeps the caller on the existing resume
   // path, so this endpoint never returns an error for lookup failures.
-  const completion = await getNativeTurnCompletion(parsed.data.provider, parsed.data.sessionId)
+  const completion = await getNativeTurnCompletion(parsed.data.provider, parsed.data.sessionId, parsed.data.accountId)
   response.json({ completion })
 })
 

@@ -1,6 +1,6 @@
 import { getCardPinnedProviderProfile, getModelBoundProviderProfile } from './default-state.js'
 import { parseLocalModelToken } from './models.js'
-import { isCliRoutingEnabledFor, type AppSettings, type Provider, type ProviderProfile } from './schema.js'
+import { isCodexAccount, isCliRoutingEnabledFor, type AppSettings, type Provider, type ProviderProfile } from './schema.js'
 
 // 单个会话接口自动切换（docs/specs/provider-profile-failover）。
 // 症状（2026-12-05 用户需求）：某家中转站长时间抽风时，卡片无限兜底续传一直打在同一个坏接口上；
@@ -19,7 +19,7 @@ export const getProviderFailoverChain = (settings: AppSettings, provider: Provid
     ...(active ? [active] : []),
     ...collection.profiles.filter((profile) => profile.failover === true && profile.id !== active?.id),
   ]
-  return chain.filter(isUsableProfile)
+  return chain.filter(profile => !isCodexAccount(profile.id) && isUsableProfile(profile))
 }
 
 /** 某个非启用且可用的备用配置在当前摆放顺序里的优先级序号（1 起）；不在备用名单返回 null。 */
@@ -54,6 +54,7 @@ export const resolveCardFailoverTarget = (
     return null
   }
 
+  if (isCodexAccount(card.profileId || settings.providerProfiles[provider].activeProfileId)) return null
   const chain = getProviderFailoverChain(settings, provider)
   if (chain.length < 2) {
     return null

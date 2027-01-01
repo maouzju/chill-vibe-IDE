@@ -1,3 +1,4 @@
+import { projectProfileId } from '../../shared/default-state'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { dispatchCliMissing, getCliMissingCopy } from '../cli-missing-prompt'
@@ -247,6 +248,7 @@ export function BrainstormCard({
       const response = await requestChat({
         provider,
         ...buildCodexChatRequestOverrides(provider, codexChatSettings),
+        profileId: projectProfileId(codexChatSettings, workspacePath, provider),
         workspacePath,
         model,
         reasoningEffort: latestCardRef.current.reasoningEffort,

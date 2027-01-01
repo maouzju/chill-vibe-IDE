@@ -17,6 +17,7 @@ export const localModelHarnessSchema = z.enum(['codex', 'claude'])
 export type Provider = z.infer<typeof providerSchema>
 
 export const providerLoginStateSchema = z.object({
+  accountHint: z.string().optional(),
   provider: providerSchema,
   supported: z.boolean(),
   loggedIn: z.boolean(),
@@ -525,6 +526,10 @@ export const modelReasoningEffortsSchema = z.object({
 })
 export type ModelReasoningEfforts = z.infer<typeof modelReasoningEffortsSchema>
 
+// Reserved IDs survive export/restore and deletion. A missing membership must never fall back to the host login.
+export const isCodexAccount = (id?: string | null) => Boolean(id?.startsWith('codex-account-'))
+export const codexAccountSchema = z.string().regex(/^codex-account-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/)
+
 export const providerProfileSchema = z.object({
   id: z.string().min(1),
   name: z.string().default(''),
@@ -1019,6 +1024,14 @@ export const projectScheduleSchema = z.object({
 export type ProjectSchedule = z.infer<typeof projectScheduleSchema>
 
 export const appSettingsSchema = z.object({
+  projectPreferences: z.array(z.object({
+    path: z.string().trim().min(1),
+    codexFastMode: z.boolean().optional(),
+    replySuggestions: z.boolean().optional(),
+  })).optional(),
+  projectProfiles: z.array(z.object({
+    path: z.string().trim().min(1), provider: providerSchema, profileId: z.string().trim().min(1),
+  })).optional(),
   projectSchedules: z.array(projectScheduleSchema).optional(),
   defaultAdminAccess: z.boolean().default(false),
   // 开 = 卡上换模型 / 拧档位只管那一张，新会话一律用设置里的默认（SPEC pin-new-session-defaults）。
@@ -2082,6 +2095,7 @@ export type WorkspaceSessionMirror = z.infer<typeof workspaceSessionMirrorSchema
 // response means "no native fork was possible" and the renderer falls back to
 // the seeded-transcript replay path.
 export const forkSessionRequestSchema = z.object({
+  accountId: codexAccountSchema.optional(),
   provider: providerSchema,
   workspacePath: z.string().min(1),
   sessionId: z.string().min(1),
@@ -2104,6 +2118,7 @@ export type ForkSessionResponse = z.infer<typeof forkSessionResponseSchema>
 // Claude is supported for now; other providers report 'unknown' (fail-open,
 // caller keeps the existing resume behavior).
 export const nativeTurnCompletionRequestSchema = z.object({
+  accountId: codexAccountSchema.optional(),
   provider: providerSchema,
   sessionId: z.string().min(1),
 })

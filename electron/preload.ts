@@ -145,13 +145,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
   dismissRecentCrashRecovery: () =>
     ipcRenderer.invoke('desktop:dismiss-recent-crash-recovery'),
   fetchProviders: () => ipcRenderer.invoke('desktop:fetch-providers'),
-  readCodexQuota: () => ipcRenderer.invoke('desktop:codex-quota'),
-  providerLoginStatus: (provider: 'claude' | 'codex' | 'gemini') =>
-    ipcRenderer.invoke('desktop:provider-login-status', provider),
-  startProviderLogin: (provider: 'claude' | 'codex' | 'gemini') =>
-    ipcRenderer.invoke('desktop:start-provider-login', provider),
-  cancelProviderLogin: (provider: 'claude' | 'codex' | 'gemini', startedAt: string) =>
-    ipcRenderer.invoke('desktop:cancel-provider-login', provider, startedAt),
+  readCodexQuota: (accountId?: string) => ipcRenderer.invoke('desktop:codex-quota', accountId),
+  providerLoginStatus: (provider: 'claude' | 'codex' | 'gemini', accountId?: string) =>
+    ipcRenderer.invoke('desktop:provider-login-status', provider, accountId),
+  startProviderLogin: (provider: 'claude' | 'codex' | 'gemini', accountId?: string) =>
+    ipcRenderer.invoke('desktop:start-provider-login', provider, accountId),
+  cancelProviderLogin: (provider: 'claude' | 'codex' | 'gemini', startedAt: string, accountId?: string) =>
+    ipcRenderer.invoke('desktop:cancel-provider-login', provider, startedAt, accountId),
   fetchCodexManagementPolicy: () => ipcRenderer.invoke('desktop:fetch-codex-management-policy'),
   importCcSwitchRouting: (request: unknown) =>
     ipcRenderer.invoke('desktop:import-cc-switch-routing', request),

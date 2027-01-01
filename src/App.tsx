@@ -54,7 +54,7 @@ import {
   titleFromPrompt,
 } from '../shared/default-state'
 import { attachImagesToMessageMeta } from '../shared/chat-attachments'
-import { buildCodexChatRequestOverrides, resolveReplySuggestions } from '../shared/codex-chat-settings'
+import { buildCodexChatRequestOverrides, resolveReplySuggestions, projectChatSettings, projectPreferencesFor } from '../shared/codex-chat-settings'
 import { createCodexAgentStatusSnapshotActivity } from './codex-agent-status-slash'
 import { formatLocalizedDateTime, getLocaleText, getProviderLabel } from '../shared/i18n'
 import {
@@ -181,7 +181,7 @@ import type {
   TopTabName,
   WakeTimerMode,
 } from '../shared/schema'
-import { isCliLoginProfile, isCliRoutingEnabledFor, setProviderRouting } from '../shared/schema'
+import { isCodexAccount, isCliLoginProfile, isCliRoutingEnabledFor, setProviderRouting } from '../shared/schema'
 import { describeProfileRelayHealth, resolveTurnRelay } from '../shared/relay-health'
 import {
   getProviderFailoverBackupRank,
@@ -495,7 +495,7 @@ import {
 import { withoutRouteSessionSyncCursor } from './route-session-sync'
 import { buildArchiveRecallSnapshot } from './archive-recall'
 import { getOnboardingText, getPanelText, getResilientProxyText, getTopTabText } from './app-panel-text'
-import { ProviderAccount } from './components/ProviderAccount'
+import { LinkedCodexAccount, ProviderAccount } from './components/ProviderAccount'
 import { useProviderLogin } from './use-provider-login'
 import { AppButton } from './components/AppButton'
 import { ConfidentCloseNotice } from './components/ConfidentCloseNotice'
@@ -1038,6 +1038,8 @@ function App() {
   const codexChatSettings = useMemo(
     () => ({
       codexPersonality: appState.settings.codexPersonality,
+      projectProfiles: appState.settings.projectProfiles,
+      projectPreferences: appState.settings.projectPreferences,
       codexFastMode: appState.settings.codexFastMode,
       replySuggestions: appState.settings.replySuggestions,
       computerUseEnabled: appState.settings.computerUseEnabled,
@@ -1064,6 +1066,8 @@ function App() {
       appState.settings.agentOutsideWorkspaceWriteEnabled,
       appState.settings.codexDestructiveCommandProtectionEnabled,
       appState.settings.attackPatternProtectionEnabled,
+      appState.settings.projectProfiles,
+      appState.settings.projectPreferences,
       appState.settings.codexFastMode,
       appState.settings.replySuggestions,
       appState.settings.computerUseEnabled,
@@ -1076,13 +1080,22 @@ function App() {
     ],
   )
   const panelText = useMemo(() => getPanelText(appState.settings.language), [appState.settings.language])
+  const sessionAccount = (card: Pick<ChatCard, 'provider' | 'profileId'>) => {
+    if (card.provider !== 'codex') return undefined
+    const settings = appStateRef.current.settings
+    const id = card.profileId || (isCliRoutingEnabledFor(settings, 'codex') ? settings.providerProfiles.codex.activeProfileId : undefined)
+    return isCodexAccount(id) ? id : undefined
+  }
+  const codexRouting = isCliRoutingEnabledFor(appState.settings, 'codex')
   const modelPickerCustomization = useMemo(
     () => ({
       visibility: appState.settings.modelPickerVisibility,
       customModels: appState.settings.modelPickerCustomModels,
       providerProfiles: appState.settings.providerProfiles,
+      codexRouting,
     }),
     [
+      codexRouting,
       appState.settings.modelPickerCustomModels,
       appState.settings.modelPickerVisibility,
       appState.settings.providerProfiles,
@@ -3367,10 +3380,10 @@ function App() {
     [applyActions, persistAfterActions, profileDrafts],
   )
 
-  // 官方会员登录（docs/specs/cli-official-login-profile）：每个 provider 只需要一条，已有就直接启用。
+  // 本机 CLI 登录只复用本机接口。独立账号在自己的目录授权，不能在此被重新绑定。
   const addCliLoginProviderProfile = useCallback(
     (provider: Provider) => {
-      const existing = appStateRef.current.settings.providerProfiles[provider].profiles.find(isCliLoginProfile)
+      const existing = appStateRef.current.settings.providerProfiles[provider].profiles.find(p => isCliLoginProfile(p) && !isCodexAccount(p.id))
       const profile = existing ?? {
         id: crypto.randomUUID(),
         name: panelText.cliLoginProfileName,
@@ -3395,6 +3408,19 @@ function App() {
     codex: useProviderLogin('codex', showAccounts, appState.settings, addCliLoginProviderProfile),
     gemini: useProviderLogin('gemini', showAccounts, appState.settings, addCliLoginProviderProfile),
   }
+  const [newAccountId, setNewAccountId] = useState(() => 'codex-account-' + crypto.randomUUID())
+  const saveNewCodexAccount = useCallback(() => {
+    const profiles = appStateRef.current.settings.providerProfiles.codex.profiles
+    let index = 1
+    while (profiles.some(p => p.name === 'Codex ' + index)) index++
+    const actions: IdeAction[] = [{
+      type: 'upsertProviderProfile', provider: 'codex',
+      profile: { id: newAccountId, authMode: 'cli-login', name: 'Codex ' + index, apiKey: '', baseUrl: '' },
+    }]
+    persistAfterActions(actions, applyActions(actions))
+    setNewAccountId('codex-account-' + crypto.randomUUID())
+  }, [applyActions, newAccountId, persistAfterActions])
+  const newAccount = useProviderLogin('codex', showAccounts, appState.settings, saveNewCodexAccount, newAccountId)
   const onboardingLogin = accounts[onboardingAccountDraft.provider]
   const onboardingConnecting = onboardingLogin.busy || onboardingLogin.pending
 
@@ -9184,10 +9210,11 @@ function App() {
         resolvedModel,
         appStateRef.current.settings.modelPromptRules,
       )
+      const chatSettings = projectChatSettings(appStateRef.current.settings, column.workspacePath)
       const response = await requestChat({
         provider: card.provider,
-        ...buildCodexChatRequestOverrides(card.provider, appStateRef.current.settings, card.codexFastMode),
-        ...(resolveReplySuggestions(card, appStateRef.current.settings) ? { replySuggestions: true } : {}),
+        ...buildCodexChatRequestOverrides(card.provider, chatSettings, card.codexFastMode),
+        ...(resolveReplySuggestions(card, chatSettings) ? { replySuggestions: true } : {}),
         workspacePath: column.workspacePath,
         model: resolvedModel,
         ...(card.profileId ? { profileId: card.profileId } : {}),
@@ -9541,10 +9568,11 @@ function App() {
         resolvedModel,
         appStateRef.current.settings.modelPromptRules,
       )
+      const chatSettings = projectChatSettings(appStateRef.current.settings, column.workspacePath)
       const response = await requestChat({
         provider: card.provider,
-        ...buildCodexChatRequestOverrides(card.provider, appStateRef.current.settings, card.codexFastMode),
-        ...(resolveReplySuggestions(card, appStateRef.current.settings) ? { replySuggestions: true } : {}),
+        ...buildCodexChatRequestOverrides(card.provider, chatSettings, card.codexFastMode),
+        ...(resolveReplySuggestions(card, chatSettings) ? { replySuggestions: true } : {}),
         workspacePath: column.workspacePath,
         model: resolvedModel,
         ...(card.profileId ? { profileId: card.profileId } : {}),
@@ -9759,6 +9787,7 @@ function App() {
     const forkedSessionId =
       !requestsFreshSessionOnly && checkpointTurn && sourceSessionId
         ? await forkProviderSession({
+            accountId: sessionAccount(card),
             provider: card.provider,
             workspacePath: column.workspacePath,
             sessionId: sourceSessionId,
@@ -9799,6 +9828,7 @@ function App() {
     // the normal resume so a genuinely interrupted turn is never stranded.
     if (!shouldClearSessionId && !forkedSessionId && card.sessionId) {
       const completion = await getNativeTurnCompletion({
+        accountId: sessionAccount(card),
         provider: card.provider,
         sessionId: card.sessionId,
       })
@@ -9989,10 +10019,11 @@ function App() {
         resolvedModel,
         appStateRef.current.settings.modelPromptRules,
       )
+      const chatSettings = projectChatSettings(appStateRef.current.settings, column.workspacePath)
       const response = await requestChat({
         provider: card.provider,
-        ...buildCodexChatRequestOverrides(card.provider, appStateRef.current.settings, card.codexFastMode),
-        ...(resolveReplySuggestions(card, appStateRef.current.settings) ? { replySuggestions: true } : {}),
+        ...buildCodexChatRequestOverrides(card.provider, chatSettings, card.codexFastMode),
+        ...(resolveReplySuggestions(card, chatSettings) ? { replySuggestions: true } : {}),
         workspacePath: column.workspacePath,
         model: resolvedModel,
         ...(card.profileId ? { profileId: card.profileId } : {}),
@@ -10804,6 +10835,7 @@ function App() {
     if (!source || !answer) return false
     const forkedSessionId = source.sessionId && answer.role === 'assistant' && result.reply
       ? await forkProviderSession({
+          accountId: sessionAccount(source),
           provider: source.provider,
           workspacePath: column.workspacePath,
           sessionId: source.sessionId,
@@ -12574,6 +12606,16 @@ function App() {
                     />
                   </label>
 
+                  {isCodexAccount(profile.id) && (
+                    <LinkedCodexAccount settings={appState.settings} accountId={profile.id}
+                      onActivate={() => {
+                        const actions: IdeAction[] = [
+                          { type: 'updateSettings', patch: setProviderRouting(appStateRef.current.settings, 'codex', true) },
+                          { type: 'setActiveProviderProfile', provider, profileId: profile.id },
+                        ]
+                        persistAfterActions(actions, applyActions(actions))
+                      }} />
+                  )}
                   {!isCliLoginProfile(profile) && (
                   <>
                   <div className="settings-field">
@@ -12634,7 +12676,7 @@ function App() {
                   </p>
 
                   <div className="settings-actions provider-profile-actions">
-                    <AppButton
+                    {!isCodexAccount(profile.id) && <AppButton
                       tone={active ? 'primary' : 'ghost'}
                       type="button"
                       disabled={isCliLoginProfile(profile) && !accounts[provider].login?.loggedIn}
@@ -12652,8 +12694,8 @@ function App() {
                       }}
                     >
                       {active ? panelText.activeProfile : panelText.activateProfile}
-                    </AppButton>
-                    {active ? null : (
+                    </AppButton>}
+                    {active || isCodexAccount(profile.id) ? null : (
                       <label
                         className="provider-profile-failover"
                         data-provider-profile-failover-rank={failoverRank ?? undefined}
@@ -15061,6 +15103,7 @@ function App() {
                       />
                     ))}
                   </div>
+                  <ProviderAccount language={appState.settings.language} account={newAccount} addCodex />
                 </div>
                 <div className="settings-group routing-group routing-group-overview">
                   <h3 className="settings-group-title">{panelText.switchTitle}</h3>
@@ -15154,8 +15197,10 @@ function App() {
               status: setting => {
                 const field = setting === 'fast' ? 'codexFastMode' : setting === 'reply' ? 'replySuggestions' : null
                 if (!field) return ''
+                const path = visibleColumns.find(c => c.cards[settingsChat.id])?.workspacePath ?? ''
+                const local = projectPreferencesFor(appState.settings, path)?.[field]
                 return settingsChat[field] === undefined
-                  ? text.sessionFastGlobal(appState.settings[field])
+                  ? local === undefined ? text.sessionFastGlobal(appState.settings[field]) : text.sessionFollowProject(local)
                   : settingsChat[field] ? text.sessionFastOn : text.sessionFastOff
               },
               open: setting => {
@@ -15474,6 +15519,7 @@ function App() {
                 const forkedSessionId =
                   sourceCard?.sessionId?.trim() && forkPoint && forkPoint.messageIndex > 0
                     ? await forkProviderSession({
+                        accountId: sessionAccount(sourceCard),
                         provider: sourceCard.provider,
                         workspacePath: column.workspacePath,
                         sessionId: sourceCard.sessionId,
@@ -16286,6 +16332,12 @@ function App() {
           settings={appState.settings}
           customization={modelPickerCustomization}
           path={schedulePath}
+          setPreferences={projectPreferences => {
+            void persistImmediately(applyAction({ type: 'updateSettings', patch: { projectPreferences } }))
+          }}
+          setProfiles={projectProfiles => {
+            void persistImmediately(applyAction({ type: 'updateSettings', patch: { projectProfiles } }))
+          }}
           zh={appState.settings.language === 'zh-CN'}
           tasks={appState.settings.projectSchedules ?? []}
           columns={appState.columns}

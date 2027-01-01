@@ -960,6 +960,8 @@ export const normalizeAppSettings = (settings?: Partial<AppSettings> | null): Ap
     autoCompactThresholdPercent: Math.round(
       clampScale(settings?.autoCompactThresholdPercent, 50, 95, defaults.autoCompactThresholdPercent),
     ),
+    ...(settings?.projectPreferences?.length ? { projectPreferences: settings.projectPreferences } : {}),
+    ...(settings?.projectProfiles?.length ? { projectProfiles: settings.projectProfiles } : {}),
     ...(settings?.projectSchedules?.length ? { projectSchedules: settings.projectSchedules } : {}),
     wakeTimerEnabled:
       typeof settings?.wakeTimerEnabled === 'boolean'
@@ -1267,6 +1269,12 @@ export const rememberModelReasoningEffort = (
 export const getActiveProviderProfile = (settings: AppSettings, provider: Provider) => {
   const collection = settings.providerProfiles[provider]
   return collection.profiles.find((profile) => profile.id === collection.activeProfileId)
+}
+
+export const projectProfileId = (settings: Pick<AppSettings, 'projectProfiles'>, workspacePath: string, provider: Provider) => {
+  if (!settings.projectProfiles?.length) return undefined
+  const key = normalizeWorkspaceRoot(workspacePath)
+  return settings.projectProfiles.find(entry => entry.provider === provider && normalizeWorkspaceRoot(entry.path) === key)?.profileId
 }
 
 // 卡片单独钉住的供应商配置（docs/specs/per-card-provider-profile）。profile 已被删、或既没有密钥

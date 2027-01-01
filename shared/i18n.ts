@@ -196,6 +196,7 @@ type LocaleText = {
   sessionFastLabel: string
   sessionFastHint: string
   sessionFastConfirm: string
+  sessionFollowProject: (enabled: boolean) => string
   sessionFastGlobal: (enabled: boolean) => string
   sessionFastOn: string
   sessionFastOff: string
@@ -929,6 +930,7 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
     sessionFastLabel: '快速模式',
     sessionFastHint: '只影响当前会话。快速模式可能增加用量和费用。',
     sessionFastConfirm: '为当前会话开启快速模式？用量和费用可能大幅增加。',
+    sessionFollowProject: enabled => enabled ? '跟随项目（开）' : '跟随项目（关）',
     sessionFastGlobal: enabled => `跟随全局（${enabled ? '开' : '关'}）`,
     sessionFastOn: '开启',
     sessionFastOff: '关闭',
@@ -1743,6 +1745,7 @@ const localeTextByLanguage: Record<AppLanguage, LocaleText> = {
     sessionFastLabel: 'Fast mode',
     sessionFastHint: 'Only this chat. Fast mode may cost more.',
     sessionFastConfirm: 'Enable Fast mode for this chat? Usage and cost may increase significantly.',
+    sessionFollowProject: enabled => enabled ? 'Project default (on)' : 'Project default (off)',
     sessionFastGlobal: enabled => `Global: ${enabled ? 'On' : 'Off'}`,
     sessionFastOn: 'On',
     sessionFastOff: 'Off',

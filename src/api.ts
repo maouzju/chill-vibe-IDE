@@ -526,24 +526,24 @@ export const openExternalLink = async (href: string) => {
 export const fetchProviders = async (): Promise<ProviderStatus[]> =>
   readDesktop(requireDesktopAction(getDesktopApi()?.fetchProviders), providerStatusSchema.array())
 
-export const fetchCodexQuota = async () =>
-  readDesktop(requireDesktopAction(getDesktopApi()?.readCodexQuota), codexQuotaSchema)
+export const fetchCodexQuota = async (accountId?: string) =>
+  readDesktop(() => requireDesktopAction(getDesktopApi()?.readCodexQuota)(accountId), codexQuotaSchema)
 
-export const fetchProviderLoginStatus = async (provider: Provider): Promise<ProviderLoginStatus> =>
+export const fetchProviderLoginStatus = async (provider: Provider, accountId?: string): Promise<ProviderLoginStatus> =>
   readDesktop(
-    () => requireDesktopAction(getDesktopApi()?.providerLoginStatus)(provider),
+    () => requireDesktopAction(getDesktopApi()?.providerLoginStatus)(provider, accountId),
     providerLoginStatusSchema,
   )
 
-export const startProviderLogin = async (provider: Provider): Promise<ProviderLoginRun> =>
+export const startProviderLogin = async (provider: Provider, accountId?: string): Promise<ProviderLoginRun> =>
   readDesktop(
-    () => requireDesktopAction(getDesktopApi()?.startProviderLogin)(provider),
+    () => requireDesktopAction(getDesktopApi()?.startProviderLogin)(provider, accountId),
     providerLoginRunSchema,
   )
 
-export const cancelProviderLogin = (provider: Provider, startedAt: string) =>
+export const cancelProviderLogin = (provider: Provider, startedAt: string, accountId?: string) =>
   readDesktop(
-    () => requireDesktopAction(getDesktopApi()?.cancelProviderLogin)(provider, startedAt),
+    () => requireDesktopAction(getDesktopApi()?.cancelProviderLogin)(provider, startedAt, accountId),
     providerLoginRunSchema,
   )
 

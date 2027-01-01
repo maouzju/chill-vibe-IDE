@@ -26,6 +26,9 @@ import {
   getProviderLabel,
   normalizeLanguage,
 } from '../shared/i18n.js'
+import { accountHome, useAccountHome } from './codex-accounts.js'
+import { inspectProviderLogin } from './provider-login.js'
+import { isCodexAccount } from '../shared/schema.js'
 import {
   createDefaultSettings,
   getActiveProviderProfile,
@@ -139,6 +142,7 @@ import {
   structuredActivityCountsAsTurnOutput,
 } from './provider-stream-recovery.js'
 import { readStringPreserveWhitespace } from './provider-stream-text.js'
+import { findCodexRolloutFile } from './session-fork.js'
 import { getCodexNativeTurnCompletion } from './native-turn-completion.js'
 import { forkClaudeFailedContinuation } from './session-fork.js'
 import { createCodexSilenceTimer, isCodexGenerationProgress, observeCodexTurn } from './codex-silence.js'
@@ -913,6 +917,17 @@ const loadClaudeSubagentCap = async () => {
   }
 }
 
+class AccountUnavailable extends Error {}
+
+async function membershipRuntime(provider: Provider, env: NodeJS.ProcessEnv, id?: string) {
+  const runtime = resolveCliLoginRuntime(provider, env)
+  if (!isCodexAccount(id)) return runtime
+  const home = accountHome(provider, id)
+  if (!home || !(await inspectProviderLogin(provider, { codexHome: home })).loggedIn) throw new AccountUnavailable()
+  useAccountHome(runtime, home)
+  return runtime
+}
+
 const resolveProviderRuntimeCore = async (
   provider: Provider,
   options: RuntimeRoute = {},
@@ -981,6 +996,7 @@ const resolveProviderRuntimeCore = async (
     const cardPinnedProfile = localEntry
       ? undefined
       : resolvePinned(settings, provider, options.profileId)
+    if (!localEntry && isCodexAccount(options.profileId) && !isCliLoginProfile(cardPinnedProfile)) throw new AccountUnavailable()
     if (options.requireProfile && !cardPinnedProfile) throw new Error('Unavailable profile')
     const candidateBoundProfile = localEntry
       ? undefined
@@ -1001,7 +1017,7 @@ const resolveProviderRuntimeCore = async (
       if (isCliLoginProfile(profile)) {
         if (provider !== 'codex' || options.agentEngine !== 'pi') throw new PiMembershipError(provider === 'codex')
         return {
-          ...resolveCliLoginRuntime('codex', baseEnv),
+          ...await membershipRuntime('codex', baseEnv, profile.id),
           piRoute: { api: 'openai-codex-responses', baseUrl: 'https://chatgpt.com/backend-api' },
         }
       }
@@ -1044,8 +1060,9 @@ const resolveProviderRuntimeCore = async (
     }
     if (provider === 'claude' && options.model) await applyClaudeWindowEnv(baseEnv, options.model, activeProfile)
 
-    if (!localEntry && isCliLoginProfile(boundProfile ?? getActiveProviderProfile(settings, provider))) {
-      return { ...timing, ...resolveCliLoginRuntime(provider, baseEnv) }
+    const membership = boundProfile ?? getActiveProviderProfile(settings, provider)
+    if (!localEntry && isCliLoginProfile(membership)) {
+      return { ...timing, ...await membershipRuntime(provider, baseEnv, membership?.id) }
     }
 
     const apiKey = activeProfile?.apiKey.trim()
@@ -1180,6 +1197,7 @@ const resolveProviderRuntimeCore = async (
       },
     }
   } catch (error) {
+    if (error instanceof AccountUnavailable || isCodexAccount(options.profileId)) throw new AccountUnavailable()
     if (error instanceof PiMembershipError) throw error
     // A profile may disappear between batch validation and CLI startup. Ordinary
     // cards can follow the default; an explicitly routed job must not bill it.
@@ -2922,7 +2940,8 @@ const launchCodexAppServerRun = async (
         sessionId: emittedSessionId, turnId: activeTurnId, elapsedMs, lastProgress,
       })
     },
-    completed: async () => !!emittedSessionId && await getCodexNativeTurnCompletion(emittedSessionId) === 'completed',
+    completed: async () => !!emittedSessionId && await getCodexNativeTurnCompletion(emittedSessionId,
+      id => findCodexRolloutFile(id, runtime.env.CODEX_HOME)) === 'completed',
     settle: (completed, reconnectTimeout) => {
       void writeServerLog('WARN', '[codex-silence] deadline', {
         sessionId: emittedSessionId, turnId: activeTurnId, completed, lastProgress, reconnectTimeout,
@@ -4217,6 +4236,11 @@ const launchProviderCore = async (
       requireProfile,
     })
   } catch (error) {
+    if (error instanceof AccountUnavailable) {
+      sink.onError(language === 'en' ? 'Codex account unavailable. Sign in again or choose a different account.'
+        : 'Codex 账号不可用。请在接口页重新登录，或为这张卡选择其他接口。', 'switch-config', { recoverable: false })
+      return null
+    }
     if (!currentRequest.agentEngine) throw error
     const messages = engineText(language === 'en')
     if (error instanceof PiMembershipError) {
@@ -6287,9 +6311,9 @@ export const readCodexManagementPolicy = async (): Promise<CodexManagementPolicy
     return fallback('Codex CLI was not found.')
   }
 
-  const runtime = await resolveProviderRuntime('codex')
   let result: Record<string, unknown> | null
   try {
+    const runtime = await resolveProviderRuntime('codex')
     result = await readCodexStartupValue(command, runtime, { method: 'configRequirements/read' })
   } catch (error) {
     return fallback(error instanceof Error ? error.message : String(error))

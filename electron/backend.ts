@@ -25,7 +25,7 @@ import { listExternalSessions, loadExternalSession } from '../server/external-hi
 import { getAllUsage } from '../server/all-usage.ts'
 import { loadCompactedCardHistoryForDisplay } from '../server/compacted-card-history.ts'
 import { getAppDataDir } from '../server/app-paths.ts'
-import { forkProviderSession } from '../server/session-fork.ts'
+import { findCodexRolloutFile, forkProviderSession } from '../server/session-fork.ts'
 import {
   getClaudeNativeTurnCompletion,
   getCodexNativeTurnCompletion,
@@ -59,6 +59,7 @@ import {
   setProviderRuntimeSettingsOverride,
   validateWorkspacePath,
 } from '../server/providers.ts'
+import { accountHome } from '../server/codex-accounts.ts'
 import { readCodexQuota } from '../server/codex-quota.ts'
 import { inspectProviderLogin, ProviderLoginManager } from '../server/provider-login.ts'
 import { proxyStats } from '../server/proxy-stats-store.ts'
@@ -493,18 +494,18 @@ export const createDesktopBackend = (deps: DesktopBackendDependencies = {}) => {
     async fetchProviders() {
       return getProviderStatuses()
     },
-    readCodexQuota,
-    async providerLoginStatus(provider: 'claude' | 'codex' | 'gemini') {
+    readCodexQuota: (accountId?: string) => readCodexQuota(accountHome('codex', accountId)),
+    async providerLoginStatus(provider: 'claude' | 'codex' | 'gemini', accountId?: string) {
       return {
-        login: await inspectProviderLogin(provider),
-        run: getProviderLoginManager().getRun(provider),
+        login: await inspectProviderLogin(provider, { codexHome: accountHome(provider, accountId) }),
+        run: getProviderLoginManager().getRun(provider, accountId),
       }
     },
-    async startProviderLogin(provider: 'claude' | 'codex' | 'gemini') {
-      return getProviderLoginManager().start(provider)
+    async startProviderLogin(provider: 'claude' | 'codex' | 'gemini', accountId?: string) {
+      return getProviderLoginManager().start(provider, accountId)
     },
-    async cancelProviderLogin(provider: 'claude' | 'codex' | 'gemini', startedAt: string) {
-      return getProviderLoginManager().cancel(provider, startedAt)
+    async cancelProviderLogin(provider: 'claude' | 'codex' | 'gemini', startedAt: string, accountId?: string) {
+      return getProviderLoginManager().cancel(provider, startedAt, accountId)
     },
     async fetchCodexManagementPolicy() {
       return readCodexManagementPolicy()
@@ -609,12 +610,13 @@ export const createDesktopBackend = (deps: DesktopBackendDependencies = {}) => {
       return {
         completion: parsed.provider === 'claude'
           ? await getClaudeNativeTurnCompletion(parsed.sessionId)
-          : await getCodexNativeTurnCompletion(parsed.sessionId),
+          : await getCodexNativeTurnCompletion(parsed.sessionId, id => findCodexRolloutFile(id, accountHome('codex', parsed.accountId))),
       }
     },
     async forkProviderSession(request: unknown) {
       const parsed = forkSessionRequestSchema.parse(request)
       const sessionId = await forkProviderSession({
+        accountId: parsed.accountId,
         provider: parsed.provider,
         workspacePath: parsed.workspacePath,
         sessionId: parsed.sessionId,

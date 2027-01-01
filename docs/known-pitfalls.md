@@ -817,3 +817,5 @@ A living list of traps that have wasted time before. **When you hit a new pitfal
 - **流式输出抢走上翻位置（2026-12-31）** 滚轮事件先于浏览器实际位移。仅在 scroll 中暂停跟随，期间插入一批正文可把阅读位置下推 522px。ChatCard 收到正文上滚时立即暂停，原生滚回底部或重新发送后恢复。tests/chat-scroll.spec.ts 将滚轮信号和位移分开，另测缩放、横滚和嵌套滚动仍跟随。
 
 - **稳定尺寸仍会闪动（2027-01-01）** 列主体或标签正文按内容计算高度时，输入会让 Chromium 临时按短视口布局，移除再恢复吸顶层，同时刷新底部滚动条。两层都按剩余空间定高。最终坐标和截图会漏报，用 theme-check 的 typing keeps the pinned 追踪布局移除，并用 probe-packaged-chat-paint.mjs --typing-only --durations 检查绘制范围与耗时行像素。
+
+- **项目账号隔离**（2027-01-01）：只让登录检查读取指定目录，会让额度子进程仍查询本机账号。授权、额度和对话都要把同一目录传到进程；禁止改宿主进程的 CODEX_HOME。项目选择只更新该项目未开始且未另选接口的会话。守卫见 tests/project-accounts.test.ts 的双目录 CLI 和同名路径前缀对照。

@@ -1,3 +1,4 @@
+import { normalizeWorkspaceRoot } from './workspace-path-key.js'
 import type { AppSettings, ChatCard, ChatRequest, Provider } from './schema.js'
 
 export type CodexChatSettings = Pick<
@@ -14,6 +15,8 @@ export type CodexChatSettings = Pick<
     Pick<
       AppSettings,
       | 'replySuggestions'
+      | 'projectPreferences'
+      | 'projectProfiles'
       | 'memoryBudgetEnabled'
       | 'memoryBudgetMinFreeGb'
       | 'memoryBudgetMinCommitGb'
@@ -54,6 +57,18 @@ export const defaultCodexChatSettings: CodexChatSettings = {
   memoryBudgetMinFreeGb: 8,
   memoryBudgetMinCommitGb: 8,
   memoryBudgetMaxCpuPercent: 90,
+}
+
+export const projectPreferencesFor = (settings: Pick<CodexChatSettings, 'projectPreferences'>, path: string) =>
+  settings.projectPreferences?.find(entry => normalizeWorkspaceRoot(entry.path) === normalizeWorkspaceRoot(path))
+
+export function projectChatSettings(settings: CodexChatSettings, path: string): CodexChatSettings {
+  const prefs = projectPreferencesFor(settings, path)
+  return prefs ? {
+    ...settings,
+    codexFastMode: prefs.codexFastMode ?? settings.codexFastMode,
+    replySuggestions: prefs.replySuggestions ?? settings.replySuggestions,
+  } : settings
 }
 
 export const resolveReplySuggestions = (

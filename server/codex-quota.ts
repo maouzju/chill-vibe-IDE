@@ -1,3 +1,4 @@
+import { useAccountHome } from './codex-accounts.js'
 import { stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -28,20 +29,23 @@ export function parseCodexQuota(value: unknown): CodexQuota {
   })
 }
 
-async function queryQuota() {
+async function queryQuota(home: string) {
   const { resolveCommand, resolveCliLoginRuntime, readCodexStartupValue } = await import('./providers.js')
   const command = await resolveCommand('codex')
   if (!command) return null
-  return readCodexStartupValue(command, resolveCliLoginRuntime('codex', process.env), {
+  const runtime = resolveCliLoginRuntime('codex', process.env)
+  runtime.env.CODEX_HOME = home
+  if (home !== (process.env.CODEX_HOME?.trim() || path.join(os.homedir(), '.codex'))) useAccountHome(runtime, home)
+  return readCodexStartupValue(command, runtime, {
     method: 'account/rateLimits/read',
   })
 }
 
-let cache: { key: string; until: number; result: Promise<CodexQuota> } | undefined
+const cache = new Map<string, { key: string; until: number; result: Promise<CodexQuota> }>()
 
 export async function readCodexQuota(
   codexHome = process.env.CODEX_HOME?.trim() || path.join(os.homedir(), '.codex'),
-  query: () => Promise<unknown> = queryQuota,
+  query: () => Promise<unknown> = () => queryQuota(codexHome),
 ): Promise<CodexQuota> {
   const file = path.join(codexHome, 'auth.json')
   const version = async () => {
@@ -51,13 +55,16 @@ export async function readCodexQuota(
   try {
     const key = await version()
     if (!(await inspectProviderLogin('codex', { codexHome })).loggedIn) return []
-    if (cache?.key === key && cache.until > Date.now()) return cache.result
+    const cached = cache.get(file)
+    if (cached?.key === key && cached.until > Date.now()) return cached.result
+    for (const [path, entry] of cache) if (entry.until <= Date.now()) cache.delete(path)
     const result = query().then(async value => await version() === key ? parseCodexQuota(value) : []).catch(() => [])
-    cache = { key, until: Date.now() + 30000, result }
+    const entry = { key, until: Date.now() + 30000, result }
+    cache.set(file, entry)
     const windows = await result
-    if (cache?.result === result) {
-      cache.until = Math.min(cache.until, ...windows.map(w => w.resetAt ?? Infinity))
-      if (!windows.length) cache.until = Date.now() + 3000
+    if (cache.get(file) === entry) {
+      entry.until = Math.min(entry.until, ...windows.map(w => w.resetAt ?? Infinity))
+      if (!windows.length) entry.until = Date.now() + 3000
     }
     return windows
   } catch {

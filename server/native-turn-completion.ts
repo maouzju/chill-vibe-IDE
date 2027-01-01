@@ -1,6 +1,7 @@
 import fs from 'fs'
 import { piAnswerEnded, piSessionFile } from './pi-sessions.js'
 
+import { accountHome } from './codex-accounts.js'
 import { findClaudeSessionFile, findCodexRolloutFile } from './session-fork.js'
 
 // Fact-check for stream recovery: before auto-resuming a "recoverable" Claude
@@ -281,6 +282,7 @@ const classifyPiTail = (text: string): NativeTurnCompletion => {
 export const getNativeTurnCompletion = async (
   provider: 'codex' | 'claude' | 'gemini',
   sessionId: string,
+  accountId?: string,
 ): Promise<NativeTurnCompletion> => {
   if (sessionId.startsWith('pi-')) {
     const file = piSessionFile(sessionId, provider)
@@ -289,6 +291,6 @@ export const getNativeTurnCompletion = async (
   return provider === 'claude'
     ? getClaudeNativeTurnCompletion(sessionId)
     : provider === 'codex'
-      ? getCodexNativeTurnCompletion(sessionId)
+      ? getCodexNativeTurnCompletion(sessionId, id => findCodexRolloutFile(id, accountHome('codex', accountId)))
       : 'unknown'
 }

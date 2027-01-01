@@ -1,3 +1,4 @@
+import { projectProfileId } from '../../shared/default-state'
 import {
   commitGitChanges as apiCommitGitChanges,
   fetchGitStatus as apiFetchGitStatus,
@@ -371,6 +372,7 @@ export const createGitOperationHub = (deps: GitOperationHubDeps) => {
       // sandboxMode 是 Codex 专属字段，照旧只发给 Codex。
       ...(readOnly ? { readOnly: true } : {}),
       ...(readOnly && provider === 'codex' ? { sandboxMode: 'read-only' as const } : {}),
+      profileId: projectProfileId(context.codexChatSettings ?? {}, context.workspacePath, provider),
       ...buildCodexChatRequestOverrides(
         provider,
         context.codexChatSettings ?? defaultCodexChatSettings,

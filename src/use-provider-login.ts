@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { isCliLoginProfile, isCliRoutingEnabledFor, type AppSettings, type Provider, type ProviderLoginRun, type ProviderLoginState } from '../shared/schema'
+import { isCodexAccount, isCliLoginProfile, isCliRoutingEnabledFor, type AppSettings, type Provider, type ProviderLoginRun, type ProviderLoginState } from '../shared/schema'
 import { cancelProviderLogin, fetchProviderLoginStatus, startProviderLogin } from './api'
 
 export const useProviderLogin = (
@@ -7,10 +7,11 @@ export const useProviderLogin = (
   visible: boolean,
   settings: AppSettings,
   activate: (provider: Provider) => void,
+  accountId?: string,
 ) => {
   const collection = settings.providerProfiles[provider]
   const enabled = isCliRoutingEnabledFor(settings, provider)
-  const active = enabled && collection.profiles.some(p => p.id === collection.activeProfileId && isCliLoginProfile(p))
+  const active = enabled && collection.profiles.some(p => p.id === collection.activeProfileId && isCliLoginProfile(p) && (accountId ? p.id === accountId : !isCodexAccount(p.id)))
   const selection = String(enabled) + ':' + collection.activeProfileId
   const [login, setLogin] = useState<ProviderLoginState>()
   const [run, setRun] = useState<ProviderLoginRun>({ state: 'idle' })
@@ -31,7 +32,7 @@ export const useProviderLogin = (
     let failures = 0
     const poll = async () => {
       try {
-        const status = await fetchProviderLoginStatus(provider)
+        const status = await fetchProviderLoginStatus(provider, accountId)
         if (stale()) return
         failures = 0
         const next = status.run.state === 'success' && !status.login.loggedIn
@@ -48,7 +49,7 @@ export const useProviderLogin = (
         const request = intent.current
         intent.current = null
         if (next.state === 'success' && request && request.startedAt === next.startedAt &&
-            request.selection === selection && status.login.loggedIn) {
+            (accountId || request.selection === selection) && status.login.loggedIn) {
           activate(provider)
         }
       } catch {
@@ -67,7 +68,7 @@ export const useProviderLogin = (
       disposed = true
       window.clearTimeout(timer)
     }
-  }, [activate, busy, pending, provider, selection, visible])
+  }, [accountId, activate, busy, pending, provider, selection, visible])
 
   const start = async () => {
     if (busy || pending) return
@@ -76,7 +77,7 @@ export const useProviderLogin = (
     setTransportError(false)
     setUnavailable(false)
     try {
-      const next = await startProviderLogin(provider)
+      const next = await startProviderLogin(provider, accountId)
       intent.current = { selection, startedAt: next.startedAt ?? '' }
       setRun(next)
     } catch {
@@ -93,7 +94,7 @@ export const useProviderLogin = (
     intent.current = null
     setBusy(true)
     try {
-      setRun(await cancelProviderLogin(provider, run.startedAt))
+      setRun(await cancelProviderLogin(provider, run.startedAt, accountId))
     } catch {
       setUnavailable(true)
     } finally {

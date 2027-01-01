@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 
-import { getCardPinnedProviderProfile } from '../shared/default-state.js'
+import { projectChatSettings } from '../shared/codex-chat-settings.js'
+import { projectProfileId, getCardPinnedProviderProfile } from '../shared/default-state.js'
 import { MODEL_OPTIONS, isModelPickerOptionVisible } from '../shared/models.js'
 import { getReasoningOptionsForModel } from '../shared/reasoning.js'
 import { providerSchema, type AppSettings, type ChatRequest, type Provider, type StreamAgentEntry, type StreamAgentsActivity } from '../shared/schema.js'
@@ -68,7 +69,8 @@ const childRequest = (parent: ChatRequest, task: Task, settings?: AppSettings): 
     throw new Error('Use native agents for the same provider unless a profile is specified. Targets: ' + catalogFor(parent.provider))
   }
   const { model, provider } = matches[0]
-  if (task.profileId && (!settings || !getDelegationProfile(settings, provider, task.profileId))) {
+  const profileId = task.profileId ?? (settings && projectProfileId(settings, parent.workspacePath, provider))
+  if (profileId && (!settings || !getDelegationProfile(settings, provider, profileId))) {
     throw new Error('Unavailable profile for ' + provider + '. Check list_profiles; do not retry on another route.')
   }
   const reasoningEffort = task.reasoning_effort ?? delegateDefaults[provider]
@@ -77,7 +79,9 @@ const childRequest = (parent: ChatRequest, task: Task, settings?: AppSettings): 
   // Allowlist, not {...parent}: session/profile IDs, privileged MCPs and archives belong to the parent.
   return {
     provider, model, reasoningEffort, thinkingEnabled: true, planMode: false, disableSubagents: true,
-    ...(task.profileId ? { profileId: task.profileId } : {}),
+    ...(profileId ? { profileId } : {}),
+    ...(provider === 'codex' && settings && projectChatSettings(settings, parent.workspacePath).codexFastMode
+      ? { serviceTier: 'priority' as const } : {}),
     prompt: task.prompt, workspacePath: parent.workspacePath, attachments: [], language: parent.language,
     systemPrompt: buildSystemPromptForModel(parent.systemPrompt, model, parent.modelPromptRules),
     modelPromptRules: parent.modelPromptRules, crossProviderSkillReuseEnabled: parent.crossProviderSkillReuseEnabled,
@@ -276,7 +280,7 @@ export const createDelegations = (
       }
       if (name !== 'delegate') throw new Error('Unknown tool')
       const { tasks } = delegateSchema.parse(args)
-      const settings = tasks.some(task => task.profileId) ? getSettings?.() : undefined
+      const settings = getSettings?.()
       const requests = tasks.map(task => childRequest(parent, task, settings))
       const active = [...jobs].filter(j => j.entry.status === 'running')
       const cap = Math.min(maxConcurrent, concurrency)

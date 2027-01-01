@@ -16,6 +16,7 @@ import {
   getConfiguredModel,
   getNewSessionModel,
   getCardPinnedProviderProfile,
+  projectProfileId,
   getModelBoundProviderProfile,
   getFirstPane,
   getAutomationBoard,
@@ -35,6 +36,7 @@ import {
   upsertStickyNoteArchiveEntry,
   updateStickyNoteArchiveViewState,
 } from '../shared/default-state'
+import { isCodexAccount } from '../shared/schema'
 import { createDefaultBrainstormState } from '../shared/brainstorm'
 import {
   getRepeatLoopResult, isRepeatLoopRoundDue, recordRepeatLoopRound, withRepeatLoopPrefix, type RepeatLoopForkSource,
@@ -555,6 +557,8 @@ export type IdeAction =
           | 'autoCompactEnabled'
           | 'autoCompactThresholdPercent'
           | 'projectSchedules'
+          | 'projectProfiles'
+          | 'projectPreferences'
           | 'wakeTimerEnabled'
           | 'wakeTimerDefaultMode'
           | 'wakeTimerDefaultDurationMinutes'
@@ -1946,7 +1950,10 @@ const selectCardModel = (
     // 归档正文可能早于设置修改，恢复时也核对接口，不能只靠切配置时清理预览。
     const route = saved[parkedRouteKey(provider)]
     const routeMatches = !route || route === routeSessionStashKey(provider, cardRoutingSignature(nextState.settings, card, provider, nextEffectiveModel))
-    const targetPin = getCardPinnedProviderProfile(nextState.settings, provider, saved[parkedProfileKey(provider)])
+    const parkedPin = saved[parkedProfileKey(provider)]
+    const targetPinId = getCardPinnedProviderProfile(nextState.settings, provider, parkedPin)?.id ??
+      (isCodexAccount(parkedPin) ? parkedPin : !route && !saved[provider]
+        ? projectProfileId(nextState.settings, column.workspacePath, provider) : undefined)
     const parkedModel = saved[sessionModelKey(provider)]
     const parked = parkedModel && compatible(parkedModel, nextEffectiveModel) ? saved[provider] : undefined
     const sourceId = existingTransfer?.sourceSessionId
@@ -1999,7 +2006,7 @@ const selectCardModel = (
         }
       : existingTransfer.sourceProvider !== provider || (!restored && routeMatches) ? existingTransfer : undefined
     sessionPatch = {
-      ...(providerChanged ? { profileId: targetPin?.id } : {}),
+      ...(providerChanged ? { profileId: targetPinId } : {}),
       sessionId: restored,
       sessionModel: restored ? nextEffectiveModel : undefined,
       providerSessions: needsSync ? saved : withoutRouteSessionSyncCursor(saved, provider),
@@ -2485,8 +2492,48 @@ const restoreAutomationBoardForColumn = (
   }
 }
 
+// Persist the choice on the card so changing a project default cannot redirect a live or archived thread.
+const pinProjectDefaults = (before: AppState, next: AppState, action: IdeAction) => {
+  if (!next.settings.projectProfiles?.length && !before.settings.projectProfiles?.length &&
+      !(action.type === 'addTab' && action.parentCardId)) return next
+  const changedDefaults = action.type === 'updateSettings' && 'projectProfiles' in action.patch
+  let changed = false
+  const columns = next.columns.map(column => {
+    const old = before.columns.find(c => c.id === column.id)
+    if (!changedDefaults && old === column) return column
+    let cards = column.cards
+    for (const card of Object.values(column.cards)) {
+      const prior = old?.cards[card.id]
+      if (!changedDefaults && prior?.provider === card.provider && old?.workspacePath === column.workspacePath) continue
+      if (card.messages.length || card.sessionId || card.streamId || Object.keys(card.providerSessions).length ||
+          toolCardModels.has(card.model) || isLocalModelToken(card.model)) continue
+      const oldDefault = projectProfileId(before.settings, old?.workspacePath ?? '', card.provider)
+      // Changing A must not repin an empty chat in B that explicitly opted back into global routing.
+      const currentDefault = projectProfileId(next.settings, column.workspacePath, card.provider)
+      if (changedDefaults && currentDefault === oldDefault) continue
+      if (prior && prior.provider === card.provider && card.profileId !== oldDefault) continue
+      if ((!prior || prior.provider !== card.provider) && card.profileId) continue
+      const parent = card.parentCardId ? column.cards[card.parentCardId] : undefined
+      const inherited = parent?.provider === card.provider ? parent.profileId : undefined
+      const profileId = inherited || currentDefault
+      if (profileId === card.profileId) continue
+      if (cards === column.cards) cards = { ...cards }
+      cards[card.id] = { ...card, profileId }
+    }
+    if (cards === column.cards) return column
+    changed = true
+    return { ...column, cards }
+  })
+  return changed ? { ...next, columns } : next
+}
+
 export const ideReducer = (state: AppState, action: IdeAction): AppState => {
   let next = ideReducerCore(state, action)
+  if (next !== state && action.type !== 'replace' &&
+      (action.type === 'addTab' || action.type === 'addColumn' || action.type === 'updateColumn' ||
+       action.type === 'updateSettings' || action.type === 'selectCardModel' || action.type === 'splitPane')) {
+    next = pinProjectDefaults(state, next, action)
+  }
   if (action.type !== 'replace' && next !== state) next = markViewedTabs(state, next)
   if (next !== state && (action.type === 'finishStoppedStream' ||
     (action.type === 'updateCard' && action.patch.status === 'error'))) {
@@ -2602,7 +2649,7 @@ const ideReducerCore = (state: AppState, action: IdeAction): AppState => {
             : [...collection.profiles, action.profile]
 
           return {
-            activeProfileId: collection.activeProfileId || action.profile.id,
+            activeProfileId: collection.activeProfileId || (isCodexAccount(action.profile.id) ? '' : action.profile.id),
             profiles,
           }
         })
@@ -2614,7 +2661,7 @@ const ideReducerCore = (state: AppState, action: IdeAction): AppState => {
           const profiles = collection.profiles.filter((profile) => profile.id !== action.profileId)
           return {
             activeProfileId:
-              collection.activeProfileId === action.profileId ? (profiles[0]?.id ?? '') : collection.activeProfileId,
+              collection.activeProfileId === action.profileId ? (profiles.find(p => !isCodexAccount(p.id))?.id ?? '') : collection.activeProfileId,
             profiles,
           }
         })

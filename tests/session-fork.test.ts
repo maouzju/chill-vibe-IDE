@@ -5,6 +5,7 @@ import path from 'path'
 import os from 'os'
 import { chatRequestSchema, forkSessionRequestSchema } from '../shared/schema.ts'
 import * as forks from '../server/session-fork.ts'
+import { getNativeTurnCompletion } from '../server/native-turn-completion.ts'
 
 import {
   forkProviderSession,
@@ -828,6 +829,31 @@ describe('planCodexSessionFork', () => {
 })
 
 describe('forkProviderSession', () => {
+  it('forks and checks completion only under the selected Codex login even for colliding session IDs', async () => {
+    const previous = process.env.CHILL_VIBE_DATA_DIR
+    process.env.CHILL_VIBE_DATA_DIR = tmpDir
+    try {
+      const ids = ['codex-account-' + crypto.randomUUID(), 'codex-account-' + crypto.randomUUID()]
+      const dirs = ids.map(id => path.join(tmpDir,'codex-accounts',id,'sessions','2026','07','01'))
+      for (const [index,dir] of dirs.entries()) {
+        fs.mkdirSync(dir,{recursive:true})
+        const last = {type:'event_msg',payload:{type:index ? 'task_started' : 'task_complete'}}
+        fs.writeFileSync(path.join(dir,'rollout-day-'+srcCodexId+'.jsonl'),buildCodexFixture()+'\n'+JSON.stringify(last))
+      }
+      const req = forkSessionRequestSchema.parse({
+        provider:'codex',workspacePath:tmpDir,sessionId:srcCodexId,accountId:ids[0],
+        forkPoint:{content:'问题二',createdAt:'2026-07-01T10:04:58.000Z'},
+      })
+      assert.ok(await forkProviderSession(req))
+      assert.deepEqual(dirs.map(dir => fs.readdirSync(dir).length),[2,1])
+      assert.equal(await getNativeTurnCompletion('codex',srcCodexId,ids[0]),'completed')
+      assert.equal(await getNativeTurnCompletion('codex',srcCodexId,ids[1]),'incomplete')
+    } finally {
+      if (previous === undefined) delete process.env.CHILL_VIBE_DATA_DIR
+      else process.env.CHILL_VIBE_DATA_DIR = previous
+    }
+  })
+
   it('reports an identity-validation failure before writing and preserves the source', async (context) => {
     const folder = fs.mkdtempSync(path.join(tmpDir, 'codex-invalid-identity-'))
     const sourcePath = path.join(folder, `rollout-test-${srcCodexId}.jsonl`)

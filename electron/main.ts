@@ -1430,15 +1430,15 @@ function registerDesktopHandlers() {
     desktopBackend.dismissRecentCrashRecovery(),
   )
   ipcMain.handle('desktop:fetch-providers', () => desktopBackend.fetchProviders())
-  ipcMain.handle('desktop:codex-quota', () => desktopBackend.readCodexQuota())
-  ipcMain.handle('desktop:provider-login-status', (_event, provider) =>
-    desktopBackend.providerLoginStatus(provider as 'claude' | 'codex' | 'gemini'),
+  ipcMain.handle('desktop:codex-quota', (_event, accountId) => desktopBackend.readCodexQuota(accountId))
+  ipcMain.handle('desktop:provider-login-status', (_event, provider, accountId) =>
+    desktopBackend.providerLoginStatus(provider as 'claude' | 'codex' | 'gemini', accountId),
   )
-  ipcMain.handle('desktop:start-provider-login', (_event, provider) =>
-    desktopBackend.startProviderLogin(provider as 'claude' | 'codex' | 'gemini'),
+  ipcMain.handle('desktop:start-provider-login', (_event, provider, accountId) =>
+    desktopBackend.startProviderLogin(provider as 'claude' | 'codex' | 'gemini', accountId),
   )
-  ipcMain.handle('desktop:cancel-provider-login', (_event, provider, startedAt) =>
-    desktopBackend.cancelProviderLogin(provider, startedAt),
+  ipcMain.handle('desktop:cancel-provider-login', (_event, provider, startedAt, accountId) =>
+    desktopBackend.cancelProviderLogin(provider, startedAt, accountId),
   )
   ipcMain.handle('desktop:fetch-codex-management-policy', () =>
     desktopBackend.fetchCodexManagementPolicy(),

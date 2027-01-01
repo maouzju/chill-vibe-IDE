@@ -12004,6 +12004,7 @@ test('project schedules reject Windows launch overflow on resume and save but al
   })
   await page.goto(appUrl)
   await page.getByRole('button', { name: '项目设置 · 计划任务' }).first().click()
+  await page.getByRole('tab',{name:'计划任务', exact:true}).click()
   const panel = page.locator('.project-schedules')
   const warning = panel.getByRole('alert').filter({ hasText: '48' })
   const resume = panel.getByRole('button', { name: '恢复' })
@@ -12042,6 +12043,7 @@ test('project schedules show English run counts and disable launch without deskt
   })
   await page.goto(appUrl)
   await page.getByRole('button', { name: 'Project settings · Scheduled tasks' }).first().click()
+  await page.getByRole('tab',{name:'Scheduled tasks', exact:true}).click()
   const panel = page.locator('.project-schedules')
   const count = panel.locator('footer small')
   await expect(count).toHaveText('1 run/day')
@@ -12069,6 +12071,7 @@ for (const theme of ['dark', 'light'] as const) {
     await page.goto(appUrl)
     const open = page.getByRole('button',{ name:'项目设置 · 计划任务' }).first()
     await open.click()
+    await page.getByRole('tab',{name:'计划任务', exact:true}).click()
     const panel = page.locator('.project-schedules')
     await expect(panel.getByText('保存任务')).toBeDisabled()
     await panel.locator('textarea').fill('检查昨天的提交，列出可能影响发布的问题。')
@@ -12096,6 +12099,7 @@ for (const theme of ['dark', 'light'] as const) {
     await expect(panel.getByText(/已暂停/)).toBeVisible()
     await page.reload()
     await open.click()
+    await page.getByRole('tab',{name:'计划任务', exact:true}).click()
     await panel.getByText('恢复').click()
     await panel.getByText('编辑').click()
     await expect(slots).toHaveCount(5)
@@ -12127,6 +12131,8 @@ for (const theme of ['dark', 'light'] as const) {
     await expect(close).toHaveCSS('border-top-width', '0px')
     await expect(close).toHaveCSS('box-shadow', 'none')
     await panel.getByText('添加任务').focus()
+    await page.keyboard.press('Shift+Tab')
+    await expect(panel.getByRole('tab',{name:'计划任务'})).toBeFocused()
     await page.keyboard.press('Shift+Tab')
     await expect(close).toBeFocused()
     await expect(close).toHaveCSS('outline-style', 'solid')
@@ -12163,6 +12169,7 @@ for (const theme of ['light', 'dark'] as const) {
     await page.goto(appUrl)
     const open = page.getByRole('button',{name:/项目设置 · 计划任务/}).first()
     await open.click()
+    await page.getByRole('tab',{name:'计划任务', exact:true}).click()
     const panel = page.locator('.project-schedules')
     const link = panel.getByRole('button', {name:/查看会话/})
     await expect(link).toHaveCount(1, {timeout:2500})
@@ -12174,10 +12181,12 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(page.locator('.pane-tab-panel.is-active')).toContainText(reply)
     await page.locator('[data-pane-tab-id="last-run"] .pane-tab-close').click()
     await open.click()
+    await page.getByRole('tab',{name:'计划任务', exact:true}).click()
     await expect(link).toBeEnabled()
     await link.click()
     await expect(page.locator('.pane-tab-panel.is-active')).toContainText(reply)
     await open.click()
+    await page.getByRole('tab',{name:'计划任务', exact:true}).click()
     await link.click()
     await expect(page.locator('.pane-tab')).toHaveCount(2)
   })
@@ -12200,6 +12209,7 @@ test('project schedule result follows real dispatch, stream completion, and relo
   await expect(page.locator('body')).toHaveAttribute('data-schedule-subscription', /.+/, {timeout:18000})
   const open = page.getByRole('button',{name:/项目设置 · 计划任务/}).first()
   await open.click()
+  await page.getByRole('tab',{name:'计划任务', exact:true}).click()
   const result = page.locator('.schedule-last-run')
   await expect(result).toContainText('运行中')
   await page.evaluate(() => {
@@ -12217,6 +12227,7 @@ test('project schedule result follows real dispatch, stream completion, and relo
   })).toBe('已检查全部记录。')
   await page.reload()
   await open.click()
+  await page.getByRole('tab',{name:'计划任务', exact:true}).click()
   await expect(result).toContainText('已检查全部记录。')
 })
 
@@ -12230,6 +12241,7 @@ test('project schedules distinguish the last run from an expired task', async ({
   await mockAppApis(page,{state})
   await page.goto(appUrl)
   await page.getByRole('button',{ name:'项目设置 · 计划任务' }).first().click()
+  await page.getByRole('tab',{name:'计划任务', exact:true}).click()
   const panel = page.locator('.project-schedules')
   await expect(panel.getByText(/已到期/)).toBeVisible()
   await expect(panel.getByText(/已结束/)).toBeVisible()
@@ -12238,6 +12250,7 @@ test('project schedules distinguish the last run from an expired task', async ({
 
 test('project schedules dispatch one overdue occurrence without stealing focus', async ({page}) => {
   const state = createMockState()
+  state.settings.projectProfiles = [{path:state.columns[0].workspacePath,provider:'claude',profileId:'claude-profile-1'}]
   state.settings.projectSchedules = [{
     id:'morning', path:state.columns[0].workspacePath, enabled:true, idle:true,
     launch:false, time:'09:00', days:[1,2,3,4,5,6,0], prompt:'Review yesterday', next:1,
@@ -12252,11 +12265,13 @@ test('project schedules dispatch one overdue occurrence without stealing focus',
   await page.goto(appUrl)
   await expect.poll(() => requests.length,{timeout:18000}).toBe(1)
   expect(requests[0]).toContain('Review yesterday')
+  expect(JSON.parse(requests[0]).profileId).toBe('claude-profile-1')
   expect(JSON.parse(requests[0])).toMatchObject({provider:'claude',model:'claude-opus-5-5',reasoningEffort:'high',planMode:true})
   expect(requests[0]).toContain('chill-vibe')
   await expect(page.locator('.pane-tab-panel.is-active').first()).not.toContainText('Review yesterday')
   await page.reload()
   await page.getByRole('button',{name:'项目设置 · 计划任务'}).first().click()
+  await page.getByRole('tab',{name:'计划任务', exact:true}).click()
   await expect(page.locator('.project-schedules').getByText(/下次/)).toBeVisible()
   expect(requests).toHaveLength(1)
 })
@@ -12821,6 +12836,7 @@ for (const action of ['暂停','删除']) test('project schedules cancel during 
   })
   await page.goto(appUrl)
   await page.getByRole('button',{name:'项目设置 · 计划任务'}).first().click()
+  await page.getByRole('tab',{name:'计划任务', exact:true}).click()
   const panel = page.locator('.project-schedules')
   try {
     await expect.poll(()=>held,{timeout:15000}).toBe(true)
@@ -12957,5 +12973,80 @@ for (const theme of ['dark', 'light'] as const) {
     } finally {
       await manager.stop()
     }
+  })
+}
+
+for (const theme of ['light','dark'] as const) {
+  test('project account selection and preferences ' + theme, async ({page}) => {
+    const state = createMockState()
+    state.settings.theme = theme
+    state.settings.codexFastMode = true
+    await mockAppApis(page,{state})
+    await page.setViewportSize({width:1360,height:960})
+    await page.goto(appUrl)
+    await page.evaluate(() => {
+      const api = window.electronAPI!
+      const signed: string[] = []
+      api.startProviderLogin = async (_,id) => {
+        if (!id) throw Error('Expected a separate login')
+        signed.push(id)
+        return {state:'running', startedAt:id}
+      }
+      api.providerLoginStatus = async (provider,id) => {
+        const loggedIn = !!id && signed.includes(id)
+        return {
+          login:{provider,loggedIn,supported:true,mode:loggedIn?'chatgpt':'none',message:'',checkedAt:''},
+          run:loggedIn ? {state:'success',startedAt:id} : {state:'idle'},
+        }
+      }
+      api.readCodexQuota = async id => [{minutes:300,remaining:signed[0] === id ? 83 : 42,resetAt:null}]
+    })
+    await page.locator('#app-tab-routing').click()
+    const add = page.getByRole('button',{name:'添加 Codex 账号'})
+    const linked = page.locator('[data-provider-profile-card^="codex-account-"]')
+    await add.click()
+    await expect(linked).toHaveCount(1)
+    await expect(linked.first()).toContainText('83%')
+    await add.click()
+    await expect(linked).toHaveCount(2)
+    await expect(linked.nth(1)).toContainText('42%')
+    const selected = await linked.nth(1).getAttribute('data-provider-profile-card')
+    expect(selected).not.toBe(await linked.first().getAttribute('data-provider-profile-card'))
+    await linked.first().scrollIntoViewIfNeeded()
+    await page.mouse.move(0,0)
+    await expect(linked.first()).toHaveScreenshot('linked-account-'+theme+'.png')
+    await page.locator('#app-tab-ambience').click()
+    const open = page.getByRole('button',{name:/项目设置 · 计划任务/}).first()
+    await open.click()
+    const panel = page.locator('.project-schedules')
+    const choice = panel.getByLabel('Codex 默认接口')
+    await expect(choice).toHaveValue('')
+    await choice.selectOption(selected!)
+    await panel.getByLabel('快速模式').selectOption('false')
+    await panel.getByLabel('自动补全').selectOption('true')
+    await panel.getByRole('tab',{name:'计划任务'}).click()
+    await panel.locator('textarea').fill('检查最近一次构建')
+    await panel.getByRole('tab',{name:'常规'}).click()
+    await expect(choice).toHaveValue(selected!)
+    await page.mouse.move(0,0)
+    await expect(panel).toHaveScreenshot('project-general-'+theme+'.png')
+    await page.setViewportSize({width:390,height:740})
+    await expect(panel).toHaveScreenshot('project-general-narrow-'+theme+'.png')
+    await panel.getByRole('tab',{name:'计划任务'}).click()
+    await expect(panel.locator('textarea')).toHaveValue('检查最近一次构建')
+    await page.setViewportSize({width:1360,height:960})
+    await page.keyboard.press('Escape')
+    await page.reload()
+    await open.click()
+    await expect(choice).toHaveValue(selected!)
+    await expect(panel.getByLabel('快速模式')).toHaveValue('false')
+    await page.keyboard.press('Escape')
+    const input = page.locator('.composer-input-row textarea').first()
+    await input.fill('check')
+    const request = page.waitForRequest('**/api/chat/message')
+    await input.press('Enter')
+    const body = (await request).postDataJSON()
+    expect(body.profileId).toBe(selected)
+    expect(body.serviceTier).toBeUndefined()
   })
 }

@@ -1104,7 +1104,7 @@ const WorkspaceColumnView = ({
               ) : null}
               {onProjectSchedules && column.workspacePath.trim() && (
                 <IconButton
-                  label={language === 'zh-CN' ? '项目设置 · 计划任务' : 'Project settings · Scheduled tasks'}
+                  label={language === 'zh-CN' ? '项目设置 · 计划任务与默认接口' : 'Project settings · Scheduled tasks and default profiles'}
                   className="column-secondary-action"
                   onClick={onProjectSchedules}
                 >

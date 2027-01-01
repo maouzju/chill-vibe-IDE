@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process'
-import { readFile } from 'node:fs/promises'
+import { accountHome, useAccountHome } from './codex-accounts.js'
+import { mkdir, readFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { createInterface } from 'node:readline'
@@ -45,6 +46,19 @@ const loginMode = (provider: Provider, data: unknown): ProviderLoginState['mode'
   return present(data.OPENAI_API_KEY) ? 'api-key' : 'unknown'
 }
 
+// Display only. Never treat unverified token claims as proof of identity or send a token to the renderer.
+function maskedHint(data: unknown) {
+  if (!isRecord(data) || !isRecord(data.tokens) || typeof data.tokens.id_token !== 'string') return
+  try {
+    const payload = data.tokens.id_token.split('.')[1]
+    if (!payload) return
+    const value = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'))
+    if (typeof value?.email !== 'string' || !/^[^@\s]{1,64}@[a-zA-Z0-9.-]{1,180}$/.test(value.email)) return
+    const [name, domain] = value.email.split('@')
+    return name.slice(0, Math.min(2, name.length - 1)) + '***@' + domain
+  } catch { return undefined }
+}
+
 export const inspectProviderLogin = async (
   provider: Provider,
   options: InspectProviderLoginOptions = {},
@@ -56,15 +70,19 @@ export const inspectProviderLogin = async (
     claude: path.join(options.claudeHome || process.env.CLAUDE_CONFIG_DIR?.trim() || path.join(home, '.claude'), '.credentials.json'),
     gemini: path.join(options.geminiHome || path.join(process.env.GEMINI_CLI_HOME?.trim() || home, '.gemini'), 'oauth_creds.json'),
   }
+  let accountHint: string | undefined
   let mode: ProviderLoginState['mode']
   try {
-    mode = loginMode(provider, JSON.parse(await readFile(files[provider], 'utf8')))
+    const data: unknown = JSON.parse(await readFile(files[provider], 'utf8'))
+    mode = loginMode(provider, data)
+    if (mode === 'chatgpt') accountHint = maskedHint(data)
   } catch (error) {
     mode = (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'none' : 'unknown'
   }
   const loggedIn = mode === 'chatgpt' || mode === 'oauth'
   return {
     provider, supported: true, loggedIn, mode,
+    ...(accountHint ? { accountHint } : {}),
     message: loggedIn ? '已登录' : mode === 'api-key' ? '正在使用 API key' : mode === 'none' ? '未登录' : '无法读取登录状态',
     checkedAt: options.now?.() ?? new Date().toISOString(),
   }
@@ -76,7 +94,7 @@ export const isStaleLoginRun = (run: ProviderLoginRun, now: number, ttlMs = LOGI
   run.state === 'running' && Boolean(run.startedAt) && now - Date.parse(run.startedAt!) >= ttlMs
 
 type LoginLaunch = { command: string; args: string[]; env?: NodeJS.ProcessEnv }
-const resolveLoginLaunch = async (provider: Provider): Promise<LoginLaunch | null> => {
+const resolveLoginLaunch = async (provider: Provider, accountId?: string): Promise<LoginLaunch | null> => {
   const { resolveCommand, resolveCliLoginRuntime } = await import('./providers.js')
   const command = await resolveCommand(provider)
   if (!command) return null
@@ -84,6 +102,11 @@ const resolveLoginLaunch = async (provider: Provider): Promise<LoginLaunch | nul
   if (provider === 'claude') {
     args.push('--settings', JSON.stringify({ env: claudeSettingsEnv }), 'auth', 'login', '--claudeai')
   } else if (provider === 'codex') {
+    const home = accountHome(provider, accountId)
+    if (home) {
+      await mkdir(home, { recursive: true, mode: 0o700 })
+      useAccountHome({ env, args }, home)
+    }
     args.push('login')
   } else {
     // 在 ACP 协商之前强制 OAuth 会让部分 CLI 先弹手动验证码、把 initialize 当验证码读走。
@@ -95,6 +118,7 @@ const resolveLoginLaunch = async (provider: Provider): Promise<LoginLaunch | nul
 }
 
 type Attempt = {
+  accountId?: string
   run: ProviderLoginRun
   child?: ChildProcess
   timer?: ReturnType<typeof setTimeout>
@@ -130,27 +154,30 @@ export class ProviderLoginManager {
     attempt.child = undefined
   }
 
-  getRun(provider: Provider): ProviderLoginRun {
+  getRun(provider: Provider, accountId?: string): ProviderLoginRun {
     const attempt = this.attempts.get(provider)
-    if (!attempt) return { state: 'idle' }
+    if (!attempt || attempt.accountId !== accountId) return { state: 'idle' }
     if (isStaleLoginRun(attempt.run, Date.now())) this.settle(provider, attempt, { state: 'error', reason: 'timeout' })
     return attempt.run
   }
 
-  cancel(provider: Provider, startedAt: string): ProviderLoginRun {
+  cancel(provider: Provider, startedAt: string, accountId?: string): ProviderLoginRun {
     const attempt = this.attempts.get(provider)
-    if (attempt && startedAt === attempt.run.startedAt) this.settle(provider, attempt, { state: 'idle' })
-    return this.getRun(provider)
+    if (attempt && attempt.accountId === accountId && startedAt === attempt.run.startedAt) this.settle(provider, attempt, { state: 'idle' })
+    return this.getRun(provider, accountId)
   }
 
-  async start(provider: Provider): Promise<ProviderLoginRun> {
+  async start(provider: Provider, accountId?: string): Promise<ProviderLoginRun> {
     providerSchema.parse(provider)
-    const current = this.getRun(provider)
-    if (current.state === 'running') return current
+    accountHome(provider, accountId)
+    const existing = this.attempts.get(provider)
+    const current = this.getRun(provider, existing?.accountId)
+    // Codex owns one localhost callback port. A different slot cannot attach to that OAuth response.
+    if (current.state === 'running') return existing?.accountId === accountId ? current : { state: 'error', reason: 'failed' }
 
     this.lastStart = Math.max(Date.now(), this.lastStart + 1)
     const startedAt = new Date(this.lastStart).toISOString()
-    const attempt: Attempt = { run: { state: 'running', startedAt } }
+    const attempt: Attempt = { accountId, run: { state: 'running', startedAt } }
     this.attempts.set(provider, attempt)
     const finish = (result: ProviderLoginRun) => this.settle(provider, attempt, result)
     const fail = () => finish({ state: 'error', reason: 'failed' })
@@ -158,7 +185,7 @@ export class ProviderLoginManager {
     attempt.timer.unref()
 
     try {
-      const launch = await this.launch(provider)
+      const launch = await this.launch(provider, accountId)
       if (attempt.run.state !== 'running') return attempt.run
       if (!launch) {
         finish({ state: 'error', reason: 'missing' })

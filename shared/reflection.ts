@@ -1,5 +1,5 @@
 import { reflectionCopy } from './i18n.js'
-import type { AppLanguage, ChatCard, ChatMessage } from './schema.js'
+import type { AppLanguage, ChatCard, ChatMessage, QuickMessage } from './schema.js'
 
 export const isAgentSession = (card: Pick<ChatCard, 'spawnedByAgent' | 'parentCardId'>) =>
   card.spawnedByAgent === true || Boolean(card.parentCardId)
@@ -21,5 +21,8 @@ export const beforeReflection = (messages: ChatMessage[]) => {
   return end === messages.length ? messages : messages.slice(0, end)
 }
 
-export const reflectionNotice = (language: AppLanguage) =>
-  reflectionCopy[language].notice
+export const quickMessageName = (rule: QuickMessage, language: AppLanguage) =>
+  rule.name || reflectionCopy[language].action
+
+export const reflectionNotice = (language: AppLanguage, name?: string) =>
+  name ? (language === 'zh-CN' ? '已发送「' + name + '」' : 'Sent “' + name + '”') : reflectionCopy[language].notice

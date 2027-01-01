@@ -517,6 +517,8 @@ export const modelPromptRuleSchema = z.object({
   modelMatch: z.string().min(1),
   prompt: z.string().min(1),
 })
+const quickMessageSchema = modelPromptRuleSchema.extend({ name: z.string().optional() })
+export type QuickMessage = z.infer<typeof quickMessageSchema>
 export type ModelPromptRule = z.infer<typeof modelPromptRuleSchema>
 
 export const modelReasoningEffortsSchema = z.object({
@@ -1130,7 +1132,8 @@ export const appSettingsSchema = z.object({
   systemPrompt: z.string().default(defaultSystemPrompt),
   modelPromptRules: z.array(modelPromptRuleSchema).default([]),
   reflectionEnabled: z.union([z.boolean(), z.literal('manual')]).default(false),
-  reflectionRules: z.array(modelPromptRuleSchema).optional(),
+  reflectionRules: z.array(quickMessageSchema).optional(),
+  autoReflectionId: z.string().optional(),
   codexPersonality: codexPersonalitySettingSchema.default('default'),
   codexFastMode: z.boolean().default(false),
   replySuggestions: z.boolean().default(true),

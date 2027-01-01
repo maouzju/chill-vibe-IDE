@@ -805,7 +805,7 @@ export const getStickyPrompt = (entries: RenderableMessage[], id: string) => {
   for (const entry of entries) {
     if (entry.type !== 'message' || entry.message.role !== 'user') continue
     if (isReflectionPrompt(entry.message)) {
-      if (message) return { message, reflectionId: entry.message.id }
+      if (message) return { message, reflectionId: entry.message.id, quickMessageName: entry.message.meta?.quickMessageName }
       continue
     }
     if (message) break

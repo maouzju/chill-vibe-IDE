@@ -546,6 +546,27 @@ describe('default-state helpers', () => {
     )
   })
 
+  it('keeps names consistent across model filters for multiple legacy quick messages', () => {
+    const old = normalizeAppSettings({ language: 'zh-CN', reflectionEnabled: true, reflectionRules: [
+      { id: 'x', modelMatch: 'claude', prompt: 'review' },
+      { id: 'y', modelMatch: 'gpt', prompt: 'check' },
+    ] })
+    assert.deepEqual(old.reflectionRules?.map(rule => rule.name), ['反思 1', '反思 2'])
+    assert.equal(old.autoReflectionId, 'x')
+    assert.deepEqual(normalizeAppSettings(old).reflectionRules, old.reflectionRules)
+  })
+
+  it('keeps named quick messages and the automatic selection through schema and restore', () => {
+    const reflectionRules = [
+      { id: 'a', name: 'Review', modelMatch: 'gpt', prompt: 'check' },
+      { id: 'b', name: 'Summary', modelMatch: 'gpt', prompt: 'sum' },
+    ]
+    const saved = normalizeAppSettings(appSettingsSchema.parse({ reflectionEnabled: true, reflectionRules, autoReflectionId: 'b' }))
+    assert.deepEqual(saved.reflectionRules, reflectionRules)
+    assert.equal(saved.autoReflectionId, 'b')
+    assert.equal(normalizeAppSettings({ ...saved, reflectionRules: reflectionRules.slice(0, 1) }).reflectionEnabled, false)
+  })
+
   it('keeps model prompt rules empty by default and trims valid saved rules', () => {
     assert.equal(normalizeAppSettings({}).reflectionEnabled, false)
     for (const mode of [false, 'manual', true] as const) {

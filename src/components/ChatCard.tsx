@@ -2,6 +2,7 @@ import { projectChatSettings, projectPreferencesFor } from '../../shared/codex-c
 import { isCodexAccount } from '../../shared/schema'
 import { ModelQuota } from './ModelQuota'
 import { canInterpretAssistantMarkers, splitReplySuggestion } from '../../shared/assistant-control-markers'
+import type { QuickMessage } from '../../shared/schema'
 import { engineText, reflectionCopy } from '../../shared/i18n'
 import { isMessageWindowTrimmed, type ContinueLoopRun } from './repeat-loop'
 import {
@@ -236,7 +237,7 @@ import {
 import type { QueuedSendHandler, QueuedSendSummary, SendMessageOptions } from './deferred-send-queue'
 import { QueuedSendNotice } from './QueuedSendNotice'
 import { MessageBubble, StreamingIndicator } from './MessageBubble'
-import { reflectionNotice } from '../../shared/reflection'
+import { quickMessageName, reflectionNotice } from '../../shared/reflection'
 import { getStructuredLabels } from './chat-card-rendering'
 import { useDialogFocus } from './dialog-focus'
 import {
@@ -1016,8 +1017,11 @@ const areChatCardPropsEqual = (previous: ChatCardProps, next: ChatCardProps) =>
   previous.recoveryStatus === next.recoveryStatus &&
   previous.onManualRecoverStream === next.onManualRecoverStream
 
+const noQuickMessages: QuickMessage[] = []
+
 type ChatTranscriptProps = {
-  onReflect?: () => void
+  quickMessages: QuickMessage[]
+  onReflect: (rule: QuickMessage) => void
   isActive: boolean
   language: AppLanguage
   workspacePath: string
@@ -1081,6 +1085,7 @@ const ChatTranscript = memo(
     cardStatus,
     recoveryStatus,
     onManualRecoverStream,
+    quickMessages,
     onReflect,
     messages,
     messageListRef,
@@ -1464,7 +1469,7 @@ const ChatTranscript = memo(
                 </div>
               </div>
               {stickyPrompt?.reflectionId && (
-                <div className="message-reflection-notice" role="note">{reflectionNotice(language)}</div>
+                <div className="message-reflection-notice" role="note">{reflectionNotice(language, stickyPrompt.quickMessageName)}</div>
               )}
             </div>
           ) : null}
@@ -1598,10 +1603,15 @@ const ChatTranscript = memo(
                 />
               )
             })}
-            {onReflect && (
-              <button type="button" className="btn btn-ghost message-reflect" onClick={onReflect}>
-                {reflectionCopy[language].action}
-              </button>
+            {quickMessages.length > 0 && (
+              <div className="message-quick-actions" role="group" aria-label={reflectionCopy[language].label}>
+                {quickMessages.map(rule => (
+                  <button key={rule.id} type="button" className="btn btn-ghost message-reflect"
+                    title={rule.prompt} onClick={() => onReflect(rule)}>
+                    {quickMessageName(rule, language)}
+                  </button>
+                ))}
+              </div>
             )}
             {restoreBottomSpacerPx > 0 ? (
               <div
@@ -4979,15 +4989,16 @@ const ChatCardView = ({
   }
 
   const manualReflection = useContext(ManualReflectionContext)
-  const reflectionPrompt = manualReflection && card.manualReflectionModel && providerReady && workspacePath.trim()
-    ? planReflection(card, manualReflection, true, 'manual') : ''
-  const handleReflect = useCallback(() => {
+  const quickMessages = useMemo(() => manualReflection && card.manualReflectionModel && providerReady && workspacePath.trim()
+    ? planReflection(card, manualReflection, true, 'manual') : noQuickMessages, [card, manualReflection, providerReady, workspacePath])
+  const handleReflect = useCallback((rule: QuickMessage) => {
     const manualReflectionTailId = card.messages.at(-1)?.id
-    if (!reflectionPrompt || !manualReflectionTailId) return
-    void onSendRef.current(reflectionPrompt, [], {
+    if (!manualReflectionTailId) return
+    void onSendRef.current(rule.prompt, [], {
       origin: 'reflection', skipLocalSlashCommands: true, manualReflectionTailId,
+      quickMessageId: rule.id, quickMessageName: rule.name,
     })
-  }, [card.messages, reflectionPrompt])
+  }, [card.messages])
   const latestReply = !isToolCard && card.status === 'idle' && resolveReplySuggestions(card, codexChatSettings)
     ? card.messages.findLast(message => message.role === 'user' ||
       (message.role === 'assistant' && !message.meta?.kind && message.content.trim()))
@@ -5425,7 +5436,8 @@ const ChatCardView = ({
                 />
               ) : null}
               <ChatTranscript
-                onReflect={reflectionPrompt ? handleReflect : undefined}
+                quickMessages={quickMessages}
+                onReflect={handleReflect}
                 isActive={!suspendPaneRuntimeEffects}
                 language={language}
                 workspacePath={workspacePath}

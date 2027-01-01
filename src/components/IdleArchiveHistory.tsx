@@ -170,7 +170,7 @@ export const IdleArchiveHistory = ({ zh, recent, docks, dockCount, organize, res
               {!transcript.length && <p>{archiveText.noText}</p>}
               {transcript.slice(-messages).map(m => isReflectionPrompt(m) ? (
                 <div key={m.id} className="message-reflection-notice" role="note">
-                  {reflectionNotice(zh ? 'zh-CN' : 'en')}
+                  {reflectionNotice(zh ? 'zh-CN' : 'en', m.meta?.quickMessageName)}
                 </div>
               ) : <div key={m.id} className="idle-archive-row">
                 <span className="idle-archive-meta">{m.role === 'user' ? (archiveText.you) : m.role === 'assistant' ? 'AI' : (archiveText.system)} · {archiveTime(m.createdAt, zh)}</span>

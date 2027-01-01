@@ -1034,6 +1034,20 @@ describe('state-store persistence', () => {
     assert.equal(getFirstCard(loaded, 1)?.contextTransfer, undefined)
   })
 
+  it('round trips quick message names and selection on disk', async () => {
+    const state = createDefaultState('D:/messages')
+    state.settings.reflectionRules = [
+      { id: 'a', modelMatch: 'gpt', prompt: 'review', name: 'Review' },
+      { id: 'b', modelMatch: 'gpt', prompt: 'sum', name: 'Summary' },
+    ]
+    state.settings.autoReflectionId = 'b'
+    const { saveState, loadState } = await import('../server/state-store.ts')
+    await saveState(state)
+    const loaded = await loadState()
+    assert.deepEqual(loaded.settings.reflectionRules, state.settings.reflectionRules)
+    assert.equal(loaded.settings.autoReflectionId, 'b')
+  })
+
   it('loadState keeps recoverable streaming session ids even when the chat includes image attachments', async () => {
     const stateFile = path.join(tmpDir, 'state.json')
     const state = createDefaultState('D:/image-session-stream')

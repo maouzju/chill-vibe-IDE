@@ -534,6 +534,8 @@ import {
   type HealthFix,
 } from './components/settings/settings-model'
 import { getSettingsPanelText } from './components/settings/settings-text'
+import { quickMessageName } from '../shared/reflection'
+import type { QuickMessage } from '../shared/schema'
 import { ManualReflectionContext } from './components/manual-reflection-context'
 import { PiSetupContext } from './components/pi-setup-context'
 import { cliCompatNeedsAction, compatibleCliVersions, type CliCompatStatus } from '../shared/cli-compat'
@@ -625,7 +627,7 @@ const prepareReflection = (
 ) => {
   const eligible = canReflect && card && column && findPaneForTab(column.layout, card.id)
   return {
-    reflection: eligible ? planReflection(card, settings, true) : '',
+    reflection: eligible ? planReflection(card, settings, true)[0] : undefined,
     manualReflectionModel: eligible ? card.reflectionModel : undefined,
   }
 }
@@ -988,7 +990,7 @@ function App() {
   const [codexManagementPolicyPending, setCodexManagementPolicyPending] = useState(false)
   const [resolvedTheme, setResolvedTheme] = useState(() => getResolvedAppTheme('dark'))
   const [rulesEditor, setRulesEditor] = useState<'modelPromptRules' | 'reflectionRules' | null>(null)
-  const [modelPromptRulesDraft, setModelPromptRulesDraft] = useState<ModelPromptRule[]>([])
+  const [modelPromptRulesDraft, setModelPromptRulesDraft] = useState<QuickMessage[]>([])
   const [setupStatus, setSetupStatus] = useState<SetupStatus | null>(null)
   const [setupReadFailed, setSetupReadFailed] = useState(false)
   // Only a full install is expected to make every environment check ready. A targeted
@@ -2769,12 +2771,12 @@ function App() {
     : null, [appState.settings.reflectionEnabled, appState.settings.reflectionRules])
 
   const renderReflectionSettings = () => {
-    const { language, reflectionEnabled, reflectionRules = [] } = appState.settings
+    const { language, reflectionEnabled, reflectionRules = [], autoReflectionId } = appState.settings
     const copy = reflectionCopy[language]
     return (
       <div className="settings-hover-detail" data-reflection-settings="">
         <div className="settings-actions" role="group" aria-label={copy.label} aria-describedby="reflection-note">
-          <strong>{copy.label}</strong>
+          <strong>{language === 'zh-CN' ? '发送方式' : 'Send mode'}</strong>
           {([false, 'manual', true] as const).map((mode, index) => (
             <button
               key={String(mode)}
@@ -2792,11 +2794,17 @@ function App() {
           {copy.hint}
         </p>
         <div className="settings-actions">
-          <span className="settings-note">
-            {reflectionRules.length
-              ? copy.models + reflectionRules.map(rule => rule.modelMatch).join(' / ')
-              : getModelPromptRulesSummary([], language)}
-          </span>
+          {reflectionRules.length ? (
+            <label className="quick-message-select">
+              <span className="settings-note">{copy.auto}</span>
+              <select className="control settings-input" value={autoReflectionId ?? reflectionRules[0]?.id}
+                onChange={event => applyAction({ type: 'updateSettings', patch: { autoReflectionId: event.target.value } })}>
+                {reflectionRules.map(rule => (
+                  <option key={rule.id} value={rule.id}>{quickMessageName(rule, language)} · {rule.modelMatch}</option>
+                ))}
+              </select>
+            </label>
+          ) : <span className="settings-note">{copy.empty}</span>}
           <AppButton type="button" onClick={() => openModelPromptRulesDialog('reflectionRules')}>
             {copy.edit}
           </AppButton>
@@ -4665,8 +4673,9 @@ function App() {
     [applyAction, persistAfterAction],
   )
 
-  const startReflection = useCallback((columnId: string, cardId: string, prompt: string) => {
-    void sendMessageRef.current?.(columnId, cardId, prompt, [], {
+  const startReflection = useCallback((columnId: string, cardId: string, rule: QuickMessage) => {
+    void sendMessageRef.current?.(columnId, cardId, rule.prompt, [], {
+      quickMessageName: rule.name,
       origin: 'reflection', skipLocalSlashCommands: true,
     })
   }, [])
@@ -5282,7 +5291,9 @@ function App() {
 
   const openModelPromptRulesDialog = useCallback((key: 'modelPromptRules' | 'reflectionRules') => {
     setModelPromptRulesDraft(
-      (appStateRef.current.settings[key] ?? []).map((rule) => ({ ...rule })),
+      (appStateRef.current.settings[key] ?? []).map(rule => key === 'reflectionRules'
+        ? { ...rule, name: quickMessageName(rule, appStateRef.current.settings.language) }
+        : { ...rule }),
     )
     setRulesEditor(key)
   }, [])
@@ -5325,8 +5336,10 @@ function App() {
     const promptPlaceholder = reflection ? copy.placeholder : appState.settings.language === 'zh-CN'
       ? '命中这个模型时追加的系统提示词'
       : 'System prompt text to append when this rule matches'
-    const addLabel = appState.settings.language === 'zh-CN' ? '新增规则' : 'Add rule'
-    const saveLabel = appState.settings.language === 'zh-CN' ? '保存规则' : 'Save rules'
+    const names = modelPromptRulesDraft.map(rule => rule.name?.trim().toLowerCase())
+    const duplicate = reflection && new Set(names.filter(Boolean)).size < names.filter(Boolean).length
+    const addLabel = reflection ? copy.add : appState.settings.language === 'zh-CN' ? '新增规则' : 'Add rule'
+    const saveLabel = reflection ? copy.save : appState.settings.language === 'zh-CN' ? '保存规则' : 'Save rules'
     const cancelLabel = appState.settings.language === 'zh-CN' ? '取消' : 'Cancel'
     const deleteLabel = appState.settings.language === 'zh-CN' ? '删除' : 'Delete'
 
@@ -5360,25 +5373,35 @@ function App() {
               <div className="model-prompt-rules-list">
                 {modelPromptRulesDraft.map((rule, index) => (
                   <div key={rule.id} className="model-prompt-rule-card">
-                    <label className="settings-field">
-                      <span className="settings-field-label">
-                        <span className="settings-field-label-text">{keywordLabel}</span>
-                      </span>
-                      <input
-                        className="control settings-input"
-                        value={rule.modelMatch}
-                        placeholder={keywordPlaceholder}
-                        onChange={(event) =>
-                          setModelPromptRulesDraft((current) =>
-                            current.map((entry, entryIndex) =>
-                              entryIndex === index
-                                ? { ...entry, modelMatch: event.target.value }
-                                : entry,
-                            ),
-                          )
-                        }
-                      />
-                    </label>
+                    <div className={reflection ? 'quick-message-fields' : undefined}>
+                      {reflection && (
+                        <label className="settings-field">
+                          <span className="settings-field-label">{copy.name}</span>
+                          <input className="control settings-input" maxLength={32} value={rule.name ?? ''}
+                            onChange={event => setModelPromptRulesDraft(current => current.map(entry =>
+                              entry.id === rule.id ? { ...entry, name: event.target.value } : entry))} />
+                        </label>
+                      )}
+                      <label className="settings-field">
+                        <span className="settings-field-label">
+                          <span className="settings-field-label-text">{keywordLabel}</span>
+                        </span>
+                        <input
+                          className="control settings-input"
+                          value={rule.modelMatch}
+                          placeholder={keywordPlaceholder}
+                          onChange={(event) =>
+                            setModelPromptRulesDraft((current) =>
+                              current.map((entry, entryIndex) =>
+                                entryIndex === index
+                                  ? { ...entry, modelMatch: event.target.value }
+                                  : entry,
+                              ),
+                            )
+                          }
+                        />
+                      </label>
+                    </div>
 
                     <label className="settings-field">
                       <span className="settings-field-label">
@@ -5425,7 +5448,7 @@ function App() {
                       ...current,
                       {
                         id: crypto.randomUUID(),
-                        modelMatch: '',
+                        modelMatch: reflection ? current.at(-1)?.modelMatch || 'gpt' : '',
                         prompt: '',
                       },
                     ])
@@ -5435,12 +5458,13 @@ function App() {
                 </AppButton>
               </div>
 
+              {duplicate && <p role="alert" className="settings-note">{copy.duplicate}</p>}
               <div className="settings-actions model-prompt-rules-dialog-actions">
                 <AppButton type="button" onClick={closeModelPromptRulesDialog}>
                   {cancelLabel}
                 </AppButton>
                 <AppButton tone="primary" type="button" onClick={saveModelPromptRulesDialog}
-                  disabled={reflection && modelPromptRulesDraft.some(rule => !rule.modelMatch.trim() || !rule.prompt.trim())}>
+                  disabled={duplicate || (reflection && modelPromptRulesDraft.some(rule => !rule.name?.trim() || !rule.modelMatch.trim() || !rule.prompt.trim()))}>
                   {saveLabel}
                 </AppButton>
               </div>
@@ -8645,7 +8669,8 @@ function App() {
     if (options.manualReflectionTailId && (
       card.messages.at(-1)?.id !== options.manualReflectionTailId ||
       queuedSendRequestsRef.current.get(cardId)?.length ||
-      planReflection(card, appStateRef.current.settings, !!findPaneForTab(column.layout, cardId), 'manual') !== prompt
+      !planReflection(card, appStateRef.current.settings, !!findPaneForTab(column.layout, cardId), 'manual')
+        .some(rule => rule.id === options.quickMessageId && rule.prompt === prompt && rule.name === options.quickMessageName)
     )) return
     const providerStatus = card.agentEngine ? undefined : providerByName[card.provider] as ProviderStatus | undefined
     const resolvedModel = normalizeModel(
@@ -9108,7 +9133,14 @@ function App() {
     }
 
     const userMessage = sendOrigin === 'reflection'
-      ? { ...baseUserMessage, meta: { ...baseUserMessage.meta, sendOrigin } }
+      ? {
+          ...baseUserMessage,
+          meta: {
+            ...baseUserMessage.meta,
+            sendOrigin,
+            ...(options.quickMessageName ? { quickMessageName: options.quickMessageName } : {}),
+          },
+        }
       : baseUserMessage
     let requestPrompt = seededRequestPrompt
     let requestAttachments = seededRequestAttachments
@@ -14184,7 +14216,8 @@ function App() {
       ),
     },
     { id: 'wake-timer', node: <div className="settings-section">{renderWakeTimerSettings()}</div> },
-    { id: 'auto-urge', node: <div className="settings-section">{renderReflectionSettings()}{renderAutoUrgeSettings()}</div> },
+    { id: 'quick-messages', node: <div className="settings-section">{renderReflectionSettings()}</div> },
+    { id: 'auto-urge', node: <div className="settings-section">{renderAutoUrgeSettings()}</div> },
     { id: 'repeat-loop', node: <div className="settings-section">{renderRepeatLoopSettings()}</div> },
     { id: 'confident-close', node: <div className="settings-section">{renderConfidentCloseSettings()}</div> },
     { id: 'idle-archive', node: idleArchive.settings },

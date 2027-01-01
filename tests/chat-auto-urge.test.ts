@@ -753,23 +753,34 @@ test('reflection uses the actual model, never a prompt keyword or the previous t
   const settings = { ...createDefaultSettings(), reflectionEnabled: true }
   const messages = [createUserMessage('GPT'), createAssistantMessage('YES')]
   const card = { ...createCard(), model: 'GPT-6.3-astra', reflectionModel: 'GPT-6.3-astra', messages }
-  assert.ok(planReflection(card, settings, true))
+  assert.ok(planReflection(card, settings, true).length)
   const manual = { ...settings, reflectionEnabled: 'manual' as const }
-  assert.equal(planReflection(card, manual, true), '')
-  assert.equal(planReflection(card, manual, true, 'manual'), '')
+  assert.deepEqual(planReflection(card, manual, true), [])
+  assert.deepEqual(planReflection(card, manual, true, 'manual'), [])
   const ready = { ...card, reflectionModel: undefined, manualReflectionModel: card.model }
-  assert.ok(planReflection(ready, manual, true, 'manual'))
-  assert.equal(planReflection(ready, settings, true, 'manual'), '')
-  assert.equal(planReflection({ ...ready, status: 'streaming' }, manual, true, 'manual'), '')
-  assert.equal(planReflection({ ...ready, backgroundWorkPending: true }, manual, true, 'manual'), '')
-  assert.equal(planReflection({ ...card, spawnedByAgent: true }, settings, true), '')
-  assert.equal(planReflection({ ...card, parentCardId: 'parent' }, settings, true), '')
-  assert.equal(planReflection(card, settings, false), '')
-  assert.equal(planReflection(card, createDefaultSettings(), true), '')
-  assert.equal(planReflection({ ...card, model: 'claude', reflectionModel: 'claude' }, settings, true), '')
-  assert.equal(planReflection({ ...card, model: 'gpt-6-luna' }, settings, true), '')
-  assert.equal(planReflection({ ...card, reflectionModel: undefined }, settings, true), '')
-  assert.equal(planReflection({ ...card, messages: [...messages, createAskUserMessage('Choose')] }, settings, true), '')
-  assert.equal(planReflection({ ...card, messages: [...messages, createUserMessage('Next')] }, settings, true), '')
-  assert.equal(planReflection({ ...card, queuedSends: [{ id: 'q', prompt: 'next', attachments: [] }] }, settings, true), '')
+  assert.ok(planReflection(ready, manual, true, 'manual').length)
+  assert.deepEqual(planReflection(ready, settings, true, 'manual'), [])
+  assert.deepEqual(planReflection({ ...ready, status: 'streaming' }, manual, true, 'manual'), [])
+  assert.deepEqual(planReflection({ ...ready, backgroundWorkPending: true }, manual, true, 'manual'), [])
+  assert.deepEqual(planReflection({ ...card, spawnedByAgent: true }, settings, true), [])
+  assert.deepEqual(planReflection({ ...card, parentCardId: 'parent' }, settings, true), [])
+  assert.deepEqual(planReflection(card, settings, false), [])
+  assert.deepEqual(planReflection(card, createDefaultSettings(), true), [])
+  assert.deepEqual(planReflection({ ...card, model: 'claude', reflectionModel: 'claude' }, settings, true), [])
+  assert.deepEqual(planReflection({ ...card, model: 'gpt-6-luna' }, settings, true), [])
+  assert.deepEqual(planReflection({ ...card, reflectionModel: undefined }, settings, true), [])
+  assert.deepEqual(planReflection({ ...card, messages: [...messages, createAskUserMessage('Choose')] }, settings, true), [])
+  assert.deepEqual(planReflection({ ...card, messages: [...messages, createUserMessage('Next')] }, settings, true), [])
+  assert.deepEqual(planReflection({ ...card, queuedSends: [{ id: 'q', prompt: 'next', attachments: [] }] }, settings, true), [])
+})
+
+test('automatic quick message only uses the selected matching id', () => {
+  const card = { ...createCard(), model: 'gpt', reflectionModel: 'gpt', messages: [createUserMessage('go'), createAssistantMessage('ok')] }
+  const settings = { ...createDefaultSettings(), reflectionEnabled: true, autoReflectionId: 'b', reflectionRules: [
+    { id: 'a', name: 'One', modelMatch: 'gpt', prompt: 'one' },
+    { id: 'b', name: 'Two', modelMatch: 'GPT', prompt: 'two' },
+    { id: 'c', name: 'Three', modelMatch: 'claude', prompt: 'three' },
+  ] }
+  assert.deepEqual(planReflection(card, settings, true), [settings.reflectionRules[1]])
+  assert.deepEqual(planReflection(card, { ...settings, autoReflectionId: 'c' }, true), [])
 })

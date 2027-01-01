@@ -28,6 +28,7 @@ type SettingsItemMeta = {
 }
 ```
 
+- 「常用消息」和「自动鞭策」各有独立编辑入口。旧名称「自动反思」仍可搜到常用消息。搜 Harness 可以跨分类查看系统提示、上下文压缩、发送与停止策略、安全防护等控制项，复用原控件。
 - 分类内顺序 = 目录声明顺序，但 `experimental` 永远排在普通项之后、`danger` 永远最后（`orderSettingsItems`）。
 - `filterSettingsItems(items, query, language)`：大小写不敏感，匹配 label / hint / keywords 的**两种语言**（用户可能在中文界面里搜 "proxy"）。空串返回全部。
 - 老 group 标题（"Agent 安全防护"、"卡片类型"、"本地模型"…）尽量沿用为项标签，减少 Playwright 定位改动。

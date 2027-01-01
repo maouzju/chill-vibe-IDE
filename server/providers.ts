@@ -4308,7 +4308,7 @@ const launchProviderCore = async (
   // Pi 1.12.0 defaults to the catalog base (272k even with an 828.4k effective window).
   // Resolve once for handoff and CLI compaction. Local names and Chat routes can alias unrelated models.
   const piWindow = currentRequest.agentEngine === 'pi' && currentRequest.provider === 'codex' && !requestedLocalModelId
-    ? await readCodexWindow(currentRequest.model.trim(), runtime.env) : undefined
+    ? await readCodexWindow(currentRequest.model.trim(), runtime.env, { customRoute: runtime.piRoute?.api !== 'openai-codex-responses' }) : undefined
   const transfer = await prepareModelTransfer(currentRequest, runtime.env, piWindow)
   try {
     archiveRecallRuntime = await createArchiveRecallRuntimeOverrides(currentRequest, transfer?.overflow)

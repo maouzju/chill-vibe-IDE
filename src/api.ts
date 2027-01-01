@@ -3,6 +3,7 @@ import type { ProviderModelDiscovery } from '../shared/model-discovery'
 import { z } from 'zod'
 
 import {
+  clearAccountResultSchema,
   providerLoginRunSchema,
   codexQuotaSchema,
   providerLoginStatusSchema,
@@ -539,6 +540,12 @@ export const startProviderLogin = async (provider: Provider, accountId?: string)
   readDesktop(
     () => requireDesktopAction(getDesktopApi()?.startProviderLogin)(provider, accountId),
     providerLoginRunSchema,
+  )
+
+export const clearProviderAccount = (provider: Provider, accountId: string) =>
+  readDesktop(
+    () => requireDesktopAction(getDesktopApi()?.clearProviderAccount)(provider, accountId),
+    clearAccountResultSchema,
   )
 
 export const cancelProviderLogin = (provider: Provider, startedAt: string, accountId?: string) =>

@@ -4,7 +4,7 @@ import { providerAccountCopy, getProviderLabel, getAccountText } from '../../sha
 import { isProviderAccount } from '../../shared/schema'
 import { useProviderLogin, type AccountLogin } from '../use-provider-login'
 import { AccountQuota } from './ModelQuota'
-import { openExternalLink } from '../api'
+import { clearProviderAccount, openExternalLink } from '../api'
 import { AppButton } from './AppButton'
 
 const accounts = { claude: 'Claude', codex: 'ChatGPT', gemini: 'Google' }
@@ -172,4 +172,44 @@ export function LinkedProviderAccount({provider, settings, accountId, onActivate
     {account.login?.loggedIn && !account.pending &&
       <AccountQuota provider={provider} accountId={accountId} en={settings.language === 'en'} />}
   </>
+}
+
+export function ClearAccountAction({ provider, accountId, name, summary, en, onCleared, children }: {
+  provider: Provider
+  accountId: string
+  name: string
+  summary?: Summary
+  en: boolean
+  onCleared: () => void
+  children: React.ReactNode
+}) {
+  const [step, setStep] = useState<'idle' | 'confirm' | 'clearing' | 'busy' | 'failed'>('idle')
+  const disabled = summary?.pending || summary?.busy || step === 'clearing'
+  const target = [name.trim() || accounts[provider], summary?.login?.accountHint].filter(Boolean).join(' · ')
+  const clear = async () => {
+    setStep('clearing')
+    const result = await clearProviderAccount(provider, accountId).catch(() => 'failed' as const)
+    if (result === 'cleared') onCleared()
+    else setStep(result)
+  }
+  if (step === 'idle') return <>
+    <AppButton type="button" className="clear-account" disabled={disabled} onClick={() => setStep('confirm')}>
+      {en ? 'Sign out and clear local data' : '退出并清除本地数据'}
+    </AppButton>
+    {children}
+  </>
+  return <div className="account-clear-confirm" role="group" aria-label={target}>
+    <strong>{en ? 'Sign out of ' + target + '?' : '退出「' + target + '」？'}</strong>
+    <p>{en
+      ? 'This permanently removes the profile, credentials, cache and local CLI sessions. Board chats and browser logins stay intact.'
+      : '将移除该接口，永久删除它的登录凭据、缓存和本地 CLI 会话。看板聊天记录和浏览器登录会保留。'}</p>
+    {step === 'busy' && <p role="alert">{en ? 'Account in use. Finish signing in or stop active tasks first.' : '账号正在使用，请等登录或任务结束后再试。'}</p>}
+    {step === 'failed' && <p role="alert">{en ? 'Cleanup incomplete. Close programs using the account and retry.' : '未能清除全部数据，请关闭占用该账号的程序后重试。'}</p>}
+    <div className="settings-actions">
+      <AppButton type="button" disabled={step === 'clearing'} onClick={() => setStep('idle')}>{en ? 'Cancel' : '取消'}</AppButton>
+      <AppButton type="button" disabled={disabled} className="clear-account" onClick={() => void clear()}>
+        {step === 'clearing' ? (en ? 'Clearing…' : '清除中…') : (en ? 'Confirm deletion' : '确认清除')}
+      </AppButton>
+    </div>
+  </div>
 }

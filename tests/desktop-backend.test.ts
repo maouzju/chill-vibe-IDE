@@ -217,3 +217,37 @@ test('desktop backend reports completed native Codex turns instead of discarding
     fs.rmSync(homeDir, { recursive: true, force: true })
   }
 })
+
+test('desktop cleanup drains a quota refresh so a late write cannot recreate an account', async () => {
+  const { readCodexQuota } = await import('../server/codex-quota.ts')
+  const previous = process.env.CHILL_VIBE_DATA_DIR
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cleanup-quota-'))
+  process.env.CHILL_VIBE_DATA_DIR = root
+  const backend = createDesktopBackend()
+  try {
+    const id = 'codex-account-' + crypto.randomUUID()
+    const home = path.join(root,'codex-accounts',id)
+    const write = () => {
+      fs.mkdirSync(home,{recursive:true})
+      fs.writeFileSync(path.join(home,'auth.json'), JSON.stringify({ tokens:{access_token:'fake'} }))
+    }
+    write()
+    let started!: () => void
+    const ready = new Promise<void>(resolve => { started = resolve })
+    const quota = readCodexQuota(home, async () => {
+      started()
+      await new Promise(resolve => setTimeout(resolve, 150))
+      write()
+      return null
+    })
+    await ready
+    assert.equal(await backend.clearProviderAccount('codex',id),'cleared')
+    await quota
+    assert.equal(fs.existsSync(home), false)
+  } finally {
+    await backend.dispose()
+    if (previous === undefined) delete process.env.CHILL_VIBE_DATA_DIR
+    else process.env.CHILL_VIBE_DATA_DIR = previous
+    fs.rmSync(root, { recursive:true, force:true })
+  }
+})

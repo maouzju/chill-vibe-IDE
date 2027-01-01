@@ -1100,3 +1100,21 @@ test('live agents never keep a process across an official account switch', async
     assert.equal(second?.reused,false)
   } finally { pool.dispose() }
 })
+
+test('account cleanup refuses a live turn and releases only matching idle processes', async () => {
+  const pool = createPool()
+  const child = createFakeChild()
+  const other = createFakeChild()
+  try {
+    for (const [key, process] of [['a',child],['b',other]] as const)
+      await pool.acquireForTurn({ key, accountHome:key, signature:key, sessionId:undefined, spawn:async()=>process })
+    pool.beginTurn('a',createAttachment().attachment,child)
+    assert.equal(await pool.releaseAccount('a'),false)
+    pool.endTurn('a',child)
+    const released = pool.releaseAccount('a')
+    child.emitExit(0)
+    assert.equal(await released,true)
+    assert.equal(pool.isCurrentChild('a',child), false)
+    assert.equal(pool.isCurrentChild('b',other), true)
+  } finally { pool.dispose() }
+})

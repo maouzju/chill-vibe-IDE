@@ -823,3 +823,5 @@ A living list of traps that have wasted time before. **When you hit a new pitfal
 - **单栏回复拖慢其他栏（2027-01-01）** 输入框聚焦规则在 `:not(:where(... .board:has(...) *))` 里用通配符表示看板后代。即使规则外层已限定输入框，Blink 仍会因一小段回复重算整板样式，六栏实测 2347 个元素。在 `:where` 内也明确写出目标类，保持优先级和视觉不变。用 pane-tab-runtime 的局部追加测试看 UpdateLayoutTree 涉及的元素数，截图和最终绘制矩形都看不到这笔开销。
 
 - **多账号切换后沿用旧登录（2027-01-01）** Claude 后台子任务可以延后应用普通设置，但账号目录变化时必须换进程。Gemini 旧进程刷新旧文件后，时间更新、长度相同都不能证明授权属于当前登录。派生目录按账号和原文件身份隔离。守卫见 claude-session-pool、gemini-home-overlay 和 project-accounts 测试。
+
+- **清除后账号目录重新出现（2027-01-02）** Codex 额度请求可能晚于清理写回登录文件，缓存失效也不代表旧请求已结束。按账号阻止新请求并等所有在途查询结束后再删除。守卫见 desktop-backend 的延迟写入测试。

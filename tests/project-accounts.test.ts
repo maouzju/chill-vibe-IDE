@@ -77,6 +77,12 @@ test('parallel official runtimes use their own home even with routing off, and r
       await mkdir(home,{recursive:true})
       await writeFile(path.join(home,'auth.json'),JSON.stringify({tokens:{access_token:'fake'}}))
     }
+    const manager = new ProviderLoginManager()
+    assert.equal(await manager.clearAccount('codex',a,async () => {
+      await assert.rejects(run(a))
+      assert.equal((await run(b)).accountId,b)
+      return false
+    }),'busy')
     const [one,two] = await Promise.all([run(a),run(b)])
     for (const [runtime,id] of [[one,a],[two,b]] as const) {
       assert.equal(runtime.env.CODEX_HOME,path.join(dir,'codex-accounts',id))
@@ -232,6 +238,7 @@ test('a newly linked membership does not change the active account, and is recov
     const run = await manager.start('codex',a)
     assert.equal((await manager.start('codex',b)).state,'error')
     manager.cancel('codex',run.startedAt!,b)
+    assert.equal(await manager.clearAccount('codex',a,()=>true),'busy')
     assert.equal(manager.getRun('codex',a).state,'running')
     manager.cancel('codex',run.startedAt!,a)
     assert.equal(manager.getRun('codex',a).state,'idle')
@@ -463,4 +470,48 @@ test('a tool transition cannot carry a pin to another provider or lose the origi
   assert.equal(select('claude', 'claude-opus-4-7'), id)
   select('codex', BRAINSTORM_TOOL_MODEL)
   assert.equal(select('codex', 'gpt-5.5'), b)
+})
+
+test('clear only the selected independent account, including nested caches, without following links', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'account-clean-'))
+  const old = process.env.CHILL_VIBE_DATA_DIR
+  process.env.CHILL_VIBE_DATA_DIR = root
+  t.after(async () => {
+    if (old === undefined) delete process.env.CHILL_VIBE_DATA_DIR
+    else process.env.CHILL_VIBE_DATA_DIR = old
+    await rm(root, { recursive:true, force:true })
+  })
+  const { symlink, readFile, stat } = await import('node:fs/promises')
+  const manager = new ProviderLoginManager()
+  const other = path.join(root, 'codex-accounts', b)
+  await mkdir(other, { recursive:true })
+  const sentinel = path.join(other, 'auth.json')
+  await writeFile(sentinel, 'keep')
+  for (const provider of ['claude','codex','gemini'] as const) {
+    const id = provider+'-account-'+crypto.randomUUID()
+    const dir = path.join(root, provider+'-accounts',id)
+    await mkdir(path.join(dir,'cache'), {recursive:true})
+    await writeFile(path.join(dir,'cache','test'), 'remove')
+    await symlink(other,path.join(dir,'link'),'junction')
+    assert.equal(await manager.clearAccount(provider,id,()=>false),'busy')
+    assert.ok(await stat(dir))
+    const clearing = manager.clearAccount(provider,id,()=>true)
+    assert.equal(await manager.clearAccount(provider,id,()=>true),'busy')
+    assert.equal((await manager.start(provider,id)).state,'error')
+    assert.equal(await clearing,'cleared')
+    await assert.rejects(stat(dir),{code:'ENOENT'})
+    assert.equal(await manager.clearAccount(provider,id,()=>true),'cleared')
+    await symlink(other,dir,'junction')
+    assert.equal(await manager.clearAccount(provider,id,()=>true),'failed')
+    assert.equal(await readFile(sentinel,'utf8'),'keep')
+  }
+  const nested = path.join(root, 'nested')
+  await mkdir(nested)
+  await symlink(path.dirname(other),path.join(nested,'codex-accounts'),'junction')
+  process.env.CHILL_VIBE_DATA_DIR = nested
+  assert.equal(await manager.clearAccount('codex',b,()=>true),'failed')
+  assert.equal(await readFile(sentinel,'utf8'),'keep')
+  for (const id of ['', '../', 'default', 'codex-account-..', b, undefined]) {
+    assert.equal(await manager.clearAccount('claude', id!,()=>true),'failed')
+  }
 })

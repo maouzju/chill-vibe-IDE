@@ -27,7 +27,7 @@ import {
   normalizeLanguage,
 } from '../shared/i18n.js'
 import { accountHome, useAccountHome } from './provider-accounts.js'
-import { inspectProviderLogin } from './provider-login.js'
+import { inspectProviderLogin, isAccountClearing } from './provider-login.js'
 import { isProviderAccount } from '../shared/schema.js'
 import {
   createDefaultSettings,
@@ -264,6 +264,7 @@ const reportUnsupportedClaudeFlags = (args: readonly string[], env: NodeJS.Proce
 }
 
 export type StreamSink = {
+  onAccount?: (id: string) => void
   onCodexWait?: (event: CodexWaitEvent) => void
   onSession: (sessionId: string) => void
   onDelta: (content: string, itemId?: string) => void
@@ -895,7 +896,7 @@ const resolveSiblingProviderEnv = async (
   return env
 }
 
-type RuntimeRoute = { agentEngine?: ChatRequest['agentEngine']; localModelId?: string; model?: string; profileId?: string; requireProfile?: boolean }
+type RuntimeRoute = { onAccount?: StreamSink['onAccount']; agentEngine?: ChatRequest['agentEngine']; localModelId?: string; model?: string; profileId?: string; requireProfile?: boolean }
 
 export const resolveProviderRuntime = async (
   provider: Provider,
@@ -920,9 +921,12 @@ const loadClaudeSubagentCap = async () => {
 
 class AccountUnavailable extends Error {}
 
-async function membershipRuntime(provider: Provider, env: NodeJS.ProcessEnv, id?: string) {
+async function membershipRuntime(provider: Provider, env: NodeJS.ProcessEnv, id?: string, onAccount?: StreamSink['onAccount']) {
   const runtime = resolveCliLoginRuntime(provider, env)
   if (!isProviderAccount(id)) return runtime
+  // Reserve the selected account before the first credential read, including global and Pi routes.
+  if (!id || isAccountClearing(id)) throw new AccountUnavailable()
+  onAccount?.(id)
   // Invalid saved IDs must fail closed even for a global selection without a card pin.
   const status = await inspectProviderLogin(provider, { accountId: id }).catch(() => null)
   if (!status?.loggedIn) throw new AccountUnavailable()
@@ -1022,7 +1026,7 @@ const resolveProviderRuntimeCore = async (
       if (isCliLoginProfile(profile)) {
         if (provider !== 'codex' || options.agentEngine !== 'pi') throw new PiMembershipError(provider === 'codex')
         return {
-          ...await membershipRuntime('codex', baseEnv, profile.id),
+          ...await membershipRuntime('codex', baseEnv, profile.id, options.onAccount),
           piRoute: { api: 'openai-codex-responses', baseUrl: 'https://chatgpt.com/backend-api' },
         }
       }
@@ -1068,7 +1072,7 @@ const resolveProviderRuntimeCore = async (
     const membership = boundProfile ?? getActiveProviderProfile(settings, provider)
     if (!localEntry && isProviderAccount(membership?.id) && !isCliLoginProfile(membership)) throw new AccountUnavailable()
     if (!localEntry && isCliLoginProfile(membership)) {
-      return { ...timing, ...await membershipRuntime(provider, baseEnv, membership?.id) }
+      return { ...timing, ...await membershipRuntime(provider, baseEnv, membership?.id, options.onAccount) }
     }
 
     const apiKey = activeProfile?.apiKey.trim()
@@ -4238,6 +4242,7 @@ const launchProviderCore = async (
       agentEngine: currentRequest.agentEngine,
       localModelId: requestedLocalModelId ?? undefined,
       model: currentRequest.model,
+      onAccount: sink.onAccount,
       profileId: currentRequest.profileId,
       requireProfile,
     })

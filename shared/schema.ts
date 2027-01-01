@@ -24,6 +24,11 @@ export const matchesProviderAccount = ({ provider, accountId }: { provider: Prov
 export const loginAccountSchema = z.object({ provider: providerSchema, accountId: providerAccountSchema.optional() })
   .refine(matchesProviderAccount)
 
+export const clearAccountSchema = z.object({ provider: providerSchema, accountId: providerAccountSchema })
+  .refine(matchesProviderAccount)
+export const clearAccountResultSchema = z.enum(['cleared', 'busy', 'failed'])
+export type ClearAccountResult = z.infer<typeof clearAccountResultSchema>
+
 export const providerLoginStateSchema = z.object({
   accountHint: z.string().optional(),
   provider: providerSchema,

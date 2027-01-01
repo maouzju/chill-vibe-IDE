@@ -495,7 +495,7 @@ import {
 import { withoutRouteSessionSyncCursor } from './route-session-sync'
 import { buildArchiveRecallSnapshot } from './archive-recall'
 import { getOnboardingText, getPanelText, getResilientProxyText, getTopTabText } from './app-panel-text'
-import { ProviderAccounts, LinkedProviderAccount, ProviderAccount, type LoginSummaries } from './components/ProviderAccount'
+import { ClearAccountAction, ProviderAccounts, LinkedProviderAccount, ProviderAccount, type LoginSummaries } from './components/ProviderAccount'
 import { useProviderLogin, useNewProviderLogin } from './use-provider-login'
 import { AppButton } from './components/AppButton'
 import { ConfidentCloseNotice } from './components/ConfidentCloseNotice'
@@ -12572,6 +12572,9 @@ function App() {
 
             {collection.profiles.map((profile) => {
               const active = collection.activeProfileId === profile.id
+              const remove = <AppButton type="button" onClick={() =>
+                applyAction({ type: 'removeProviderProfile', provider, profileId: profile.id })
+              }>{panelText.removeProfile}</AppButton>
               const failoverRank = active
                 ? null
                 : getProviderFailoverBackupRank(appState.settings, provider, profile.id)
@@ -12754,18 +12757,22 @@ function App() {
                         </span>
                       </label>
                     )}
-                    <AppButton
-                      type="button"
-                      onClick={() =>
-                        applyAction({
-                          type: 'removeProviderProfile',
-                          provider,
-                          profileId: profile.id,
-                        })
-                      }
-                    >
-                      {panelText.removeProfile}
-                    </AppButton>
+                    {isProviderAccount(profile.id) ? (
+                      <ClearAccountAction provider={provider} accountId={profile.id} name={profile.name}
+                        summary={summaries[profile.id]} en={appState.settings.language === 'en'}
+                        onCleared={() => {
+                          const settings = appStateRef.current.settings
+                          const actions: IdeAction[] = [{ type: 'removeProviderProfile', provider, profileId: profile.id }]
+                          if (settings.projectProfiles?.some(item => item.profileId === profile.id)) {
+                            actions.push({ type: 'updateSettings', patch: {
+                              projectProfiles: settings.projectProfiles.filter(item => item.profileId !== profile.id),
+                            } })
+                          }
+                          persistImmediately(applyActions(actions))
+                        }}>
+                        {remove}
+                      </ClearAccountAction>
+                    ) : remove}
                   </div>
                 </div>
               )

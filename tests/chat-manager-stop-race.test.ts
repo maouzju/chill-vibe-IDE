@@ -33,7 +33,8 @@ test('stop kills a provider child that resolves after stop was requested', async
     // git 快照，实测（2026-08-02）74ms~3.5s 波动，能吃掉下面 2s 的等待预算并假红。
     workspaceSnapshotter: async () => null,
     workspaceDiffer: async () => ({ files: [] }),
-    providerLauncher: async () => {
+    providerLauncher: async (_, sink) => {
+      sink.onAccount?.('selected')
       launchStarted = true
       return await launchPromise
     },
@@ -57,6 +58,8 @@ test('stop kills a provider child that resolves after stop was requested', async
   manager.createStream(request)
   // 停止落在「launcher 已被调用、child 还没回来」的窗口；更早（快照阶段）的停止根本不会启动，见下一条。
   await waitFor(() => launchStarted, 'provider launch should be in flight before stop')
+  assert.equal(await manager.releaseAccount('selected', 'selected-home'), false)
+  assert.equal(await manager.releaseAccount('other', 'other-home'), true)
   assert.equal(manager.stop('stop-before-child').stopped, true)
   resolveLaunch({
     kill: () => {

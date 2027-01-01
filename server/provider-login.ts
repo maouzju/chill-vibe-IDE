@@ -2,13 +2,13 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { accountHome, useAccountHome } from './provider-accounts.js'
 import { readCachedCliVersion } from './cli-compat-manager.js'
 import { shouldUseGeminiHomeOverlayForVersion } from './gemini-home-overlay.js'
-import { mkdir, readFile } from 'node:fs/promises'
+import { lstat, mkdir, readFile, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { createInterface } from 'node:readline'
 import { stripVTControlCharacters } from 'node:util'
 
-import { providerSchema, type Provider, type ProviderLoginRun, type ProviderLoginState } from '../shared/schema.js'
+import { clearAccountSchema, type ClearAccountResult, providerSchema, type Provider, type ProviderLoginRun, type ProviderLoginState } from '../shared/schema.js'
 import { resolveProviderCommandLaunch } from './provider-command-launch.js'
 
 type InspectProviderLoginOptions = {
@@ -157,6 +157,9 @@ const stopChild = (child?: ChildProcess) => {
   }
 }
 
+const clearing = new Set<string>()
+export const isAccountClearing = (id: string) => clearing.has(id)
+
 export class ProviderLoginManager {
   private attempts = new Map<Provider, Attempt>()
   private lastStart = 0
@@ -188,9 +191,38 @@ export class ProviderLoginManager {
     return this.getRun(provider, accountId)
   }
 
+  async clearAccount(
+    provider: Provider, accountId: string,
+    release: (home: string) => boolean | Promise<boolean>,
+  ): Promise<ClearAccountResult> {
+    if (!clearAccountSchema.safeParse({ provider, accountId }).success) return 'failed'
+    const home = accountHome(provider, accountId)
+    if (!home) return 'failed'
+    if (clearing.has(accountId) || this.getRun(provider, accountId).state === 'running') return 'busy'
+    clearing.add(accountId)
+    try {
+      if (!await release(home)) return 'busy'
+      // A valid slot ID still must not allow a provider directory junction to redirect deletion.
+      for (const dir of [path.dirname(home), home]) {
+        const info = await lstat(dir).catch((error: NodeJS.ErrnoException) => {
+          if (error.code !== 'ENOENT') throw error
+        })
+        if (info && (!info.isDirectory() || info.isSymbolicLink())) return 'failed'
+      }
+      await rm(home, { recursive: true, force: true, maxRetries: 3 })
+      if (this.attempts.get(provider)?.accountId === accountId) this.attempts.delete(provider)
+      return 'cleared'
+    } catch {
+      return 'failed'
+    } finally {
+      clearing.delete(accountId)
+    }
+  }
+
   async start(provider: Provider, accountId?: string): Promise<ProviderLoginRun> {
     providerSchema.parse(provider)
     accountHome(provider, accountId)
+    if (accountId && clearing.has(accountId)) return { state: 'error', reason: 'failed' }
     const existing = this.attempts.get(provider)
     const current = this.getRun(provider, existing?.accountId)
     // Each provider owns its login callback. A different slot cannot attach to that OAuth response.

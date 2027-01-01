@@ -3090,6 +3090,31 @@ button.idle-archive-row:focus-visible {
   justify-content: flex-start;
 }
 
+.provider-profile-actions .btn.clear-account:not(:disabled),
+.account-clear-confirm [role="alert"] {
+  color: var(--danger);
+}
+
+.provider-profile-actions .btn.clear-account:not(:disabled):hover {
+  background: var(--danger-soft);
+  border-color: var(--danger);
+}
+
+.account-clear-confirm {
+  width: 100%;
+  overflow-wrap: anywhere;
+  font-size: 0.82rem;
+  line-height: 1.5;
+}
+
+.account-clear-confirm p {
+  margin: 0.35rem 0;
+}
+
+.account-clear-confirm .settings-actions {
+  justify-content: flex-end;
+}
+
 .provider-profile-failover {
   display: inline-flex;
   align-items: center;

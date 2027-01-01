@@ -150,6 +150,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('desktop:provider-login-status', provider, accountId),
   startProviderLogin: (provider: 'claude' | 'codex' | 'gemini', accountId?: string) =>
     ipcRenderer.invoke('desktop:start-provider-login', provider, accountId),
+  clearProviderAccount: (provider: 'claude' | 'codex' | 'gemini', accountId: string) =>
+    ipcRenderer.invoke('desktop:clear-provider-account', provider, accountId),
   cancelProviderLogin: (provider: 'claude' | 'codex' | 'gemini', startedAt: string, accountId?: string) =>
     ipcRenderer.invoke('desktop:cancel-provider-login', provider, startedAt, accountId),
   fetchCodexManagementPolicy: () => ipcRenderer.invoke('desktop:fetch-codex-management-policy'),

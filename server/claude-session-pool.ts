@@ -694,6 +694,18 @@ export class ClaudeSessionPool {
     }
   }
 
+  async releaseAccount(home: string) {
+    const entries = [...this.entries.values()].filter(entry => entry.accountHome === home)
+    if (entries.some(entry => entry.state === 'turn-active' || entry.pendingUnsolicited ||
+      entry.meta.backgroundWorkPending || entry.observer?.hasLiveAgents?.())) return false
+    await Promise.all(entries.map(entry => {
+      const closed = this.waitForChildClose(entry)
+      this.releaseEntry(entry.key, entry.child)
+      return closed
+    }))
+    return entries.every(entry => entry.closed)
+  }
+
   closeAll() {
     for (const key of this.acquireGenerations.keys()) {
       this.invalidatePendingAcquire(key)

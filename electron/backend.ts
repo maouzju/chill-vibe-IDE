@@ -57,7 +57,7 @@ import {
   validateWorkspacePath,
 } from '../server/providers.ts'
 import { accountHome } from '../server/provider-accounts.ts'
-import { readCodexQuota } from '../server/codex-quota.ts'
+import { drainCodexQuota, readCodexQuota } from '../server/codex-quota.ts'
 import { inspectProviderLogin, ProviderLoginManager } from '../server/provider-login.ts'
 import { proxyStats } from '../server/proxy-stats-store.ts'
 import { turnWasteLedger } from '../server/turn-waste-ledger.ts'
@@ -220,7 +220,7 @@ type ChatManagerLike = Pick<
   'closeAll' | 'createStream' | 'stop' | 'subscribe' | 'tapAll' | 'listActiveStreams'
 > &
   // 可选：测试替身不实现时，插话一律视为失败，渲染端退回排队路径。
-  Partial<Pick<ChatManager, 'injectMessage' | 'canReattach'>>
+  Partial<Pick<ChatManager, 'injectMessage' | 'canReattach' | 'releaseAccount'>>
 type SetupManagerLike = Pick<SetupManager, 'dispose' | 'getStatus' | 'start'>
 type OllamaManagerLike = Pick<OllamaManager, 'dispose' | 'getStatus' | 'startInstall' | 'startPull' | 'judge'>
 type MusicManagerLike = Pick<
@@ -500,6 +500,13 @@ export const createDesktopBackend = (deps: DesktopBackendDependencies = {}) => {
     },
     async startProviderLogin(provider: 'claude' | 'codex' | 'gemini', accountId?: string) {
       return getProviderLoginManager().start(provider, accountId)
+    },
+    async clearProviderAccount(provider: 'claude' | 'codex' | 'gemini', accountId: string) {
+      return getProviderLoginManager().clearAccount(provider, accountId, async home => {
+        if (chatManager && !await chatManager.releaseAccount?.(accountId, home)) return false
+        if (provider === 'codex') await drainCodexQuota(home)
+        return true
+      })
     },
     async cancelProviderLogin(provider: 'claude' | 'codex' | 'gemini', startedAt: string, accountId?: string) {
       return getProviderLoginManager().cancel(provider, startedAt, accountId)

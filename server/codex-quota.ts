@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { z } from 'zod'
 import type { CodexQuota } from '../shared/schema.js'
-import { inspectProviderLogin } from './provider-login.js'
+import { inspectProviderLogin, isAccountClearing } from './provider-login.js'
 
 const windowSchema = z.object({
   usedPercent: z.number().min(0).max(100),
@@ -43,10 +43,33 @@ async function queryQuota(home: string) {
 
 const cache = new Map<string, { key: string; until: number; result: Promise<CodexQuota> }>()
 
+// A token refresh can replace auth.json and invalidate the cache before the old process exits.
+// Track every in-flight read so clearing a slot also waits for superseded queries.
+const pending = new Map<string, Set<Promise<CodexQuota>>>()
+
+export async function drainCodexQuota(home: string) {
+  await Promise.allSettled(pending.get(home) ?? [])
+  cache.delete(path.join(home, 'auth.json'))
+}
+
 export async function readCodexQuota(
   codexHome = process.env.CODEX_HOME?.trim() || path.join(os.homedir(), '.codex'),
   query: () => Promise<unknown> = () => queryQuota(codexHome),
 ): Promise<CodexQuota> {
+  if (isAccountClearing(path.basename(codexHome))) return []
+  const reads = pending.get(codexHome) ?? new Set<Promise<CodexQuota>>()
+  pending.set(codexHome, reads)
+  const result = loadQuota(codexHome, query)
+  reads.add(result)
+  try {
+    return await result
+  } finally {
+    reads.delete(result)
+    if (!reads.size) pending.delete(codexHome)
+  }
+}
+
+async function loadQuota(codexHome: string, query: () => Promise<unknown>): Promise<CodexQuota> {
   const file = path.join(codexHome, 'auth.json')
   const version = async () => {
     const info = await stat(file, { bigint: true })

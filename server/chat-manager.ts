@@ -68,6 +68,7 @@ type StreamSubscriber = (payload: StreamEnvelope) => void
 type TextPosition = { length: number; leading: number; segmentId?: string; retracted?: boolean }
 
 type StreamRecord = {
+  accountIds?: Set<string>
   id: string
   cardId?: string
   // 请求体带来的回合来源（目前只有 App 自己发的自动 /compact）。不叫 origin：
@@ -547,6 +548,11 @@ export class ChatManager {
           },
         })
       : null
+  }
+
+  async releaseAccount(id: string, home: string) {
+    if ([...this.streams.values()].some(stream => !stream.terminal && stream.accountIds?.has(id))) return false
+    return this.claudePool?.releaseAccount(home) ?? true
   }
 
   createStream(request: ChatRequest) {
@@ -1082,6 +1088,10 @@ export class ChatManager {
     const touchedPaths = new Set<string>()
 
     const child = await this.providerLauncher(request, {
+      onAccount: id => {
+        stream.accountIds ??= new Set()
+        stream.accountIds.add(id)
+      },
       onSession: (sessionId) => {
         stream.latestSessionId = normalizeSessionId(sessionId) ?? stream.latestSessionId
         this.emit(stream, 'session', { sessionId })

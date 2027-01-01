@@ -100,7 +100,11 @@ try {
   }, size)
   const panes = page.locator('.pane-view')
   const input = panes.nth(typingPane).locator('textarea.control.textarea')
-  await page.waitForFunction(count => document.querySelectorAll('.message-sticky-overlay').length === count, state.columns.length)
+  // In a wide pane the last question may still be visible at the original
+  // font size. Require every pin at the measured size, after retuning below.
+  const readySelector = retune ? '.pane-view .message-list' : '.message-sticky-overlay'
+  await page.waitForFunction(({ selector, count }) => document.querySelectorAll(selector).length === count,
+    { selector: readySelector, count: state.columns.length })
   if (durations) assert.equal(await panes.nth(typingPane).locator('.message-run-duration').innerText(), '已运行 3分钟24秒')
   if (workarea) await panes.nth(2).locator('.structured-command-group').last().waitFor()
   // A real update check completing during capture changes two panes. Use a

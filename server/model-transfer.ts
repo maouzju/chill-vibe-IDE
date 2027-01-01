@@ -230,21 +230,35 @@ const readEvidence = async (transfer: Transfer, messages: ChatMessage[], request
 const inputCharacterLimit = 1_048_576
 const imageReserve = 4096
 const defaultNativeCodexWindow = 128_000
-export const readCodexWindow = async (id: string, env: NodeJS.ProcessEnv, fallbackBase?: number) => {
-  const home = codexHome(env)
-  const [cache, config] = await Promise.all(['models_cache.json', 'config.toml'].map(name =>
-    readFile(path.join(home, name), 'utf8').catch(() => '')))
+const positive = (n: unknown) => typeof n === 'number' && Number.isSafeInteger(n) && n > 0 ? n : undefined
+
+export const readCodexModel = async (id: string, env: NodeJS.ProcessEnv) => {
+  const cache = await readFile(path.join(codexHome(env), 'models_cache.json'), 'utf8').catch(() => '')
   const models = parseRecord(cache)?.models
   const model: unknown = Array.isArray(models) && models.find(m => record(m) && m.slug === id)
-  const positive = (n: unknown) => typeof n === 'number' && Number.isSafeInteger(n) && n > 0 ? n : undefined
+  return record(model) ? model : undefined
+}
+
+export const codexMaximum = (model: Record<string, unknown> | undefined) => positive(model?.max_context_window)
+
+export const readCodexWindow = async (
+  id: string, env: NodeJS.ProcessEnv,
+  { fallbackBase, customRoute = Boolean(env.OPENAI_BASE_URL?.trim()) }: { fallbackBase?: number; customRoute?: boolean } = {},
+) => {
+  const [model, config] = await Promise.all([
+    readCodexModel(id, env),
+    readFile(path.join(codexHome(env), 'config.toml'), 'utf8').catch(() => ''),
+  ])
   const top = config.split(/^\s*\[/m, 1)[0]
   const configured = positive(Number(/^\s*model_context_window\s*=\s*([\d_]+)\s*(?:#.*)?$/m.exec(top)?.[1]?.replaceAll('_', '')))
-  if (!record(model)) return
+  if (!model) return
   const base = positive(model.context_window) ?? fallbackBase
   if (!base) return
-  const max = positive(model.max_context_window) ?? base
+  const max = codexMaximum(model) ?? base
   const percent = Math.min(positive(model.effective_context_window_percent) ?? 95, 100)
-  const effective = Math.floor(Math.min(configured ?? base, max) * percent / 100)
+  // An endpoint can reuse an official slug without supporting its extended window.
+  const target = configured ?? (customRoute ? base : max)
+  const effective = Math.floor(Math.min(target, max) * percent / 100)
   return fallbackBase === undefined ? positive(effective) : effective
 }
 
@@ -262,7 +276,7 @@ const readBudget = async (request: ChatRequest, env: NodeJS.ProcessEnv, piWindow
     return remaining(inferClaudeWindow(request.model ?? '', env) ?? prior?.size ?? 200_000)
   }
   // A partial cache can still constrain native handoff. Pi requires an evidenced base to set its window.
-  const budget = await readCodexWindow(request.model, env, defaultNativeCodexWindow) ?? defaultNativeCodexWindow
+  const budget = await readCodexWindow(request.model, env, { fallbackBase: defaultNativeCodexWindow }) ?? defaultNativeCodexWindow
   return Math.min(inputCharacterLimit, remaining(budget))
 }
 

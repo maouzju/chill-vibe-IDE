@@ -42,4 +42,4 @@ codex: { version: '0.177.3', minVersion: '0.177.3', npmPackage: '@openai/codex' 
 - 真 CLI 0.177.3 工具探针
 
 ## 上下文窗口（2026-12-12）
-Codex 0.177.3 实测：默认 258400，用户在 config.toml 顶层配置 model_context_window = 1000000 后返回 828400，改为 2000000 也相同。启动参数不覆盖用户窗口。旧卡重启会先显示上一次保存值，下一次主线程用量事件才刷新。应用的 80% 阈值与 CLI 原生压缩独立。参考 https://learn.chatgpt.com/docs/config-file/config-reference 。
+Codex 0.177.3 实测：默认 258400，用户在 config.toml 顶层配置 model_context_window = 1000000 后返回 828400，改为 2000000 也相同。显式配置优先，未配置时按所选模型最大值启动线程，见 project-codex-accounts。旧卡重启会先显示上一次保存值，下一次主线程用量事件才刷新。应用的 80% 阈值与 CLI 原生压缩独立。参考 https://learn.chatgpt.com/docs/config-file/config-reference 。

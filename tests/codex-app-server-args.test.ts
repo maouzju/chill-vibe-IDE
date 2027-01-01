@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { prepareCodexInstructions } from '../server/codex-instructions.ts'
+import type { ChatRequest } from '../shared/schema.ts'
 
 import { buildCodexAppServerArgs } from '../server/providers.ts'
 
@@ -17,4 +22,29 @@ test('Astra keeps the user-configured Codex context window instead of forcing on
   assert.deepEqual(buildCodexAppServerArgs(runtimeArgs), [...runtimeArgs, 'app-server'])
   assert.equal(buildCodexAppServerArgs(runtimeArgs).some((arg) => /model_context_window=(?!1000000)/.test(arg)), false)
   assert.deepEqual(buildCodexAppServerArgs(), ['app-server'])
+})
+
+test('Codex defaults start and resume to the exact account model maximum unless explicitly configured', async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'cv-window-'))
+  t.after(() => rm(home, { recursive: true, force: true }))
+  const model = 'example'
+  const cache = path.join(home, 'models_cache.json')
+  const resolve = async (config: Record<string, unknown> | null) => {
+    const prepare = await prepareCodexInstructions(
+      { model, workspacePath: home } as ChatRequest, '', async () => ({ config }),
+      async () => undefined, { CODEX_HOME: home }, () => {},
+    )
+    const { start, resume } = prepare('host')
+    return [start, resume].map(params => Reflect.get(params, 'config'))
+  }
+  await writeFile(cache, JSON.stringify({ models: [
+    { slug: 'example-alt', context_window: 100, max_context_window: 900 },
+    { slug: model, context_window: 200, max_context_window: 615, effective_context_window_percent: 80 },
+  ] }))
+  assert.deepEqual(await resolve({ model_context_window: null }), Array(2).fill({ model_context_window: 615 }))
+  assert.deepEqual(await resolve({ model_context_window: 300 }), [undefined, undefined])
+  assert.deepEqual(await resolve({ model_provider: 'custom' }), [undefined, undefined])
+  assert.deepEqual(await resolve(null), [undefined, undefined])
+  await writeFile(cache, JSON.stringify({ models: [{ slug: model, context_window: 200 }] }))
+  assert.deepEqual(await resolve({}), [undefined, undefined])
 })

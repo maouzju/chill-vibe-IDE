@@ -1,3 +1,4 @@
+import { codexMaximum, readCodexModel } from './model-transfer.js'
 import { engineText } from '../shared/i18n.js'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -36,25 +37,23 @@ async function legacyHostBase(send: Rpc, threadId: string) {
 
 // 0.177.3 keeps an old thread's saved base even when resume omits baseInstructions.
 // Only repair a confirmed legacy base. debug prompt-input would start the user's MCPs again.
-let catalog: { key: string; bases: Map<string, string> } | undefined
-async function bundledBase(command: string, request: ChatRequest, env: NodeJS.ProcessEnv, version: string) {
+let catalog: { key: string; entries: Map<string, Record<string, unknown>> } | undefined
+async function bundledModel(command: string, request: ChatRequest, env: NodeJS.ProcessEnv, version: string) {
   const key = JSON.stringify([command, version])
-  if (version && catalog?.key === key) return catalog.bases.get(request.model)
+  if (version && catalog?.key === key) return catalog.entries.get(request.model)
   const launch = await resolveProviderCommandLaunch({ command, args: ['debug', 'models', '--bundled'] })
   const { stdout } = await promisify(execFile)(launch.command, launch.args, {
     cwd: request.workspacePath, env, windowsHide: true, timeout: 4000, maxBuffer: 8 * 1024 * 1024,
   })
   const models = record(JSON.parse(stdout))?.models
   if (!Array.isArray(models)) return
-  const bases = new Map<string, string>()
+  const entries = new Map<string, Record<string, unknown>>()
   for (const item of models) {
     const model = record(item)
-    if (typeof model?.slug === 'string' && typeof model.base_instructions === 'string' && model.base_instructions.trim()) {
-      bases.set(model.slug, model.base_instructions)
-    }
+    if (typeof model?.slug === 'string') entries.set(model.slug, model)
   }
-  if (version) catalog = { key, bases }
-  return bases.get(request.model)
+  if (version) catalog = { key, entries }
+  return entries.get(request.model)
 }
 
 export async function prepareCodexInstructions(
@@ -68,6 +67,18 @@ export async function prepareCodexInstructions(
   // Supplying developerInstructions replaces config.toml even when baseInstructions is absent.
   const result = await send('config/read', { cwd: request.workspacePath, includeLayers: false }, 1500).catch(() => null)
   const config = record(record(result)?.config)
+  // Codex 0.177.3 defaults to 272k even when the account offers 872k. Pass the raw
+  // maximum per thread, since the CLI applies its effective percentage itself.
+  let windowConfig: { model_context_window: number } | undefined
+  if (config && config.model_context_window == null && (!config.model_provider || config.model_provider === 'openai') && request.model) {
+    let model = await readCodexModel(request.model, env)
+    if (!model && version) {
+      const cli = await command().catch(() => undefined)
+      if (cli) model = await bundledModel(cli, request, env, version).catch(() => undefined)
+    }
+    const maximum = codexMaximum(model)
+    if (maximum) windowConfig = { model_context_window: maximum }
+  }
   const personal = config?.developer_instructions
   const canMerge = config && (personal == null || typeof personal === 'string')
   let baseInstructions: string | undefined
@@ -77,7 +88,8 @@ export async function prepareCodexInstructions(
   if (legacy && !config?.model_instructions_file && !config?.instructions) {
     const cli = await command().catch(() => undefined)
     if (cli && config) {
-      baseInstructions = await bundledBase(cli, request, env, version).catch(() => undefined)
+      const base = (await bundledModel(cli, request, env, version).catch(() => undefined))?.base_instructions
+      if (typeof base === 'string' && base.trim()) baseInstructions = base
     }
     if (!baseInstructions) log(engineText(request.language === 'en').oldThread)
   }
@@ -89,9 +101,10 @@ export async function prepareCodexInstructions(
       codexLegacyBase: legacy,
       codexInstructions: createHash('sha256').update(host).digest('hex'),
     }
+    const start = { ...(windowConfig ? { config: windowConfig } : {}), ...(canMerge ? { developerInstructions } : {}) }
     return {
-      start: canMerge ? { developerInstructions } : {},
-      resume: { ...(canMerge ? { developerInstructions } : {}), ...(baseInstructions ? { baseInstructions } : {}) },
+      start,
+      resume: { ...start, ...(baseInstructions ? { baseInstructions } : {}) },
       async sync(threadId: string, resumed: boolean) {
         // CLI 0.177.3 replays developer history on resume; changing developerInstructions alone
         // does not update the current turn. Send one replacement only when the host rules change.

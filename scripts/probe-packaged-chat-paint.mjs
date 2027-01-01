@@ -1,6 +1,7 @@
 // node --import tsx scripts/probe-packaged-chat-paint.mjs "<exe>" dark 40 [none|notice] [full|inset|workarea|wide|fractional]
 // Sample presented frames. A DOM assertion or a settled screenshot misses a dropped tile.
 // Use light and dark 36 none workarea (or wide) --typing-only to isolate stationary transcripts.
+// Append --durations to check completed turns, the first key and paint bounds.
 // Append --retune to change font and line spacing on the mounted board, then clear and retype.
 import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -16,6 +17,8 @@ const fractional = size === 'fractional'
 const typingPane = fractional ? 2 : 1
 const workarea = size === 'workarea' || size === 'wide' || fractional
 const typingOnly = process.argv.includes('--typing-only')
+const durations = process.argv.includes('--durations')
+assert.ok(!durations || typingOnly, '--durations needs --typing-only')
 const retune = process.argv.includes('--retune')
 assert.ok(!retune || (typingOnly && workarea), '--retune needs a four-pane --typing-only run')
 assert.ok(['none', 'notice'].includes(overlay))
@@ -63,6 +66,10 @@ for (const [i, column] of state.columns.entries()) {
           }
         }),
       ]).flat()
+    }
+    if (durations) {
+      card.messages.push({ id: id + '-duration', role: 'system', createdAt: state.updatedAt, content: '',
+        meta: { kind: 'run-duration', durationMs: '204000' } })
     }
     return [id, card]
   }))
@@ -129,23 +136,33 @@ try {
   await input.click()
   await page.keyboard.press('Control+End')
   await page.waitForTimeout(400)
-  const boxes = await panes.evaluateAll((nodes, active) => nodes.flatMap((pane, i) => {
+  const boxes = await panes.evaluateAll((nodes, { active, durations }) => nodes.flatMap((pane, i) => {
     const pin = pane.querySelector('.message-sticky-overlay').getBoundingClientRect()
     const list = pane.querySelector('.message-list').getBoundingClientRect()
     // Switching is excluded only for the pane that changes its content.
-    const draft = pane.querySelector('textarea.control.textarea').getBoundingClientRect()
+    const field = pane.querySelector('textarea.control.textarea')
+    const draft = field.getBoundingClientRect()
     const model = pane.querySelector('.composer-model-select').getBoundingClientRect()
     const rects = {
       pin: [list.left + 12, pin.top + 6, list.right - 12, pin.bottom - 2],
       draft: [draft.left + 8, draft.top + 1, draft.left + 68, draft.bottom - 1],
       model: [model.left + 4, model.top + 3, model.right - 4, model.bottom - 3],
     }
+    if (durations) {
+      const time = pane.querySelector('.message-run-duration').getBoundingClientRect()
+      rects.time = [time.left, time.top, time.right, time.bottom]
+      if (i === active) {
+        // The growing editor can cover the bottom of its own transcript.
+        const growth = parseFloat(getComputedStyle(field).maxHeight) - draft.height
+        rects.body = [list.left + 12, pin.bottom + 10, list.right - 12, time.top - growth]
+      }
+    }
     if (i !== active) rects.body = [list.left + 6, pin.bottom + 20, list.right - 6, list.bottom - 8]
     return Object.entries(rects).map(([part, rect]) => ({
       name: i + '-' + part,
       rect: rect.map(x => Math.round(x * devicePixelRatio)),
     }))
-  }), typingPane)
+  }), { active: typingPane, durations })
   const viewport = await page.evaluate(() => [innerWidth, innerHeight].map(n => Math.floor(n * devicePixelRatio)))
   assert.ok(viewport[0] >= (fractional ? 2550 : 3750) && viewport[1] >= (fractional ? 1398 : 2024))
   await app.evaluate(({ BrowserWindow }, { regions, dark, viewport, draft }) => {
@@ -188,6 +205,37 @@ try {
     }
   })
   const single = await measure()
+  if (durations) {
+    // A height query can remove and reattach the pin during layout, with
+    // identical DOM and final pixels. Check repeated invalidations as well.
+    const paint = await page.context().newCDPSession(page)
+    const clips = []
+    paint.on('LayerTree.layerPainted', ({ clip }) => clips.push(clip))
+    await paint.send('LayerTree.enable')
+    await page.waitForTimeout(350)
+    await phase('empty')
+    for (let j = 0; j < 3; j++) {
+      await input.fill('')
+      await page.waitForTimeout(130)
+      await page.keyboard.type('a')
+      await page.waitForTimeout(120)
+    }
+    await input.fill('保留这行草稿')
+    await page.waitForTimeout(400)
+    assert.deepEqual(await measure(), single)
+    clips.length = 0
+    await page.keyboard.type('abcd', { delay: 120 })
+    await page.waitForTimeout(200)
+    await paint.detach()
+    assert.ok(clips.length >= 2, 'Missing key paint samples')
+    const pin = boxes.find(b => b.name === typingPane + '-pin').rect
+    const time = boxes.find(b => b.name === typingPane + '-time').rect
+    const tall = clips.filter(c => c.height >= time[1] - pin[3])
+    console.log({ keyPaints: clips.length, tallPaints: tall.length })
+    assert.deepEqual(tall, [], 'Typing repeatedly invalidated the pin and duration')
+    await input.fill('保留这行草稿')
+    await page.waitForTimeout(300)
+  }
   if (retune) {
     await phase('retype')
     await input.fill('')
@@ -231,6 +279,11 @@ try {
   await input.fill('保留这行草稿')
   await page.waitForTimeout(500)
   if (typingOnly) assert.deepEqual(await measure(), single, 'shrinking failed to restore transcript geometry')
+  if (durations) {
+    await phase('restored')
+    await page.keyboard.type('xyz', { delay: 150 })
+    await page.waitForTimeout(300)
+  }
   const switches = typingOnly ? [] : [0, lastPane]
   for (const i of switches) {
     await phase('switch-' + i)
@@ -253,12 +306,16 @@ try {
   }
   assert.ok(rows.some(row => row.phase === 'control' && row.ink === 0), 'Hidden draft was not detected')
   const failures = []
-  for (const stage of [...(retune ? ['retype'] : []), 'single', 'typing', ...switches.map(i => 'switch-' + i)]) {
+  const stages = ['single', 'typing', ...switches.map(i => 'switch-' + i)]
+  if (retune) stages.unshift('retype')
+  if (durations) stages.push('empty', 'restored')
+  for (const stage of stages) {
     const samples = rows.filter(r => r.phase === stage)
     assert.ok(samples.length >= (stage === 'typing' ? 15 : 2), 'Insufficient frames: ' + stage)
     for (const { name } of boxes) {
       if (stage === 'switch-' + name.split('-')[0]) continue
-      if (stage === 'retype' && name === typingPane + '-draft') continue
+      if (stage === 'typing' && name === typingPane + '-time') continue
+      if (['empty', 'retype'].includes(stage) && name === typingPane + '-draft') continue
       // Wide panes place the model beside the growing field, vertically centered.
       if (workarea && stage === 'typing' && name === typingPane + '-model') continue
       // A wrapping draft legitimately changes its glyphs. Check for actual

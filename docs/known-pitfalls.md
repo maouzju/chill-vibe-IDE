@@ -815,3 +815,5 @@ A living list of traps that have wasted time before. **When you hit a new pitfal
 - **远程把助手贴的图变成“图片 · 标题”（2026-12-31）** 监工和派发曾共用一套简化 Markdown，主机附件能看，正文中的本地路径却只留标签。桌面和远程共用正文、GIF、灯箱和样式，主机按可见助手消息验证资源，再按消息编号取同一份快照。不可直接把文件路径作为远程读盘授权。回归要覆盖流式、已存、删掉原图和派发收权。独立 HTML 预览还要测选择后刷新，单测打开看不出沙盒存储丢失。见 remote-monitor、remote-monitor-page、theme-check。
 
 - **流式输出抢走上翻位置（2026-12-31）** 滚轮事件先于浏览器实际位移。仅在 scroll 中暂停跟随，期间插入一批正文可把阅读位置下推 522px。ChatCard 收到正文上滚时立即暂停，原生滚回底部或重新发送后恢复。tests/chat-scroll.spec.ts 将滚轮信号和位移分开，另测缩放、横滚和嵌套滚动仍跟随。
+
+- **稳定尺寸仍会闪动（2027-01-01）** 列主体或标签正文按内容计算高度时，输入会让 Chromium 临时按短视口布局，移除再恢复吸顶层，同时刷新底部滚动条。两层都按剩余空间定高。最终坐标和截图会漏报，用 theme-check 的 typing keeps the pinned 追踪布局移除，并用 probe-packaged-chat-paint.mjs --typing-only --durations 检查绘制范围与耗时行像素。

@@ -15474,8 +15474,11 @@ body.is-pane-resizing-vertical * {
   height: 100%;
 }
 
+/* Both vertical slots fill the space below their headers. With an auto
+   basis on either one, Blink measured a short transcript on each keystroke,
+   detaching the pin and repainting the scrollbar (2027-01-01 paint probe). */
 .column-body {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-height: 0;
   display: flex;
   padding: 0;
@@ -16081,7 +16084,7 @@ body.is-pane-resizing .split-resize-handle::before {
 
 .pane-content {
   position: relative;
-  flex: 1 1 auto;
+  flex: 1 1 0; /* Keep in sync with .column-body. */
   min-width: 0;
   min-height: 0;
   background: var(--panel-strong);

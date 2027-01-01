@@ -5621,6 +5621,59 @@ for (const theme of ['dark', 'light'] as const) {
   })
 }
 
+test('typing keeps the pinned prompt and run duration in layout', async ({ page }) => {
+  const state = createRunDurationSummaryState('dark')
+  state.columns[0]!.cards[0]!.messages[1]!.content += '\n\n正文。'.repeat(50)
+  await mockAppApis(page, { state })
+  await page.setViewportSize({ width: 900, height: 720 })
+  await page.goto(appUrl)
+  await page.evaluate(() => { document.documentElement.dataset.sharedScrollPaint = 'true' })
+  const pin = page.locator('.message-sticky-overlay')
+  const duration = page.locator('.message-run-duration')
+  const composer = page.locator('textarea.control.textarea').first()
+  await composer.click()
+  await expect(pin).toBeVisible()
+  await expect(duration).toBeInViewport()
+
+  // A settled screenshot misses display:none during an intermediate flex layout.
+  // The same trace must catch deliberate removal in a genuinely short pane.
+  const client = await page.context().newCDPSession(page)
+  const removed: string[] = []
+  client.on('Tracing.dataCollected', ({ value }) => {
+    for (const event of value) {
+      const data = event.args?.data
+      if (event.name === 'LayoutInvalidationTracking' && data?.reason === 'Removed from layout'
+        && /message-sticky-overlay|message-run-duration/.test(data.nodeName)) {
+        removed.push(data.nodeName)
+      }
+    }
+  })
+  const trace = async (action: () => Promise<void>) => {
+    removed.length = 0
+    await client.send('Tracing.start', {
+      categories: 'disabled-by-default-devtools.timeline.invalidationTracking',
+      transferMode: 'ReportEvents',
+    })
+    await action()
+    const done = new Promise<void>(resolve => client.once('Tracing.tracingComplete', () => resolve()))
+    await client.send('Tracing.end')
+    await done
+    return [...removed]
+  }
+  const typing = await trace(async () => {
+    await composer.pressSequentially('abc', { delay: 60 })
+    await page.keyboard.insertText('中文')
+    await expect(composer).toHaveValue('abc中文')
+  })
+  const collapsed = await trace(async () => {
+    await page.locator('.message-transcript-shell').evaluate(el => { el.style.flex = '0 0 5rem' })
+    await expect(pin).toBeHidden()
+  })
+  await client.detach()
+  expect(collapsed.some(name => name.includes('message-sticky-overlay'))).toBe(true)
+  expect(typing).toEqual([])
+})
+
 test('desktop composer follows live font and line spacing changes without shifting the transcript', async ({ page }) => {
   const state = createMockState()
   state.columns[0]!.cards[0]!.messages = [{

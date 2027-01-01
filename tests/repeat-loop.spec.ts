@@ -188,6 +188,13 @@ const readPrompts = (page: Page) =>
     return win.__repeatLoopPrompts ?? []
   })
 
+const selectReflectionMode = async (page: Page, mode: 'Off' | 'Manual') => {
+  await page.locator('#app-tab-settings').click()
+  const group = await revealSettingsItem(page, 'auto-urge')
+  await group.locator('[data-reflection-settings]').getByRole('button', { name: mode, exact: true }).click()
+  await page.locator('#app-tab-ambience').click()
+}
+
 test('manual reflection waits for a click and preserves the draft', async ({ page }) => {
   await installMockApis(page, { reflect: 'manual' })
   await page.goto(appUrl)
@@ -219,20 +226,14 @@ test('manual reflection follows live settings after a lost completion event', as
     route.fulfill({ json: { completion: 'completed' } }))
   await page.goto(appUrl)
   await installMockChatBridge(page, true)
-  const selectMode = async (mode: string) => {
-    await page.locator('#app-tab-settings').click()
-    const group = await revealSettingsItem(page, 'auto-urge')
-    await group.locator('[data-reflection-settings]').getByRole('button', { name: mode, exact: true }).click()
-    await page.locator('#app-tab-ambience').click()
-  }
-  await selectMode('Manual')
+  await selectReflectionMode(page, 'Manual')
   await page.locator('.composer textarea').fill('Check once')
   await page.getByRole('button', { name: 'Send message' }).click()
   const reflect = page.getByRole('button', { name: 'Reflect', exact: true })
   await expect(reflect).toBeVisible({ timeout: 12000 })
-  await selectMode('Off')
+  await selectReflectionMode(page, 'Off')
   await expect(reflect).toHaveCount(0)
-  await selectMode('Manual')
+  await selectReflectionMode(page, 'Manual')
   expect(await readPrompts(page)).toEqual(['Check once'])
   await reflect.click()
   await finishPendingRun(page)
@@ -599,4 +600,27 @@ test('GPT reflects after confirmed native completion but not after a stopped tur
   await finishPendingRun(page, true)
   await expect(send).toBeVisible()
   expect(await readPrompts(page)).toHaveLength(3)
+})
+
+test('manual reflection can be enabled after a successful answer without resending it', async ({ page }) => {
+  await installMockApis(page)
+  await page.goto(appUrl)
+  await installMockChatBridge(page)
+  const reflect = page.getByRole('button', { name: 'Reflect', exact: true })
+  await page.locator('.composer textarea').fill('Check once')
+  const send = page.getByRole('button', { name: 'Send message' })
+  await send.click()
+  await expect(page.getByText('Completed repeat iteration 1.')).toBeVisible()
+  await expect(send).toBeVisible()
+  await expect(reflect).toHaveCount(0)
+  await selectReflectionMode(page, 'Manual')
+  await expect(reflect).toBeInViewport()
+  expect(await readPrompts(page)).toEqual(['Check once'])
+  await reflect.click()
+  await finishPendingRun(page)
+  await expect(send).toBeVisible()
+  await selectReflectionMode(page, 'Off')
+  await selectReflectionMode(page, 'Manual')
+  await expect(reflect).toHaveCount(0)
+  expect(await readPrompts(page)).toEqual(['Check once', 'Reflect now\n\nImprove it'])
 })

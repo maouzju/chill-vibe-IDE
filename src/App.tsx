@@ -626,7 +626,7 @@ const prepareReflection = (
   const eligible = canReflect && card && column && findPaneForTab(column.layout, card.id)
   return {
     reflection: eligible ? planReflection(card, settings, true) : '',
-    manualReflectionModel: eligible && settings.reflectionEnabled === 'manual' ? card.reflectionModel : undefined,
+    manualReflectionModel: eligible ? card.reflectionModel : undefined,
   }
 }
 

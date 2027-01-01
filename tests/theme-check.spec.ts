@@ -34,17 +34,25 @@ for (const theme of ['dark', 'light'] as const) {
     await page.goto(appUrl)
     await page.evaluate(() => {
       window.electronAPI!.providerLoginStatus = async provider => ({
-        login: { provider, supported: true, loggedIn: provider === 'codex', mode: provider === 'codex' ? 'chatgpt' : 'none', checkedAt: '', message: '' },
+        login: { provider, supported: true, accountHint: 'me***@example.com', loggedIn: provider === 'codex', mode: provider === 'codex' ? 'chatgpt' : 'none', checkedAt: '', message: '' },
         run: provider === 'gemini' ? { state: 'running', startedAt: 'mock' } : { state: 'idle' },
       })
     })
     await page.locator('#app-tab-routing').click()
     const group = page.locator('.provider-account-group')
+    await expect(group).toContainText('已登录 1 个账号')
     await expect(group.getByRole('button', { name: '启用账号' })).toBeVisible()
     await expect(group.getByRole('button', { name: '取消' })).toBeVisible()
     await expect(group).toHaveScreenshot(`official-accounts-${theme}.png`)
     await page.setViewportSize({ width: 560, height: 840 })
     await expect(group).toHaveScreenshot(`official-accounts-narrow-${theme}.png`)
+    await page.locator('#app-tab-ambience').click()
+    await page.evaluate(() => {
+      window.electronAPI!.providerLoginStatus = async () => { throw Error('offline') }
+    })
+    await page.locator('#app-tab-routing').click()
+    await expect(group.locator('.codex-count')).toHaveText('无法读取登录状态')
+    await expect(group.locator('.codex-count')).not.toContainText('已登录')
   })
 
   test(`Pi optional installation in ${theme}`, async ({page}) => {
@@ -13011,7 +13019,7 @@ for (const theme of ['light','dark'] as const) {
       api.providerLoginStatus = async (provider,id) => {
         const loggedIn = !!id && signed.includes(id)
         return {
-          login:{provider,loggedIn,supported:true,mode:loggedIn?'chatgpt':'none',message:'',checkedAt:''},
+          login:{provider,loggedIn,supported:true,accountHint: signed[0] === id ? 'al***@example.com' : 'bo***@example.com',mode:loggedIn?'chatgpt':'none',message:'',checkedAt:''},
           run:loggedIn ? {state:'success',startedAt:id} : {state:'idle'},
         }
       }
@@ -13020,12 +13028,19 @@ for (const theme of ['light','dark'] as const) {
     await page.locator('#app-tab-routing').click()
     const add = page.getByRole('button',{name:'添加 Codex 账号'})
     const linked = page.locator('[data-provider-profile-card^="codex-account-"]')
+    const summary = page.locator('.codex-accounts')
+    await expect(summary).toContainText('已登录 0 个账号')
     await add.click()
+    await expect(summary).toContainText('已登录 1 个账号')
     await expect(linked).toHaveCount(1)
     await expect(linked.first()).toContainText('83%')
     await add.click()
     await expect(linked).toHaveCount(2)
     await expect(linked.nth(1)).toContainText('42%')
+    await expect(summary).toContainText('已登录 2 个账号')
+    await expect(summary).toHaveScreenshot('codex-accounts-'+theme+'.png')
+    await summary.getByRole('button', {name:'管理'}).nth(1).click()
+    await expect(linked.nth(1).locator('input').first()).toBeFocused()
     const selected = await linked.nth(1).getAttribute('data-provider-profile-card')
     expect(selected).not.toBe(await linked.first().getAttribute('data-provider-profile-card'))
     await linked.first().scrollIntoViewIfNeeded()

@@ -495,7 +495,7 @@ import {
 import { withoutRouteSessionSyncCursor } from './route-session-sync'
 import { buildArchiveRecallSnapshot } from './archive-recall'
 import { getOnboardingText, getPanelText, getResilientProxyText, getTopTabText } from './app-panel-text'
-import { LinkedCodexAccount, ProviderAccount } from './components/ProviderAccount'
+import { CodexAccounts, LinkedCodexAccount, ProviderAccount, type LoginSummaries } from './components/ProviderAccount'
 import { useProviderLogin } from './use-provider-login'
 import { AppButton } from './components/AppButton'
 import { ConfidentCloseNotice } from './components/ConfidentCloseNotice'
@@ -3416,6 +3416,7 @@ function App() {
     codex: useProviderLogin('codex', showAccounts, appState.settings, addCliLoginProviderProfile),
     gemini: useProviderLogin('gemini', showAccounts, appState.settings, addCliLoginProviderProfile),
   }
+  const [summaries, setSummaries] = useState<LoginSummaries>({})
   const [newAccountId, setNewAccountId] = useState(() => 'codex-account-' + crypto.randomUUID())
   const saveNewCodexAccount = useCallback(() => {
     const profiles = appStateRef.current.settings.providerProfiles.codex.profiles
@@ -12413,6 +12414,11 @@ function App() {
     )
   }
 
+  const openAccountSetup = (section: string) => {
+    setActiveTopTab('settings')
+    focusSettingsItem(section)
+  }
+
   const renderRoutingToggle = () => (
       <div className="settings-section">
         <div className="settings-toggle-row">
@@ -12639,7 +12645,7 @@ function App() {
                   </label>
 
                   {isCodexAccount(profile.id) && (
-                    <LinkedCodexAccount settings={appState.settings} accountId={profile.id}
+                    <LinkedCodexAccount setSummaries={setSummaries} settings={appState.settings} accountId={profile.id}
                       onActivate={() => {
                         const actions: IdeAction[] = [
                           { type: 'updateSettings', patch: setProviderRouting(appStateRef.current.settings, 'codex', true) },
@@ -15123,20 +15129,18 @@ function App() {
               <div className="routing-panel-columns is-providers">
                 <div className="settings-group provider-account-group">
                   <h3 className="settings-group-title">{panelText.accountsTitle}</h3>
+                  <CodexAccounts settings={appState.settings} local={accounts.codex} draft={newAccount}
+                    summaries={summaries} openSetup={openAccountSetup} />
                   <div className="provider-account-list">
-                    {Object.values(accounts).map(account => (
+                    {[accounts.claude, accounts.gemini].map(account => (
                       <ProviderAccount
                         key={account.provider}
                         account={account}
                         language={appState.settings.language}
-                        openSetup={(section) => {
-                          setActiveTopTab('settings')
-                          focusSettingsItem(section)
-                        }}
+                        openSetup={openAccountSetup}
                       />
                     ))}
                   </div>
-                  <ProviderAccount language={appState.settings.language} account={newAccount} addCodex />
                 </div>
                 <div className="settings-group routing-group routing-group-overview">
                   <h3 className="settings-group-title">{panelText.switchTitle}</h3>

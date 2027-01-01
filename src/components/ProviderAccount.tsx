@@ -1,6 +1,7 @@
-import { useState } from 'react'
+import { useEffect, useState, type Dispatch, type SetStateAction } from 'react'
 import type { AppLanguage, AppSettings } from '../../shared/schema'
 import { codexAccountCopy, getProviderLabel, getAccountText } from '../../shared/i18n'
+import { isCodexAccount } from '../../shared/schema'
 import { useProviderLogin, type AccountLogin } from '../use-provider-login'
 import { AccountQuota } from './ModelQuota'
 import { openExternalLink } from '../api'
@@ -8,10 +9,11 @@ import { AppButton } from './AppButton'
 
 const accounts = { claude: 'Claude', codex: 'ChatGPT', gemini: 'Google' }
 
-export const ProviderAccount = ({ account, language, disabled = false, openSetup, addCodex, linked }: {
+export const ProviderAccount = ({ account, language, disabled = false, openSetup, addCodex, linked, localLabel }: {
   account: AccountLogin
-  addCodex?: boolean
+  addCodex?: string
   linked?: boolean
+  localLabel?: string
   language: AppLanguage
   disabled?: boolean
   openSetup?: (section: string) => void
@@ -45,7 +47,7 @@ export const ProviderAccount = ({ account, language, disabled = false, openSetup
   return (
     <div className="provider-account" data-login-provider={addCodex || linked ? undefined : provider}>
       <div className="provider-account-label">
-        <strong>{addCodex ? accountText.multiple : linked ? 'ChatGPT' : label}</strong>
+        <strong>{addCodex ? <>Codex <span aria-live="polite" className="codex-count">{addCodex}</span></> : linked ? 'ChatGPT' : localLabel ?? label}</strong>
         {!addCodex && signed && login?.accountHint && <span>{login.accountHint}</span>}
         <span role="status" className={signed && !pending && !unavailable ? 'is-ok' : undefined}>
           {status()}
@@ -92,11 +94,74 @@ export const ProviderAccount = ({ account, language, disabled = false, openSetup
   )
 }
 
+type Summary = Pick<AccountLogin, 'login' | 'pending' | 'busy' | 'unavailable' | 'active'>
+export type LoginSummaries = Record<string, Summary | undefined>
+
+function statusOf(account?: Summary) {
+  if (account?.unavailable) return 'unknown'
+  if (!account?.login || account.pending || account.busy) return 'checking'
+  if (account.login.loggedIn) return account.active ? 'active' : 'signed'
+  return account.login.mode === 'unknown' ? 'unknown' : 'unsigned'
+}
+
+export function CodexAccounts({ settings, local, draft, summaries, openSetup }: {
+  settings: AppSettings
+  local: AccountLogin
+  draft: AccountLogin
+  summaries: LoginSummaries
+  openSetup: (section: string) => void
+}) {
+  const { language } = settings
+  const copy = codexAccountCopy[language]
+  const { text } = getAccountText(language, 'Codex', 'ChatGPT')
+  const profiles = settings.providerProfiles.codex.profiles.filter(p => isCodexAccount(p.id))
+  const statuses = [statusOf(local), ...profiles.map(p => statusOf(summaries[p.id]))]
+  const count = statuses.filter(value => value === 'active' || value === 'signed').length
+  const title = statuses.includes('checking') ? text.checking
+    : statuses.every(value => value === 'unknown') ? text.unknown
+    : copy.count(count) + (statuses.includes('unknown') ? ' · ' + copy.unknown : '')
+  return (
+    <div className="codex-accounts">
+      <ProviderAccount language={language} account={draft} addCodex={title} />
+      <ProviderAccount language={language} account={local} openSetup={openSetup} localLabel={copy.local} />
+      {profiles.map(profile => {
+        const account = summaries[profile.id]
+        const status = statusOf(account)
+        const signed = status === 'active' || status === 'signed'
+        return (
+          <div key={profile.id} className="provider-account">
+            <div className="provider-account-label">
+              <strong>{profile.name || 'ChatGPT'}</strong>
+              {signed && account?.login?.accountHint && <span>{account.login.accountHint}</span>}
+              <span className={signed ? 'is-ok' : undefined}>{text[status]}</span>
+            </div>
+            <AppButton type="button" onClick={() => {
+              const card = document.querySelector('[data-provider-profile-card="' + CSS.escape(profile.id) + '"]')
+              card?.scrollIntoView({ block: 'center' })
+              card?.querySelector('input')?.focus({ preventScroll: true })
+            }}>{copy.manage}</AppButton>
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
 const keepSelection = () => {}
-export function LinkedCodexAccount({settings, accountId, onActivate}: {
+export function LinkedCodexAccount({settings, accountId, onActivate, setSummaries}: {
+  setSummaries: Dispatch<SetStateAction<LoginSummaries>>
   settings: AppSettings; accountId: string; onActivate: () => void
 }) {
   const account = useProviderLogin('codex', true, settings, keepSelection, accountId)
+  const { login, pending, busy, unavailable, active } = account
+  useEffect(() => {
+    setSummaries(prev => ({ ...prev, [accountId]: { login, pending, busy, unavailable, active } }))
+    return () => setSummaries(prev => {
+      const next = { ...prev }
+      delete next[accountId]
+      return next
+    })
+  }, [accountId, login, pending, busy, unavailable, active, setSummaries])
   return <>
     <ProviderAccount account={{ ...account, enable: onActivate }} language={settings.language} linked />
     {account.login?.loggedIn && !account.pending &&

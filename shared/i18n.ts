@@ -2944,16 +2944,22 @@ export const projectSettingsCopy = {
 
 export const codexAccountCopy = {
   'zh-CN': {
-    hint: '每个账号都是独立接口，可在项目设置中选择。',
-    multiple: '多个 Codex 账号',
+    hint: '仅 Codex 支持多账号，可在项目设置中选择。',
+    local: '本机账号',
+    manage: '管理',
+    count: (n: number) => '已登录 ' + n + ' 个账号',
+    unknown: '部分状态未知',
     setDefault: '设为全局',
     add: '添加 Codex 账号',
     remaining: '剩余额度',
     unavailable: 'Codex 账号不可用。请在接口页重新登录，或为这张卡选择其他接口。',
   },
   en: {
-    hint: 'Each account is a separate profile in project settings.',
-    multiple: 'Multiple Codex accounts',
+    hint: 'Only Codex supports multiple accounts. Choose one in project settings.',
+    local: 'Local account',
+    manage: 'Manage',
+    count: (n: number) => n + (n === 1 ? ' account signed in' : ' accounts signed in'),
+    unknown: 'Some statuses unknown',
     setDefault: 'Set as default',
     add: 'Add Codex account',
     remaining: 'Remaining',

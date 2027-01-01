@@ -1,6 +1,12 @@
-import { settingsScopeText } from '../../../shared/i18n'
+import { settingsNavigationText, settingsScopeText } from '../../../shared/i18n'
 import type { AppLanguage } from '../../../shared/schema'
 import type { SettingsCategoryId } from './settings-model'
+
+const navigation = settingsNavigationText satisfies Record<'zh' | 'en', {
+  basicsNote: string
+  categories: Record<SettingsCategoryId, string>
+  categoryNotes: Record<SettingsCategoryId, string>
+}>
 
 const zh = {
   navLabel: '设置分类',
@@ -16,23 +22,7 @@ const zh = {
   experimentalTag: '实验',
   dangerTag: '危险',
   basicsLabel: '基础',
-  basicsNote: '常用设置的快捷入口，完整选项可按分类查看。',
-  categories: {
-    connections: '账号与连接',
-    models: '模型',
-    agent: 'Agent 行为',
-    automation: '自动化',
-    appearance: '工作区与外观',
-    system: '系统维护',
-  } satisfies Record<SettingsCategoryId, string>,
-  categoryNotes: {
-    connections: '连接账号、配置接口和代理，检查 CLI 环境。',
-    models: '选择默认模型和思考档位，管理模型列表。',
-    agent: 'Agent 行为导航',
-    automation: '安排唤醒、循环执行和空闲会话归档。',
-    appearance: '选择工作区卡片，调整主题、字体和编辑器。',
-    system: '检查更新，管理应用行为。实验功能和本地数据在高级设置中。',
-  } satisfies Record<SettingsCategoryId, string>,
+  ...navigation.zh,
   accountSummary: {
     routingOff: '接口路由已关闭：各平台用各自 CLI 自己登录的账号。',
     providerRoutingOff: (provider: string) => `${provider}：接口已单独关闭，用 CLI 自己登录的账号`,
@@ -117,23 +107,7 @@ const en: typeof zh = {
   experimentalTag: 'Experimental',
   dangerTag: 'Danger',
   basicsLabel: 'Basics',
-  basicsNote: 'Shortcuts to frequently used settings. Browse the categories for all options.',
-  categories: {
-    connections: 'Accounts & connections',
-    models: 'Models',
-    agent: 'Agent behavior',
-    automation: 'Automation',
-    appearance: 'Workspace & appearance',
-    system: 'System maintenance',
-  },
-  categoryNotes: {
-    connections: 'Connect accounts, manage routing and proxies, and check the CLI environment.',
-    models: 'Choose a default model and reasoning effort, and manage the model list.',
-    agent: 'Agent behavior navigation',
-    automation: 'Schedule wake-ups, repeat tasks and archive idle chats.',
-    appearance: 'Choose cards and adjust the theme, fonts and editor.',
-    system: 'Check for updates and configure app behavior. Find experiments and local data in Advanced settings.',
-  },
+  ...navigation.en,
   accountSummary: {
     routingOff: 'Routing is off: Each platform uses its own CLI login.',
     providerRoutingOff: (provider: string) => `${provider}: routing off, uses its own CLI login`,

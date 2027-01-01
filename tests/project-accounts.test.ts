@@ -1,4 +1,4 @@
-import { GIT_TOOL_MODEL } from '../shared/models.ts'
+import { BRAINSTORM_TOOL_MODEL, GIT_TOOL_MODEL } from '../shared/models.ts'
 import { readCodexQuota } from '../server/codex-quota.ts'
 import { inspectProviderLogin } from '../server/provider-login.ts'
 import { projectChatSettings, buildCodexChatRequestOverrides } from '../shared/codex-chat-settings.ts'
@@ -441,4 +441,26 @@ test('disabling global account routing parks its native session but leaves pinne
   assert.equal(cards().pinned!.sessionId,'pinned')
   state = ideReducer(state,{type:'updateSettings',patch:{cliRoutingDisabledProviders:[]}})
   assert.equal(cards()[target.cardId]!.sessionId,target.cardId)
+})
+
+test('a tool transition cannot carry a pin to another provider or lose the original choice on return', () => {
+  let state = create()
+  const column = state.columns[0]!
+  const target = { columnId: column.id, cardId: getFirstPane(column.layout).activeTabId! }
+  const id = 'claude-account-' + crypto.randomUUID()
+  state = ideReducer(state, { type: 'upsertProviderProfile', provider: 'claude',
+    profile: { id, name: 'work', authMode: 'cli-login', apiKey: '', baseUrl: '' } })
+  state = ideReducer(state, { type: 'updateSettings', patch: { projectProfiles: [
+    { path: column.workspacePath, provider: 'codex', profileId: a },
+    { path: column.workspacePath, provider: 'claude', profileId: id },
+  ] } })
+  state = ideReducer(state, { type: 'setCardProviderProfile', ...target, profileId: b })
+  const select = (provider: 'codex' | 'claude', model: string) => {
+    state = ideReducer(state, { type: 'selectCardModel', ...target, provider, model })
+    return state.columns[0]!.cards[target.cardId]!.profileId
+  }
+  select('codex', BRAINSTORM_TOOL_MODEL)
+  assert.equal(select('claude', 'claude-opus-4-7'), id)
+  select('codex', BRAINSTORM_TOOL_MODEL)
+  assert.equal(select('codex', 'gpt-5.5'), b)
 })

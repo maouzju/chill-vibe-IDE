@@ -204,6 +204,13 @@ async function main() {
   await compilePreload()
   await finalizeElectronMain()
   await fs.writeFile(path.join(serverOutDir, 'monitor-renderer.js'), await buildMonitorRenderer())
+  // Compilation recreates these folders. Keep Explorer focused on scripts and releases.
+  if (process.platform === 'win32') {
+    for (const dir of [electronOutDir, serverOutDir, sharedOutDir, path.join(distDir, 'client')]) {
+      const result = spawnSync('attrib.exe', ['+H', dir], { windowsHide: true })
+      if (result.status !== 0) console.warn('[electron:compile] Could not hide', dir)
+    }
+  }
 }
 
 main().catch((error) => {

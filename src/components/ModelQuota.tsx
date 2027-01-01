@@ -52,8 +52,8 @@ export function ModelQuota({ english: en, onResize, accountIds }: { english: boo
         </div>
         <QuotaWindows en={en} quota={quota} />
       </>}
-      {accounts.includes('claude') && link(en ? 'Claude usage (browser account)' : 'Claude 用量（浏览器当前账号）', 'https://claude.ai/settings/usage')}
-      {accounts.includes('gemini') && <div>Gemini CLI · {en ? 'In the matching account, run' : '在对应账号下查额度'} /stats model</div>}
+      {accounts.includes('claude') && link(providerAccountCopy[en ? 'en' : 'zh-CN'].claudeBrowserUsage, 'https://claude.ai/settings/usage')}
+      {accounts.includes('gemini') && <div>Gemini CLI · {providerAccountCopy[en ? 'en' : 'zh-CN'].geminiCheckUsage} /stats model</div>}
     </div>
   )
 }
@@ -76,8 +76,8 @@ export function AccountQuota({ provider, en, accountId }: { provider: Provider; 
   return <div className="model-quota">
     {provider === 'claude' ? <button type="button" onClick={() => void openExternalLink('https://claude.ai/settings/usage')
       .catch(() => window.open('https://claude.ai/settings/usage', '_blank', 'noopener'))}>
-      {en ? 'Usage for the browser account' : '查看浏览器当前账号用量'} ↗
-    </button> : <span>{en ? 'Check limits in Gemini CLI with /stats model' : '在对应账号的 Gemini CLI 中输入 /stats model 查看额度'}</span>}
+      {providerAccountCopy[en ? 'en' : 'zh-CN'].browserUsage} ↗
+    </button> : <span>{providerAccountCopy[en ? 'en' : 'zh-CN'].geminiUsageHint}</span>}
   </div>
 }
 

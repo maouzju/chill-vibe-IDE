@@ -2,6 +2,47 @@ import type { AppLanguage, ChatMessage, ContextCompactionReason, Provider, Slash
 
 export const defaultAppLanguage: AppLanguage = 'zh-CN'
 
+export const settingsNavigationText = {
+  zh: {
+    basicsNote: '常用设置的快捷入口，完整选项可按分类查看。',
+    categories: {
+      connections: '账号与连接',
+      models: '模型',
+      agent: 'Agent 行为',
+      automation: '自动化',
+      appearance: '工作区与外观',
+      system: '系统维护',
+    },
+    categoryNotes: {
+      connections: '连接账号、配置接口和代理，检查 CLI 环境。',
+      models: '选择默认模型和思考档位，管理模型列表。',
+      agent: 'Agent 行为导航',
+      automation: '安排唤醒、循环执行和空闲会话归档。',
+      appearance: '选择工作区卡片，调整主题、字体和编辑器。',
+      system: '检查更新，管理应用行为。实验功能和本地数据在高级设置中。',
+    },
+  },
+  en: {
+    basicsNote: 'Shortcuts to frequently used settings. Browse the categories for all options.',
+    categories: {
+      connections: 'Accounts & connections',
+      models: 'Models',
+      agent: 'Agent behavior',
+      automation: 'Automation',
+      appearance: 'Workspace & appearance',
+      system: 'System maintenance',
+    },
+    categoryNotes: {
+      connections: 'Connect accounts, manage routing and proxies, and check the CLI environment.',
+      models: 'Choose a default model and reasoning effort, and manage the model list.',
+      agent: 'Agent behavior navigation',
+      automation: 'Schedule wake-ups, repeat tasks and archive idle chats.',
+      appearance: 'Choose cards and adjust the theme, fonts and editor.',
+      system: 'Check for updates and configure app behavior. Find experiments and local data in Advanced settings.',
+    },
+  },
+}
+
 export const settingsScopeText = {
   zh: {
     globalDefault: '全局默认',
@@ -2953,6 +2994,11 @@ export const providerAccountCopy = {
     setDefault: '设为全局',
     add: (name: string) => '添加 ' + name + ' 账号',
     remaining: '剩余额度',
+    claudeBrowserUsage: 'Claude 用量（浏览器当前账号）',
+    geminiCheckUsage: '在对应账号下查额度',
+    browserUsage: '查看浏览器当前账号用量',
+    geminiUsageHint: '在对应账号的 Gemini CLI 中输入 /stats model 查看额度',
+    geminiUpgrade: '请更新 Gemini CLI 后再使用独立账号。',
     unavailable: (name: string) => name + ' 账号不可用。请在接口页重新登录，或为这张卡选择其他接口。',
   },
   en: {
@@ -2965,6 +3011,11 @@ export const providerAccountCopy = {
     setDefault: 'Set as default',
     add: (name: string) => 'Add ' + name + ' account',
     remaining: 'Remaining',
+    claudeBrowserUsage: 'Claude usage (browser account)',
+    geminiCheckUsage: 'In the matching account, run',
+    browserUsage: 'Usage for the browser account',
+    geminiUsageHint: 'Check limits in Gemini CLI with /stats model',
+    geminiUpgrade: 'Update Gemini CLI to use separate accounts.',
     unavailable: (name: string) => name + ' account unavailable. Sign in again or choose a different account.',
   },
 } as const

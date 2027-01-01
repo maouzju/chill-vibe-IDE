@@ -111,6 +111,8 @@ This section governs agents working on **this Chill Vibe IDE repository**. It is
 
 ## Packaging Defaults
 
+- Keep `dist/` for packaging scripts, release directories and required build/runtime paths. Put screenshots, GIFs, logs, scratch scripts and verification outputs in `.codex-artifacts/<task>/` or `.tmp/<task>/`. Never use `dist/` as an agent scratch directory.
+
 - **Auto-package after confirmed bug fixes (mandatory):** once an agent confirms a bug fix is verified (proving test green / verification passed), it must automatically run `pnpm electron:build` before finishing the handoff — do not wait for the user to ask. Multiple fixes confirmed in the same response share one build at the end. Report the artifact path (or the build failure) in the handoff. Docs/config/tooling-only changes (Tier 3) do not trigger this.
 - For routine Windows handoff builds, default to a zipped app payload instead of a single-file `portable` executable.
 - Windows zip handoff artifacts should extract into a single top-level `Chill Vibe IDE` folder instead of spilling loose binaries into the unzip target.

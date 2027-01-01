@@ -36,7 +36,7 @@ import {
   upsertStickyNoteArchiveEntry,
   updateStickyNoteArchiveViewState,
 } from '../shared/default-state'
-import { isProviderAccount, selectedAccountId, isCliRoutingEnabledFor } from '../shared/schema'
+import { providerSchema, isProviderAccount, selectedAccountId, isCliRoutingEnabledFor } from '../shared/schema'
 import { createDefaultBrainstormState } from '../shared/brainstorm'
 import {
   getRepeatLoopResult, isRepeatLoopRoundDue, recordRepeatLoopRound, withRepeatLoopPrefix, type RepeatLoopForkSource,
@@ -2022,7 +2022,18 @@ const selectCardModel = (
       contextTransfer: hasTransferableContext ? source : undefined,
     }
   } else if (modelChanged) {
-    sessionPatch = { sessionId: undefined, sessionModel: undefined, providerSessions: {}, contextTransfer: undefined }
+    // A tool resets conversation history, but provider-specific choices must survive a round trip.
+    const pins: ChatCard['providerSessions'] = {}
+    for (const owner of providerSchema.options) {
+      const key = parkedProfileKey(owner)
+      const pin = owner === card.provider ? card.profileId : card.providerSessions[key]
+      if (pin) pins[key] = pin
+    }
+    const target = parkedProfileKey(provider)
+    const profileId = pins[target] ?? (toolCardModels.has(normalizedModel) || isLocalModelToken(normalizedModel)
+      ? undefined : projectProfileId(nextState.settings, column.workspacePath, provider))
+    delete pins[target]
+    sessionPatch = { profileId, sessionId: undefined, sessionModel: undefined, providerSessions: pins, contextTransfer: undefined }
   }
 
   const updatedState = updateColumn(nextState, columnId, (currentColumn) => {

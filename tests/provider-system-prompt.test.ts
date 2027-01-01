@@ -5725,7 +5725,7 @@ test('codex app-server bounds an open command that never emits a terminal event'
 
 test('codex stall finalizes done when the native rollout already completed', async () => {
   const originalLocalAbsoluteHardCap = process.env.CHILL_VIBE_LOCAL_PROVIDER_ABSOLUTE_HARD_CAP_MS
-  const originalExternalHistoryHome = process.env.CHILL_VIBE_EXTERNAL_HISTORY_HOME
+  const originalCodexHome = process.env.CODEX_HOME
   process.env.CHILL_VIBE_LOCAL_PROVIDER_ABSOLUTE_HARD_CAP_MS = '200'
 
   try {
@@ -5744,7 +5744,7 @@ test('codex stall finalizes done when the native rollout already completed', asy
           })}\n`,
           'utf8',
         )
-        process.env.CHILL_VIBE_EXTERNAL_HISTORY_HOME = homeDir
+        process.env.CODEX_HOME = path.join(homeDir, '.codex')
 
         return await Promise.race([
           captureProviderOutcome(createRequest({ provider: 'codex', language: 'en', workspacePath })),
@@ -5763,10 +5763,10 @@ test('codex stall finalizes done when the native rollout already completed', asy
     } else {
       delete process.env.CHILL_VIBE_LOCAL_PROVIDER_ABSOLUTE_HARD_CAP_MS
     }
-    if (typeof originalExternalHistoryHome === 'string') {
-      process.env.CHILL_VIBE_EXTERNAL_HISTORY_HOME = originalExternalHistoryHome
+    if (typeof originalCodexHome === 'string') {
+      process.env.CODEX_HOME = originalCodexHome
     } else {
-      delete process.env.CHILL_VIBE_EXTERNAL_HISTORY_HOME
+      delete process.env.CODEX_HOME
     }
   }
 })
@@ -5776,7 +5776,7 @@ test('codex settles a still-running sub-agent panel before finalizing done from 
   // 根因之二：done 路径只结算 transport，最后一张 agents 快照里的 running 条目没人收尾，
   //   渲染端 selectDockedAgentStatus 取"最新快照"于是永远显示运行中（Claude 侧 finishTurn 有收尾，Codex 没有）。
   const originalLocalAbsoluteHardCap = process.env.CHILL_VIBE_LOCAL_PROVIDER_ABSOLUTE_HARD_CAP_MS
-  const originalExternalHistoryHome = process.env.CHILL_VIBE_EXTERNAL_HISTORY_HOME
+  const originalCodexHome = process.env.CODEX_HOME
   process.env.CHILL_VIBE_LOCAL_PROVIDER_ABSOLUTE_HARD_CAP_MS = '200'
 
   try {
@@ -5795,7 +5795,7 @@ test('codex settles a still-running sub-agent panel before finalizing done from 
           })}\n`,
           'utf8',
         )
-        process.env.CHILL_VIBE_EXTERNAL_HISTORY_HOME = homeDir
+        process.env.CODEX_HOME = path.join(homeDir, '.codex')
 
         return await Promise.race([
           captureProviderEvents(createRequest({ provider: 'codex', language: 'en', workspacePath })),
@@ -5833,10 +5833,10 @@ test('codex settles a still-running sub-agent panel before finalizing done from 
     } else {
       delete process.env.CHILL_VIBE_LOCAL_PROVIDER_ABSOLUTE_HARD_CAP_MS
     }
-    if (typeof originalExternalHistoryHome === 'string') {
-      process.env.CHILL_VIBE_EXTERNAL_HISTORY_HOME = originalExternalHistoryHome
+    if (typeof originalCodexHome === 'string') {
+      process.env.CODEX_HOME = originalCodexHome
     } else {
-      delete process.env.CHILL_VIBE_EXTERNAL_HISTORY_HOME
+      delete process.env.CODEX_HOME
     }
   }
 })

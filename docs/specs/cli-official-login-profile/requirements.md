@@ -1,4 +1,4 @@
-更新（2027-01-01）本页“每个平台一条”仅指本机 CLI 登录。额外 Codex 账号各自显示为接口，见 [项目设置与多账号](../project-codex-accounts/requirements.md)。
+更新（2027-01-01）本页“每个平台一条”仅指本机 CLI 登录。额外 Claude、Gemini 和 Codex 账号各自显示为接口，见 [项目设置与多账号](../project-codex-accounts/requirements.md)。
 
 # 官方会员登录配置（cli-official-login-profile）
 

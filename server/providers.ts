@@ -5352,7 +5352,7 @@ const launchGeminiRun = async (
   const geminiCliVersion = geminiCommandPath ? await readCachedCliVersion(geminiCommandPath).catch(() => null) : null
   const useModernGeminiOverlay = shouldUseGeminiHomeOverlayForVersion(geminiCliVersion)
   if (runtime.accountId && !useModernGeminiOverlay) {
-    sink.onError(language === 'en' ? 'Update Gemini CLI to use separate accounts.' : '请更新 Gemini CLI 后再使用独立账号。', 'switch-config', { recoverable: false })
+    sink.onError(providerAccountCopy[language === 'en' ? 'en' : 'zh-CN'].geminiUpgrade, 'switch-config', { recoverable: false })
     return null
   }
   if (useModernGeminiOverlay) {

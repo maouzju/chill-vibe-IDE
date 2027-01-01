@@ -172,7 +172,7 @@ export const settingsItemCatalog: readonly SettingsItemMeta[] = [
     category: 'agent',
     tier: 'basic',
     label: autoUrgeSettingsCopy.label,
-    hint: autoUrgeSettingsCopy.hint,
+    hint: hint(autoUrgeSettingsCopy.hint['zh-CN'], autoUrgeSettingsCopy.hint.en),
     keywords: ['harness', 'urge', '鞭策', '催', 'continue', 'auto'],
   },
   {

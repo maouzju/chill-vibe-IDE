@@ -4492,6 +4492,13 @@ test('settings panel search flattens matches across categories with plain-langua
   await expect(results.first().locator('.settings-item-category-chip')).toContainText(/开始使用|Get started/)
   await expect(results.first().locator('.settings-item-hint')).toContainText(/拿不准就保持默认|keep the default/)
 
+  await search.fill('Harness')
+  for (const id of ['quick-messages', 'auto-urge', 'system-prompt', 'codex-safety']) {
+    await expect(settingsPanel.locator('#settings-item-' + id)).toBeVisible()
+  }
+  await search.fill('自动反思')
+  await expect(results).toHaveCount(1)
+  await expect(settingsPanel.locator('#settings-item-quick-messages')).toBeVisible()
   await search.fill('zzz-no-such-setting')
   await expect(settingsPanel.locator('.settings-search-results .settings-empty')).toBeVisible()
 
@@ -6853,7 +6860,11 @@ for (const theme of ['dark', 'light'] as const) {
     state.settings.language = 'zh-CN'
     state.settings.theme = theme
     state.settings.reflectionEnabled = 'manual'
-    state.settings.reflectionRules = [{ id: 'review', modelMatch: 'gpt', prompt: '检查一下。' }]
+    state.settings.reflectionRules = [
+      { id: 'review', modelMatch: 'gpt', prompt: '检查一下。' },
+      { id: 'gap', name: '找遗漏', modelMatch: 'gpt', prompt: '检查一下遗漏。' },
+      { id: 'summary', name: '总结交接', modelMatch: 'gpt', prompt: '总结当前进度。' },
+    ]
     const card = state.columns[0].cards[0]
     card.manualReflectionModel = card.model
     const createdAt = '2026-12-23T02:00:00.000Z'
@@ -6870,6 +6881,11 @@ for (const theme of ['dark', 'light'] as const) {
     await action.hover()
     await action.focus()
     await expect(action).toBeFocused()
+    await page.mouse.move(0, 0)
+    await action.blur()
+    const actions = page.locator('.message-quick-actions')
+    await expect(actions.locator('button')).toHaveCount(3)
+    await expect(actions).toHaveScreenshot('quick-messages-' + theme + '.png')
   })
 
   test(`GPT reflection rules in ${theme} theme`, async ({ page }) => {
@@ -6879,32 +6895,32 @@ for (const theme of ['dark', 'light'] as const) {
     await mockAppApis(page, { state })
     await page.goto(appUrl)
     await page.locator('#app-tab-settings').click()
-    const group = await revealSettingsItem(page, 'auto-urge')
-    const modes = group.getByRole('group', { name: '自动反思', exact: true })
+    const group = await revealSettingsItem(page, 'quick-messages')
+    const modes = group.getByRole('group', { name: '常用消息', exact: true })
     await expect(modes.getByText('关闭')).toHaveAttribute('aria-pressed', 'true')
-    await modes.getByText('开启').click()
-    await expect(modes.getByText('开启')).toHaveAttribute('aria-pressed', 'true')
+    await modes.getByText('自动').click()
+    await expect(modes.getByText('自动')).toHaveAttribute('aria-pressed', 'true')
     await modes.getByText('手动').click()
     await expect(modes.getByText('手动')).toHaveAttribute('aria-pressed', 'true')
     await page.mouse.move(0, 0)
     await expect(group.locator('[data-reflection-settings]')).toHaveScreenshot(`reflection-toggle-${theme}.png`)
-    await group.getByText('编辑反思规则').click()
+    await group.getByText('管理常用消息').click()
     const editor = page.locator('.model-prompt-rules-dialog')
-    await expect(editor.locator('input')).toHaveValue('gpt')
+    await expect(editor.getByLabel('模型关键字')).toHaveValue('gpt')
     await expect(editor).toHaveScreenshot(`reflection-editor-${theme}.png`)
     await page.setViewportSize({ width: 420, height: 700 })
-    await expect(editor.getByText('保存规则')).toBeInViewport()
+    await expect(editor.getByText('保存')).toBeInViewport()
     await editor.locator('textarea').fill(' ')
-    await expect(editor.getByText('保存规则')).toBeDisabled()
+    await expect(editor.getByText('保存')).toBeDisabled()
     await editor.locator('textarea').fill('换个角度检查。')
-    await editor.getByText('保存规则').click()
-    await group.getByText('编辑反思规则').click()
+    await editor.getByText('保存').click()
+    await group.getByText('管理常用消息').click()
     await expect(editor.locator('textarea')).toHaveValue('换个角度检查。')
     await editor.locator('.model-prompt-rule-actions button').click()
-    await editor.getByText('保存规则').click()
+    await editor.getByText('保存').click()
     await expect(modes.getByText('关闭')).toHaveAttribute('aria-pressed', 'true')
     await expect(modes.getByText('手动')).toBeDisabled()
-    await expect(modes.getByText('开启')).toBeDisabled()
+    await expect(modes.getByText('自动')).toBeDisabled()
   })
 
   test(`settings panel shows named auto urge profiles in ${theme} theme`, async ({ page }) => {

@@ -1,4 +1,3 @@
-import { getMatchingModelPromptRules } from '../../shared/system-prompt'
 import type { AppSettings, ChatCard } from '../../shared/schema'
 import { isToolCardModel } from '../../shared/models'
 import { beforeReflection, isAgentSession } from '../../shared/reflection'
@@ -132,7 +131,7 @@ export const getLatestAssistantTurnText = (messages: ChatMessage[]) => {
 }
 
 // 资格跟随请求而非提示词文本；即使提示完全相同，下一次手动提问也应重新反思。
-export type ReflectionSettings = Pick<AppSettings, 'reflectionEnabled' | 'reflectionRules'>
+export type ReflectionSettings = Pick<AppSettings, 'reflectionEnabled' | 'reflectionRules' | 'autoReflectionId'>
 
 export const planReflection = (
   card: ChatCard | undefined,
@@ -147,9 +146,15 @@ export const planReflection = (
       isAgentSession(card) || model !== card.model ||
       isToolCardModel(card.model) || card.queuedSends.length || card.wakeTimerQueuedSends?.length ||
       latestTurnHasPendingAskUser(card.messages) || latestTurnEndedByManualStop(card.messages) ||
-      !getLatestAssistantTurnText(card.messages)) return ''
-  return getMatchingModelPromptRules(card.model, settings.reflectionRules)
-    .map(rule => rule.prompt).join('\n\n')
+      !getLatestAssistantTurnText(card.messages)) return []
+  const rules = settings.reflectionRules ?? []
+  const selectedId = settings.autoReflectionId ?? rules[0]?.id
+  const normalizedModel = model.trim().toLowerCase()
+  return rules.filter(rule =>
+    (trigger === 'manual' || rule.id === selectedId) &&
+    rule.modelMatch.trim() && rule.prompt.trim() &&
+    normalizedModel.includes(rule.modelMatch.trim().toLowerCase()),
+  )
 }
 
 export type EffectiveAutoUrgeSource = 'card' | 'global' | 'none'

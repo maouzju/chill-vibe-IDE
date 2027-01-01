@@ -21,8 +21,8 @@ const installMockApis = async (
       reflectionEnabled: options.reflect ?? false,
       reflectionRules: [
         { id: 'one', modelMatch: 'GPT', prompt: 'Reflect now' },
-        { id: 'two', modelMatch: 'gpt-', prompt: 'Improve it' },
-        { id: 'other', modelMatch: 'claude', prompt: 'Wrong model' },
+        { id: 'two', name: 'Improve', modelMatch: 'gpt-', prompt: 'Improve it' },
+        { id: 'other', name: 'Other', modelMatch: 'claude', prompt: 'Wrong model' },
       ],
       autoUrgeEnabled: !!options.globalUrge,
       autoUrgeGlobalControlEnabled: !!options.globalUrge,
@@ -190,10 +190,62 @@ const readPrompts = (page: Page) =>
 
 const selectReflectionMode = async (page: Page, mode: 'Off' | 'Manual') => {
   await page.locator('#app-tab-settings').click()
-  const group = await revealSettingsItem(page, 'auto-urge')
+  const group = await revealSettingsItem(page, 'quick-messages')
   await group.locator('[data-reflection-settings]').getByRole('button', { name: mode, exact: true }).click()
   await page.locator('#app-tab-ambience').click()
 }
+
+test('automatic quick message uses the chosen entry after editing and stops if it is deleted', async ({ page }) => {
+  await installMockApis(page)
+  await page.goto(appUrl)
+  await installMockChatBridge(page)
+  await page.locator('#app-tab-settings').click()
+  const group = await revealSettingsItem(page, 'quick-messages')
+  const manage = group.getByText('Manage quick messages')
+  await manage.click()
+  const editor = page.locator('.model-prompt-rules-dialog')
+  await editor.getByText('Add message').click()
+  const last = editor.locator('.model-prompt-rule-card').last()
+  await last.getByLabel('Message name').fill('Improve')
+  await last.getByLabel('Model keyword').fill('GPT')
+  await last.locator('textarea').fill('Summarize this')
+  const save = editor.getByRole('button', { name: 'Save', exact: true })
+  await expect(save).toBeDisabled()
+  await last.getByLabel('Message name').fill('Summary')
+  await save.click()
+  await group.locator('select').selectOption({ label: 'Summary · GPT' })
+  await group.getByRole('button', { name: 'Auto', exact: true }).click()
+  await page.locator('#app-tab-ambience').click()
+  await page.locator('.composer textarea').fill('Work')
+  await page.getByRole('button', { name: 'Send message' }).click()
+  await expect.poll(() => readPrompts(page)).toEqual(['Work', 'Summarize this'])
+  await finishPendingRun(page)
+  await expect(page.locator('.message-reflection-notice').last()).toContainText('Summary')
+  await page.locator('#app-tab-settings').click()
+  await manage.click()
+  await last.getByText('Delete').click()
+  await save.click()
+  await expect(group.getByRole('button', { name: 'Off', exact: true })).toHaveAttribute('aria-pressed', 'true')
+})
+
+test('named quick messages send only the clicked option and keep the automatic choice separate', async ({ page }) => {
+  await installMockApis(page, { reflect: 'manual' })
+  await page.goto(appUrl)
+  await installMockChatBridge(page)
+  await page.locator('.composer textarea').fill('Review')
+  await page.getByRole('button', { name: 'Send message' }).click()
+  await expect(page.locator('.message-reflect')).toHaveCount(2)
+  await expect(page.getByRole('button', { name: 'Improve', exact: true })).toBeVisible()
+  await page.locator('.message-reflect').evaluateAll(buttons => {
+    // A second, different choice in the same tick must not turn into a queued follow-up.
+    buttons[1].click()
+    buttons[0].click()
+  })
+  await finishPendingRun(page)
+  expect(await readPrompts(page)).toEqual(['Review', 'Improve it'])
+  await expect(page.locator('.message-reflection-notice').last()).toContainText('Improve')
+  await expect(page.locator('.message-reflect')).toHaveCount(0)
+})
 
 test('manual reflection waits for a click and preserves the draft', async ({ page }) => {
   await installMockApis(page, { reflect: 'manual' })
@@ -212,7 +264,7 @@ test('manual reflection waits for a click and preserves the draft', async ({ pag
   await expect(panel.getByText('Completed repeat iteration 2.')).toBeVisible()
   await expect(reflect).toHaveCount(0)
   await expect(input).toHaveValue('Unsent draft')
-  expect(await readPrompts(page)).toEqual(['Check the release', 'Reflect now\n\nImprove it'])
+  expect(await readPrompts(page)).toEqual(['Check the release', 'Reflect now'])
   await panel.getByRole('button', { name: 'Send message' }).click()
   await expect(reflect).toHaveCount(0)
   await finishPendingRun(page, true)
@@ -238,7 +290,7 @@ test('manual reflection follows live settings after a lost completion event', as
   await reflect.click()
   await finishPendingRun(page)
   await expect(reflect).toHaveCount(0)
-  expect(await readPrompts(page)).toEqual(['Check once', 'Reflect now\n\nImprove it'])
+  expect(await readPrompts(page)).toEqual(['Check once', 'Reflect now'])
 })
 
 test('GPT reflects exactly once per user turn in the original session without eating drafts', async ({ page }) => {
@@ -262,7 +314,7 @@ test('GPT reflects exactly once per user turn in the original session without ea
       await input.fill('Unsent draft')
       await finishPendingRun(page)
     }
-    await expect.poll(async () => (await readPrompts(page))[i]).toBe('Reflect now\n\nImprove it')
+    await expect.poll(async () => (await readPrompts(page))[i]).toBe('Reflect now')
     const request = await page.evaluate(index => (window as Window & {
       __repeatLoopRequests: { sessionId?: string }[]
     }).__repeatLoopRequests[index], i)
@@ -591,7 +643,7 @@ test('GPT reflects after confirmed native completion but not after a stopped tur
   const input = page.locator('.composer textarea')
   await input.fill('Work')
   await send.click()
-  await expect.poll(() => readPrompts(page), { timeout: 12000 }).toEqual(['Work', 'Reflect now\n\nImprove it'])
+  await expect.poll(() => readPrompts(page), { timeout: 12000 }).toEqual(['Work', 'Reflect now'])
   expect(probes).toBe(1)
   await finishPendingRun(page)
   await expect(send).toBeVisible()
@@ -622,5 +674,5 @@ test('manual reflection can be enabled after a successful answer without resendi
   await selectReflectionMode(page, 'Off')
   await selectReflectionMode(page, 'Manual')
   await expect(reflect).toHaveCount(0)
-  expect(await readPrompts(page)).toEqual(['Check once', 'Reflect now\n\nImprove it'])
+  expect(await readPrompts(page)).toEqual(['Check once', 'Reflect now'])
 })

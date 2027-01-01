@@ -373,7 +373,7 @@ const MessageBubbleView = ({
     return (
       <div ref={entryRef} className="message-entry message-entry-system" data-renderable-id={message.id}>
         <div className="message-reflection-notice" role="note">
-          {reflectionNotice(language)}
+          {reflectionNotice(language, message.meta?.quickMessageName)}
         </div>
       </div>
     )

@@ -205,7 +205,10 @@ const toRendererSessionHistoryMessage = (
   role: message.role,
   content: message.content,
   createdAt: message.createdAt,
-  ...(isReflectionPrompt(message) ? { meta: { sendOrigin: 'reflection' } } : {}),
+  ...(isReflectionPrompt(message) ? { meta: {
+    sendOrigin: 'reflection',
+    ...(message.meta?.quickMessageName ? { quickMessageName: message.meta.quickMessageName } : {}),
+  } } : {}),
 })
 
 const createRendererSessionHistoryMessages = (

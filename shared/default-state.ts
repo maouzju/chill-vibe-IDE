@@ -700,6 +700,7 @@ export const createDefaultSettings = (language: AppLanguage = defaultAppLanguage
   systemPrompt: defaultSystemPrompt,
   modelPromptRules: [],
   reflectionEnabled: false,
+  autoReflectionId: 'gpt-reflection',
   reflectionRules: [{
     id: 'gpt-reflection',
     modelMatch: 'gpt',
@@ -790,6 +791,21 @@ const resolveCloseBehavior = (
 export const normalizeAppSettings = (settings?: Partial<AppSettings> | null): AppSettings => {
   const language = normalizeLanguage(settings?.language)
   const defaults = createDefaultSettings(language)
+  const reflectionRules = (settings?.reflectionRules ?? defaults.reflectionRules ?? []).flatMap((rule, index) => {
+    const modelMatch = rule?.modelMatch?.trim()
+    const prompt = rule?.prompt?.trim()
+    const name = rule?.name?.trim()
+    if (!modelMatch || !prompt) return []
+    return [{ id: rule.id?.trim() || 'quick-message-' + (index + 1), modelMatch, prompt, ...(name ? { name } : {}) }]
+  })
+  // 在按模型筛选前给旧配置编号，避免同一条消息在设置和聊天里显示不同的名字。
+  const unnamed = reflectionRules.filter(rule => !rule.name)
+  if (unnamed.length > 1) {
+    unnamed.forEach((rule, index) => { rule.name = reflectionCopy[language].action + ' ' + (index + 1) })
+  }
+  const selected = reflectionRules.find(rule => rule.id === settings?.autoReflectionId)
+  // 旧版没有选中项，默认选第一条。删除自动消息时不能擅自改发另一条。
+  const autoReflectionId = (selected ?? reflectionRules[0])?.id
   const autoUrgeSettings = normalizeAutoUrgeSettings(settings, language)
   const automationBoardSettings = normalizeAutomationBoardCardSettings(settings, defaults)
 
@@ -1000,8 +1016,10 @@ export const normalizeAppSettings = (settings?: Partial<AppSettings> | null): Ap
     ],
     systemPrompt: normalizeStoredSystemPrompt(settings?.systemPrompt),
     modelPromptRules: normalizeModelPromptRules(settings?.modelPromptRules),
-    reflectionEnabled: settings?.reflectionEnabled === 'manual' ? 'manual' : settings?.reflectionEnabled === true,
-    reflectionRules: normalizeModelPromptRules(settings?.reflectionRules ?? defaults.reflectionRules),
+    reflectionEnabled: !autoReflectionId ? false : settings?.reflectionEnabled === 'manual'
+      ? 'manual' : settings?.reflectionEnabled === true && (!settings.autoReflectionId || !!selected),
+    reflectionRules,
+    autoReflectionId,
     codexPersonality: normalizeCodexPersonality(settings?.codexPersonality),
     codexFastMode: typeof settings?.codexFastMode === 'boolean' ? settings.codexFastMode : false,
     replySuggestions: typeof settings?.replySuggestions === 'boolean' ? settings.replySuggestions : true,

@@ -103,7 +103,7 @@ export const settingsItemCatalog: readonly SettingsItemMeta[] = [
       'zh-CN': '每次 AI 运行前都会附加的要求，对所有会话生效；还能按模型再追加规则。',
       en: 'Instructions appended before every AI run, for all chats; per-model rules can add more.',
     },
-    keywords: ['prompt', '提示词', 'system prompt', '系统提示词', 'instructions', '指令', 'rules', '规则', 'append'],
+    keywords: ['harness', 'prompt', '提示词', 'system prompt', '系统提示词', 'instructions', '指令', 'rules', '规则', 'append'],
   },
   {
     id: 'models',
@@ -140,7 +140,7 @@ export const settingsItemCatalog: readonly SettingsItemMeta[] = [
       'Agent 的性格、Codex 加速、Git 分析用的模型、Skill 互相复用；',
       'Agent personality, Codex Fast mode, the model used for Git analysis and cross-provider skill reuse.',
     ),
-    keywords: ['personality', '人格', 'fast', '自动补全', 'reply suggestions', 'autocomplete', 'skill', 'git agent'],
+    keywords: ['harness', 'personality', '人格', 'fast', '自动补全', 'reply suggestions', 'autocomplete', 'skill', 'git agent'],
   },
   {
     // 11-12：会话没处看上下文占用，快满也只能等 CLI 回合中途自己压（docs/specs/context-usage-auto-compact）。
@@ -153,6 +153,7 @@ export const settingsItemCatalog: readonly SettingsItemMeta[] = [
       'When a chat is close to filling its context window, it is compacted before your next message goes out. The ring next to the composer shows how full it is.',
     ),
     keywords: [
+      'harness',
       'compact', '压缩', 'context', '上下文', 'token', 'window', '窗口', '占用', 'usage',
       'threshold', '阈值', 'auto', '自动', 'summarize', '总结',
     ],
@@ -179,7 +180,7 @@ export const settingsItemCatalog: readonly SettingsItemMeta[] = [
       '给 AI 加一个只做判断的便宜小模型，批量筛文件更快；需要 OpenRouter 或 TypeSafe 的 key；',
       'Gives the AI a cheap judgment-only model for fast bulk file triage; needs an OpenRouter or TypeSafe key.',
     ),
-    keywords: ['jev', 'typesafe', 'mcp', 'openrouter', '判断', '筛选', 'triage', 'classify', '分类', '提速', 'speed', 'tool', '工具'],
+    keywords: ['harness', 'jev', 'typesafe', 'mcp', 'openrouter', '判断', '筛选', 'triage', 'classify', '分类', '提速', 'speed', 'tool', '工具'],
   },
   {
     id: 'local-models',
@@ -226,10 +227,10 @@ export const settingsItemCatalog: readonly SettingsItemMeta[] = [
       '让会话在别的会话干完、或过一段时间后自动醒来继续；',
       'Lets a chat wake up on its own after other chats finish or after a delay.',
     ),
-    keywords: ['wake', '唤醒', 'timer', '定时', 'schedule'],
+    keywords: ['harness', 'wake', '唤醒', 'timer', '定时', 'schedule'],
   },
   {
-    id: 'auto-urge',
+    id: 'quick-messages',
     category: 'automation',
     tier: 'basic',
     label: { 'zh-CN': reflectionCopy['zh-CN'].section, en: reflectionCopy.en.section },
@@ -237,7 +238,15 @@ export const settingsItemCatalog: readonly SettingsItemMeta[] = [
       reflectionCopy['zh-CN'].sectionHint,
       reflectionCopy.en.sectionHint,
     ),
-    keywords: [reflectionCopy['zh-CN'].label, 'reflection', 'gpt', 'urge', '鞭策', '催', 'continue', 'auto'],
+    keywords: ['自动反思', 'auto reflection', 'gpt', '快捷消息', 'harness'],
+  },
+  {
+    id: 'auto-urge',
+    category: 'automation',
+    tier: 'basic',
+    label: { 'zh-CN': '自动鞭策', en: 'Auto urge' },
+    hint: hint('任务没完成时，按条件提醒 AI 继续。', 'Prompt the agent to continue until the task is complete.'),
+    keywords: ['harness', 'urge', '鞭策', '催', 'continue', 'auto'],
   },
   {
     id: 'repeat-loop',
@@ -245,7 +254,7 @@ export const settingsItemCatalog: readonly SettingsItemMeta[] = [
     tier: 'advanced',
     label: { 'zh-CN': '循环执行', en: 'Repeat loop' },
     hint: hint('重复执行同一条需求，在原标签查看各轮结果；', 'Repeat a task and review all runs in one tab.'),
-    keywords: ['repeat', '循环', 'loop'],
+    keywords: ['harness', 'repeat', '循环', 'loop'],
   },
   {
     id: 'idle-archive',
@@ -264,7 +273,7 @@ export const settingsItemCatalog: readonly SettingsItemMeta[] = [
       'Agent 非常确定已解决时自动关闭会话，关掉后收进顶栏数字徽标，点开可恢复；',
       'Closes a chat on its own when the agent is certain it is solved; a top-bar badge lists them for restore.',
     ),
-    keywords: ['confident close', '自信关闭', '自动关闭', 'auto close', 'close', '关闭会话', '已解决', 'resolved', '最近自动关闭', '自动关闭记录', 'recently closed', 'history'],
+    keywords: ['harness', 'confident close', '自信关闭', '自动关闭', 'auto close', 'close', '关闭会话', '已解决', 'resolved', '最近自动关闭', '自动关闭记录', 'recently closed', 'history'],
   },
   {
     id: 'tool-cards',
@@ -289,6 +298,7 @@ export const settingsItemCatalog: readonly SettingsItemMeta[] = [
       'Limits which folders the agent may write, whether it can run destructive commands, and whether it may drive a browser.',
     ),
     keywords: [
+      'harness',
       'safety', '安全', 'sandbox', '沙箱', 'policy', '策略', 'admin', '超管', 'destructive', 'computer use', '浏览器', 'browser', 'isolated', '隔离', 'workspace', 'permission', '权限', 'memory', '内存', 'budget', '预算',
       'desktop control', '操控电脑', '桌面',
       'subagent', 'sub-agent', '子 agent', '子agent', 'concurrent', '并发', '同时运行', '上限',

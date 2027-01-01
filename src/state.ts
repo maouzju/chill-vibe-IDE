@@ -569,6 +569,7 @@ export type IdeAction =
           | 'systemPrompt'
           | 'modelPromptRules'
           | 'reflectionRules'
+          | 'autoReflectionId'
           | 'reflectionEnabled'
           | 'codexPersonality'
           | 'codexFastMode'

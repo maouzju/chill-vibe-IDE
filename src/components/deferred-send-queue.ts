@@ -23,6 +23,8 @@ export type SendMessageOptions = {
   queuedRequest?: QueuedSendRequest
   origin?: SendMessageOrigin
   manualReflectionTailId?: string
+  quickMessageId?: string
+  quickMessageName?: string
   // 自动鞭策的异步检查返回后，原回合可能已被清空或被用户接管。
   isCurrentAutoUrge?: () => boolean
   // 只用于诊断：服务端遇到空发送（会变成「Please continue.」）时把它写进 server.log。

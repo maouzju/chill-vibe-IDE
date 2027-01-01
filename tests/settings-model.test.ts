@@ -98,6 +98,13 @@ describe('settings catalog', () => {
     assert.equal(system[system.length - 1]?.id, 'data')
   })
 
+  it('finds quick messages by the former name and gathers agent behavior across categories', () => {
+    assert.deepEqual(filterSettingsItems(settingsItemCatalog, '自动反思').map(item => item.id), ['quick-messages'])
+    const ids = filterSettingsItems(settingsItemCatalog, 'Harness').map(item => item.id)
+    for (const id of ['quick-messages', 'system-prompt', 'auto-compact', 'codex-safety', 'auto-urge']) assert.ok(ids.includes(id))
+    assert.ok(!ids.includes('language-theme'))
+  })
+
   it('places routing, proxy and safety items under the expected categories', () => {
     const byId = new Map(settingsItemCatalog.map((item) => [item.id, item]))
     assert.equal(byId.get('account')?.category, 'get-started')

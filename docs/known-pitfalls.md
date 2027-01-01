@@ -819,3 +819,5 @@ A living list of traps that have wasted time before. **When you hit a new pitfal
 - **稳定尺寸仍会闪动（2027-01-01）** 列主体或标签正文按内容计算高度时，输入会让 Chromium 临时按短视口布局，移除再恢复吸顶层，同时刷新底部滚动条。两层都按剩余空间定高。最终坐标和截图会漏报，用 theme-check 的 typing keeps the pinned 追踪布局移除，并用 probe-packaged-chat-paint.mjs --typing-only --durations 检查绘制范围与耗时行像素。
 
 - **项目账号隔离**（2027-01-01）：只让登录检查读取指定目录，会让额度子进程仍查询本机账号。授权、额度和对话都要把同一目录传到进程；禁止改宿主进程的 CODEX_HOME。项目选择只更新该项目未开始且未另选接口的会话。守卫见 tests/project-accounts.test.ts 的双目录 CLI 和同名路径前缀对照。
+
+- **单栏回复拖慢其他栏（2027-01-01）** 输入框聚焦规则在 `:not(:where(... .board:has(...) *))` 里用通配符表示看板后代。即使规则外层已限定输入框，Blink 仍会因一小段回复重算整板样式，六栏实测 2347 个元素。在 `:where` 内也明确写出目标类，保持优先级和视觉不变。用 pane-tab-runtime 的局部追加测试看 UpdateLayoutTree 涉及的元素数，截图和最终绘制矩形都看不到这笔开销。

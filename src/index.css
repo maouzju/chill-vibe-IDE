@@ -5193,8 +5193,10 @@ button.idle-archive-row:focus-visible {
 
 /* Changing the entire footer's paint on focus alongside a tab restore
    dropped adjacent drafts at 4K. The shared desktop surface keeps focus
-   on the tab, caret and send action. Retain the standalone field cues. */
-.composer-input-row:focus-within:not(:where([data-shared-scroll-paint] .board:has(> .workspace-column ~ .workspace-column, .split-container) *)) {
+   on the tab, caret and send action. Retain the standalone field cues.
+   Keep the row class inside :where too. A trailing * made Blink restyle
+   the entire board on each reply insertion (2027-01-01, pane-tab-runtime). */
+.composer-input-row:focus-within:not(:where([data-shared-scroll-paint] .board:has(> .workspace-column ~ .workspace-column, .split-container) .composer-input-row)) {
   border-color: color-mix(in srgb, var(--accent) 12%, var(--line-strong));
   background: color-mix(in srgb, var(--panel-strong) 92%, var(--page-bg));
   box-shadow: none;

@@ -679,3 +679,55 @@ test('switching a tab and focusing a composer keep paint damage local on a multi
     width > pane.width * 1.5 && width < board.width && height > pane.height / 2,
   )).toHaveLength(0)
 })
+
+test('appending to one reply keeps style recalculation local on the desktop board', async ({ page }) => {
+  const mock = await installMockApis(page)
+  mock.setState(state => {
+    state.columns = Array.from({ length: 4 }, (_, index) => {
+      const card = createChatCard('chat-' + index, 'History', { messageCount: 48 })
+      return {
+        ...state.columns[0],
+        id: 'col-' + index,
+        layout: createPane([card.id], card.id, 'pane-' + index),
+        cards: { [card.id]: card },
+      }
+    })
+    return state
+  })
+  await page.goto(appUrl)
+  await page.evaluate(() => { document.documentElement.dataset.sharedScrollPaint = 'true' })
+  const inputs = page.locator('.composer-input-row > textarea')
+  await expect(inputs).toHaveCount(4)
+  await inputs.last().focus()
+  const reply = page.locator('.message-list .message-assistant .message-content p').first()
+  await expect(reply).toBeAttached()
+
+  const session = await page.context().newCDPSession(page)
+  const counts: number[] = []
+  session.on('Tracing.dataCollected', ({ value }) => {
+    for (const event of value) {
+      if (event.name === 'UpdateLayoutTree' && event.args?.elementCount > 0) {
+        counts.push(event.args.elementCount)
+      }
+    }
+  })
+  await session.send('Tracing.start', { categories: 'devtools.timeline', transferMode: 'ReportEvents' })
+  const boardSize = await reply.evaluate(node => {
+    const board = node.closest('.board')!
+    // Force separate style updates without waiting on stream timers or frame rate.
+    for (let i = 0; i < 8; i++) {
+      const span = document.createElement('span')
+      span.textContent = ' more'
+      node.append(span)
+      void span.offsetWidth
+    }
+    return board.querySelectorAll('*').length
+  })
+  const done = new Promise<void>(resolve => session.once('Tracing.tracingComplete', () => resolve()))
+  await session.send('Tracing.end')
+  await done
+  await session.detach()
+  expect(counts.length).toBeGreaterThanOrEqual(8)
+  expect(counts.filter(count => count > boardSize / 2)).toHaveLength(0)
+  await expect(inputs.last()).toBeFocused()
+})

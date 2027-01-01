@@ -2505,15 +2505,17 @@ const pinProjectDefaults = (before: AppState, next: AppState, action: IdeAction)
     let cards = column.cards
     for (const card of Object.values(column.cards)) {
       const prior = old?.cards[card.id]
-      if (!changedDefaults && prior?.provider === card.provider && old?.workspacePath === column.workspacePath) continue
+      // Tools and local models skip project routing. Their first cloud chat needs the same default as a new tab.
+      const wasChat = prior?.provider === card.provider && !toolCardModels.has(prior.model) && !isLocalModelToken(prior.model)
+      if (!changedDefaults && wasChat && old?.workspacePath === column.workspacePath) continue
       if (card.messages.length || card.sessionId || card.streamId || Object.keys(card.providerSessions).length ||
           toolCardModels.has(card.model) || isLocalModelToken(card.model)) continue
       const oldDefault = projectProfileId(before.settings, old?.workspacePath ?? '', card.provider)
       // Changing A must not repin an empty chat in B that explicitly opted back into global routing.
       const currentDefault = projectProfileId(next.settings, column.workspacePath, card.provider)
       if (changedDefaults && currentDefault === oldDefault) continue
-      if (prior && prior.provider === card.provider && card.profileId !== oldDefault) continue
-      if ((!prior || prior.provider !== card.provider) && card.profileId) continue
+      if (wasChat && card.profileId !== oldDefault) continue
+      if (!wasChat && card.profileId) continue
       const parent = card.parentCardId ? column.cards[card.parentCardId] : undefined
       const inherited = parent?.provider === card.provider ? parent.profileId : undefined
       const profileId = inherited || currentDefault

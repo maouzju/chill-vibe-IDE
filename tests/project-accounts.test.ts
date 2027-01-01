@@ -1,3 +1,4 @@
+import { GIT_TOOL_MODEL } from '../shared/models.ts'
 import { readCodexQuota } from '../server/codex-quota.ts'
 import { inspectProviderLogin } from '../server/provider-login.ts'
 import { projectChatSettings, buildCodexChatRequestOverrides } from '../shared/codex-chat-settings.ts'
@@ -235,4 +236,24 @@ test('a newly linked membership does not change the active account, and is recov
     manager.cancel('codex',run.startedAt!,a)
     assert.equal(manager.getRun('codex',a).state,'idle')
   } finally { manager.dispose() }
+})
+
+test('a blank tool opened as a chat adopts the project account and retains an explicit chat pin', () => {
+  let state = create()
+  const column = state.columns[0]!
+  const target = { columnId: column.id, cardId: 'tool', provider: 'codex' as const }
+  state = ideReducer(state, { type: 'updateSettings', patch: {
+    projectProfiles: [{ path: column.workspacePath, provider: 'codex', profileId: a }],
+  } })
+  state = ideReducer(state, { type: 'addTab', ...target, paneId: getFirstPane(column.layout).id,
+    title: 'Git', model: GIT_TOOL_MODEL })
+  const select = (model: string) => {
+    state = ideReducer(state, { type: 'selectCardModel', ...target, model })
+  }
+  select('gpt-5.5')
+  assert.equal(state.columns[0]!.cards.tool!.profileId, a)
+  state = ideReducer(state, { type: 'setCardProviderProfile', ...target, profileId: b })
+  select(GIT_TOOL_MODEL)
+  select('gpt-5.5')
+  assert.equal(state.columns[0]!.cards.tool!.profileId, b)
 })

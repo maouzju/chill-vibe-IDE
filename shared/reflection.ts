@@ -25,4 +25,4 @@ export const quickMessageName = (rule: QuickMessage, language: AppLanguage) =>
   rule.name || reflectionCopy[language].action
 
 export const reflectionNotice = (language: AppLanguage, name?: string) =>
-  name ? (language === 'zh-CN' ? '已发送「' + name + '」' : 'Sent “' + name + '”') : reflectionCopy[language].notice
+  name ? reflectionCopy[language].sent(name) : reflectionCopy[language].notice

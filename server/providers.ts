@@ -1,4 +1,4 @@
-import { engineText } from '../shared/i18n.js'
+import { codexAccountCopy, engineText } from '../shared/i18n.js'
 import type { ChildProcess } from 'node:child_process'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -4237,8 +4237,7 @@ const launchProviderCore = async (
     })
   } catch (error) {
     if (error instanceof AccountUnavailable) {
-      sink.onError(language === 'en' ? 'Codex account unavailable. Sign in again or choose a different account.'
-        : 'Codex 账号不可用。请在接口页重新登录，或为这张卡选择其他接口。', 'switch-config', { recoverable: false })
+      sink.onError(codexAccountCopy[language === 'en' ? 'en' : 'zh-CN'].unavailable, 'switch-config', { recoverable: false })
       return null
     }
     if (!currentRequest.agentEngine) throw error

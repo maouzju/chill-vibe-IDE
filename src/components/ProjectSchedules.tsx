@@ -3,7 +3,7 @@ import { projectPreferencesFor } from '../../shared/codex-chat-settings'
 import { projectProfileId } from '../../shared/default-state'
 import { MAX_PROJECT_LAUNCH_TRIGGERS, type AppSettings, type BoardColumn, type ProjectSchedule } from '../../shared/schema'
 import { buildModelPickerOptions, getModelPickerOptionKey, getModelLabel, isToolCardModel, type ModelPickerCustomization } from '../../shared/models'
-import { getLocaleText, scheduleFormCopy } from '../../shared/i18n'
+import { getLocaleText, projectSettingsCopy, scheduleFormCopy } from '../../shared/i18n'
 import { getReasoningOptionsForModel } from '../../shared/reasoning'
 import { exceedsLaunchLimit, expired, runTimes, nextRun, scheduleDuration, scheduleRunView } from '../project-schedules'
 import { isSameWorkspacePath } from '../workspace-entry-remap'
@@ -59,6 +59,7 @@ export function ProjectSchedules({ path, settings, customization, tasks, columns
   }, [])
   const language = zh ? 'zh-CN' : 'en'
   const text = getLocaleText(language)
+  const projectText = projectSettingsCopy[language]
   const form = scheduleFormCopy[language]
   const label = (cn: string, en: string) => zh ? cn : en
   const days = zh ? [...'日一二三四五六'] : ['Su','Mo','Tu','We','Th','Fr','Sa']
@@ -136,13 +137,13 @@ export function ProjectSchedules({ path, settings, customization, tasks, columns
     <dialog className="project-schedules" ref={dialog} onCancel={close} aria-labelledby="schedule-title">
       <header>
         <div>
-          <h2 id="schedule-title">{label('项目设置','Project settings')}</h2>
+          <h2 id="schedule-title">{projectText.title}</h2>
           <small>{path}</small>
         </div>
         <IconButton label={label('关闭','Close')} onClick={close}><CloseIcon /></IconButton>
       </header>
-      <div className="project-tabs" role="tablist" aria-label={label('项目设置','Project settings')}>
-        {[label('常规','General'),label('计划任务','Scheduled tasks')].map((title,index) =>
+      <div className="project-tabs" role="tablist" aria-label={projectText.title}>
+        {[projectText.general,projectText.scheduled].map((title,index) =>
           <button key={title} type="button" role="tab" id={'project-tab-' + index}
             aria-controls="project-panel" aria-selected={scheduled === Boolean(index)}
             tabIndex={scheduled === Boolean(index) ? 0 : -1}
@@ -157,7 +158,7 @@ export function ProjectSchedules({ path, settings, customization, tasks, columns
       <div role="tabpanel" id="project-panel" aria-labelledby={'project-tab-' + Number(scheduled)}>
       {!scheduled ? <>
       <section className="project-profiles">
-        <h3>{label('默认接口','Default profiles')}</h3>
+        <h3>{projectText.defaultProfiles}</h3>
         {(['codex','claude','gemini'] as const).map(provider => {
           const collection = settings.providerProfiles[provider]
           const profiles = collection.profiles.filter(p => p.authMode === 'cli-login' || p.apiKey.trim())
@@ -166,26 +167,26 @@ export function ProjectSchedules({ path, settings, customization, tasks, columns
           const name = {codex:'Codex',claude:'Claude',gemini:'Gemini'}[provider]
           return <label key={provider}>
             <span>{name}</span>
-            <select aria-label={name + label(' 默认接口',' default profile')} value={selected}
+            <select aria-label={name + projectText.defaultProfileSuffix} value={selected}
               disabled={!profiles.length && !selected}
               onChange={e => {
                 const profileId = e.target.value
                 const rest = (settings.projectProfiles ?? []).filter(p => p.provider !== provider || !isSameWorkspacePath(path,p.path))
                 setProfiles(profileId ? [...rest, {path,provider,profileId}] : rest)
               }}>
-              <option value="">{label('跟随全局','Follow global')}</option>
+              <option value="">{projectText.followGlobal}</option>
               {selected && !profiles.some(p => p.id === selected) &&
-                <option value={selected} disabled>{label('接口已失效，请重新选择','Unavailable · choose again')}</option>}
+                <option value={selected} disabled>{projectText.unavailable}</option>}
               {profiles.map(p => <option key={p.id} value={p.id}>{p.name || p.baseUrl || name}</option>)}
             </select>
           </label>
         })}
         <small>{settings.providerProfiles.codex.profiles.some(p => p.authMode === 'cli-login' || p.apiKey.trim())
-          ? label('新会话和计划任务使用所选接口。已有对话保留原接口。','Applies to new chats and scheduled runs. Existing chats keep their profiles.')
-          : label('请先在「接口」页添加 Codex 账号或 API。','Add a Codex account or API profile under Routing first.')}</small>
+          ? projectText.hint
+          : projectText.addProfile}</small>
       </section>
       <section className="project-profiles">
-        <h3>{label('会话偏好','Chat preferences')}</h3>
+        <h3>{projectText.preferences}</h3>
         {(['codexFastMode','replySuggestions'] as const).map(field => {
           const fast = field === 'codexFastMode'
           const global = settings[field]
@@ -195,7 +196,7 @@ export function ProjectSchedules({ path, settings, customization, tasks, columns
               const value = event.target.value
               const next = value === 'global' ? undefined : value === 'true'
               if (fast && (next ?? global) && !(prefs?.[field] ?? global) &&
-                  !window.confirm(label('为本项目开启快速模式？用量和费用可能大幅增加。','Enable fast mode for this project? Usage and costs may increase significantly.'))) return
+                  !window.confirm(projectText.confirmFast)) return
               const list = (settings.projectPreferences ?? []).filter(p => !isSameWorkspacePath(path,p.path))
               const updated = { ...prefs, path, [field]: next }
               if (updated.codexFastMode !== undefined || updated.replySuggestions !== undefined) list.push(updated)
@@ -207,7 +208,7 @@ export function ProjectSchedules({ path, settings, customization, tasks, columns
             </select>
           </label>
         })}
-        <small>{label('单个会话另有设置时，以会话设置为准。','Individual chat settings take precedence.')}</small>
+        <small>{projectText.precedence}</small>
       </section>
       </> : <>
       {launchFailed && <p role="alert">{label('Windows 启动计划同步失败，请检查任务计划程序。','Could not sync Windows Task Scheduler.')}</p>}

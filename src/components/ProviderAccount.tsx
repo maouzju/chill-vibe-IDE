@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { AppLanguage, AppSettings } from '../../shared/schema'
-import { getProviderLabel, getAccountText } from '../../shared/i18n'
+import { codexAccountCopy, getProviderLabel, getAccountText } from '../../shared/i18n'
 import { useProviderLogin, type AccountLogin } from '../use-provider-login'
 import { AccountQuota } from './ModelQuota'
 import { openExternalLink } from '../api'
@@ -20,13 +20,13 @@ export const ProviderAccount = ({ account, language, disabled = false, openSetup
   const label = getProviderLabel(language, provider)
   const name = accounts[provider]
   const signed = !addCodex && login?.loggedIn
-  const zh = language === 'zh-CN'
+  const accountText = codexAccountCopy[language]
   const [linkError, setLinkError] = useState(false)
   const error = account.transportError || run.state === 'error' || run.state === 'unsupported'
   const setup = run.reason === 'missing' && provider !== 'gemini' ? 'environment' : 'cli-compat'
   const { messages, text } = getAccountText(language, label, name)
   const status = () => {
-    if (addCodex && !pending) return zh ? '每个账号都是独立接口，可在项目设置中选择。' : 'Each account is a separate profile in project settings.'
+    if (addCodex && !pending) return accountText.hint
     if (unavailable) return text.unavailable
     if (pending) return text.pending
     if (busy || !login) return text.checking
@@ -45,7 +45,7 @@ export const ProviderAccount = ({ account, language, disabled = false, openSetup
   return (
     <div className="provider-account" data-login-provider={addCodex || linked ? undefined : provider}>
       <div className="provider-account-label">
-        <strong>{addCodex ? (zh ? '多个 Codex 账号' : 'Multiple Codex accounts') : linked ? 'ChatGPT' : label}</strong>
+        <strong>{addCodex ? accountText.multiple : linked ? 'ChatGPT' : label}</strong>
         {!addCodex && signed && login?.accountHint && <span>{login.accountHint}</span>}
         <span role="status" className={signed && !pending && !unavailable ? 'is-ok' : undefined}>
           {status()}
@@ -72,12 +72,12 @@ export const ProviderAccount = ({ account, language, disabled = false, openSetup
             )}
             {signed && !active && !unavailable && (
               <AppButton type="button" disabled={disabled || busy} tone="primary" onClick={account.enable}>
-                {linked ? (zh ? '设为全局' : 'Set as default') : text.enable}
+                {linked ? accountText.setDefault : text.enable}
               </AppButton>
             )}
             <AppButton type="button" tone={signed ? 'ghost' : 'primary'}
               disabled={disabled || busy || (!login && !unavailable)} onClick={start}>
-              {addCodex ? (zh ? '添加 Codex 账号' : 'Add Codex account') : signed
+              {addCodex ? accountText.add : signed
                 ? provider === 'gemini'
                   ? (text.verify)
                   : (text.again)

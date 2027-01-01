@@ -2909,6 +2909,63 @@ export const delegationCopy = {
   en: { title: 'Sub-agents', wait: 'Wait for results', delegate: 'Delegate tasks' },
 } as const
 
+export const projectSettingsCopy = {
+  'zh-CN': {
+    title: '项目设置',
+    general: '常规',
+    scheduled: '计划任务',
+    defaultProfiles: '默认接口',
+    defaultProfileSuffix: ' 默认接口',
+    followGlobal: '跟随全局',
+    unavailable: '接口已失效，请重新选择',
+    hint: '新会话和计划任务使用所选接口。已有对话保留原接口。',
+    addProfile: '请先在「接口」页添加 Codex 账号或 API。',
+    preferences: '会话偏好',
+    confirmFast: '为本项目开启快速模式？用量和费用可能大幅增加。',
+    precedence: '单个会话另有设置时，以会话设置为准。',
+    open: '项目设置 · 计划任务与默认接口',
+  },
+  en: {
+    title: 'Project settings',
+    general: 'General',
+    scheduled: 'Scheduled tasks',
+    defaultProfiles: 'Default profiles',
+    defaultProfileSuffix: ' default profile',
+    followGlobal: 'Follow global',
+    unavailable: 'Unavailable · choose again',
+    hint: 'Applies to new chats and scheduled runs. Existing chats keep their profiles.',
+    addProfile: 'Add a Codex account or API profile under Routing first.',
+    preferences: 'Chat preferences',
+    confirmFast: 'Enable fast mode for this project? Usage and costs may increase significantly.',
+    precedence: 'Individual chat settings take precedence.',
+    open: 'Project settings · Scheduled tasks and default profiles',
+  },
+} as const
+
+export const codexAccountCopy = {
+  'zh-CN': {
+    hint: '每个账号都是独立接口，可在项目设置中选择。',
+    multiple: '多个 Codex 账号',
+    setDefault: '设为全局',
+    add: '添加 Codex 账号',
+    remaining: '剩余额度',
+    unavailable: 'Codex 账号不可用。请在接口页重新登录，或为这张卡选择其他接口。',
+  },
+  en: {
+    hint: 'Each account is a separate profile in project settings.',
+    multiple: 'Multiple Codex accounts',
+    setDefault: 'Set as default',
+    add: 'Add Codex account',
+    remaining: 'Remaining',
+    unavailable: 'Codex account unavailable. Sign in again or choose a different account.',
+  },
+} as const
+
+export const autoUrgeSettingsCopy = {
+  label: { 'zh-CN': '自动鞭策', en: 'Auto urge' },
+  hint: { 'zh-CN': '任务没完成时，按条件提醒 AI 继续。', en: 'Prompt the agent to continue until the task is complete.' },
+} as const
+
 export const reflectionCopy = {
   'zh-CN': {
     label: '常用消息',
@@ -2923,6 +2980,8 @@ export const reflectionCopy = {
     placeholder: '输入要发送的消息',
     defaultPrompt: '请换个角度重新看刚才的成果。即使满足了字面要求，用户实际用起来最可能不满意哪里？有没有更简单、效果明显更好的做法？在原任务和授权范围内，值得改的地方直接改好并验证。没有值得改的地方就简短说明，不要为了反思而改动。',
     notice: '已发送反思消息',
+    sendMode: '发送方式',
+    sent: (name: string) => `已发送「${name}」`,
     sectionHint: '在普通会话答完后，手动选择或自动发送一条消息。',
     section: '常用消息',
     name: '消息名称',
@@ -2945,6 +3004,8 @@ export const reflectionCopy = {
     placeholder: 'Enter a message',
     defaultPrompt: 'Review your last result from the user’s perspective. Even if it meets the stated requirements, what might disappoint them in practice? Is there a simpler, materially better approach? Make and verify worthwhile improvements within the original scope and permissions. Otherwise briefly say why no change is needed.',
     notice: 'Reflection prompt sent',
+    sendMode: 'Send mode',
+    sent: (name: string) => `Sent “${name}”`,
     sectionHint: 'Choose a follow-up after a reply or send one automatically in regular chats.',
     section: 'Quick messages',
     name: 'Message name',

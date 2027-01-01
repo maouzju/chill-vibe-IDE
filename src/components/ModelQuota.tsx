@@ -1,3 +1,4 @@
+import { codexAccountCopy } from '../../shared/i18n'
 import { useEffect, useLayoutEffect, useState } from 'react'
 import type { CodexQuota, Provider } from '../../shared/schema'
 import { fetchCodexQuota, fetchProviderLoginStatus, openExternalLink } from '../api'
@@ -75,7 +76,7 @@ export function AccountQuota({ en, accountId }: { en: boolean; accountId: string
     void fetchCodexQuota(accountId).catch(() => []).then(windows => { if (!closed) setQuota(windows) })
     return () => { closed = true }
   }, [accountId])
-  return <div className="model-quota" aria-label={en ? 'Remaining' : '剩余额度'}>
+  return <div className="model-quota" aria-label={codexAccountCopy[en ? 'en' : 'zh-CN'].remaining}>
     <QuotaWindows en={en} quota={quota} />
   </div>
 }

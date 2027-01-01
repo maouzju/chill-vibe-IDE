@@ -507,7 +507,7 @@ test('waits for onboarding detection before showing the setup panel', async ({ p
   await page.goto(appUrl)
   await page.getByRole('tab', { name: settingsTabPattern }).click()
   await expect(page.locator('#app-panel-settings')).toBeVisible()
-  // 「环境设置」项要等检测结果才出现；先把它所在的「开始使用 → 高级设置」展开着等。
+  // 「环境设置」项要等检测结果才出现；先把它所在的「账号与连接 → 高级设置」展开着等。
   await revealSettingsItem(page, 'cli-compat')
   await expect(page.locator('.setup-missing-list')).toHaveCount(0)
 
@@ -753,7 +753,7 @@ test('downloads the compatible CLI build and switches to it from the routing pan
   })
 
   await page.setViewportSize({ width: 1280, height: 900 })
-  // CLI 兼容版本只在设置「开始使用」里（09-23 起不再在接口页重复摆一份）。
+  // CLI 兼容版本只在设置「账号与连接」里（09-23 起不再在接口页重复摆一份）。
   await page.goto(appUrl)
   await page.getByRole('tab', { name: settingsTabPattern }).click()
   await revealSettingsItem(page, 'cli-compat')

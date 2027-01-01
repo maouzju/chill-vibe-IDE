@@ -27,3 +27,7 @@
 - [x] `pnpm exec tsc --noEmit`（或 `pnpm check`）、窄 Node 测试、`pnpm test:quality`。
 
 Verification (2026-09-23): 红→绿 —— `tests/settings-model.test.ts` 先因模块缺失整文件红，实现后 14/14 绿；`getBasicSettingsItems` 顺序用例先红后绿（15/15）。`pnpm exec tsc -p tsconfig.app.json` 只剩 main 上既有的 `PaneView.tsx findPaneForTab` 两条（stash 基线同样存在，与本次无关）；`pnpm lint` 通过。Playwright（复用 5173 dev server）：theme-check 设置相关 31 用例、tool-card-settings / auto-urge / settings-hover-hints / local-model-panel / routing-import / panel-persistence / github-shell 共 34 用例、onboarding-guide 2 用例全绿；快照有意重生成（设置项外壳现在带标题行 + 人话提示；`settings-panel-card-{grid,stack}` 四张随瀑布流下线，新增 `settings-panel-basics-*` / `settings-panel-narrow-*` / `tool-cards-settings-group-*`）。
+
+## 按使用目的重排六类
+
+- [ ] 先验证归属、导航顺序和高级项，再验证搜索跳转、长页定位和窄屏双主题。

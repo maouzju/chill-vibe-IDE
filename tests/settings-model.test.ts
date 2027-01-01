@@ -63,11 +63,11 @@ describe('settings catalog', () => {
     const ids = settingsItemCatalog.map((item) => item.id)
     assert.equal(new Set(ids).size, ids.length)
     assert.deepEqual(settingsCategoryIds, [
-      'get-started',
+      'connections',
       'models',
-      'appearance',
+      'agent',
       'automation',
-      'network',
+      'appearance',
       'system',
     ])
     for (const category of settingsCategoryIds) {
@@ -78,7 +78,7 @@ describe('settings catalog', () => {
   it('only folds rarely-touched items into the advanced drawer', () => {
     // 09-25 用户反馈：完成提示音这类常用开关不该藏进「高级设置」。
     const advanced = settingsItemCatalog.filter((item) => item.tier === 'advanced').map((item) => item.id)
-    assert.deepEqual(advanced.sort(), ['cli-compat', 'data', 'experimental', 'local-models', 'repeat-loop'].sort())
+    assert.deepEqual(advanced.sort(), ['cli-compat', 'data', 'experimental', 'local-models'].sort())
   })
 
   it('keeps the basic view down to system prompt, language/theme, account, default model and update check', () => {
@@ -105,13 +105,18 @@ describe('settings catalog', () => {
     assert.ok(!ids.includes('language-theme'))
   })
 
-  it('places routing, proxy and safety items under the expected categories', () => {
-    const byId = new Map(settingsItemCatalog.map((item) => [item.id, item]))
-    assert.equal(byId.get('account')?.category, 'get-started')
-    assert.equal(byId.get('codex-safety')?.category, 'network')
-    assert.equal(byId.get('wake-timer')?.category, 'automation')
-    assert.equal(byId.get('local-models')?.category, 'models')
-    assert.equal(byId.get('editor')?.category, 'appearance')
+  it('keeps model choice, agent behavior, automation and workspace controls distinct', () => {
+    const groups = {
+      connections: ['account', 'environment', 'cli-compat'],
+      models: ['models', 'reasoning-defaults', 'model-picker', 'local-models'],
+      agent: ['system-prompt', 'quick-messages', 'auto-urge', 'auto-compact', 'codex-safety', 'model-behavior', 'confident-close', 'jev'],
+      automation: ['wake-timer', 'repeat-loop', 'idle-archive'],
+      appearance: ['tool-cards', 'language-theme', 'typography', 'editor'],
+      system: ['update', 'general', 'experimental', 'data'],
+    }
+    for (const category of settingsCategoryIds) {
+      assert.deepEqual(getSettingsCategoryItems(category).map(item => item.id), groups[category])
+    }
   })
 
   // 2026-09-23 用户反馈：接口配置/路由/cc-switch 导入/断线代理本就在「接口」选项卡，
@@ -133,9 +138,9 @@ describe('settings catalog', () => {
 
   // 上下文快满自动压缩的开关和阈值（docs/specs/context-usage-auto-compact）。
   // 目录里没登记的 id 会被 SettingsPanel 直接丢弃——漏登记 = 开关在界面上凭空消失。
-  it('lists auto compact as a basic model setting with a hint in both languages', () => {
+  it('lists auto compact as a basic agent setting with a hint in both languages', () => {
     const item = settingsItemCatalog.find((entry) => entry.id === 'auto-compact')
-    assert.equal(item?.category, 'models')
+    assert.equal(item?.category, 'agent')
     assert.equal(item?.tier, 'basic')
     assert.ok(item?.hint?.['zh-CN'], 'auto-compact needs a zh hint')
     assert.ok(item?.hint?.en, 'auto-compact needs an en hint')

@@ -287,6 +287,8 @@ for (const theme of ['dark', 'light'] as const) {
       animations: 'disabled',
       caret: 'hide',
     })
+    await revealSettingsItem(page, 'auto-urge')
+    await page.mouse.move(0, 0)
     await expect(utilityGroup).toHaveScreenshot(`card-type-settings-utility-${theme}.png`, {
       animations: 'disabled',
       caret: 'hide',

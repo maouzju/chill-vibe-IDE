@@ -15,11 +15,11 @@ import {
 // 见 docs/specs/settings-beginner-redesign/design.md。
 
 export const settingsCategoryIds = [
-  'get-started',
+  'connections',
   'models',
-  'appearance',
+  'agent',
   'automation',
-  'network',
+  'appearance',
   'system',
 ] as const
 
@@ -51,10 +51,10 @@ const hint = (zh: string, en: string): LocalizedText => ({
 })
 
 export const settingsItemCatalog: readonly SettingsItemMeta[] = [
-  // ---- 开始使用 ----
+  // ---- 账号与连接 ----
   {
     id: 'account',
-    category: 'get-started',
+    category: 'connections',
     tier: 'basic',
     label: { 'zh-CN': '连接账号', en: 'Connect account' },
     hint: hint(
@@ -71,7 +71,7 @@ export const settingsItemCatalog: readonly SettingsItemMeta[] = [
   },
   {
     id: 'environment',
-    category: 'get-started',
+    category: 'connections',
     tier: 'basic',
     label: { 'zh-CN': '环境设置', en: 'Environment' },
     hint: hint(
@@ -82,7 +82,7 @@ export const settingsItemCatalog: readonly SettingsItemMeta[] = [
   },
   {
     id: 'cli-compat',
-    category: 'get-started',
+    category: 'connections',
     tier: 'advanced',
     label: { 'zh-CN': 'CLI 兼容版本', en: 'CLI compatibility' },
     hint: hint(
@@ -92,19 +92,7 @@ export const settingsItemCatalog: readonly SettingsItemMeta[] = [
     keywords: ['compat', '兼容', 'version', '版本', 'cli', 'pi', '执行引擎'],
   },
 
-  // ---- 模型与对话 ----
-  {
-    // 每次 AI 运行前都会附加，影响所有会话的回答风格——09-29 用户点名它是最重要的设置项。
-    id: 'system-prompt',
-    category: 'models',
-    tier: 'basic',
-    label: { 'zh-CN': '系统提示词', en: 'System prompt' },
-    hint: {
-      'zh-CN': '每次 AI 运行前都会附加的要求，对所有会话生效；还能按模型再追加规则。',
-      en: 'Instructions appended before every AI run, for all chats; per-model rules can add more.',
-    },
-    keywords: ['harness', 'prompt', '提示词', 'system prompt', '系统提示词', 'instructions', '指令', 'rules', '规则', 'append'],
-  },
+  // ---- 模型 ----
   {
     id: 'models',
     category: 'models',
@@ -132,33 +120,6 @@ export const settingsItemCatalog: readonly SettingsItemMeta[] = [
     ],
   },
   {
-    id: 'model-behavior',
-    category: 'models',
-    tier: 'basic',
-    label: { 'zh-CN': '对话行为', en: 'Chat behavior' },
-    hint: hint(
-      'Agent 的性格、Codex 加速、Git 分析用的模型、Skill 互相复用；',
-      'Agent personality, Codex Fast mode, the model used for Git analysis and cross-provider skill reuse.',
-    ),
-    keywords: ['harness', 'personality', '人格', 'fast', '自动补全', 'reply suggestions', 'autocomplete', 'skill', 'git agent'],
-  },
-  {
-    // 11-12：会话没处看上下文占用，快满也只能等 CLI 回合中途自己压（docs/specs/context-usage-auto-compact）。
-    id: 'auto-compact',
-    category: 'models',
-    tier: 'basic',
-    label: { 'zh-CN': '上下文自动压缩', en: 'Auto compact' },
-    hint: hint(
-      '对话快把上下文占满时，在你下一条消息发出前先自动压缩一次；输入框旁的小圆环显示当前占了多少；',
-      'When a chat is close to filling its context window, it is compacted before your next message goes out. The ring next to the composer shows how full it is.',
-    ),
-    keywords: [
-      'harness',
-      'compact', '压缩', 'context', '上下文', 'token', 'window', '窗口', '占用', 'usage',
-      'threshold', '阈值', 'auto', '自动', 'summarize', '总结',
-    ],
-  },
-  {
     // 10-17 用户：下拉里关掉不用的默认项、加自己的模型名（docs/specs/model-picker-customization）。
     id: 'model-picker',
     category: 'models',
@@ -169,18 +130,6 @@ export const settingsItemCatalog: readonly SettingsItemMeta[] = [
       'Which models the chat model picker lists: hide ones you never use or add your own model names. Scroll over the button to step through them.',
     ),
     keywords: ['picker', '下拉', 'dropdown', '菜单', 'menu', 'wheel', '滚轮', 'hide', '隐藏', 'custom', '自定义', 'model list', '模型列表'],
-  },
-  {
-    // 09-30 用户：设置里打开才有、上下文要精简、要讲清 MCP 与 JEV 是什么（docs/specs/jev-mcp-toggle）。
-    id: 'jev',
-    category: 'models',
-    tier: 'basic',
-    label: { 'zh-CN': 'JEV 快速判断（MCP 工具）', en: 'JEV quick judgments (MCP tool)' },
-    hint: hint(
-      '给 AI 加一个只做判断的便宜小模型，批量筛文件更快；需要 OpenRouter 或 TypeSafe 的 key；',
-      'Gives the AI a cheap judgment-only model for fast bulk file triage; needs an OpenRouter or TypeSafe key.',
-    ),
-    keywords: ['harness', 'jev', 'typesafe', 'mcp', 'openrouter', '判断', '筛选', 'triage', 'classify', '分类', '提速', 'speed', 'tool', '工具'],
   },
   {
     id: 'local-models',
@@ -194,7 +143,146 @@ export const settingsItemCatalog: readonly SettingsItemMeta[] = [
     keywords: ['ollama', 'local', '本地', 'lm studio', 'vllm', 'llama'],
   },
 
-  // ---- 外观与编辑 ----
+  // ---- Agent 行为 ----
+  {
+    // 每次 AI 运行前都会附加，影响所有会话的回答风格——09-29 用户点名它是最重要的设置项。
+    id: 'system-prompt',
+    category: 'agent',
+    tier: 'basic',
+    label: { 'zh-CN': '系统提示词', en: 'System prompt' },
+    hint: {
+      'zh-CN': '每次 AI 运行前都会附加的要求，对所有会话生效；还能按模型再追加规则。',
+      en: 'Instructions appended before every AI run, for all chats; per-model rules can add more.',
+    },
+    keywords: ['harness', 'prompt', '提示词', 'system prompt', '系统提示词', 'instructions', '指令', 'rules', '规则', 'append'],
+  },
+  {
+    id: 'quick-messages',
+    category: 'agent',
+    tier: 'basic',
+    label: { 'zh-CN': reflectionCopy['zh-CN'].section, en: reflectionCopy.en.section },
+    hint: hint(
+      reflectionCopy['zh-CN'].sectionHint,
+      reflectionCopy.en.sectionHint,
+    ),
+    keywords: ['自动反思', 'auto reflection', 'gpt', '快捷消息', 'harness'],
+  },
+  {
+    id: 'auto-urge',
+    category: 'agent',
+    tier: 'basic',
+    label: { 'zh-CN': '自动鞭策', en: 'Auto urge' },
+    hint: hint('任务没完成时，按条件提醒 AI 继续。', 'Prompt the agent to continue until the task is complete.'),
+    keywords: ['harness', 'urge', '鞭策', '催', 'continue', 'auto'],
+  },
+  {
+    // 11-12：会话没处看上下文占用，快满也只能等 CLI 回合中途自己压（docs/specs/context-usage-auto-compact）。
+    id: 'auto-compact',
+    category: 'agent',
+    tier: 'basic',
+    label: { 'zh-CN': '上下文自动压缩', en: 'Auto compact' },
+    hint: hint(
+      '对话快把上下文占满时，在你下一条消息发出前先自动压缩一次；输入框旁的小圆环显示当前占了多少；',
+      'When a chat is close to filling its context window, it is compacted before your next message goes out. The ring next to the composer shows how full it is.',
+    ),
+    keywords: [
+      'harness',
+      'compact', '压缩', 'context', '上下文', 'token', 'window', '窗口', '占用', 'usage',
+      'threshold', '阈值', 'auto', '自动', 'summarize', '总结',
+    ],
+  },
+  {
+    id: 'codex-safety',
+    category: 'agent',
+    tier: 'basic',
+    label: { 'zh-CN': 'Agent 安全防护', en: 'Agent Safety' },
+    hint: hint(
+      '限制 Agent 能改哪些目录、能不能跑删库式命令、能不能操作浏览器；',
+      'Limits which folders the agent may write, whether it can run destructive commands, and whether it may drive a browser.',
+    ),
+    keywords: [
+      'harness',
+      'safety', '安全', 'sandbox', '沙箱', 'policy', '策略', 'admin', '超管', 'destructive', 'computer use', '浏览器', 'browser', 'isolated', '隔离', 'workspace', 'permission', '权限', 'memory', '内存', 'budget', '预算',
+      'desktop control', '操控电脑', '桌面',
+      'subagent', 'sub-agent', '子 agent', '子agent', 'concurrent', '并发', '同时运行', '上限',
+    ],
+  },
+  {
+    id: 'model-behavior',
+    category: 'agent',
+    tier: 'basic',
+    label: { 'zh-CN': '对话行为', en: 'Chat behavior' },
+    hint: hint(
+      'Agent 的性格、Codex 加速、Git 分析用的模型、Skill 互相复用；',
+      'Agent personality, Codex Fast mode, the model used for Git analysis and cross-provider skill reuse.',
+    ),
+    keywords: ['harness', 'personality', '人格', 'fast', '自动补全', 'reply suggestions', 'autocomplete', 'skill', 'git agent'],
+  },
+  {
+    id: 'confident-close',
+    category: 'agent',
+    tier: 'basic',
+    label: { 'zh-CN': '自信关闭', en: 'Confident close' },
+    hint: hint(
+      'Agent 非常确定已解决时自动关闭会话，关掉后收进顶栏数字徽标，点开可恢复；',
+      'Closes a chat on its own when the agent is certain it is solved; a top-bar badge lists them for restore.',
+    ),
+    keywords: ['harness', 'confident close', '自信关闭', '自动关闭', 'auto close', 'close', '关闭会话', '已解决', 'resolved', '最近自动关闭', '自动关闭记录', 'recently closed', 'history'],
+  },
+  {
+    // 09-30 用户：设置里打开才有、上下文要精简、要讲清 MCP 与 JEV 是什么（docs/specs/jev-mcp-toggle）。
+    id: 'jev',
+    category: 'agent',
+    tier: 'basic',
+    label: { 'zh-CN': 'JEV 快速判断（MCP 工具）', en: 'JEV quick judgments (MCP tool)' },
+    hint: hint(
+      '给 AI 加一个只做判断的便宜小模型，批量筛文件更快；需要 OpenRouter 或 TypeSafe 的 key；',
+      'Gives the AI a cheap judgment-only model for fast bulk file triage; needs an OpenRouter or TypeSafe key.',
+    ),
+    keywords: ['harness', 'jev', 'typesafe', 'mcp', 'openrouter', '判断', '筛选', 'triage', 'classify', '分类', '提速', 'speed', 'tool', '工具'],
+  },
+
+  // ---- 自动化 ----
+  {
+    id: 'wake-timer',
+    category: 'automation',
+    tier: 'basic',
+    label: { 'zh-CN': '计划唤醒', en: 'Wake timer' },
+    hint: hint(
+      '让会话在别的会话干完、或过一段时间后自动醒来继续；',
+      'Lets a chat wake up on its own after other chats finish or after a delay.',
+    ),
+    keywords: ['harness', 'wake', '唤醒', 'timer', '定时', 'schedule'],
+  },
+  {
+    id: 'repeat-loop',
+    category: 'automation',
+    tier: 'basic',
+    label: { 'zh-CN': '循环执行', en: 'Repeat loop' },
+    hint: hint('重复执行同一条需求，在原标签查看各轮结果；', 'Repeat a task and review all runs in one tab.'),
+    keywords: ['harness', 'repeat', '循环', 'loop'],
+  },
+  {
+    id: 'idle-archive',
+    category: 'automation',
+    tier: 'basic',
+    label: { 'zh-CN': archiveCopy['zh-CN'].section, en: archiveCopy.en.section },
+    hint: { 'zh-CN': archiveCopy['zh-CN'].hint, en: archiveCopy.en.hint },
+    keywords: ['闲置', '自动归档', '历史', '已归档', '挂起分区', '已关闭', '草稿', '未读', 'auto archive', 'idle', 'drafts', 'unread', 'docked', 'closed'],
+  },
+
+  // ---- 工作区与外观 ----
+  {
+    id: 'tool-cards',
+    category: 'appearance',
+    tier: 'basic',
+    label: { 'zh-CN': '卡片类型', en: 'Card Type' },
+    hint: hint(
+      '决定工作区里能开哪些工具卡：Git、文件树、便签、自动化看板……；',
+      'Which tool cards can be opened in a workspace: Git, files, sticky notes, the automation board…',
+    ),
+    keywords: ['git', 'files', '文件', 'sticky', '便签', 'board', '看板', 'card', '卡片', 'automation', 'tool'],
+  },
   {
     id: 'language-theme',
     category: 'appearance',
@@ -217,95 +305,7 @@ export const settingsItemCatalog: readonly SettingsItemMeta[] = [
     keywords: ['editor', '编辑器', 'word wrap', '换行', 'minimap', 'tab size', 'font size'],
   },
 
-  // ---- 自动化与工具 ----
-  {
-    id: 'wake-timer',
-    category: 'automation',
-    tier: 'basic',
-    label: { 'zh-CN': '计划唤醒', en: 'Wake timer' },
-    hint: hint(
-      '让会话在别的会话干完、或过一段时间后自动醒来继续；',
-      'Lets a chat wake up on its own after other chats finish or after a delay.',
-    ),
-    keywords: ['harness', 'wake', '唤醒', 'timer', '定时', 'schedule'],
-  },
-  {
-    id: 'quick-messages',
-    category: 'automation',
-    tier: 'basic',
-    label: { 'zh-CN': reflectionCopy['zh-CN'].section, en: reflectionCopy.en.section },
-    hint: hint(
-      reflectionCopy['zh-CN'].sectionHint,
-      reflectionCopy.en.sectionHint,
-    ),
-    keywords: ['自动反思', 'auto reflection', 'gpt', '快捷消息', 'harness'],
-  },
-  {
-    id: 'auto-urge',
-    category: 'automation',
-    tier: 'basic',
-    label: { 'zh-CN': '自动鞭策', en: 'Auto urge' },
-    hint: hint('任务没完成时，按条件提醒 AI 继续。', 'Prompt the agent to continue until the task is complete.'),
-    keywords: ['harness', 'urge', '鞭策', '催', 'continue', 'auto'],
-  },
-  {
-    id: 'repeat-loop',
-    category: 'automation',
-    tier: 'advanced',
-    label: { 'zh-CN': '循环执行', en: 'Repeat loop' },
-    hint: hint('重复执行同一条需求，在原标签查看各轮结果；', 'Repeat a task and review all runs in one tab.'),
-    keywords: ['harness', 'repeat', '循环', 'loop'],
-  },
-  {
-    id: 'idle-archive',
-    category: 'automation',
-    tier: 'basic',
-    label: { 'zh-CN': archiveCopy['zh-CN'].section, en: archiveCopy.en.section },
-    hint: { 'zh-CN': archiveCopy['zh-CN'].hint, en: archiveCopy.en.hint },
-    keywords: ['闲置', '自动归档', '历史', '已归档', '挂起分区', '已关闭', '草稿', '未读', 'auto archive', 'idle', 'drafts', 'unread', 'docked', 'closed'],
-  },
-  {
-    id: 'confident-close',
-    category: 'automation',
-    tier: 'basic',
-    label: { 'zh-CN': '自信关闭', en: 'Confident close' },
-    hint: hint(
-      'Agent 非常确定已解决时自动关闭会话，关掉后收进顶栏数字徽标，点开可恢复；',
-      'Closes a chat on its own when the agent is certain it is solved; a top-bar badge lists them for restore.',
-    ),
-    keywords: ['harness', 'confident close', '自信关闭', '自动关闭', 'auto close', 'close', '关闭会话', '已解决', 'resolved', '最近自动关闭', '自动关闭记录', 'recently closed', 'history'],
-  },
-  {
-    id: 'tool-cards',
-    category: 'automation',
-    tier: 'basic',
-    label: { 'zh-CN': '卡片类型', en: 'Card Type' },
-    hint: hint(
-      '决定工作区里能开哪些工具卡：Git、文件树、便签、自动化看板……；',
-      'Which tool cards can be opened in a workspace: Git, files, sticky notes, the automation board…',
-    ),
-    keywords: ['git', 'files', '文件', 'sticky', '便签', 'board', '看板', 'card', '卡片', 'automation', 'tool'],
-  },
-
-  // ---- 网络与安全 ----
-  {
-    id: 'codex-safety',
-    category: 'network',
-    tier: 'basic',
-    label: { 'zh-CN': 'Agent 安全防护', en: 'Agent Safety' },
-    hint: hint(
-      '限制 Agent 能改哪些目录、能不能跑删库式命令、能不能操作浏览器；',
-      'Limits which folders the agent may write, whether it can run destructive commands, and whether it may drive a browser.',
-    ),
-    keywords: [
-      'harness',
-      'safety', '安全', 'sandbox', '沙箱', 'policy', '策略', 'admin', '超管', 'destructive', 'computer use', '浏览器', 'browser', 'isolated', '隔离', 'workspace', 'permission', '权限', 'memory', '内存', 'budget', '预算',
-      'desktop control', '操控电脑', '桌面',
-      'subagent', 'sub-agent', '子 agent', '子agent', 'concurrent', '并发', '同时运行', '上限',
-    ],
-  },
-
-  // ---- 系统 ----
+  // ---- 系统维护 ----
   {
     id: 'update',
     category: 'system',

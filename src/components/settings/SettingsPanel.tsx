@@ -30,7 +30,7 @@ export type SettingsPanelProps = {
     supports: (setting: SessionSetting) => boolean
     open: (setting: SessionSetting) => void
   } | null
-  /** 搜索时环境检查移到结果之后。 */
+  /** 基础和账号与连接优先展示环境检查，其余页面先显示用户选中的内容。 */
   banner?: ReactNode
   /** 外部请求聚焦某一项（健康卡「去连接账号」）。每次变化都会跳转一次。 */
   focusRequest?: { id: string; token: number } | null
@@ -43,7 +43,7 @@ export function SettingsPanel({ language, heading, items, controls, session, ban
   const text = getSettingsPanelText(language)
   // 落地页是「基础」：五个新手必看项（系统提示词置顶）。分类只在用户主动点左边导航时才切过去。
   const [activeView, setActiveView] = useState<SettingsView>('basics')
-  const activeCategory: SettingsCategoryId = activeView === 'basics' ? 'get-started' : activeView
+  const activeCategory: SettingsCategoryId = activeView === 'basics' ? 'connections' : activeView
   const setActiveCategory = setActiveView as (view: SettingsView) => void
   const [query, setQuery] = useState('')
   const [advancedOpen, setAdvancedOpen] = useState<Partial<Record<SettingsCategoryId, boolean>>>({})
@@ -82,9 +82,10 @@ export function SettingsPanel({ language, heading, items, controls, session, ban
   }, [control, resolvedById, trimmedQuery])
 
   useEffect(() => {
-    if (trimmedQuery) contentRef.current?.closest('.app-panel-shell')?.scrollTo({ top: 0 })
-  }, [trimmedQuery])
+    contentRef.current?.closest('.app-panel-shell')?.scrollTo({ top: 0 })
+  }, [activeView, trimmedQuery])
 
+  const healthFirst = !searchResults && (activeView === 'basics' || activeView === 'connections')
   const categoryItems = useMemo(
     () =>
       (activeView === 'basics' ? getBasicSettingsItems() : getSettingsCategoryItems(activeView))
@@ -146,7 +147,7 @@ export function SettingsPanel({ language, heading, items, controls, session, ban
       data-settings-tier={item.tier}
     >
       <div className="settings-item-head">
-        <h3 className="settings-group-title">
+        <h3 className="settings-group-title" tabIndex={item.category === 'agent' ? -1 : undefined}>
           {item.label[language]}
           {item.experimental ? <span className="settings-tag settings-tag-experimental">{text.experimentalTag}</span> : null}
           {item.danger ? <span className="settings-tag settings-tag-danger">{text.dangerTag}</span> : null}
@@ -230,7 +231,7 @@ export function SettingsPanel({ language, heading, items, controls, session, ban
         </nav>
 
         <div className="settings-content" ref={contentRef}>
-          {!searchResults && banner}
+          {healthFirst && banner}
 
           {searchResults ? (
             <div className="settings-search-results" role="region" aria-label={text.searchLabel}>
@@ -284,9 +285,25 @@ export function SettingsPanel({ language, heading, items, controls, session, ban
                 <h3 className="settings-category-title">
                   {activeView === 'basics' ? text.basicsLabel : text.categories[activeView]}
                 </h3>
-                <p className="settings-note">
-                  {activeView === 'basics' ? text.basicsNote : text.categoryNotes[activeView]}
-                </p>
+                {activeView === 'agent' ? (
+                  <nav className="settings-section-links" aria-label={text.categoryNotes.agent}>
+                    {basicItems.map(item => (
+                      <button type="button" key={item.id} aria-controls={'settings-item-' + item.id}
+                        onClick={() => {
+                          setPendingFocusId(null)
+                          const target = document.getElementById('settings-item-' + item.id)
+                          target?.scrollIntoView({ block: 'start' })
+                          target?.querySelector<HTMLElement>('.settings-group-title')?.focus({ preventScroll: true })
+                        }}>
+                        {item.label[language]}
+                      </button>
+                    ))}
+                  </nav>
+                ) : (
+                  <p className="settings-note">
+                    {activeView === 'basics' ? text.basicsNote : text.categoryNotes[activeView]}
+                  </p>
+                )}
               </div>
 
               {basicItems.map((item) => renderItem(item))}
@@ -317,7 +334,7 @@ export function SettingsPanel({ language, heading, items, controls, session, ban
               ) : null}
             </div>
           )}
-          {searchResults && banner}
+          {!healthFirst && banner}
         </div>
       </div>
     </section>

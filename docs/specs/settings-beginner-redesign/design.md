@@ -14,8 +14,10 @@ src/components/settings/
 
 ### 目录（settings-model.ts）
 
+六类按用户目的排列。基础保留五个快捷入口，接口与代理从账号摘要跳到接口页。模型负责模型选择、思考档位和列表；系统提示、常用消息、鞭策、压缩、权限、对话行为、自信关闭和判断工具归 Agent 行为，页首按可见项生成直达链接。自动化展示唤醒、循环和归档。卡片类型归工作区与外观。系统维护保留更新、通用行为和已折叠的实验及数据操作。搜索结果与外部跳转读取同一目录。
+
 ```ts
-type SettingsCategoryId = 'get-started' | 'models' | 'appearance' | 'automation' | 'network' | 'system'
+type SettingsCategoryId = 'connections' | 'models' | 'agent' | 'automation' | 'appearance' | 'system'
 type SettingsItemMeta = {
   id: string
   category: SettingsCategoryId
@@ -74,3 +76,5 @@ complete
 - **把 1500 行控件 JSX 全部搬进新组件**：要么 props 爆炸（>80 个 handler），要么复制 App 状态；行为等价性没法用现有测试证明。目录 + 节点注入的方案保留了同一份 JSX，风险最小。
 - **给折叠状态加持久化字段**：需求明确「不新增持久化」；折叠默认收起本身就是新手保护。
 - **删掉「接口」tab**：Playwright 有 6 条用例、用户肌肉记忆都指着它；先做「两处都能到」。
+
+环境健康在基础与账号连接页优先展示。其余分类和搜索先展示设置内容，避免窄屏首屏被检测信息占满。

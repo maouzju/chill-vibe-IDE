@@ -4229,6 +4229,27 @@ test('all-green environment health collapses into a single summary row in both t
   await expect(healthCard).toHaveScreenshot('settings-health-compact-light.png', { animations: 'disabled' })
 })
 
+for (const theme of ['dark', 'light'] as const) {
+  test('agent settings navigation in ' + theme, async ({ page }) => {
+    const state = createMockState()
+    state.settings.theme = theme
+    await mockAppApis(page, { state })
+    await page.goto(appUrl)
+    await page.locator('#app-tab-settings').click()
+    await page.locator('#settings-nav-agent').click()
+    const links = page.locator('.settings-section-links')
+    await page.mouse.move(0, 0)
+    await expect(links).toHaveScreenshot('agent-settings-links-' + theme + '.png')
+    await page.setViewportSize({ width: 390, height: 844 })
+    await expect(page.locator('.settings-category + .settings-health-card')).toHaveCount(1)
+    await expect(links).toHaveScreenshot('agent-settings-links-narrow-' + theme + '.png')
+    await links.getByText('常用消息').click()
+    const title = page.locator('#settings-item-quick-messages .settings-group-title')
+    await expect(title).toBeFocused()
+    await expect(title).toBeInViewport()
+  })
+}
+
 test('settings panel lands on the basics view with a left nav and a single column in both themes', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 1400 })
   await mockAppApis(page)
@@ -4297,16 +4318,19 @@ test('settings panel lands on the basics view with a left nav and a single colum
   })
   await switchSettingsTheme(page, 'dark')
 
-  // 切到「模型与对话」：基础项直接可见，高级项默认收起。
+  await expect(settingsPanel.locator('.settings-nav-item')).toHaveText([
+    '基础', '账号与连接', '模型', 'Agent 行为', '自动化', '工作区与外观', '系统维护',
+  ])
   await settingsPanel.locator('#settings-nav-models').click()
-  // 系统提示词 / 默认模型 / 默认思考档位（11-06 新增）/ 对话行为 / 上下文自动压缩（11-12 新增）/
-  // 模型下拉菜单（10-17 新增）/ JEV 快速判断（09-30 新增）。
-  await expect(visibleGroups).toHaveCount(7)
-  await expect(visibleGroups.getByRole('heading', { name: '上下文自动压缩', exact: true })).toBeVisible()
+  await expect(visibleGroups).toHaveCount(3)
   await expect(visibleGroups.getByRole('heading', { name: '模型下拉菜单', exact: true })).toBeVisible()
   await expect(settingsPanel.locator('details.settings-advanced')).not.toHaveAttribute('open', '')
   await revealSettingsItem(page, 'local-models')
   await expect(visibleGroups.getByRole('heading', { name: '本地模型', exact: true })).toBeVisible()
+  await settingsPanel.locator('#settings-nav-agent').click()
+  await expect(visibleGroups.getByRole('heading', { name: '上下文自动压缩', exact: true })).toBeVisible()
+  await settingsPanel.locator('.settings-section-links').getByText('Agent 安全防护').click()
+  await expect(settingsPanel.locator('#settings-item-codex-safety .settings-group-title')).toBeInViewport()
   await expect(
     settingsPanel.getByLabel(/Codex Agent 人格|Codex Agent personality/).first(),
   ).toHaveValue('default')
@@ -4489,7 +4513,7 @@ test('settings panel search flattens matches across categories with plain-langua
   const results = settingsPanel.locator('.settings-search-results .settings-group')
   // 代理本体在「接口」选项卡，搜索落到「连接账号」跳转卡上。
   await expect(results.getByRole('heading', { name: /连接账号|Connect account/ })).toBeVisible()
-  await expect(results.first().locator('.settings-item-category-chip')).toContainText(/开始使用|Get started/)
+  await expect(results.first().locator('.settings-item-category-chip')).toContainText(/账号与连接|Accounts & connections/)
   await expect(results.first().locator('.settings-item-hint')).toContainText(/拿不准就保持默认|keep the default/)
 
   await search.fill('Harness')
@@ -4506,7 +4530,7 @@ test('settings panel search flattens matches across categories with plain-langua
   await search.fill('安全')
   await results.filter({ hasText: /Agent 安全防护/ }).first().locator('.settings-item-category-chip').click()
   await expect(search).toHaveValue('')
-  await expect(settingsPanel.locator('#settings-nav-network')).toHaveAttribute('aria-selected', 'true')
+  await expect(settingsPanel.locator('#settings-nav-agent')).toHaveAttribute('aria-selected', 'true')
   await expect(page.locator('#settings-item-codex-safety')).toBeVisible()
 })
 

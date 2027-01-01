@@ -19224,6 +19224,29 @@ body.is-col-resizing .automation-board-lane-resize-handle::after {
   color: var(--ink-1);
 }
 
+.settings-section-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1rem;
+  margin-top: 0.45rem;
+}
+
+.settings-section-links button {
+  padding: 0.25rem 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+.settings-section-links button:is(:hover, :focus-visible) {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 0.22em;
+}
+
 .settings-category-head .settings-note {
   margin-top: 0.15rem;
 }

@@ -56,6 +56,16 @@ async function bundledModel(command: string, request: ChatRequest, env: NodeJS.P
   return entries.get(request.model)
 }
 
+async function resolveWindowModel(request: ChatRequest, config: Record<string, unknown>, send: Rpc) {
+  const selected = request.model?.trim()
+  if (selected) return selected
+  if (typeof config.model === 'string' && config.model.trim()) return config.model.trim()
+  // A follow-default card has no model ID. Catalog order need not match the CLI default.
+  const list = record(await send('model/list', { includeHidden: true }, 3000).catch(() => null))
+  const entry = Array.isArray(list?.data) ? record(list.data.find(item => record(item)?.isDefault === true)) : undefined
+  return typeof entry?.model === 'string' ? entry.model : undefined
+}
+
 export async function prepareCodexInstructions(
   request: ChatRequest, version: string, send: Rpc, command: () => Promise<string | undefined>, env: NodeJS.ProcessEnv,
   log: (message: string) => void,
@@ -70,11 +80,13 @@ export async function prepareCodexInstructions(
   // Codex 0.177.3 defaults to 272k even when the account offers 872k. Pass the raw
   // maximum per thread, since the CLI applies its effective percentage itself.
   let windowConfig: { model_context_window: number } | undefined
-  if (config && config.model_context_window == null && (!config.model_provider || config.model_provider === 'openai') && request.model) {
-    let model = await readCodexModel(request.model, env)
+  const windowModel = config && config.model_context_window == null && (!config.model_provider || config.model_provider === 'openai')
+    ? await resolveWindowModel(request, config, send) : undefined
+  if (windowModel) {
+    let model = await readCodexModel(windowModel, env)
     if (!model && version) {
       const cli = await command().catch(() => undefined)
-      if (cli) model = await bundledModel(cli, request, env, version).catch(() => undefined)
+      if (cli) model = await bundledModel(cli, { ...request, model: windowModel }, env, version).catch(() => undefined)
     }
     const maximum = codexMaximum(model)
     if (maximum) windowConfig = { model_context_window: maximum }

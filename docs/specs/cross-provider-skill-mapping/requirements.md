@@ -30,3 +30,7 @@ Chill Vibe 已支持 Codex 与 Claude 互相发现 `.codex/skills`、`.claude/sk
 - 不复制、移动或创建 Skill 文件。
 - 不把 Claude CLI 切换成 Codex CLI，反之亦然。
 - 不尝试判断两个不同名称的 Skill 内容是否语义相同；首版仅按规范化名称去重。
+
+## 项目技能来源和目录联接
+
+工作区内的 Codex 技能按 .codex/skills、.agents/skills、skills 的顺序查找，再查用户目录。同名只保留一条。用户自行安装的目录联接可用，断链不影响其他技能。

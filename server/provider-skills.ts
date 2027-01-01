@@ -1,4 +1,4 @@
-import { access, readdir, readFile, stat } from 'node:fs/promises'
+import { access, readdir, readFile, realpath, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -60,6 +60,9 @@ const getProviderSkillRoots = (
 ) => {
   const providerDirectoryName = providerSkillDirectoryNames[provider]
   const roots = [getWorkspaceSkillRoot(workspacePath, provider)]
+  if (provider === 'codex' && workspacePath.trim()) {
+    roots.push(path.join(workspacePath.trim(), '.agents', 'skills'), path.join(workspacePath.trim(), 'skills'))
+  }
 
   for (const homePath of getHomePathCandidates(env)) {
     if (homePath?.trim()) {
@@ -233,8 +236,10 @@ const readSkill = async (
   provider: Provider,
   skillPath: string,
   fallbackName: string,
+  workspace?: string,
 ): Promise<DiscoveredProviderSkill | null> => {
   try {
+    if (workspace && !isSubPathOrSame(await realpath(skillPath), workspace)) return null
     const metadata = await readSkillMetadata(skillPath, fallbackName)
     if (!metadata) return null
     const name = metadata.name.trim().toLowerCase()
@@ -255,17 +260,24 @@ const readSkill = async (
   }
 }
 
-const discoverSkillPathsUnderRoot = async (root: string) => {
+const discoverSkillPathsUnderRoot = async (root: string, workspace?: string) => {
+  // Junctions are not directories to Dirent. Allow an installed skill to point at its
+  // source, but never follow a workspace link outside the project or recurse via a link.
+  const acceptsLink = async (dir: string) => {
+    const target = await realpath(dir).catch(() => null)
+    return !!target && (!workspace || isSubPathOrSame(target, workspace))
+  }
+  if (workspace && !(await acceptsLink(root))) return []
   const entries = await readdir(root, { withFileTypes: true }).catch(() => [])
   const directSkillPaths: Array<{ skillPath: string; fallbackName: string }> = []
   const nestedRoots: string[] = []
 
   for (const entry of entries) {
-    if (!entry.isDirectory()) {
+    const dirPath = path.join(root, entry.name)
+    if (!entry.isDirectory() && !(entry.isSymbolicLink() && (await acceptsLink(dirPath)))) {
       continue
     }
 
-    const dirPath = path.join(root, entry.name)
     const skillPath = path.join(dirPath, 'SKILL.md')
 
     // Only dot directories need early disambiguation. Ordinary candidates are
@@ -278,18 +290,18 @@ const discoverSkillPathsUnderRoot = async (root: string) => {
       continue
     }
 
-    nestedRoots.push(dirPath)
+    if (entry.isDirectory()) nestedRoots.push(dirPath)
   }
 
   for (const nestedRoot of nestedRoots) {
     const nestedEntries = await readdir(nestedRoot, { withFileTypes: true }).catch(() => [])
 
     for (const entry of nestedEntries) {
-      if (!entry.isDirectory()) {
+      const dirPath = path.join(nestedRoot, entry.name)
+      if (!entry.isDirectory() && !(entry.isSymbolicLink() && (await acceptsLink(dirPath)))) {
         continue
       }
 
-      const dirPath = path.join(nestedRoot, entry.name)
       const skillPath = path.join(dirPath, 'SKILL.md')
 
       directSkillPaths.push({ skillPath, fallbackName: entry.name })
@@ -304,16 +316,20 @@ const discoverProviderSkillsForProvider = async (
   provider: Provider,
 ): Promise<DiscoveredProviderSkill[]> => {
   const roots = await getUniqueExistingRoots(getProviderSkillRoots(workspacePath, provider))
-  const skillCandidates: Array<{ skillPath: string; fallbackName: string }> = []
+  const skillCandidates: Array<{ skillPath: string; fallbackName: string; workspace?: string }> = []
 
+  const workspace = path.resolve(workspacePath.trim())
+  const projectDir = await realpath(workspace).catch(() => workspace)
   for (const root of roots) {
-    const rootCandidates = await discoverSkillPathsUnderRoot(root)
+    const boundary = isSubPathOrSame(root, workspace) ? projectDir : undefined
+    const rootCandidates = await discoverSkillPathsUnderRoot(root, boundary)
     for (const candidate of rootCandidates) {
       const resolvedSkillPath = path.resolve(candidate.skillPath)
       if (isSubPathOrSame(resolvedSkillPath, root)) {
         skillCandidates.push({
           ...candidate,
           skillPath: resolvedSkillPath,
+          workspace: boundary,
         })
       }
     }
@@ -324,7 +340,7 @@ const discoverProviderSkillsForProvider = async (
   for (let index = 0; index < skillCandidates.length; index += skillReadConcurrency) {
     const batch = skillCandidates.slice(index, index + skillReadConcurrency)
     const batchSkills = await Promise.all(
-      batch.map((candidate) => readSkill(provider, candidate.skillPath, candidate.fallbackName)),
+      batch.map(({ skillPath, fallbackName, workspace }) => readSkill(provider, skillPath, fallbackName, workspace)),
     )
 
     for (const skill of batchSkills) {

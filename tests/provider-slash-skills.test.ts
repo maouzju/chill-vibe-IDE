@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 
-import { prepareProviderSkillReuse } from '../server/provider-skills.ts'
+import { prepareProviderSkillReuse, resolvePromptSkill } from '../server/provider-skills.ts'
 import { getProviderSlashCommands } from '../server/providers.ts'
 
 const skillHomeEnvKeys = ['HOME', 'USERPROFILE', 'CODEX_HOME', 'CLAUDE_HOME', 'CLAUDE_CONFIG_DIR'] as const
@@ -504,4 +504,42 @@ test('Pi advertises the selected family skills without promising other families 
       assert.equal(explicit.systemInstructions,'')
     })
   } finally { await rm(root,{recursive:true,force:true}) }
+})
+
+test('project skill roots and user junctions resolve without duplicate or broken entries', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'skill-roots-'))
+  const home = path.join(root, 'home')
+  const ws = path.join(root, 'project')
+  try {
+    await withTemporarySkillHome(home, async () => {
+      const lookup = (name: string) =>
+        resolvePromptSkill({ provider: 'codex', workspacePath: ws, prompt: '/' + name })
+      await writeSkill(home, 'codex', 'local-case', 'old')
+      for (const [dir, name] of [['skills', 'local-case'], ['.agents/skills', 'agent-case']]) {
+        const folder = path.join(ws, dir, name)
+        await mkdir(folder, { recursive: true })
+        const filename = path.join(folder, 'SKILL.md')
+        await writeFile(filename, '---\nname: ' + name + '\ndescription: current\n---\n')
+        assert.equal((await lookup(name))?.skillPath, filename)
+      }
+      const native = await writeSkill(ws, 'codex', 'local-case', 'first')
+      assert.equal((await lookup('local-case'))?.skillPath, native)
+      const src = await writeSkill(root, 'codex', 'linked-case', 'linked')
+      const link = path.join(home, '.codex', 'skills', 'linked-case')
+      await symlink(path.dirname(src), link, 'junction')
+      await symlink(path.join(root, 'missing'), link + '-broken', 'junction')
+      assert.equal((await lookup('linked-case'))?.skillPath, path.join(link, 'SKILL.md'))
+      const external = await writeSkill(root, 'codex', 'outside-case', 'outside')
+      await symlink(path.dirname(external), path.join(ws, '.codex', 'skills', 'outside-case'), 'junction')
+      assert.equal(await lookup('outside-case'), null)
+      const list = await getProviderSlashCommands({
+        provider: 'codex', workspacePath: ws, language: 'en', crossProviderSkillReuseEnabled: true,
+      })
+      for (const name of ['local-case', 'agent-case', 'linked-case']) {
+        assert.equal(list.filter(s => s.name === name).length, 1)
+      }
+    })
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
 })

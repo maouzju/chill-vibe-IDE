@@ -11,13 +11,12 @@ Use this skill from the `chill-vibe` repo root. Favor the repo scripts over ad h
 
 1. Write or update the narrowest relevant test before changing production code.
 2. Run that narrow test first and confirm it fails when fixing a bug or regression.
-3. After each risky change, run `pnpm test:risk`.
-4. Before handoff, run `pnpm test:release` (`pnpm test:full` remains a compatibility alias).
-5. Choose the smallest wider sweep that matches the request:
+3. For routine changes, run the narrow proving tests and `pnpm test:quality` as specified in AGENTS.md. A risk label alone does not trigger a full sweep.
+4. When broader verification is in scope, choose the smallest matching sweep:
    - `pnpm test:quality` for lint and type confidence.
    - `pnpm test:risk` for broad runtime coverage without a production build.
    - `pnpm test:release` only when the user asks for full verification, release validation, or a build-confirmed handoff. It records exact-tree stage evidence and resumes green stages only while the working-tree fingerprint is unchanged.
-6. Restart the active runtime with `pnpm dev:restart` only when the user wants a runtime restart or the handoff specifically needs a live runtime check.
+5. Restart the active runtime with `pnpm dev:restart` only when the user wants a runtime restart or the handoff specifically needs a live runtime check.
 
 ## Command Set
 
@@ -26,7 +25,7 @@ Use this skill from the `chill-vibe` repo root. Favor the repo scripts over ad h
 - `pnpm test:playwright`: full Playwright browser-flow coverage through `scripts/run-playwright-specs.ps1`.
 - `pnpm test:electron`: real Electron runtime plus release responsiveness coverage through one `scripts/run-electron-runtime-tests.ps1` session.
 - `pnpm test:risk`: quality checks, Node tests, Playwright flows, and Electron runtime smoke coverage.
-- `pnpm test:release`: legal, quality, Node, full Playwright, Electron, and production-build gates with per-stage logs and exact-tree resume.
+- `pnpm test:release`: history safety, candidate safety, legal, quality, Node, full Playwright, Electron, production build and chat performance checks with per-stage logs and exact-tree resume.
 - `pnpm test:full` / `pnpm verify`: compatibility aliases for `pnpm test:release`.
 - `pnpm dev:restart`: restart the Electron runtime used for local development in this repo.
 

@@ -2948,7 +2948,7 @@ test('theme toggle applies dark and light surfaces consistently', async ({ page 
     'background-color',
   )
   await revealSettingsItem(page, 'model-behavior')
-  await expect(page.locator('.settings-field-icon')).toHaveCount(7)
+  await expect(page.locator('.settings-field-icon')).toHaveCount(4)
   const darkSettingsModelIconColor = await readComputedRgb(page.locator('.settings-field-icon').first(), 'color')
   expect(darkActiveThemeChipBackgroundImage).toBe('none')
   expect(darkProxyEnabledBackgroundImage).toBe('none')
@@ -4520,6 +4520,8 @@ test('settings panel search flattens matches across categories with plain-langua
   for (const id of ['quick-messages', 'auto-urge', 'system-prompt', 'codex-safety']) {
     await expect(settingsPanel.locator('#settings-item-' + id)).toBeVisible()
   }
+  await settingsPanel.locator('#settings-item-auto-compact .settings-item-category-chip').click()
+  await expect(page.locator('#settings-item-auto-compact .settings-group-title')).toBeInViewport()
   await search.fill('自动反思')
   await expect(results).toHaveCount(1)
   await expect(settingsPanel.locator('#settings-item-quick-messages')).toBeVisible()

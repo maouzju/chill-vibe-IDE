@@ -158,6 +158,7 @@ export function SettingsPanel({ language, heading, items, controls, session, ban
             className="settings-item-category-chip"
             onClick={() => {
               setQuery('')
+              setPendingFocusId(item.id)
               setActiveCategory(item.category)
               if (item.tier === 'advanced') {
                 setAdvanced(item.category, true)

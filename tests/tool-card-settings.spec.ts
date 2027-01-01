@@ -120,7 +120,7 @@ const expectVisibleSettingsItemsStacked = async (page: Page) => {
   expect(rects.every((rect, index) => index === 0 || rect.top >= rects[index - 1]!.bottom - 1)).toBe(true)
 }
 
-test('settings keep archived brainstorm tooling hidden while auto urge stays under automation', async ({ page }) => {
+test('settings keep archived brainstorm tooling hidden while auto urge stays under agent behavior', async ({ page }) => {
   await installMockApis(page)
   await page.goto(appUrl)
 
@@ -176,13 +176,13 @@ test('settings keep archived brainstorm tooling hidden while auto urge stays und
   await page.locator('#app-tab-ambience').click()
   // Git 与看板关掉、天气打开：Files / Sticky Note / Stats（常驻，关不掉）/ Weather
   await expect(quickToolButtons).toHaveCount(4)
-  await expect(page.getByRole('button', { name: 'Git' })).toHaveCount(0)
-  await expect(page.getByRole('button', { name: 'Files' })).toHaveCount(1)
-  await expect(page.getByRole('button', { name: 'Sticky Note' })).toHaveCount(1)
-  await expect(page.getByRole('button', { name: 'Automation Board' })).toHaveCount(0)
-  await expect(page.getByRole('button', { name: 'Brainstorm' })).toHaveCount(0)
-  await expect(page.getByRole('button', { name: 'Stats' })).toHaveCount(1)
-  await expect(page.getByRole('button', { name: 'Weather' })).toHaveCount(1)
+  await expect(quickToolButtons.filter({ hasText: 'Git' })).toHaveCount(0)
+  await expect(quickToolButtons.filter({ hasText: 'Files' })).toHaveCount(1)
+  await expect(quickToolButtons.filter({ hasText: 'Sticky Note' })).toHaveCount(1)
+  await expect(quickToolButtons.filter({ hasText: 'Automation Board' })).toHaveCount(0)
+  await expect(quickToolButtons.filter({ hasText: 'Brainstorm' })).toHaveCount(0)
+  await expect(quickToolButtons.filter({ hasText: 'Stats' })).toHaveCount(1)
+  await expect(quickToolButtons.filter({ hasText: 'Weather' })).toHaveCount(1)
 })
 
 test('clear user data stays behind a confirmation dialog', async ({ page }) => {

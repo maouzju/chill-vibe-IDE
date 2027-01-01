@@ -181,7 +181,7 @@ export function ProjectSchedules({ path, settings, customization, tasks, columns
             </select>
           </label>
         })}
-        <small>{settings.providerProfiles.codex.profiles.some(p => p.authMode === 'cli-login' || p.apiKey.trim())
+        <small>{Object.values(settings.providerProfiles).some(group => group.profiles.some(p => p.authMode === 'cli-login' || p.apiKey.trim()))
           ? projectText.hint
           : projectText.addProfile}</small>
       </section>

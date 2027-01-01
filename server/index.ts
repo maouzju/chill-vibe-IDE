@@ -91,6 +91,7 @@ import { geminiSseProxyPool } from './gemini-sse-proxy.js'
 import { resilientProxyPool } from './resilient-proxy.js'
 import { turnWasteLedger } from './turn-waste-ledger.js'
 import { SetupManager } from './setup-manager.js'
+import { loginAccountSchema } from '../shared/schema.js'
 import { inspectProviderLogin, ProviderLoginManager } from './provider-login.js'
 import { OllamaManager } from './ollama-manager.js'
 import { CliCompatManager } from './cli-compat-manager.js'
@@ -302,33 +303,36 @@ app.get('/api/providers', async (_request, response) => {
 })
 
 app.get('/api/provider-login/status', async (request, response) => {
-  const provider = request.query.provider
-  if (provider !== 'claude' && provider !== 'codex' && provider !== 'gemini') {
-    response.status(400).json({ message: 'Invalid provider.' })
+  const parsed = loginAccountSchema.safeParse(request.query)
+  if (!parsed.success) {
+    response.status(400).json({ message: 'Invalid login account.' })
     return
   }
+  const { provider, accountId } = parsed.data
   response.json({
-    login: await inspectProviderLogin(provider),
-    run: providerLoginManager.getRun(provider),
+    login: await inspectProviderLogin(provider, { accountId }),
+    run: providerLoginManager.getRun(provider, accountId),
   })
 })
 
 app.post('/api/provider-login/start', async (request, response) => {
-  const provider = request.body?.provider
-  if (provider !== 'claude' && provider !== 'codex' && provider !== 'gemini') {
-    response.status(400).json({ message: 'Invalid provider.' })
+  const parsed = loginAccountSchema.safeParse(request.body)
+  if (!parsed.success) {
+    response.status(400).json({ message: 'Invalid login account.' })
     return
   }
-  response.status(202).json({ run: await providerLoginManager.start(provider) })
+  const { provider, accountId } = parsed.data
+  response.status(202).json({ run: await providerLoginManager.start(provider, accountId) })
 })
 
 app.post('/api/provider-login/cancel', (request, response) => {
-  const { provider, startedAt } = request.body ?? {}
-  if (!['claude', 'codex', 'gemini'].includes(provider) || typeof startedAt !== 'string') {
+  const parsed = loginAccountSchema.safeParse(request.body)
+  const startedAt = request.body?.startedAt
+  if (!parsed.success || typeof startedAt !== 'string') {
     response.status(400).json({ message: 'Invalid login attempt.' })
     return
   }
-  response.json({ run: providerLoginManager.cancel(provider, startedAt) })
+  response.json({ run: providerLoginManager.cancel(parsed.data.provider, startedAt, parsed.data.accountId) })
 })
 
 app.get('/api/setup/status', (_request, response) => {

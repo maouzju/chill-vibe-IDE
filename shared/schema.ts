@@ -16,6 +16,14 @@ export type AgentEngine = z.infer<typeof agentEngineSchema>
 export const localModelHarnessSchema = z.enum(['codex', 'claude'])
 export type Provider = z.infer<typeof providerSchema>
 
+// Reserve even malformed IDs so a missing or invalid pin never falls through to another login.
+export const isProviderAccount = (id?: string | null) => /^(claude|codex|gemini)-account-/.test(id ?? '')
+export const providerAccountSchema = z.string().regex(/^(claude|codex|gemini)-account-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/)
+export const matchesProviderAccount = ({ provider, accountId }: { provider: Provider; accountId?: string }) =>
+  accountId === undefined || accountId.startsWith(provider + '-account-')
+export const loginAccountSchema = z.object({ provider: providerSchema, accountId: providerAccountSchema.optional() })
+  .refine(matchesProviderAccount)
+
 export const providerLoginStateSchema = z.object({
   accountHint: z.string().optional(),
   provider: providerSchema,
@@ -199,6 +207,7 @@ export type PmState = z.infer<typeof pmStateSchema>
 
 export const contextTransferSchema = z.object({
   sourceProvider: providerSchema,
+  sourceAccountId: providerAccountSchema.optional(),
   sourceModel: z.string().min(1),
   sourceSessionId: z.string().min(1).optional(),
 })
@@ -528,10 +537,6 @@ export const modelReasoningEffortsSchema = z.object({
 })
 export type ModelReasoningEfforts = z.infer<typeof modelReasoningEffortsSchema>
 
-// Reserved IDs survive export/restore and deletion. A missing membership must never fall back to the host login.
-export const isCodexAccount = (id?: string | null) => Boolean(id?.startsWith('codex-account-'))
-export const codexAccountSchema = z.string().regex(/^codex-account-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/)
-
 export const providerProfileSchema = z.object({
   id: z.string().min(1),
   name: z.string().default(''),
@@ -575,6 +580,11 @@ export const isCliRoutingEnabledFor = (
   settings: { cliRoutingEnabled: boolean; cliRoutingDisabledProviders?: readonly string[] },
   provider: string,
 ) => settings.cliRoutingEnabled && !(settings.cliRoutingDisabledProviders ?? []).includes(provider)
+
+export function selectedAccountId(settings: AppSettings, provider: Provider, profileId?: string) {
+  const id = profileId || (isCliRoutingEnabledFor(settings, provider) ? settings.providerProfiles[provider].activeProfileId : undefined)
+  return isProviderAccount(id) ? id : undefined
+}
 
 export const isCliLoginProfile = (profile: Pick<ProviderProfile, 'authMode'> | null | undefined) =>
   profile?.authMode === 'cli-login'
@@ -2098,7 +2108,7 @@ export type WorkspaceSessionMirror = z.infer<typeof workspaceSessionMirrorSchema
 // response means "no native fork was possible" and the renderer falls back to
 // the seeded-transcript replay path.
 export const forkSessionRequestSchema = z.object({
-  accountId: codexAccountSchema.optional(),
+  accountId: providerAccountSchema.optional(),
   provider: providerSchema,
   workspacePath: z.string().min(1),
   sessionId: z.string().min(1),
@@ -2108,7 +2118,7 @@ export const forkSessionRequestSchema = z.object({
     // 循环续聊保留指定助手答复；普通分叉仍在用户提问前截断。
     afterAssistant: z.literal(true).optional(),
   }),
-})
+}).refine(matchesProviderAccount)
 export type ForkSessionRequest = z.infer<typeof forkSessionRequestSchema>
 
 export const forkSessionResponseSchema = z.object({
@@ -2121,10 +2131,10 @@ export type ForkSessionResponse = z.infer<typeof forkSessionResponseSchema>
 // Claude is supported for now; other providers report 'unknown' (fail-open,
 // caller keeps the existing resume behavior).
 export const nativeTurnCompletionRequestSchema = z.object({
-  accountId: codexAccountSchema.optional(),
+  accountId: providerAccountSchema.optional(),
   provider: providerSchema,
   sessionId: z.string().min(1),
-})
+}).refine(matchesProviderAccount)
 export type NativeTurnCompletionRequest = z.infer<typeof nativeTurnCompletionRequestSchema>
 
 export const nativeTurnCompletionResponseSchema = z.object({

@@ -1,7 +1,7 @@
 import { getActiveProviderProfile, getCardPinnedProviderProfile, getModelBoundProviderProfile } from './default-state.js'
 import { parseLocalModelToken } from './models.js'
 import {
-  isCodexAccount,
+  isProviderAccount,
   isCliLoginProfile,
   isCliRoutingEnabledFor,
   type AppLanguage,
@@ -34,7 +34,7 @@ export const isCliDefaultRelayKey = (key: string) => key.endsWith('|cli-default'
 
 export const relayKeyForProfile = (provider: Provider, profile: ProviderProfile) =>
   isCliLoginProfile(profile)
-    ? isCodexAccount(profile.id) ? provider + '|' + profile.id : cliLoginRelayKey(provider)
+    ? isProviderAccount(profile.id) ? provider + '|' + profile.id : cliLoginRelayKey(provider)
     : relayKeyForBaseUrl(provider, profile.baseUrl.trim() || defaultProviderBaseUrls[provider])
 
 export type TurnRelay = {

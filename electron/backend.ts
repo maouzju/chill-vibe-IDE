@@ -25,11 +25,8 @@ import { listExternalSessions, loadExternalSession } from '../server/external-hi
 import { getAllUsage } from '../server/all-usage.ts'
 import { loadCompactedCardHistoryForDisplay } from '../server/compacted-card-history.ts'
 import { getAppDataDir } from '../server/app-paths.ts'
-import { findCodexRolloutFile, forkProviderSession } from '../server/session-fork.ts'
-import {
-  getClaudeNativeTurnCompletion,
-  getCodexNativeTurnCompletion,
-} from '../server/native-turn-completion.ts'
+import { forkProviderSession } from '../server/session-fork.ts'
+import { getNativeTurnCompletion } from '../server/native-turn-completion.ts'
 import {
   hideInternalSessionHistoryEntries,
   listInternalSessionHistory,
@@ -59,7 +56,7 @@ import {
   setProviderRuntimeSettingsOverride,
   validateWorkspacePath,
 } from '../server/providers.ts'
-import { accountHome } from '../server/codex-accounts.ts'
+import { accountHome } from '../server/provider-accounts.ts'
 import { readCodexQuota } from '../server/codex-quota.ts'
 import { inspectProviderLogin, ProviderLoginManager } from '../server/provider-login.ts'
 import { proxyStats } from '../server/proxy-stats-store.ts'
@@ -497,7 +494,7 @@ export const createDesktopBackend = (deps: DesktopBackendDependencies = {}) => {
     readCodexQuota: (accountId?: string) => readCodexQuota(accountHome('codex', accountId)),
     async providerLoginStatus(provider: 'claude' | 'codex' | 'gemini', accountId?: string) {
       return {
-        login: await inspectProviderLogin(provider, { codexHome: accountHome(provider, accountId) }),
+        login: await inspectProviderLogin(provider, { accountId }),
         run: getProviderLoginManager().getRun(provider, accountId),
       }
     },
@@ -608,9 +605,7 @@ export const createDesktopBackend = (deps: DesktopBackendDependencies = {}) => {
       // 根因：2026-07-28 实测此 Claude-only 早退让下方 Codex 分支永久不可达。
       // 不能只靠浏览器路由测试；桌面 bridge 必须对两种 provider 都透传（Known Pitfall #225）。
       return {
-        completion: parsed.provider === 'claude'
-          ? await getClaudeNativeTurnCompletion(parsed.sessionId)
-          : await getCodexNativeTurnCompletion(parsed.sessionId, id => findCodexRolloutFile(id, accountHome('codex', parsed.accountId))),
+        completion: await getNativeTurnCompletion(parsed.provider, parsed.sessionId, parsed.accountId),
       }
     },
     async forkProviderSession(request: unknown) {

@@ -90,7 +90,7 @@ test('parallel official runtimes use their own home even with routing off, and r
     setProviderRuntimeSettingsOverride(null)
     if (previous === undefined) delete process.env.CHILL_VIBE_DATA_DIR
     else process.env.CHILL_VIBE_DATA_DIR = previous
-    await rm(dir,{recursive:true,force:true})
+    await rm(dir,{recursive:true,force:true,maxRetries:5})
   }
 })
 
@@ -126,7 +126,7 @@ test('alternating quotas reuse only their own reads and return a masked hint', a
     const login = await inspectProviderLogin('codex',{codexHome:path.join(dir,a)})
     assert.equal(login.accountHint,'ex***@local.test')
     assert.doesNotMatch(JSON.stringify(login),/example|id_token/)
-  } finally { await rm(dir,{recursive:true,force:true}) }
+  } finally { await rm(dir,{recursive:true,force:true,maxRetries:5}) }
 })
 
 test('switching an existing Claude conversation into Codex uses the project account', () => {
@@ -196,7 +196,7 @@ test('official login and quota subprocesses use the matching folder end to end',
       if (old === undefined) delete process.env[key]
       else process.env[key] = old
     }
-    await rm(dir,{recursive:true,force:true})
+    await rm(dir,{recursive:true,force:true,maxRetries:5})
   }
 })
 
@@ -256,4 +256,189 @@ test('a blank tool opened as a chat adopts the project account and retains an ex
   select(GIT_TOOL_MODEL)
   select('gpt-5.5')
   assert.equal(state.columns[0]!.cards.tool!.profileId, b)
+})
+
+for (const provider of ['claude','gemini'] as const) {
+  test(provider + ' linked accounts isolate status, session homes and failover even when global routing is off', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(),'cv-membership-'))
+    const prev = process.env.CHILL_VIBE_DATA_DIR
+    process.env.CHILL_VIBE_DATA_DIR = dir
+    const ids = [0,1].map(() => provider + '-account-' + crypto.randomUUID())
+    const homeKey = provider === 'claude' ? 'CLAUDE_CONFIG_DIR' : 'GEMINI_CLI_HOME'
+    const original = process.env[homeKey]
+    let state = createDefaultState('D:/src')
+    try {
+      for (const id of ids) state = ideReducer(state,{type:'upsertProviderProfile',provider,
+        profile:{id,name:id,authMode:'cli-login',baseUrl:'',apiKey:'',failover:true}})
+      const settings = normalizeAppSettings(appSettingsSchema.parse(state.settings))
+      assert.equal(settings.providerProfiles[provider].activeProfileId,'')
+      settings.cliRoutingEnabled = false
+      settings.providerFailoverEnabled = true
+      setProviderRuntimeSettingsOverride(settings)
+      const run = (profileId:string) => resolveProviderRuntime(provider,{profileId})
+      await assert.rejects(run(ids[0]!))
+      const homes = ids.map(id => path.join(dir,provider+'-accounts',id))
+      for (const [index,home] of homes.entries()) {
+        const base = provider === 'claude' ? home : path.join(home,'.gemini')
+        await mkdir(base,{recursive:true})
+        const email = 'u'+index+'ser@example.org'
+        if (provider === 'claude') {
+          await writeFile(path.join(base,'.credentials.json'), JSON.stringify({claudeAiOauth:{accessToken:'fake'}}))
+          await writeFile(path.join(base,'.claude.json'), JSON.stringify({oauthAccount:{emailAddress:email}}))
+        } else {
+          await writeFile(path.join(base,'oauth_creds.json'), JSON.stringify({access_token:'fake'}))
+          await writeFile(path.join(base,'google_accounts.json'), JSON.stringify({active:email}))
+        }
+      }
+      const runtimes = await Promise.all(ids.map(run))
+      for (const [index,runtime] of runtimes.entries()) {
+        assert.equal(runtime.env[homeKey],homes[index])
+        assert.equal(runtime.env[provider === 'claude' ? 'ANTHROPIC_API_KEY' : 'GEMINI_API_KEY'],undefined)
+        const status = await inspectProviderLogin(provider,{accountId:ids[index]})
+        assert.equal(status.accountHint,'u'+index+'***@example.org')
+        assert.equal(resolveCardFailoverTarget(settings,{provider,profileId:ids[index]}),null)
+      }
+      assert.equal(process.env[homeKey],original)
+      await assert.rejects(run(provider+'-account-../bad'))
+      await assert.rejects(run(a))
+      await assert.rejects(inspectProviderLogin(provider,{accountId:a}))
+      await rm(homes[0]!,{recursive:true,force:true})
+      await assert.rejects(run(ids[0]!))
+      assert.equal((await run(ids[1]!)).env[homeKey],homes[1])
+    } finally {
+      setProviderRuntimeSettingsOverride(null)
+      if (prev === undefined) delete process.env.CHILL_VIBE_DATA_DIR
+      else process.env.CHILL_VIBE_DATA_DIR = prev
+      await rm(dir,{recursive:true,force:true,maxRetries:5})
+    }
+  })
+}
+
+test('simultaneous Claude and Gemini authorization processes write only to their own accounts', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(),'cv-two-clis-'))
+  const prev = { ...process.env }
+  const manager = new ProviderLoginManager()
+  try {
+    process.env.CHILL_VIBE_DATA_DIR = dir
+    process.env.PATH = [dir,path.dirname(process.execPath),(prev.SystemRoot || '/') + '/System32'].join(path.delimiter)
+    process.env.CLAUDE_CODE_OAUTH_TOKEN = 'unrelated'
+    process.env.GOOGLE_CLOUD_ACCESS_TOKEN = 'unrelated'
+    const providers = ['claude','gemini'] as const
+    const win = process.platform === 'win32'
+    for (const provider of providers) {
+      const executable = path.join(dir,provider+(win?'.cmd':''))
+      const script = win ? path.join(dir,provider+'.cjs') : executable
+      if (win) await writeFile(executable,'@node "%dp0%\\'+provider+'.cjs" %*')
+      await writeFile(script,`#!/usr/bin/env node
+        const path = require('node:path')
+        const fs = require('node:fs')
+        if(process.argv.includes('--version')) {console.log(process.env.CV_TEST_GEMINI_VERSION || '0.72.0');process.exit(0)}
+        const env = process.env
+        if (process.argv.includes('--claudeai')) {
+          if(env.CLAUDE_CODE_OAUTH_TOKEN || path.dirname(env.CLAUDE_CONFIG_DIR)!==path.join(env.CHILL_VIBE_DATA_DIR,'claude-accounts')) process.exit(8)
+          fs.writeFileSync(path.join(env.CLAUDE_CONFIG_DIR,'.credentials.json'),JSON.stringify({claudeAiOauth:{accessToken:'fake'}}))
+          process.exit(0)
+        }
+        if(env.GOOGLE_CLOUD_ACCESS_TOKEN || !process.argv.includes('--acp') || env.GEMINI_CLI_AUTH_OVERRIDE ||
+           path.dirname(env.GEMINI_CLI_HOME)!==path.join(env.CHILL_VIBE_DATA_DIR,'gemini-accounts')) process.exit(9)
+        require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
+          const {id,method} = JSON.parse(line)
+          if(method==='authenticate') {
+            const root = path.join(env.GEMINI_CLI_HOME,'.gemini')
+            fs.mkdirSync(root,{recursive:true})
+            fs.writeFileSync(path.join(root,'oauth_creds.json'),JSON.stringify({access_token:'fake'}))
+          }
+          console.log(JSON.stringify({jsonrpc:'2.0',id,result:{authMethods:[{id:'oauth-personal'}]}}))
+        })
+      `,{mode:0o700})
+      assert.equal(await resolveCommand(provider),executable)
+    }
+    process.env.CV_TEST_GEMINI_VERSION = '0.24.0'
+    const incompatible = await manager.start('gemini','gemini-account-'+crypto.randomUUID())
+    assert.equal(incompatible.reason,'unsupported')
+    process.env.CV_TEST_GEMINI_VERSION = '0.72.0'
+    const shim = path.join(dir,win?'gemini.cmd':'gemini')
+    await writeFile(shim,'\n',{flag:'a'})
+    await Promise.all(providers.map(async provider => {
+      const id = provider+'-account-'+crypto.randomUUID()
+      await manager.start(provider,id)
+      for(let i=0;i<100 && manager.getRun(provider,id).state==='running';i++) await new Promise(resolve=>setTimeout(resolve,50))
+      assert.equal(manager.getRun(provider,id).state,'success',provider)
+      assert.equal((await inspectProviderLogin(provider,{accountId:id})).loggedIn,true)
+      assert.equal((await inspectProviderLogin(provider,{accountId:provider+'-account-'+crypto.randomUUID()})).loggedIn,false)
+    }))
+  } finally {
+    manager.dispose()
+    for (const key of ['CHILL_VIBE_DATA_DIR','CV_TEST_GEMINI_VERSION','CLAUDE_CODE_OAUTH_TOKEN','GOOGLE_CLOUD_ACCESS_TOKEN','PATH']) {
+      const old = key === 'PATH' ? prev.PATH ?? prev.Path : prev[key]
+      if (old === undefined) delete process.env[key]
+      else process.env[key] = old
+    }
+    await rm(dir,{recursive:true,force:true,maxRetries:5})
+  }
+})
+
+for (const provider of ['claude','gemini'] as const) {
+  test('switching away preserves the source account for ' + provider + ' native history', () => {
+    let state = createDefaultState('D:/example')
+    const column = state.columns[0]!
+    const cardId = getFirstPane(column.layout).activeTabId!
+    const target = {columnId:column.id,cardId}
+    const id = provider+'-account-'+crypto.randomUUID()
+    state = ideReducer(state,{type:'upsertProviderProfile',provider,
+      profile:{id,name:'work',authMode:'cli-login',apiKey:'',baseUrl:''}})
+    const model = provider === 'claude' ? 'claude-opus-4-7' : 'gemini-3.8-flash'
+    state = ideReducer(state,{type:'selectCardModel',...target,provider,model})
+    state = ideReducer(state,{type:'setCardProviderProfile',...target,profileId:id})
+    const card = state.columns[0]!.cards[cardId]!
+    card.sessionId = crypto.randomUUID()
+    card.sessionModel = model
+    card.messages = [{id:'q',role:'user',content:'old',createdAt:new Date().toISOString()}]
+    state = ideReducer(state,{type:'selectCardModel',...target,provider:'codex',model:'gpt-5.5'})
+    assert.equal(state.columns[0]!.cards[cardId]!.contextTransfer?.sourceAccountId,id)
+    state = ideReducer(state,{type:'selectCardModel',...target,provider,model})
+    assert.equal(state.columns[0]!.cards[cardId]!.profileId,id)
+  })
+}
+
+test('a broken global membership never falls back to the machine account', async () => {
+  const {settings} = create()
+  settings.cliRoutingEnabled = true
+  setProviderRuntimeSettingsOverride(settings)
+  try {
+    for (const provider of ['claude','gemini','codex'] as const) {
+      const id = provider+'-account-invalid'
+      settings.providerProfiles[provider] = {activeProfileId:id,profiles:[
+        {id,name:'broken',authMode:'cli-login',apiKey:'',baseUrl:''},
+      ]}
+      await assert.rejects(resolveProviderRuntime(provider))
+    }
+  } finally { setProviderRuntimeSettingsOverride(null) }
+})
+
+test('disabling global account routing parks its native session but leaves pinned accounts alone', () => {
+  let state = createDefaultState('D:/account-switch')
+  const col = state.columns[0]!
+  const pane = getFirstPane(col.layout)
+  const id = 'claude-account-'+crypto.randomUUID()
+  const provider = 'claude'
+  const target = {columnId:col.id,cardId:pane.activeTabId!}
+  state = ideReducer(state,{type:'selectCardModel',...target,provider,model:'claude-opus-4-7'})
+  state = ideReducer(state,{type:'updateSettings',patch:{cliRoutingEnabled:true,cliRoutingDisabledProviders:[]}})
+  state = ideReducer(state,{type:'upsertProviderProfile',provider,profile:{id,name:'Work',authMode:'cli-login',apiKey:'',baseUrl:''}})
+  state = ideReducer(state,{type:'setActiveProviderProfile',provider,profileId:id})
+  state = ideReducer(state,{type:'addTab',columnId:col.id,paneId:pane.id,provider,title:'pinned',cardId:'pinned'})
+  state = ideReducer(state,{type:'setCardProviderProfile',columnId:col.id,cardId:'pinned',profileId:id})
+  const cards = () => state.columns[0]!.cards
+  for (const key of [target.cardId,'pinned']) {
+    const card = cards()[key]!
+    card.sessionId = key
+    card.sessionModel = card.model
+    card.messages = [{id:'q',role:'user',content:'old',createdAt:new Date().toISOString()}]
+  }
+  state = ideReducer(state,{type:'updateSettings',patch:{cliRoutingDisabledProviders:[provider]}})
+  assert.equal(cards()[target.cardId]!.sessionId,undefined)
+  assert.equal(cards().pinned!.sessionId,'pinned')
+  state = ideReducer(state,{type:'updateSettings',patch:{cliRoutingDisabledProviders:[]}})
+  assert.equal(cards()[target.cardId]!.sessionId,target.cardId)
 })

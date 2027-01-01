@@ -1089,3 +1089,14 @@ test('idle recycling waits the longer background window while background agents 
   await waitFor(() => child.killed === true, 2_000)
   pool.dispose()
 })
+
+test('live agents never keep a process across an official account switch', async () => {
+  const pool = createPool()
+  const first = createFakeChild()
+  try {
+    await pool.acquireForTurn({ key:'card', accountHome:'one', signature:'a', sessionId:'session', spawn:async()=>first })
+    pool.observeProcess('card',first,{ onLine:()=>{}, dispose:()=>{}, hasLiveAgents:()=>true })
+    const second = await pool.acquireForTurn({ key:'card', accountHome:'two', signature:'b', sessionId:'session', spawn:async()=>createFakeChild() })
+    assert.equal(second?.reused,false)
+  } finally { pool.dispose() }
+})

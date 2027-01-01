@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
-import { isCodexAccount, isCliLoginProfile, isCliRoutingEnabledFor, type AppSettings, type Provider, type ProviderLoginRun, type ProviderLoginState } from '../shared/schema'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { isProviderAccount, isCliLoginProfile, isCliRoutingEnabledFor, type AppSettings, type Provider, type ProviderLoginRun, type ProviderLoginState } from '../shared/schema'
 import { cancelProviderLogin, fetchProviderLoginStatus, startProviderLogin } from './api'
 
 export const useProviderLogin = (
@@ -11,7 +11,7 @@ export const useProviderLogin = (
 ) => {
   const collection = settings.providerProfiles[provider]
   const enabled = isCliRoutingEnabledFor(settings, provider)
-  const active = enabled && collection.profiles.some(p => p.id === collection.activeProfileId && isCliLoginProfile(p) && (accountId ? p.id === accountId : !isCodexAccount(p.id)))
+  const active = enabled && collection.profiles.some(p => p.id === collection.activeProfileId && isCliLoginProfile(p) && (accountId ? p.id === accountId : !isProviderAccount(p.id)))
   const selection = String(enabled) + ':' + collection.activeProfileId
   const [login, setLogin] = useState<ProviderLoginState>()
   const [run, setRun] = useState<ProviderLoginRun>({ state: 'idle' })
@@ -109,3 +109,13 @@ export const useProviderLogin = (
 }
 
 export type AccountLogin = ReturnType<typeof useProviderLogin>
+
+export function useNewProviderLogin(provider: Provider, visible: boolean, settings: AppSettings,
+  onLinked: (provider: Provider, id: string) => void) {
+  const [id, setId] = useState(() => provider + '-account-' + crypto.randomUUID())
+  const save = useCallback(() => {
+    onLinked(provider, id)
+    setId(provider + '-account-' + crypto.randomUUID())
+  }, [provider, id, onLinked])
+  return useProviderLogin(provider, visible, settings, save, id)
+}

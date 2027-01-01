@@ -770,10 +770,11 @@ export const resolveChatRequestPayloadForCard = ({
     const used = Number(prior?.contextUsageUsed)
     const size = Number(prior?.contextUsageSize)
     const otherSources = (['claude', 'codex', 'gemini'] as const).flatMap(sourceProvider => {
+      const sourceAccountId = card.providerSessions[sourceProvider + '#account']
       const sourceSessionId = card.providerSessions[sourceProvider]
       const sourceModel = card.providerSessions[sessionModelKey(sourceProvider)]
       return sourceSessionId && sourceModel && sourceSessionId !== source.sourceSessionId
-        ? [{ sourceProvider, sourceSessionId, sourceModel }] : []
+        ? [{ sourceProvider, sourceSessionId, sourceModel, ...(sourceAccountId ? { sourceAccountId } : {}) }] : []
     })
     return {
       source,

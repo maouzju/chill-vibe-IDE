@@ -36,7 +36,7 @@ import {
   upsertStickyNoteArchiveEntry,
   updateStickyNoteArchiveViewState,
 } from '../shared/default-state'
-import { isCodexAccount } from '../shared/schema'
+import { isProviderAccount, selectedAccountId, isCliRoutingEnabledFor } from '../shared/schema'
 import { createDefaultBrainstormState } from '../shared/brainstorm'
 import {
   getRepeatLoopResult, isRepeatLoopRoundDue, recordRepeatLoopRound, withRepeatLoopPrefix, type RepeatLoopForkSource,
@@ -224,6 +224,8 @@ export const selectDockedColumnStatus = (
 
 const providerRoutingSignature = (settings: AppSettings, provider: Provider) => {
   const collection = settings.providerProfiles[provider]
+  // Routing off uses the machine home. Never resume an isolated login's session in it.
+  if (isProviderAccount(collection.activeProfileId) && !isCliRoutingEnabledFor(settings, provider)) return '\0\0'
   const activeProfile = collection.profiles.find((profile) => profile.id === collection.activeProfileId)
 
   return [
@@ -490,7 +492,8 @@ const clearSessionsForRoutingChanges = (
   next: AppState,
   providers: Provider[] = ['codex', 'claude', 'gemini'],
 ) =>
-  previous.settings.providerProfiles === next.settings.providerProfiles
+  previous.settings.providerProfiles === next.settings.providerProfiles &&
+  providers.every(provider => providerRoutingSignature(previous.settings, provider) === providerRoutingSignature(next.settings, provider))
     ? next
     : providers.reduce(
         (current, provider) => switchProviderNativeSessions(current, provider, previous.settings, next.settings),
@@ -1923,6 +1926,7 @@ const selectCardModel = (
   const chatSwitch = !toolCardModels.has(normalizedModel) && !toolCardModels.has(card.model)
   const compatible = (from: string, to: string) =>
     !isLocalModelToken(from) && !isLocalModelToken(to)
+  const sourceAccountId = selectedAccountId(nextState.settings, card.provider, card.profileId)
   const existingTransfer = card.contextTransfer
   let sessionPatch: Pick<Partial<ChatCard>, 'sessionId' | 'sessionModel' | 'providerSessions' | 'contextTransfer' | 'profileId'> = {}
   const fromRoute = card.agentEngine && modelChanged && chatSwitch && !providerChanged
@@ -1934,7 +1938,7 @@ const selectCardModel = (
       sessionId: swapped.sessionId, sessionModel: swapped.sessionId ? nextEffectiveModel : undefined,
       providerSessions: swapped.providerSessions,
       contextTransfer: hasTransferableContext
-        ? { sourceProvider: provider, sourceModel: previousEffectiveModel, sourceSessionId: previousSessionId }
+        ? { sourceProvider: provider, ...(sourceAccountId ? { sourceAccountId } : {}), sourceModel: previousEffectiveModel, sourceSessionId: previousSessionId }
         : undefined,
     }
   } else if (modelChanged && chatSwitch && !providerChanged && previousSessionId &&
@@ -1953,7 +1957,7 @@ const selectCardModel = (
     const routeMatches = !route || route === routeSessionStashKey(provider, cardRoutingSignature(nextState.settings, card, provider, nextEffectiveModel))
     const parkedPin = saved[parkedProfileKey(provider)]
     const targetPinId = getCardPinnedProviderProfile(nextState.settings, provider, parkedPin)?.id ??
-      (isCodexAccount(parkedPin) ? parkedPin : !route && !saved[provider]
+      (isProviderAccount(parkedPin) ? parkedPin : !route && !saved[provider]
         ? projectProfileId(nextState.settings, column.workspacePath, provider) : undefined)
     const parkedModel = saved[sessionModelKey(provider)]
     const parked = parkedModel && compatible(parkedModel, nextEffectiveModel) ? saved[provider] : undefined
@@ -1968,6 +1972,9 @@ const selectCardModel = (
     delete saved[sessionModelKey(provider)]
     delete saved[parkedRouteKey(provider)]
     if (providerChanged) {
+      delete saved[provider + '#account']
+      if (sourceAccountId) saved[card.provider + '#account'] = sourceAccountId
+      else delete saved[card.provider + '#account']
       delete saved[parkedProfileKey(provider)]
       if (card.profileId) saved[parkedProfileKey(card.provider)] = card.profileId
       else delete saved[parkedProfileKey(card.provider)]
@@ -2002,6 +2009,7 @@ const selectCardModel = (
     const source = previousSessionId || !existingTransfer
       ? {
           sourceProvider: card.provider,
+          ...(sourceAccountId ? { sourceAccountId } : {}),
           sourceModel: previousEffectiveModel,
           ...(previousSessionId ? { sourceSessionId: previousSessionId } : {}),
         }
@@ -2606,7 +2614,7 @@ const ideReducerCore = (state: AppState, action: IdeAction): AppState => {
     case 'updateSettings': {
       const next = mergeSettings(state, action.patch)
       return touchState(
-        'providerProfiles' in action.patch
+        'providerProfiles' in action.patch || 'cliRoutingEnabled' in action.patch || 'cliRoutingDisabledProviders' in action.patch
           ? clearSessionsForRoutingChanges(state, next)
           : next,
       )
@@ -2652,7 +2660,7 @@ const ideReducerCore = (state: AppState, action: IdeAction): AppState => {
             : [...collection.profiles, action.profile]
 
           return {
-            activeProfileId: collection.activeProfileId || (isCodexAccount(action.profile.id) ? '' : action.profile.id),
+            activeProfileId: collection.activeProfileId || (isProviderAccount(action.profile.id) ? '' : action.profile.id),
             profiles,
           }
         })
@@ -2664,7 +2672,7 @@ const ideReducerCore = (state: AppState, action: IdeAction): AppState => {
           const profiles = collection.profiles.filter((profile) => profile.id !== action.profileId)
           return {
             activeProfileId:
-              collection.activeProfileId === action.profileId ? (profiles.find(p => !isCodexAccount(p.id))?.id ?? '') : collection.activeProfileId,
+              collection.activeProfileId === action.profileId ? (profiles.find(p => !isProviderAccount(p.id))?.id ?? '') : collection.activeProfileId,
             profiles,
           }
         })
@@ -2705,7 +2713,7 @@ const ideReducerCore = (state: AppState, action: IdeAction): AppState => {
       }
       if (current.messages.length && (!next.sessionId || readRouteSessionSyncCursor(next.providerSessions, next.provider))) {
         next.contextTransfer = current.sessionId && current.sessionModel
-          ? { sourceProvider: current.provider, sourceModel: current.sessionModel, sourceSessionId: current.sessionId }
+          ? { sourceProvider: current.provider, sourceAccountId: selectedAccountId(state.settings, current.provider, current.profileId), sourceModel: current.sessionModel, sourceSessionId: current.sessionId }
           : current.contextTransfer
       }
       return touchState(updateCard(state, action.columnId, action.cardId, () => next))

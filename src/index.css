@@ -2758,40 +2758,62 @@ button.idle-archive-row:focus-visible {
   margin: 0;
 }
 
-.codex-accounts {
+.provider-accounts {
   min-width: 0;
   border-radius: 0.75rem;
   background: var(--panel);
   box-shadow: var(--shadow-xs);
 }
 
-.codex-accounts .provider-account {
+.provider-accounts .provider-account {
   border-radius: 0;
   background: transparent;
   box-shadow: none;
 }
 
-.codex-accounts .provider-account + .provider-account {
+.provider-accounts .provider-account + .provider-account {
+  min-height: 4rem;
   border-top: 1px solid var(--line);
 }
 
-.codex-accounts .provider-account-label .codex-count {
-  margin-inline-start: 0.5rem;
-  color: var(--accent);
-  font-size: inherit;
-}
-
-.codex-accounts .provider-account:not(:first-child) .provider-account-label {
+.provider-account-heading {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.3rem 0.75rem;
   align-items: baseline;
+  gap: 0.35rem 0.75rem;
+}
+
+.provider-account-heading span {
+  color: var(--ink-2);
+  font-size: 0.8rem;
+}
+
+.provider-accounts .provider-account-label .account-count {
+  color: var(--accent);
+}
+
+.provider-accounts .provider-account:first-child strong {
+  font-size: 0.95rem;
+}
+
+.provider-accounts .provider-account:not(:first-child) .provider-account-label {
+  display: flex;
+  flex: 1 1 9rem;
+  align-items: baseline;
+  gap: 0.15rem 0.5rem;
+  flex-wrap: wrap;
+}
+
+.provider-accounts .account-hint {
+  flex-basis: 100%;
+  order: 1;
 }
 
 .provider-account-list {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
   gap: 0.75rem;
+  align-items: start;
 }
 
 .provider-account {

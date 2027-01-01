@@ -2919,7 +2919,7 @@ export const projectSettingsCopy = {
     followGlobal: '跟随全局',
     unavailable: '接口已失效，请重新选择',
     hint: '新会话和计划任务使用所选接口。已有对话保留原接口。',
-    addProfile: '请先在「接口」页添加 Codex 账号或 API。',
+    addProfile: '请先在「接口」页添加账号或 API。',
     preferences: '会话偏好',
     confirmFast: '为本项目开启快速模式？用量和费用可能大幅增加。',
     precedence: '单个会话另有设置时，以会话设置为准。',
@@ -2934,7 +2934,7 @@ export const projectSettingsCopy = {
     followGlobal: 'Follow global',
     unavailable: 'Unavailable · choose again',
     hint: 'Applies to new chats and scheduled runs. Existing chats keep their profiles.',
-    addProfile: 'Add a Codex account or API profile under Routing first.',
+    addProfile: 'Add an account or API profile under Routing first.',
     preferences: 'Chat preferences',
     confirmFast: 'Enable fast mode for this project? Usage and costs may increase significantly.',
     precedence: 'Individual chat settings take precedence.',
@@ -2942,28 +2942,30 @@ export const projectSettingsCopy = {
   },
 } as const
 
-export const codexAccountCopy = {
+export const providerAccountCopy = {
   'zh-CN': {
-    hint: '仅 Codex 支持多账号，可在项目设置中选择。',
+    hint: '每个项目都可以单独选择账号。',
+    active: '全局默认',
     local: '本机账号',
     manage: '管理',
     count: (n: number) => '已登录 ' + n + ' 个账号',
     unknown: '部分状态未知',
     setDefault: '设为全局',
-    add: '添加 Codex 账号',
+    add: (name: string) => '添加 ' + name + ' 账号',
     remaining: '剩余额度',
-    unavailable: 'Codex 账号不可用。请在接口页重新登录，或为这张卡选择其他接口。',
+    unavailable: (name: string) => name + ' 账号不可用。请在接口页重新登录，或为这张卡选择其他接口。',
   },
   en: {
-    hint: 'Only Codex supports multiple accounts. Choose one in project settings.',
+    hint: 'Choose accounts for each project in project settings.',
+    active: 'Global default',
     local: 'Local account',
     manage: 'Manage',
     count: (n: number) => n + (n === 1 ? ' account signed in' : ' accounts signed in'),
     unknown: 'Some statuses unknown',
     setDefault: 'Set as default',
-    add: 'Add Codex account',
+    add: (name: string) => 'Add ' + name + ' account',
     remaining: 'Remaining',
-    unavailable: 'Codex account unavailable. Sign in again or choose a different account.',
+    unavailable: (name: string) => name + ' account unavailable. Sign in again or choose a different account.',
   },
 } as const
 

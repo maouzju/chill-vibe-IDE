@@ -1,5 +1,5 @@
 import { projectChatSettings, projectPreferencesFor } from '../../shared/codex-chat-settings'
-import { isCodexAccount } from '../../shared/schema'
+import { isProviderAccount } from '../../shared/schema'
 import { ModelQuota } from './ModelQuota'
 import { canInterpretAssistantMarkers, splitReplySuggestion } from '../../shared/assistant-control-markers'
 import type { QuickMessage } from '../../shared/schema'
@@ -4106,14 +4106,13 @@ const ChatCardView = ({
           // 与 getCardPinnedProviderProfile 同口径：没密钥的配置钉了也会回落全局，干脆不列。
           (profile) => profile.authMode === 'cli-login' || profile.apiKey.trim(),
         )
-  const showCardProfilePicker = cardProviderProfiles.length >= 2 || Boolean(card.profileId) || cardProviderProfiles.some(p => isCodexAccount(p.id))
+  const showCardProfilePicker = cardProviderProfiles.length >= 2 || Boolean(card.profileId) || cardProviderProfiles.some(p => isProviderAccount(p.id))
   const pinnedCardProfile = card.profileId
     ? cardProviderProfiles.find((profile) => profile.id === card.profileId)
     : undefined
   const activeProviderProfileId = modelPickerCustomization?.providerProfiles?.[effectiveProvider]?.activeProfileId ?? ''
-  const selectedCodexId = effectiveProvider === 'codex' && card.profileId
-    ? card.profileId : modelPickerCustomization?.codexRouting
-      ? modelPickerCustomization.providerProfiles?.codex.activeProfileId : undefined
+  const accountIds = { ...modelPickerCustomization?.defaultAccounts }
+  if (card.profileId) accountIds[effectiveProvider] = isProviderAccount(card.profileId) ? card.profileId : undefined
   const getProviderProfileLabel = (profile: { name: string; baseUrl: string }) => {
     const name = profile.name.trim()
     if (name) return name
@@ -5126,8 +5125,8 @@ const ChatCardView = ({
               }
             >
               <ModelQuota english={language === 'en'} onResize={updateModelMenuPosition}
-                accountId={isCodexAccount(selectedCodexId) ? selectedCodexId : undefined}
-                key={selectedCodexId} />
+                accountIds={accountIds}
+                key={[accountIds.claude, accountIds.codex, accountIds.gemini].join('|')} />
               {selectOptions.map((option) => {
                 const value = `${option.provider}:${option.model}`
                 const label = getModelOptionLabel(option)

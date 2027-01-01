@@ -46,6 +46,7 @@ type PoolEntry = {
   key: string
   child: ClaudeSessionPoolChild
   signature: string
+  accountHome?: string
   sessionId: string | null
   meta: Record<string, unknown>
   state: 'idle' | 'turn-active'
@@ -259,6 +260,7 @@ export class ClaudeSessionPool {
   async acquireForTurn(options: {
     key: string
     signature: string
+    accountHome?: string
     sessionId: string | undefined
     spawn: () => Promise<ClaudeSessionPoolChild | null>
     meta?: Record<string, unknown>
@@ -303,7 +305,9 @@ export class ClaudeSessionPool {
     }
 
     if (existing) {
-      const reusable =
+      // A live agent can defer new settings (#524), but it cannot run the next turn under another login.
+      const sameAccount = existing.accountHome === options.accountHome
+      const reusable = sameAccount &&
         !existing.closed &&
         existing.state === 'idle' &&
         !existing.pendingUnsolicited &&
@@ -322,7 +326,7 @@ export class ClaudeSessionPool {
       //   全部后台子 agent，而发消息本身并不需要换进程。pitfall #524。
       // 为什么只放过签名：会话不同是另一段对话、进程已坏 / 正忙不能写，那几种仍得换；签名差异只是「新设置
       //   晚点生效」，等这批子 agent 跑完、下一次发送再换进程。
-      const keepForLiveAgents =
+      const keepForLiveAgents = sameAccount &&
         !existing.closed &&
         existing.state === 'idle' &&
         !existing.pendingUnsolicited &&
@@ -375,6 +379,7 @@ export class ClaudeSessionPool {
       key: options.key,
       child,
       signature: options.signature,
+      accountHome: options.accountHome,
       sessionId: options.sessionId?.trim() || null,
       meta: options.meta ?? {},
       state: 'idle',

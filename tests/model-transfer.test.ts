@@ -517,3 +517,20 @@ test('Pi window resolution ignores lookalikes, scoped settings and malformed cat
   await writeFile(config, 'model_context_window = 999999\n')
   assert.equal(await read(), 450000)
 })
+
+test('handoff reads only the parked Claude account when a local session id collides', async () => {
+  const sourceAccountId = 'claude-account-'+crypto.randomUUID()
+  const folder = path.join(tmp,'claude-accounts',sourceAccountId,'projects','workspace')
+  await mkdir(folder,{recursive:true})
+  for (const dir of [folder,projects]) await writeFile(path.join(dir,session+'.jsonl'),JSON.stringify({
+    type:'user',sessionId:session,cwd:workspacePath,message:{role:'user',content:[
+      {type:'tool_result',tool_use_id:'account-test',content:dir===projects?'WRONG-ACCOUNT':'CORRECT-ACCOUNT'},
+    ]},
+  }))
+  const req = requestFor([goal,command('account-test','preview')])
+  const bound = chatRequestSchema.parse({...req,modelTransfer:{...req.modelTransfer,
+    source:{...req.modelTransfer!.source,sourceAccountId}}})
+  const prepared = await prepareModelTransfer(bound,env)
+  assert.ok(prepared?.prompt.includes('CORRECT-ACCOUNT'))
+  assert.ok(!prepared?.prompt.includes('WRONG-ACCOUNT'))
+})

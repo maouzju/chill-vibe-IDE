@@ -829,6 +829,29 @@ describe('planCodexSessionFork', () => {
 })
 
 describe('forkProviderSession', () => {
+  for (const provider of ['claude','gemini'] as const) {
+    it('forks only inside the selected ' + provider + ' account', async () => {
+      const previous = process.env.CHILL_VIBE_DATA_DIR
+      process.env.CHILL_VIBE_DATA_DIR = tmpDir
+      try {
+        const id = provider+'-account-'+crypto.randomUUID()
+        const dir = path.join(tmpDir,provider+'-accounts',id,provider === 'claude' ? 'projects/work' : '.gemini/tmp/work/chats')
+        fs.mkdirSync(dir,{recursive:true})
+        if (provider === 'claude') fs.writeFileSync(path.join(dir,srcClaudeId+'.jsonl'),buildClaudeFixture())
+        else fs.writeFileSync(path.join(dir,'session-test-aaaaaaaa.json'),JSON.stringify({sessionId:srcClaudeId,messages:[
+          {type:'user',content:'第一个问题'},{type:'gemini',content:'回答'},{type:'user',content:'第二个问题'},
+        ]}))
+        const req = forkSessionRequestSchema.parse({ provider, accountId:id, workspacePath:tmpDir,
+          sessionId:srcClaudeId, forkPoint:{content:'第二个问题'} })
+        assert.ok(await forkProviderSession(req))
+        assert.equal(fs.readdirSync(dir).length,2)
+        assert.equal(await forkProviderSession({...req,accountId:provider+'-account-'+crypto.randomUUID()}),null)
+      } finally {
+        if (previous === undefined) delete process.env.CHILL_VIBE_DATA_DIR
+        else process.env.CHILL_VIBE_DATA_DIR = previous
+      }
+    })
+  }
   it('forks and checks completion only under the selected Codex login even for colliding session IDs', async () => {
     const previous = process.env.CHILL_VIBE_DATA_DIR
     process.env.CHILL_VIBE_DATA_DIR = tmpDir

@@ -56,7 +56,7 @@ import {
 import { attachImagesToMessageMeta } from '../shared/chat-attachments'
 import { buildCodexChatRequestOverrides, resolveReplySuggestions, projectChatSettings, projectPreferencesFor } from '../shared/codex-chat-settings'
 import { createCodexAgentStatusSnapshotActivity } from './codex-agent-status-slash'
-import { formatLocalizedDateTime, getLocaleText, getProviderLabel } from '../shared/i18n'
+import { formatLocalizedDateTime, getLocaleText, getProviderLabel, providerAccountCopy } from '../shared/i18n'
 import {
   DEFAULT_CLAUDE_MODEL,
   DEFAULT_CODEX_MODEL,
@@ -181,7 +181,7 @@ import type {
   TopTabName,
   WakeTimerMode,
 } from '../shared/schema'
-import { isCodexAccount, isCliLoginProfile, isCliRoutingEnabledFor, setProviderRouting } from '../shared/schema'
+import { isProviderAccount, selectedAccountId, isCliLoginProfile, isCliRoutingEnabledFor, setProviderRouting } from '../shared/schema'
 import { describeProfileRelayHealth, resolveTurnRelay } from '../shared/relay-health'
 import {
   getProviderFailoverBackupRank,
@@ -495,8 +495,8 @@ import {
 import { withoutRouteSessionSyncCursor } from './route-session-sync'
 import { buildArchiveRecallSnapshot } from './archive-recall'
 import { getOnboardingText, getPanelText, getResilientProxyText, getTopTabText } from './app-panel-text'
-import { CodexAccounts, LinkedCodexAccount, ProviderAccount, type LoginSummaries } from './components/ProviderAccount'
-import { useProviderLogin } from './use-provider-login'
+import { ProviderAccounts, LinkedProviderAccount, ProviderAccount, type LoginSummaries } from './components/ProviderAccount'
+import { useProviderLogin, useNewProviderLogin } from './use-provider-login'
 import { AppButton } from './components/AppButton'
 import { ConfidentCloseNotice } from './components/ConfidentCloseNotice'
 import { playConfidentCloseExit } from './confident-close-exit'
@@ -1082,22 +1082,20 @@ function App() {
     ],
   )
   const panelText = useMemo(() => getPanelText(appState.settings.language), [appState.settings.language])
-  const sessionAccount = (card: Pick<ChatCard, 'provider' | 'profileId'>) => {
-    if (card.provider !== 'codex') return undefined
-    const settings = appStateRef.current.settings
-    const id = card.profileId || (isCliRoutingEnabledFor(settings, 'codex') ? settings.providerProfiles.codex.activeProfileId : undefined)
-    return isCodexAccount(id) ? id : undefined
-  }
-  const codexRouting = isCliRoutingEnabledFor(appState.settings, 'codex')
+  const sessionAccount = (card: Pick<ChatCard, 'provider' | 'profileId'>) =>
+    selectedAccountId(appStateRef.current.settings, card.provider, card.profileId)
+  const claudeAccount = selectedAccountId(appState.settings, 'claude')
+  const codexAccount = selectedAccountId(appState.settings, 'codex')
+  const geminiAccount = selectedAccountId(appState.settings, 'gemini')
   const modelPickerCustomization = useMemo(
     () => ({
       visibility: appState.settings.modelPickerVisibility,
       customModels: appState.settings.modelPickerCustomModels,
       providerProfiles: appState.settings.providerProfiles,
-      codexRouting,
+      defaultAccounts: { claude:claudeAccount, codex:codexAccount, gemini:geminiAccount },
     }),
     [
-      codexRouting,
+      claudeAccount, codexAccount, geminiAccount,
       appState.settings.modelPickerCustomModels,
       appState.settings.modelPickerVisibility,
       appState.settings.providerProfiles,
@@ -3391,7 +3389,7 @@ function App() {
   // 本机 CLI 登录只复用本机接口。独立账号在自己的目录授权，不能在此被重新绑定。
   const addCliLoginProviderProfile = useCallback(
     (provider: Provider) => {
-      const existing = appStateRef.current.settings.providerProfiles[provider].profiles.find(p => isCliLoginProfile(p) && !isCodexAccount(p.id))
+      const existing = appStateRef.current.settings.providerProfiles[provider].profiles.find(p => isCliLoginProfile(p) && !isProviderAccount(p.id))
       const profile = existing ?? {
         id: crypto.randomUUID(),
         name: panelText.cliLoginProfileName,
@@ -3417,19 +3415,23 @@ function App() {
     gemini: useProviderLogin('gemini', showAccounts, appState.settings, addCliLoginProviderProfile),
   }
   const [summaries, setSummaries] = useState<LoginSummaries>({})
-  const [newAccountId, setNewAccountId] = useState(() => 'codex-account-' + crypto.randomUUID())
-  const saveNewCodexAccount = useCallback(() => {
-    const profiles = appStateRef.current.settings.providerProfiles.codex.profiles
+  const saveNewAccount = useCallback((provider: Provider, id: string) => {
+    const settings = appStateRef.current.settings
+    const profiles = settings.providerProfiles[provider].profiles
+    const label = getProviderLabel(settings.language, provider)
     let index = 1
-    while (profiles.some(p => p.name === 'Codex ' + index)) index++
+    while (profiles.some(p => p.name === label + ' ' + index)) index++
     const actions: IdeAction[] = [{
-      type: 'upsertProviderProfile', provider: 'codex',
-      profile: { id: newAccountId, authMode: 'cli-login', name: 'Codex ' + index, apiKey: '', baseUrl: '' },
+      type: 'upsertProviderProfile', provider,
+      profile: { id, authMode: 'cli-login', name: label + ' ' + index, apiKey: '', baseUrl: '' },
     }]
     persistAfterActions(actions, applyActions(actions))
-    setNewAccountId('codex-account-' + crypto.randomUUID())
-  }, [applyActions, newAccountId, persistAfterActions])
-  const newAccount = useProviderLogin('codex', showAccounts, appState.settings, saveNewCodexAccount, newAccountId)
+  }, [applyActions, persistAfterActions])
+  const drafts = {
+    claude: useNewProviderLogin('claude', routingOpen, appState.settings, saveNewAccount),
+    codex: useNewProviderLogin('codex', routingOpen, appState.settings, saveNewAccount),
+    gemini: useNewProviderLogin('gemini', routingOpen, appState.settings, saveNewAccount),
+  }
   const onboardingLogin = accounts[onboardingAccountDraft.provider]
   const onboardingConnecting = onboardingLogin.busy || onboardingLogin.pending
 
@@ -12644,11 +12646,11 @@ function App() {
                     />
                   </label>
 
-                  {isCodexAccount(profile.id) && (
-                    <LinkedCodexAccount setSummaries={setSummaries} settings={appState.settings} accountId={profile.id}
+                  {isProviderAccount(profile.id) && (
+                    <LinkedProviderAccount provider={provider} setSummaries={setSummaries} settings={appState.settings} accountId={profile.id}
                       onActivate={() => {
                         const actions: IdeAction[] = [
-                          { type: 'updateSettings', patch: setProviderRouting(appStateRef.current.settings, 'codex', true) },
+                          { type: 'updateSettings', patch: setProviderRouting(appStateRef.current.settings, provider, true) },
                           { type: 'setActiveProviderProfile', provider, profileId: profile.id },
                         ]
                         persistAfterActions(actions, applyActions(actions))
@@ -12714,7 +12716,7 @@ function App() {
                   </p>
 
                   <div className="settings-actions provider-profile-actions">
-                    {!isCodexAccount(profile.id) && <AppButton
+                    {!isProviderAccount(profile.id) && <AppButton
                       tone={active ? 'primary' : 'ghost'}
                       type="button"
                       disabled={isCliLoginProfile(profile) && !accounts[provider].login?.loggedIn}
@@ -12733,7 +12735,7 @@ function App() {
                     >
                       {active ? panelText.activeProfile : panelText.activateProfile}
                     </AppButton>}
-                    {active || isCodexAccount(profile.id) ? null : (
+                    {active || isProviderAccount(profile.id) ? null : (
                       <label
                         className="provider-profile-failover"
                         data-provider-profile-failover-rank={failoverRank ?? undefined}
@@ -15128,17 +15130,14 @@ function App() {
             {routingSubTab === 'providers' ? (
               <div className="routing-panel-columns is-providers">
                 <div className="settings-group provider-account-group">
-                  <h3 className="settings-group-title">{panelText.accountsTitle}</h3>
-                  <CodexAccounts settings={appState.settings} local={accounts.codex} draft={newAccount}
-                    summaries={summaries} openSetup={openAccountSetup} />
+                  <div className="provider-account-heading">
+                    <h3 className="settings-group-title">{panelText.accountsTitle}</h3>
+                    <span>{providerAccountCopy[appState.settings.language].hint}</span>
+                  </div>
                   <div className="provider-account-list">
-                    {[accounts.claude, accounts.gemini].map(account => (
-                      <ProviderAccount
-                        key={account.provider}
-                        account={account}
-                        language={appState.settings.language}
-                        openSetup={openAccountSetup}
-                      />
+                    {Object.values(accounts).map(account => (
+                      <ProviderAccounts key={account.provider} settings={appState.settings} local={account}
+                        draft={drafts[account.provider]} summaries={summaries} openSetup={openAccountSetup} />
                     ))}
                   </div>
                 </div>

@@ -1,5 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process'
-import { accountHome, useAccountHome } from './codex-accounts.js'
+import { accountHome, useAccountHome } from './provider-accounts.js'
+import { readCachedCliVersion } from './cli-compat-manager.js'
+import { shouldUseGeminiHomeOverlayForVersion } from './gemini-home-overlay.js'
 import { mkdir, readFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -10,6 +12,7 @@ import { providerSchema, type Provider, type ProviderLoginRun, type ProviderLogi
 import { resolveProviderCommandLaunch } from './provider-command-launch.js'
 
 type InspectProviderLoginOptions = {
+  accountId?: string
   codexHome?: string
   claudeHome?: string
   geminiHome?: string
@@ -47,15 +50,27 @@ const loginMode = (provider: Provider, data: unknown): ProviderLoginState['mode'
 }
 
 // Display only. Never treat unverified token claims as proof of identity or send a token to the renderer.
+function maskEmail(email: unknown) {
+  if (typeof email !== 'string' || !/^[^@\s]{1,64}@[a-zA-Z0-9.-]{1,180}$/.test(email)) return
+  const [name, domain] = email.split('@')
+  return name.slice(0, Math.min(2, name.length - 1)) + '***@' + domain
+}
+
+async function localAccountHint(provider: 'claude' | 'gemini', dir: string) {
+  try {
+    const file = provider === 'claude' ? '.claude.json' : 'google_accounts.json'
+    const data = JSON.parse(await readFile(path.join(dir, file), 'utf8'))
+    return maskEmail(provider === 'claude' ? data?.oauthAccount?.emailAddress : data?.active)
+  } catch { return undefined }
+}
+
 function maskedHint(data: unknown) {
   if (!isRecord(data) || !isRecord(data.tokens) || typeof data.tokens.id_token !== 'string') return
   try {
     const payload = data.tokens.id_token.split('.')[1]
     if (!payload) return
     const value = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'))
-    if (typeof value?.email !== 'string' || !/^[^@\s]{1,64}@[a-zA-Z0-9.-]{1,180}$/.test(value.email)) return
-    const [name, domain] = value.email.split('@')
-    return name.slice(0, Math.min(2, name.length - 1)) + '***@' + domain
+    return maskEmail(value?.email)
   } catch { return undefined }
 }
 
@@ -64,11 +79,12 @@ export const inspectProviderLogin = async (
   options: InspectProviderLoginOptions = {},
 ): Promise<ProviderLoginState> => {
   providerSchema.parse(provider)
+  const isolated = accountHome(provider, options.accountId)
   const home = os.homedir()
   const files = {
-    codex: path.join(options.codexHome || process.env.CODEX_HOME?.trim() || path.join(home, '.codex'), 'auth.json'),
-    claude: path.join(options.claudeHome || process.env.CLAUDE_CONFIG_DIR?.trim() || path.join(home, '.claude'), '.credentials.json'),
-    gemini: path.join(options.geminiHome || path.join(process.env.GEMINI_CLI_HOME?.trim() || home, '.gemini'), 'oauth_creds.json'),
+    codex: path.join(isolated || options.codexHome || process.env.CODEX_HOME?.trim() || path.join(home, '.codex'), 'auth.json'),
+    claude: path.join(isolated || options.claudeHome || process.env.CLAUDE_CONFIG_DIR?.trim() || path.join(home, '.claude'), '.credentials.json'),
+    gemini: path.join(options.geminiHome || path.join(isolated || process.env.GEMINI_CLI_HOME?.trim() || home, '.gemini'), 'oauth_creds.json'),
   }
   let accountHint: string | undefined
   let mode: ProviderLoginState['mode']
@@ -76,6 +92,7 @@ export const inspectProviderLogin = async (
     const data: unknown = JSON.parse(await readFile(files[provider], 'utf8'))
     mode = loginMode(provider, data)
     if (mode === 'chatgpt') accountHint = maskedHint(data)
+    if (mode === 'oauth' && provider !== 'codex') accountHint = await localAccountHint(provider, path.dirname(files[provider]))
   } catch (error) {
     mode = (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'none' : 'unknown'
   }
@@ -93,28 +110,32 @@ export const LOGIN_RUN_TTL_MS = 3 * 60_000
 export const isStaleLoginRun = (run: ProviderLoginRun, now: number, ttlMs = LOGIN_RUN_TTL_MS) =>
   run.state === 'running' && Boolean(run.startedAt) && now - Date.parse(run.startedAt!) >= ttlMs
 
-type LoginLaunch = { command: string; args: string[]; env?: NodeJS.ProcessEnv }
-const resolveLoginLaunch = async (provider: Provider, accountId?: string): Promise<LoginLaunch | null> => {
+type LoginLaunch = { cwd?: string; command: string; args: string[]; env?: NodeJS.ProcessEnv }
+const resolveLoginLaunch = async (provider: Provider, accountId?: string): Promise<LoginLaunch | 'unsupported' | null> => {
   const { resolveCommand, resolveCliLoginRuntime } = await import('./providers.js')
   const command = await resolveCommand(provider)
   if (!command) return null
+  // Old Gemini CLIs ignore GEMINI_CLI_HOME and would overwrite the machine login.
+  if (accountId && provider === 'gemini' && !shouldUseGeminiHomeOverlayForVersion(await readCachedCliVersion(command))) {
+    return 'unsupported'
+  }
   const { args, env, claudeSettingsEnv } = resolveCliLoginRuntime(provider, process.env)
+  const home = accountHome(provider, accountId)
+  if (home) {
+    await mkdir(home, { recursive: true, mode: 0o700 })
+    useAccountHome(provider, { env, args }, home)
+  }
   if (provider === 'claude') {
     args.push('--settings', JSON.stringify({ env: claudeSettingsEnv }), 'auth', 'login', '--claudeai')
   } else if (provider === 'codex') {
-    const home = accountHome(provider, accountId)
-    if (home) {
-      await mkdir(home, { recursive: true, mode: 0o700 })
-      useAccountHome({ env, args }, home)
-    }
     args.push('login')
   } else {
     // 在 ACP 协商之前强制 OAuth 会让部分 CLI 先弹手动验证码、把 initialize 当验证码读走。
     // 已有凭据时保留 override：否则 ACP 从其它方式切换时会主动清除旧的 Google 登录。
-    if (!(await inspectProviderLogin(provider)).loggedIn) delete env.GEMINI_CLI_AUTH_OVERRIDE
+    if (!(await inspectProviderLogin(provider, { accountId })).loggedIn) delete env.GEMINI_CLI_AUTH_OVERRIDE
     args.push('--acp')
   }
-  return { ...await resolveProviderCommandLaunch({ command, args }), env }
+  return { ...await resolveProviderCommandLaunch({ command, args }), env, cwd: home }
 }
 
 type Attempt = {
@@ -125,7 +146,7 @@ type Attempt = {
 }
 
 const stopChild = (child?: ChildProcess) => {
-  if (!child || child.exitCode !== null || child.signalCode !== null) return
+  if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return
   // Windows npm shims leave the callback port occupied if only the parent exits.
   if (process.platform === 'win32' && child.pid) {
     spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
@@ -172,7 +193,7 @@ export class ProviderLoginManager {
     accountHome(provider, accountId)
     const existing = this.attempts.get(provider)
     const current = this.getRun(provider, existing?.accountId)
-    // Codex owns one localhost callback port. A different slot cannot attach to that OAuth response.
+    // Each provider owns its login callback. A different slot cannot attach to that OAuth response.
     if (current.state === 'running') return existing?.accountId === accountId ? current : { state: 'error', reason: 'failed' }
 
     this.lastStart = Math.max(Date.now(), this.lastStart + 1)
@@ -187,13 +208,17 @@ export class ProviderLoginManager {
     try {
       const launch = await this.launch(provider, accountId)
       if (attempt.run.state !== 'running') return attempt.run
+      if (launch === 'unsupported') {
+        finish({ state:'error', reason:'unsupported' })
+        return attempt.run
+      }
       if (!launch) {
         finish({ state: 'error', reason: 'missing' })
         return attempt.run
       }
       const acp = provider === 'gemini'
       const child = spawn(launch.command, launch.args, {
-        cwd: os.homedir(), env: launch.env, windowsHide: true,
+        cwd: launch.cwd ?? os.homedir(), env: launch.env, windowsHide: true,
         stdio: [acp ? 'pipe' : 'ignore', 'pipe', 'pipe'],
       })
       attempt.child = child

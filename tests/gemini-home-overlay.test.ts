@@ -23,6 +23,29 @@ describe('gemini home overlay for modern gemini-cli (0.25+ / 0.72+)', () => {
     await rm(tmpDir, { recursive: true, force: true })
   })
 
+  it('keeps separate Gemini logins isolated across simultaneous launches and reauthorization', async () => {
+    const settings = path.join(tmpDir, 'settings.json')
+    await writeFile(settings, '{}')
+    const prepare = async (id: string) => {
+      const env: NodeJS.ProcessEnv = {GEMINI_CLI_HOME:path.join(tmpDir,id),GEMINI_CLI_SYSTEM_SETTINGS_PATH:settings}
+      await applyGeminiModernUserSettingsOverlay(env)
+      return path.join(env.GEMINI_CLI_HOME!,'.gemini','oauth_creds.json')
+    }
+    const file = (id:string) => path.join(tmpDir,id,'.gemini','oauth_creds.json')
+    for (const id of ['a','b']) {
+      await mkdir(path.dirname(file(id)),{recursive:true})
+      await writeFile(file(id),id)
+    }
+    const [a,b] = await Promise.all([prepare('a'),prepare('b')])
+    assert.notEqual(a,b)
+    await rm(file('a'))
+    await writeFile(file('a'),'c')
+    // An update in a still-running old CLI can be newer and exactly the same size.
+    await writeFile(a,'a')
+    assert.equal(await readFile(await prepare('a'),'utf8'),'c')
+    assert.equal(await readFile(b,'utf8'),'b')
+  })
+
   it('activates home overlay only for gemini-cli >= 0.25.0 and keeps 0.24.x on system settings', () => {
     assert.equal(shouldUseGeminiHomeOverlayForVersion('0.24.5'), false)
     assert.equal(shouldUseGeminiHomeOverlayForVersion('0.24.0'), false)

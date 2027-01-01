@@ -7,6 +7,7 @@ import { createInterface } from 'node:readline'
 import { buildSeededPromptBody } from '../shared/chat-request-seeding-copy.js'
 import { getChatMessageAttachments } from '../shared/chat-attachments.js'
 import type { ChatMessage, ChatRequest } from '../shared/schema.js'
+import { accountHome, useAccountHome } from './provider-accounts.js'
 import { getAppDataDir } from './app-paths.js'
 import { inferClaudeWindow } from './claude-context-window.js'
 import { parseClaudeToolResults, type ClaudeToolResult } from './claude-tool-result.js'
@@ -214,9 +215,12 @@ const readEvidence = async (transfer: Transfer, messages: ChatMessage[], request
     const ids = new Set(messages.filter(m=>m.meta?.provider === provider).map(toolId).filter((key): key is string=>!!key))
     if (!ids.size) continue
     try {
-      const results = provider === 'claude' ? await readClaudeEvidence(source,request.workspacePath,ids,env)
-        : provider === 'codex' ? await readCodexEvidence(id,request.workspacePath,ids,env)
-        : await readGeminiEvidence(id,request.workspacePath,ids,env)
+      const sourceEnv = { ...env }
+      const home = accountHome(provider, source.sourceAccountId)
+      if (home) useAccountHome(provider, {env:sourceEnv, args:[]}, home)
+      const results = provider === 'claude' ? await readClaudeEvidence(source,request.workspacePath,ids,sourceEnv)
+        : provider === 'codex' ? await readCodexEvidence(id,request.workspacePath,ids,sourceEnv)
+        : await readGeminiEvidence(id,request.workspacePath,ids,sourceEnv)
       for (const [key, result] of results) evidence.set(provider + ':' + key,result)
     } catch {
       // A missing or concurrently rotating transcript must not discard the other providers' evidence.

@@ -33,9 +33,9 @@ for (const theme of ['dark', 'light'] as const) {
     await page.setViewportSize({ width: 1280, height: 900 })
     await page.goto(appUrl)
     await page.evaluate(() => {
-      window.electronAPI!.providerLoginStatus = async provider => ({
+      window.electronAPI!.providerLoginStatus = async (provider, id) => ({
         login: { provider, supported: true, accountHint: 'me***@example.com', loggedIn: provider === 'codex', mode: provider === 'codex' ? 'chatgpt' : 'none', checkedAt: '', message: '' },
-        run: provider === 'gemini' ? { state: 'running', startedAt: 'mock' } : { state: 'idle' },
+        run: provider === 'gemini' && !id ? { state: 'running', startedAt: 'mock' } : { state: 'idle' },
       })
     })
     await page.locator('#app-tab-routing').click()
@@ -43,6 +43,7 @@ for (const theme of ['dark', 'light'] as const) {
     await expect(group).toContainText('已登录 1 个账号')
     await expect(group.getByRole('button', { name: '启用账号' })).toBeVisible()
     await expect(group.getByRole('button', { name: '取消' })).toBeVisible()
+    await expect(group.getByRole('button', {name:'添加 Gemini 账号'})).toBeDisabled()
     await expect(group).toHaveScreenshot(`official-accounts-${theme}.png`)
     await page.setViewportSize({ width: 560, height: 840 })
     await expect(group).toHaveScreenshot(`official-accounts-narrow-${theme}.png`)
@@ -51,8 +52,8 @@ for (const theme of ['dark', 'light'] as const) {
       window.electronAPI!.providerLoginStatus = async () => { throw Error('offline') }
     })
     await page.locator('#app-tab-routing').click()
-    await expect(group.locator('.codex-count')).toHaveText('无法读取登录状态')
-    await expect(group.locator('.codex-count')).not.toContainText('已登录')
+    await expect(group.locator('[data-account-group=codex] .account-count')).toHaveText('无法读取登录状态')
+    await expect(group.locator('[data-account-group=codex] .account-count')).not.toContainText('已登录')
   })
 
   test(`Pi optional installation in ${theme}`, async ({page}) => {
@@ -13054,7 +13055,7 @@ for (const theme of ['light','dark'] as const) {
     await page.locator('#app-tab-routing').click()
     const add = page.getByRole('button',{name:'添加 Codex 账号'})
     const linked = page.locator('[data-provider-profile-card^="codex-account-"]')
-    const summary = page.locator('.codex-accounts')
+    const summary = page.locator('[data-account-group=codex]')
     await expect(summary).toContainText('已登录 0 个账号')
     await add.click()
     await expect(summary).toContainText('已登录 1 个账号')
@@ -13105,5 +13106,82 @@ for (const theme of ['light','dark'] as const) {
     const body = (await request).postDataJSON()
     expect(body.profileId).toBe(selected)
     expect(body.serviceTier).toBeUndefined()
+  })
+}
+
+for (const theme of ['dark','light'] as const) {
+  test('multiple official accounts by provider ' + theme, async ({page}) => {
+    const state = createMockState()
+    state.settings.theme = theme
+    state.settings.language = 'zh-CN'
+    await mockAppApis(page,{state})
+    await page.setViewportSize({width:1360,height:940})
+    await page.goto(appUrl)
+    await page.evaluate(() => {
+      const api = window.electronAPI!
+      const signed = new Map<string,string>()
+      api.startProviderLogin = async (provider,id) => {
+        if (!id?.startsWith(provider + '-account-')) throw Error('Mismatched provider')
+        signed.set(id,provider)
+        return {state:'running', startedAt:id}
+      }
+      api.providerLoginStatus = async (provider,id) => {
+        const loggedIn = id ? signed.get(id) === provider : provider !== 'gemini'
+        const name = id ? ['wo','pe','te','st'][Array.from(signed.keys()).indexOf(id)] : 'me'
+        return {
+          login:{provider,loggedIn,supported:true,accountHint:name+'***@example.com',mode:loggedIn?'oauth':'none',message:'',checkedAt:''},
+          run:loggedIn && id ? {state:'success',startedAt:id} : {state:'idle'},
+        }
+      }
+      api.readCodexQuota = async id => { if(id) throw Error('Wrong provider'); return [] }
+    })
+    await page.locator('#app-tab-routing').click()
+    const group = page.locator('.provider-account-group')
+    const ids: string[] = []
+    await expect(group.locator('.account-count')).toHaveText(['已登录 1 个账号','已登录 1 个账号','已登录 0 个账号'])
+    for (const [provider,label,local] of [['claude','Claude',1],['gemini','Gemini',0]] as const) {
+      const panel = group.locator('[data-account-group='+provider+']')
+      const add = panel.getByRole('button',{name:'添加 '+label+' 账号'})
+      await expect(panel).toContainText('已登录 '+local+' 个账号')
+      for (const n of [1,2]) {
+        await add.click()
+        await expect(panel).toContainText('已登录 '+(n+local)+' 个账号')
+        await page.mouse.move(0,0)
+      }
+      const cards = page.locator('[data-provider-profile-card^="'+provider+'-account-"]')
+      await expect(cards).toHaveCount(2)
+      await expect(cards.locator('.model-quota-track')).toHaveCount(0)
+      ids.push((await cards.nth(1).getAttribute('data-provider-profile-card'))!)
+      await panel.getByRole('button',{name:'管理'}).nth(1).click()
+      await expect(cards.nth(1).locator('input').first()).toBeFocused()
+      await cards.nth(1).getByRole('button',{name:'设为全局'}).click()
+      await expect(panel).toContainText('全局默认')
+    }
+    await page.mouse.move(0,0)
+    await expect(group).toHaveScreenshot('multi-accounts-'+theme+'.png')
+    await page.setViewportSize({width:520,height:1050})
+    await expect(group).toHaveScreenshot('multi-accounts-narrow-'+theme+'.png')
+    await page.setViewportSize({width:1360,height:940})
+    const first = page.locator('[data-provider-profile-card^="claude-account-"]').first()
+    await first.locator('input').first().fill('工作账号')
+    const claude = group.locator('[data-account-group=claude]')
+    await expect(claude).toContainText('工作账号')
+    await first.getByRole('button',{name:'移除'}).click()
+    await expect(claude).not.toContainText('工作账号')
+    await expect(claude).toContainText('已登录 2 个账号')
+    await expect(group.locator('[data-account-group=gemini]')).toContainText('已登录 2 个账号')
+    await page.locator('#app-tab-ambience').click()
+    await page.getByRole('button',{name:/项目设置 · 计划任务/}).first().click()
+    for (const [i,name] of ['Claude','Gemini'].entries()) {
+      const choice = page.locator('.project-schedules').getByLabel(name+' 默认接口')
+      await choice.selectOption(ids[i]!)
+      await expect(choice).toHaveValue(ids[i]!)
+    }
+    await page.keyboard.press('Escape')
+    await page.reload()
+    await page.getByRole('button',{name:/项目设置 · 计划任务/}).first().click()
+    for (const [i,name] of ['Claude','Gemini'].entries()) {
+      await expect(page.locator('.project-schedules').getByLabel(name+' 默认接口')).toHaveValue(ids[i]!)
+    }
   })
 }

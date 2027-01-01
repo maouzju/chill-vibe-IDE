@@ -1,4 +1,4 @@
-import { accountHome } from './codex-accounts.js'
+import { accountHome } from './provider-accounts.js'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -734,9 +734,10 @@ const listSubdirectories = (dirPath: string) => {
 // Locate `<sessionId>.jsonl` by scanning project dirs instead of deriving the
 // cwd slug: slug rules have drifted between CLI versions and a scan can never
 // pick the wrong directory for an exact session-id filename.
-export const findClaudeSessionFile = (sessionId: string) => {
-  for (const homeDir of resolveHomeDirs()) {
-    const projectsDir = path.join(homeDir, '.claude', 'projects')
+export const findClaudeSessionFile = (sessionId: string, configDir?: string) => {
+  const roots = configDir ? [configDir] : resolveHomeDirs().map(home => path.join(home, '.claude'))
+  for (const root of roots) {
+    const projectsDir = path.join(root, 'projects')
     for (const projectDir of listSubdirectories(projectsDir)) {
       const candidate = path.join(projectDir, `${sessionId}.jsonl`)
       if (fs.existsSync(candidate)) {
@@ -773,7 +774,7 @@ export const findCodexRolloutFile = (sessionId: string, codexHome?: string) => {
   return null
 }
 
-export const findGeminiSessionFile = (sessionId: string) => {
+export const findGeminiSessionFile = (sessionId: string, accountDir?: string) => {
   const trimmed = sessionId.trim()
   if (trimmed.length < 8) {
     return null
@@ -782,7 +783,7 @@ export const findGeminiSessionFile = (sessionId: string) => {
   const jsonSuffix = `-${shortId}.json`
   const jsonlSuffix = `-${shortId}.jsonl`
   const geminiHome = resolveConfiguredPath(process.env.GEMINI_CLI_HOME)
-  const homeDirs = geminiHome ? [geminiHome, ...resolveHomeDirs()] : resolveHomeDirs()
+  const homeDirs = accountDir ? [accountDir] : geminiHome ? [geminiHome, ...resolveHomeDirs()] : resolveHomeDirs()
   let best: { filePath: string; mtimeMs: number } | null = null
 
   for (const homeDir of homeDirs) {
@@ -851,7 +852,7 @@ export const forkProviderSession = async (
 
     if (options.provider === 'claude') {
       const sourcePath = (dependencies.findClaudeSessionFile ?? findClaudeSessionFile)(
-        options.sessionId,
+        options.sessionId, accountHome(options.provider, options.accountId),
       )
       if (!sourcePath) {
         return null
@@ -873,7 +874,7 @@ export const forkProviderSession = async (
 
     if (options.provider === 'gemini') {
       const sourcePath = (dependencies.findGeminiSessionFile ?? findGeminiSessionFile)(
-        options.sessionId,
+        options.sessionId, accountHome(options.provider, options.accountId),
       )
       if (!sourcePath) {
         return null

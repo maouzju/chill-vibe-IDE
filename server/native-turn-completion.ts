@@ -1,7 +1,7 @@
 import fs from 'fs'
 import { piAnswerEnded, piSessionFile } from './pi-sessions.js'
 
-import { accountHome } from './codex-accounts.js'
+import { accountHome } from './provider-accounts.js'
 import { findClaudeSessionFile, findCodexRolloutFile } from './session-fork.js'
 
 // Fact-check for stream recovery: before auto-resuming a "recoverable" Claude
@@ -289,7 +289,7 @@ export const getNativeTurnCompletion = async (
     return file ? readNativeSessionTailVerdict(file, classifyPiTail, {}).catch(() => 'unknown' as const) : 'unknown'
   }
   return provider === 'claude'
-    ? getClaudeNativeTurnCompletion(sessionId)
+    ? getClaudeNativeTurnCompletion(sessionId, id => findClaudeSessionFile(id, accountHome('claude', accountId)))
     : provider === 'codex'
       ? getCodexNativeTurnCompletion(sessionId, id => findCodexRolloutFile(id, accountHome('codex', accountId)))
       : 'unknown'

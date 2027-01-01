@@ -1,4 +1,4 @@
-import { codexAccountCopy, engineText } from '../shared/i18n.js'
+import { providerAccountCopy, engineText } from '../shared/i18n.js'
 import type { ChildProcess } from 'node:child_process'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -26,9 +26,9 @@ import {
   getProviderLabel,
   normalizeLanguage,
 } from '../shared/i18n.js'
-import { accountHome, useAccountHome } from './codex-accounts.js'
+import { accountHome, useAccountHome } from './provider-accounts.js'
 import { inspectProviderLogin } from './provider-login.js'
-import { isCodexAccount } from '../shared/schema.js'
+import { isProviderAccount } from '../shared/schema.js'
 import {
   createDefaultSettings,
   getActiveProviderProfile,
@@ -144,7 +144,7 @@ import {
 import { readStringPreserveWhitespace } from './provider-stream-text.js'
 import { findCodexRolloutFile } from './session-fork.js'
 import { getCodexNativeTurnCompletion } from './native-turn-completion.js'
-import { forkClaudeFailedContinuation } from './session-fork.js'
+import { findClaudeSessionFile, forkClaudeFailedContinuation } from './session-fork.js'
 import { createCodexSilenceTimer, isCodexGenerationProgress, observeCodexTurn } from './codex-silence.js'
 import {
   countSensitiveWordsInClaudeSession,
@@ -306,6 +306,7 @@ class PiMembershipError extends Error {
 }
 
 export type ProviderRuntime = {
+  accountId?: string
   piRoute?: {
     api: 'openai-codex-responses'
     baseUrl: 'https://chatgpt.com/backend-api'
@@ -921,10 +922,14 @@ class AccountUnavailable extends Error {}
 
 async function membershipRuntime(provider: Provider, env: NodeJS.ProcessEnv, id?: string) {
   const runtime = resolveCliLoginRuntime(provider, env)
-  if (!isCodexAccount(id)) return runtime
+  if (!isProviderAccount(id)) return runtime
+  // Invalid saved IDs must fail closed even for a global selection without a card pin.
+  const status = await inspectProviderLogin(provider, { accountId: id }).catch(() => null)
+  if (!status?.loggedIn) throw new AccountUnavailable()
   const home = accountHome(provider, id)
-  if (!home || !(await inspectProviderLogin(provider, { codexHome: home })).loggedIn) throw new AccountUnavailable()
-  useAccountHome(runtime, home)
+  if (!home) throw new AccountUnavailable()
+  runtime.accountId = id
+  useAccountHome(provider, runtime, home)
   return runtime
 }
 
@@ -996,7 +1001,7 @@ const resolveProviderRuntimeCore = async (
     const cardPinnedProfile = localEntry
       ? undefined
       : resolvePinned(settings, provider, options.profileId)
-    if (!localEntry && isCodexAccount(options.profileId) && !isCliLoginProfile(cardPinnedProfile)) throw new AccountUnavailable()
+    if (!localEntry && isProviderAccount(options.profileId) && !isCliLoginProfile(cardPinnedProfile)) throw new AccountUnavailable()
     if (options.requireProfile && !cardPinnedProfile) throw new Error('Unavailable profile')
     const candidateBoundProfile = localEntry
       ? undefined
@@ -1061,6 +1066,7 @@ const resolveProviderRuntimeCore = async (
     if (provider === 'claude' && options.model) await applyClaudeWindowEnv(baseEnv, options.model, activeProfile)
 
     const membership = boundProfile ?? getActiveProviderProfile(settings, provider)
+    if (!localEntry && isProviderAccount(membership?.id) && !isCliLoginProfile(membership)) throw new AccountUnavailable()
     if (!localEntry && isCliLoginProfile(membership)) {
       return { ...timing, ...await membershipRuntime(provider, baseEnv, membership?.id) }
     }
@@ -1197,8 +1203,8 @@ const resolveProviderRuntimeCore = async (
       },
     }
   } catch (error) {
-    if (error instanceof AccountUnavailable || isCodexAccount(options.profileId)) throw new AccountUnavailable()
     if (error instanceof PiMembershipError) throw error
+    if (error instanceof AccountUnavailable || isProviderAccount(options.profileId)) throw new AccountUnavailable()
     // A profile may disappear between batch validation and CLI startup. Ordinary
     // cards can follow the default; an explicitly routed job must not bill it.
     if (options.agentEngine) throw new Error('Invalid Pi profile or local model.')
@@ -4237,7 +4243,8 @@ const launchProviderCore = async (
     })
   } catch (error) {
     if (error instanceof AccountUnavailable) {
-      sink.onError(codexAccountCopy[language === 'en' ? 'en' : 'zh-CN'].unavailable, 'switch-config', { recoverable: false })
+      const lang = language === 'en' ? 'en' : 'zh-CN'
+      sink.onError(providerAccountCopy[lang].unavailable(getProviderLabel(lang, currentRequest.provider)), 'switch-config', { recoverable: false })
       return null
     }
     if (!currentRequest.agentEngine) throw error
@@ -5239,7 +5246,7 @@ const launchClaudeRun = async (
       !attachmentPaths.length && !request.attachments.length && !request.origin) {
     const source = request.sessionId
     const canReplace = () => !pool || !cardId || pool.canReplaceFailedSession(cardId, source)
-    const copy = canReplace() ? await forkClaudeFailedContinuation(source) : null
+    const copy = canReplace() ? await forkClaudeFailedContinuation(source, id => findClaudeSessionFile(id, runtime.env.CLAUDE_CONFIG_DIR)) : null
     if (copy && canReplace()) {
       request = { ...request, sessionId: copy }
       void writeServerLog('INFO', '[claude-recovery] copied native progress before failed continuations', {
@@ -5344,8 +5351,12 @@ const launchGeminiRun = async (
   const geminiCommandPath = await resolveCommand('gemini').catch(() => null)
   const geminiCliVersion = geminiCommandPath ? await readCachedCliVersion(geminiCommandPath).catch(() => null) : null
   const useModernGeminiOverlay = shouldUseGeminiHomeOverlayForVersion(geminiCliVersion)
+  if (runtime.accountId && !useModernGeminiOverlay) {
+    sink.onError(language === 'en' ? 'Update Gemini CLI to use separate accounts.' : '请更新 Gemini CLI 后再使用独立账号。', 'switch-config', { recoverable: false })
+    return null
+  }
   if (useModernGeminiOverlay) {
-    await applyGeminiModernUserSettingsOverlay(safetyRuntime.env).catch((error: unknown) => {
+    await applyGeminiModernUserSettingsOverlay(safetyRuntime.env, { isolatedAccount: Boolean(runtime.accountId) }).catch((error: unknown) => {
       console.warn(`[gemini-home-overlay] skipped: ${error instanceof Error ? error.message : String(error)}`)
     })
   }
@@ -5562,7 +5573,7 @@ const launchClaudeSingleShotRun = async (
       return false
     }
     if (currentRequest.sessionId) {
-      await repairClaudeSessionForResume(currentRequest.sessionId)
+      await repairClaudeSessionForResume(currentRequest.sessionId, id => findClaudeSessionFile(id, runtime.env.CLAUDE_CONFIG_DIR))
     }
 
     const child = await spawnProvider(
@@ -5861,6 +5872,7 @@ const launchClaudeKeepaliveRun = async (
 
     const acquired = await pool.acquireForTurn({
       key: cardId,
+      accountHome: runtime.env.CLAUDE_CONFIG_DIR,
       signature,
       sessionId: currentRequest.sessionId,
       spawn: async () => {
@@ -5882,7 +5894,7 @@ const launchClaudeKeepaliveRun = async (
 
         // 进程池只在这里新起进程；复用的常驻进程不重读存档，不需要修。
         if (currentRequest.sessionId) {
-          await repairClaudeSessionForResume(currentRequest.sessionId)
+          await repairClaudeSessionForResume(currentRequest.sessionId, id => findClaudeSessionFile(id, runtime.env.CLAUDE_CONFIG_DIR))
         }
         const spawned = await spawnProvider(
           currentRequest.provider,

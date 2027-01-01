@@ -273,7 +273,7 @@ const ensureSharedFile = async (sourcePath: string, targetPath: string) => {
 
 export const applyGeminiModernUserSettingsOverlay = async (
   env: NodeJS.ProcessEnv,
-  options: { realHomeDir?: string } = {},
+  options: { realHomeDir?: string; isolatedAccount?: boolean } = {},
 ) => {
   const derivedSettingsPath = env.GEMINI_CLI_SYSTEM_SETTINGS_PATH?.trim()
   if (!derivedSettingsPath) {
@@ -294,9 +294,13 @@ export const applyGeminiModernUserSettingsOverlay = async (
 
   const merged = mergeGeminiOverlayIntoUserSettings(userSettings, derivedSettings)
   const content = `${JSON.stringify(merged, null, 2)}\n`
-  const digest = crypto.createHash('sha256').update(`${realHomeDir}\n${content}`).digest('hex').slice(0, 16)
+  // An older CLI can refresh its old hard link after reauthorization. Size and mtime
+  // cannot tell the two logins apart. Scope overlays to the auth file identity.
+  const auth = await stat(path.join(realGeminiDir, 'oauth_creds.json'), { bigint: true }).catch(() => null)
+  const identity = auth ? [auth.dev, auth.ino, auth.birthtimeNs].join(':') : ''
+  const digest = crypto.createHash('sha256').update([realHomeDir, identity, content].join('\n')).digest('hex').slice(0, 16)
 
-  const overlayHome = path.join(getAppDataDir(), 'gemini-home-overlay', digest)
+  const overlayHome = path.join(options.isolatedAccount ? realHomeDir : getAppDataDir(), 'gemini-home-overlay', digest)
   const overlayGeminiDir = path.join(overlayHome, '.gemini')
   await mkdir(overlayGeminiDir, { recursive: true })
 

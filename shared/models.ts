@@ -795,7 +795,7 @@ export type ModelPickerCustomization = {
   // 不参与选项构建，只是顺路把供应商配置送到卡片的模型下拉里做「这个会话的接口」分组
   // （docs/specs/per-card-provider-profile），省得再穿四层 props。
   providerProfiles?: ProviderProfiles
-  codexRouting?: boolean
+  defaultAccounts?: Partial<Record<Provider, string | undefined>>
 }
 
 export const getModelPickerOptionKey = (option: Pick<ModelOption, 'provider' | 'model'>) =>

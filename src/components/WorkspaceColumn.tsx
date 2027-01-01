@@ -1,4 +1,4 @@
-import { archiveCopy } from '../../shared/i18n'
+import { archiveCopy, projectSettingsCopy } from '../../shared/i18n'
 import type { ModelPickerCustomization } from '../../shared/models'
 import {
   memo,
@@ -1104,7 +1104,7 @@ const WorkspaceColumnView = ({
               ) : null}
               {onProjectSchedules && column.workspacePath.trim() && (
                 <IconButton
-                  label={language === 'zh-CN' ? '项目设置 · 计划任务与默认接口' : 'Project settings · Scheduled tasks and default profiles'}
+                  label={projectSettingsCopy[language].open}
                   className="column-secondary-action"
                   onClick={onProjectSchedules}
                 >

@@ -2776,7 +2776,7 @@ function App() {
     return (
       <div className="settings-hover-detail" data-reflection-settings="">
         <div className="settings-actions" role="group" aria-label={copy.label} aria-describedby="reflection-note">
-          <strong>{language === 'zh-CN' ? '发送方式' : 'Send mode'}</strong>
+          <strong>{copy.sendMode}</strong>
           {([false, 'manual', true] as const).map((mode, index) => (
             <button
               key={String(mode)}

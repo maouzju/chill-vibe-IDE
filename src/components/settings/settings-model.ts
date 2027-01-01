@@ -1,4 +1,4 @@
-import { archiveCopy, reflectionCopy } from '../../../shared/i18n'
+import { archiveCopy, autoUrgeSettingsCopy, reflectionCopy } from '../../../shared/i18n'
 import { cliCompatBehindRecommended, cliCompatNeedsAction, type CliCompatStatus } from '../../../shared/cli-compat'
 import {
   isCliLoginProfile,
@@ -244,8 +244,8 @@ export const settingsItemCatalog: readonly SettingsItemMeta[] = [
     id: 'auto-urge',
     category: 'automation',
     tier: 'basic',
-    label: { 'zh-CN': '自动鞭策', en: 'Auto urge' },
-    hint: hint('任务没完成时，按条件提醒 AI 继续。', 'Prompt the agent to continue until the task is complete.'),
+    label: autoUrgeSettingsCopy.label,
+    hint: autoUrgeSettingsCopy.hint,
     keywords: ['harness', 'urge', '鞭策', '催', 'continue', 'auto'],
   },
   {

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { getModelOptions, isToolCardModel } from '../shared/models.ts'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -47,4 +48,29 @@ test('Codex defaults start and resume to the exact account model maximum unless 
   assert.deepEqual(await resolve(null), [undefined, undefined])
   await writeFile(cache, JSON.stringify({ models: [{ slug: model, context_window: 200 }] }))
   assert.deepEqual(await resolve({}), [undefined, undefined])
+})
+
+test('all Codex families including configured and CLI defaults use their own cap', async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'cv-families-'))
+  t.after(() => rm(home, { recursive: true, force: true }))
+  const ids = getModelOptions('codex').map(o => o.model).filter(id => id && !isToolCardModel(id))
+  const models = [...ids, 'future-model'].map((slug, i) => ({ slug, max_context_window: 300000 + i * 10000 }))
+  await writeFile(path.join(home, 'models_cache.json'), JSON.stringify({ models }))
+  const resolve = async (model: string, configured?: string, available = true) => {
+    const prepare = await prepareCodexInstructions(
+      { model, workspacePath: home } as ChatRequest, '', async method => {
+        if (method === 'config/read') return { config: { model: configured } }
+        if (!available) throw new Error('list unavailable')
+        return { data: [{ model: ids[0], isDefault: false }, { model: 'future-model', isDefault: true }] }
+      }, async () => undefined, { CODEX_HOME: home }, () => {},
+    )
+    const { start, resume } = prepare('host')
+    return [start.config?.model_context_window, resume.config?.model_context_window]
+  }
+  for (const { slug, max_context_window: max } of models) {
+    assert.deepEqual(await resolve(slug, 'future-model'), [max, max], slug)
+    assert.deepEqual(await resolve('', slug), [max, max], slug)
+  }
+  assert.deepEqual(await resolve(''), Array(2).fill(models.at(-1)?.max_context_window))
+  assert.deepEqual(await resolve('', undefined, false), [undefined, undefined])
 })

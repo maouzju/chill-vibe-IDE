@@ -13303,3 +13303,36 @@ for (const theme of ['dark','light'] as const) {
     }
   })
 }
+
+for (const theme of ['dark', 'light'] as const) {
+  test('standalone lightweight Read stays one line before its file details open in ' + theme, async ({ page }) => {
+    const state = createMockState()
+    state.settings.theme = theme
+    const createdAt = new Date().toISOString()
+    const filename = 'very-long-file-name-'.repeat(6) + 'example.txt'
+    state.columns[0].cards[0].messages = [
+      { id: 'inline-read', role: 'assistant', content: '', createdAt, meta: {
+        kind: 'tool', provider: 'codex', structuredData: JSON.stringify({
+          itemId: 'inline-read', inline: true, toolName: 'Read', status: 'completed',
+          summary: '读取 ' + filename, toolInput: { file_path: 'docs/' + filename },
+        }),
+      } },
+      { id: 'inline-answer', role: 'assistant', content: 'Done', createdAt },
+    ]
+    await mockAppApis(page, { state })
+    await page.setViewportSize({ width: 480, height: 600 })
+    await page.goto(appUrl)
+    const group = page.locator('.structured-command-group').first()
+    const row = group.locator('.structured-command-inline-row')
+    await expect(row).toHaveAttribute('aria-expanded', 'false')
+    await expect(group.locator('.structured-group-header')).toHaveCount(0)
+    for (const part of ['.structured-command-label', '.structured-command-text']) {
+      const lines = await row.locator(part).evaluate(node => node.clientHeight / parseFloat(getComputedStyle(node).lineHeight))
+      expect(lines).toBeLessThan(1.1)
+    }
+    await expect(group).toHaveScreenshot('lightweight-single-read-' + theme + '.png', { animations: 'disabled' })
+    await row.press('Space')
+    await expect(row).toHaveAttribute('aria-expanded', 'true')
+    await expect(group.locator('.structured-tool-details')).toContainText(filename)
+  })
+}

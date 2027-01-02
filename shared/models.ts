@@ -707,9 +707,31 @@ export const parseLocalModelToken = (model?: string | null): string | null => {
 
 export const isLocalModelToken = (model?: string | null) => parseLocalModelToken(model) !== null
 
-export const usesLightCli = (model: string, entries: LocalModelEntry[]) => {
+// 中转站寄存键：只放签名的短哈希，不把 baseUrl / apiKey 写进卡片（卡片会进历史、远程监工、导出）。
+export const hashRoutingSignature = (signature: string) => {
+  let hash = 0x811c9dc5
+  for (let index = 0; index < signature.length; index += 1) {
+    hash ^= signature.charCodeAt(index)
+    hash = Math.imul(hash, 0x01000193)
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0')
+}
+
+const lightEntry = (model: string, entries: LocalModelEntry[]) => {
   const id = parseLocalModelToken(model)
-  return id !== null && entries.find(entry => entry.id === id)?.harness === 'light'
+  const entry = id === null ? undefined : entries.find(item => item.id === id)
+  return entry?.harness === 'light' ? entry : undefined
+}
+
+export const usesLightCli = (model: string, entries: LocalModelEntry[]) => Boolean(lightEntry(model, entries))
+
+// Editing a local model keeps its picker ID. Only the same endpoint, model and
+// budget can reuse a reading. A cosmetic rename doesn't invalidate it.
+export const lightUsageKey = (model: string, entries: LocalModelEntry[]) => {
+  const entry = lightEntry(model, entries)
+  if (!entry) return undefined
+  const signature = JSON.stringify([entry.model.trim(), entry.baseUrl.trim(), entry.contextSize])
+  return model + ':' + hashRoutingSignature(signature)
 }
 
 export const localModelProvider = (entry: LocalModelEntry) => entry.harness === 'light' ? 'codex' : entry.harness

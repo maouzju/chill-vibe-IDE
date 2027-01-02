@@ -7,17 +7,18 @@ import { fileURLToPath } from 'node:url'
 import type { AppLanguage, ChatRequest, LocalModelEntry, StreamToolActivity } from '../shared/schema.js'
 import type { StreamSink } from './providers.js'
 
+const inputFields = new Map([
+  ['read', ['Read', 'file_path']], ['find', ['Glob', 'pattern']],
+  ['web_read', ['WebFetch', 'url']], ['web_search', ['WebSearch', 'query']],
+])
+
 function toolActivity(language: AppLanguage, { name, arg, failed }: {
   name: string; arg: string; failed: boolean
 }): StreamToolActivity {
   const en = language === 'en'
-  const activity = { itemId: randomUUID(), kind: 'tool', status: 'completed' } as const
-  const tools = new Map([
-    ['read', ['Read', 'file_path']], ['find', ['Glob', 'pattern']],
-    ['web_read', ['WebFetch', 'url']], ['web_search', ['WebSearch', 'query']],
-  ])
-  const [toolName, key] = tools.get(name) ?? []
-  if (failed) return { ...activity, toolName: toolName ?? (name === 'list' ? 'List' : 'Tool'),
+  const activity = { itemId: randomUUID(), kind: 'tool', status: 'completed', inline: true } as const
+  const [toolName, key] = inputFields.get(name) ?? []
+  if (failed) return { ...activity, status: 'failed', toolName: toolName ?? (name === 'list' ? 'List' : 'Tool'),
     summary: en ? 'Tool call failed' : '调用失败' }
   if (toolName && key) {
     const input = { [key]: arg }
@@ -51,8 +52,7 @@ export function launchLightCli(command: string, entry: LocalModelEntry, request:
     try {
       const event = JSON.parse(line)
       if (event.tool) sink.onActivity(toolActivity(request.language, event.tool))
-      if (event.log) sink.onActivity({ itemId: randomUUID(), kind: 'tool', status: 'completed',
-        toolName: en ? 'Lightweight' : '轻量驱动', summary: event.log })
+      if (event.log) sink.onLog(event.log)
       if (event.error) fail(event.error)
       if (event.delta) sink.onDelta(event.delta)
       if (event.usage) sink.onContextUsage?.(event.usage)

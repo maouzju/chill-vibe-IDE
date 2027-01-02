@@ -378,6 +378,13 @@ const MessageBubbleView = ({
       </div>
     )
   }
+  if (message.meta?.kind === 'log' && message.meta.driver === 'light') {
+    return (
+      <div ref={entryRef} className="message-entry message-entry-system" data-renderable-id={message.id}>
+        <div className="message-driver-note" role="note">{message.content}</div>
+      </div>
+    )
+  }
   const runDurationMs = readRunDurationMs(message)
   if (runDurationMs !== null) {
     // 这一轮有额外消耗（回合收尾记在同一条消息的 meta 上）就在耗时后面追加一小段，悬停看完整说明；

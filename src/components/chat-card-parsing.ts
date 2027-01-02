@@ -11,6 +11,7 @@ import {
   type StreamAgentToolCallStatus,
   type StreamEditedFile,
   type StreamTodoItem,
+  type StreamToolActivity,
 } from '../../shared/schema'
 import { stripClaudeProtocolTail } from '../../shared/claude-protocol-markers'
 import { findMarkdownBlocks, findMarkdownCodeRanges, trimMarkdownProse } from '../../shared/markdown-code-ranges'
@@ -30,13 +31,7 @@ export type StructuredReasoningMessage = {
   text: string
 }
 
-export type StructuredToolMessage = {
-  itemId: string
-  status: 'completed'
-  toolName: string
-  summary: string
-  toolInput?: Record<string, string>
-}
+export type StructuredToolMessage = Omit<StreamToolActivity, 'kind'>
 
 export type StructuredEditedFile = StreamEditedFile
 
@@ -238,7 +233,8 @@ export const parseStructuredToolMessage = (message: ChatMessage): StructuredTool
 
   return {
     itemId,
-    status: 'completed',
+    status: payload.status === 'failed' ? 'failed' : 'completed',
+    ...(payload.inline === true && { inline: true }),
     toolName,
     summary,
     toolInput: toolInput && Object.keys(toolInput).length > 0 ? toolInput : undefined,
@@ -1394,7 +1390,7 @@ function legacyLightTool(message: ChatMessage): StructuredToolGroupItem | null {
   }
   if (!Object.hasOwn(names, name)) return null
   const [toolName, zh, en] = names[name]!
-  return { kind: 'tool', message, data: { itemId: message.id, status: 'completed', toolName,
+  return { kind: 'tool', message, data: { itemId: message.id, status: 'completed', inline: true, toolName,
     summary: copy === localLightText.zh ? zh : en } }
 }
 

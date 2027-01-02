@@ -77,6 +77,7 @@ test('auto sends capacity only to usage and emits native Read with a path, never
   const tool = stream.activities[0]
   assert.ok(tool?.kind === 'tool')
   assert.equal(tool.toolName, 'Read')
+  assert.equal(tool.inline, true)
   assert.match(tool.summary, /读取 package.json/)
   assert.deepEqual(tool.toolInput, { file_path: 'package.json' })
   assert.doesNotMatch(JSON.stringify(tool), /chill-vibe-ide|第 129 行/)
@@ -90,6 +91,7 @@ test('failed reads and compaction never publish file contents or summaries as to
   }, { language: 'zh-CN' })
   assert.equal((await stream.done).reason, 'end_turn')
   assert.match(JSON.stringify(stream.activities[0] ?? {}), /失败/)
+  assert.equal(stream.activities[0]?.status, 'failed')
   assert.equal(new Set(stream.activities.map(a => a.itemId)).size, 2)
   assert.doesNotMatch(JSON.stringify(stream.activities), /private text|forbidden/)
 })
@@ -205,6 +207,8 @@ test('retries only explicitly rejected options and keeps disabled thinking when 
   assert.equal(stream.bodies.length, 4)
   assert.equal(stream.bodies.at(-1)?.reasoning_effort, 'none')
   assert.equal(stream.deltas.join(''), 'ok')
+  assert.deepEqual(stream.activities, [], 'compatibility notices must not count as tool calls')
+  assert.ok(stream.logs.length)
 })
 
 test('truncated output is identified, broken streams never report success', async t => {

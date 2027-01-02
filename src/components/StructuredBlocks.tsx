@@ -460,10 +460,11 @@ export const StructuredToolCard = ({
   const hasDetails = details.length > 0
 
   return (
-    <section className="structured-tool-card">
+    <section className={`structured-tool-card${data.inline ? ' is-inline' : ''}${data.status === 'failed' ? ' is-failed' : ''}`}>
       <div
         className={`structured-command-inline-row${hasDetails ? '' : ' no-expand'}`}
         role={hasDetails ? 'button' : undefined}
+        aria-expanded={hasDetails ? !collapsed : undefined}
         tabIndex={hasDetails ? 0 : undefined}
         onClick={hasDetails ? () => setCollapsed(!collapsed) : undefined}
         onKeyDown={hasDetails ? (e) => {
@@ -475,7 +476,7 @@ export const StructuredToolCard = ({
       >
         <div className="structured-command-main">
           <strong className="structured-command-label">{visibleToolName}</strong>
-          <span className="structured-command-text">{summary}</span>
+          <span className="structured-command-text" title={data.inline ? summary : undefined}>{summary}</span>
         </div>
         {hasDetails ? (
           <span className={`structured-tool-chevron${collapsed ? '' : ' is-open'}`} aria-hidden="true">&#x25B8;</span>
@@ -726,9 +727,11 @@ const StructuredToolGroupCardView = ({
 }) => {
   // 普通命令在流式尾部强制展开，子智能体已有实时面板，历史仅在用户点击时展开。
   const isAgentGroup = items[0]?.kind === 'agents'
-  const hasFailure = isAgentGroup && items.some(item => item.kind === 'agents' && isFailedAgentCall(item.data))
+  const singleRow = items.length === 1 && items[0]?.kind === 'tool' && items[0].data.inline
+  const hasFailure = items.some(item => item.kind === 'agents' ? isFailedAgentCall(item.data)
+    : item.kind === 'tool' && item.data.status === 'failed')
   const [showAgents, setShowAgents] = useState(false)
-  const collapsed = isAgentGroup ? !showAgents : groupCollapsed
+  const collapsed = isAgentGroup ? !showAgents : !singleRow && groupCollapsed
   const onToggle = isAgentGroup ? () => setShowAgents(open => !open) : toggleGroup
   const summary = buildToolGroupSummary(items, language)
   const labels = getStructuredLabels(language)
@@ -739,7 +742,7 @@ const StructuredToolGroupCardView = ({
   )
   const nextRevealCount = Math.min(structuredToolGroupRevealBatchCount, hiddenItemCount)
 
-  const header = (
+  const header = singleRow ? null : (
     <div className="structured-group-header">
       <div
         className={`structured-group-summary-row${isAgentGroup ? ' is-agents' : ''}${hasFailure ? ' is-failed' : ''}`}

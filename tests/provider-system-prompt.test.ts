@@ -1239,7 +1239,9 @@ test('explicit cross-provider skill invocation is not repeated in system instruc
         : ''
 
     assert.ok(promptText.includes(skillPath))
-    assert.match(promptText, /Use \$agent-reach at /)
+    assert.match(promptText, /Use agent-reach at /)
+    assert.doesNotMatch(promptText, /\$agent-reach/)
+    assert.equal(promptText.split('name: agent-reach').length, 2)
     assert.doesNotMatch(developerInstructions, /agent-reach \(claude\)/)
     assert.ok(!developerInstructions.includes(skillPath))
   } finally {
@@ -1354,7 +1356,9 @@ test('codex skill slash prompts expand to an explicit SKILL.md instruction befor
         ? String((input[0] as { text?: unknown }).text ?? '')
         : ''
 
-    assert.match(promptText, /Use \$agent-reach at /)
+    assert.match(promptText, /Use agent-reach at /)
+    assert.doesNotMatch(promptText, /\$agent-reach/)
+    assert.equal(promptText.split('name: agent-reach').length, 2)
     assert.ok(promptText.includes(skillPath), `expected prompt to include ${skillPath}, got ${promptText}`)
     assert.match(promptText, /Search the web and supported platforms/)
     assert.match(promptText, /Find the latest project docs\./)

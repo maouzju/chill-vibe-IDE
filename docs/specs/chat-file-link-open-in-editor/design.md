@@ -88,6 +88,8 @@ Electron 主窗口同时兜底拦截 renderer 的 `window.open` / `target=_blank
 
 相对 HTML 路径走文件编辑器同一套工作区和代理目录边界。主进程确认真实目标后，从同一个目标构造浏览器 URL。锚点只从 Markdown 链接中拆分，文件定位使用已经解析出的路径。
 
+Windows 上，主进程向系统查询 HTTPS 默认浏览器，将上述 URL 作为单个参数直接交给浏览器进程。这样中文文件名、空格和页面锚点都能保留。浏览器无法启动时，仅无参数、无锚点的页面可以用系统文件关联打开真实路径。其他平台继续通过 `shell.openExternal` 打开 URL。
+
 ## M4 — `code` 组件（行内代码可点）
 
 react-markdown v10 不再给 `code` 传 `inline`，因此用一个局部 Context 判断是否在 `<pre>` 内：

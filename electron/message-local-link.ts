@@ -98,12 +98,16 @@ export const resolveMessageLocalLinkTarget = (
   return resolvePortablePath(basePath, trimmedHref)
 }
 
+type HtmlLinkOpener =
+  | Pick<typeof shell, 'openExternal'>
+  | (Pick<typeof shell, 'openPath'> & { openBrowser: (url: string) => Promise<void> })
+
 // 2026-12-27：聊天里的 HTML 产物需要交给系统浏览器，并把 #section 带过去。
 // 只从已验证的本地 HTML 路径构造 file URL，避免把聊天原文或脚本交给系统打开。
 export const openMessageLocalHtmlLink = async (
   href: string,
   workspacePath: string | undefined,
-  shellAdapter: Pick<typeof shell, 'openExternal'>,
+  shellAdapter: HtmlLinkOpener,
 ) => {
   const link = splitLocalHtmlLink(href.trim())
   const targetPath = link && resolveMessageLocalLinkTarget(link.fileHref, workspacePath)
@@ -124,7 +128,18 @@ export const openMessageLocalHtmlLink = async (
   const fragmentStart = link.suffix.indexOf('#')
   url.search = fragmentStart === -1 ? link.suffix : link.suffix.slice(0, fragmentStart)
   if (fragmentStart !== -1) url.hash = link.suffix.slice(fragmentStart)
-  await shellAdapter.openExternal(url.href)
+  if (!('openBrowser' in shellAdapter)) {
+    return shellAdapter.openExternal(url.href)
+  }
+  // 2027-01-02 实测：Windows openExternal(file:///…/%E4…html) 对存在的中文文件报 0x2。
+  // 直接交给默认浏览器。文件关联只接受原生路径，不能用它悄悄丢掉查询参数和锚点。
+  try {
+    await shellAdapter.openBrowser(url.href)
+  } catch (error) {
+    if (link.suffix) throw error
+    const openError = await shellAdapter.openPath(resolvedPath)
+    if (openError) throw new Error(openError)
+  }
 }
 
 type RevealMessageLocalLinkShellAdapter = Pick<typeof shell, 'openPath' | 'showItemInFolder'>

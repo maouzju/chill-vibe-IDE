@@ -431,6 +431,21 @@ const sendChatStreamEventSafely = (
   return true
 }
 
+async function openInWindowsBrowser(fileUrl: string) {
+  const browser = await app.getApplicationInfoForProtocol('https:')
+  if (!path.isAbsolute(browser.path) || !/\.exe$/i.test(browser.path)) {
+    throw new Error('Default browser unavailable.')
+  }
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn(browser.path, [fileUrl], { detached: true, stdio: 'ignore', windowsHide: true })
+    child.once('error', reject)
+    child.once('spawn', () => {
+      child.unref()
+      resolve()
+    })
+  })
+}
+
 async function openExternalUrl(href: string) {
   let target: URL
 
@@ -1721,7 +1736,9 @@ function registerDesktopHandlers() {
     'desktop:open-message-local-link',
     async (_event, request: { href: string; workspacePath?: string; openInBrowser?: boolean }) => {
       if (request.openInBrowser === true) {
-        await openMessageLocalHtmlLink(request.href, request.workspacePath, shell)
+        await openMessageLocalHtmlLink(request.href, request.workspacePath, process.platform === 'win32'
+          ? { openBrowser: openInWindowsBrowser, openPath: shell.openPath }
+          : shell)
         return
       }
       const targetPath = resolveMessageLocalLinkTarget(request.href, request.workspacePath)

@@ -612,3 +612,41 @@ test('uses the live agent status snapshot instead of a later historical tool-cal
     toolCallSnapshot('completed'),
   ], 'en'), 'Coordinating agents')
 })
+
+test('Windows sends local HTML directly to the default browser, including encoded names and anchors', async (t) => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'chill-vibe-html-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const file = path.join(directory, '预览 #2.html')
+  await writeFile(file, '<h1 id="details">Details</h1>')
+  const fileUrl = pathToFileURL(await realpath(file)).href
+  const opened: string[] = []
+  const windows = {
+    openExternal: async () => { throw new Error('Failed to open: (0x2)') },
+    openBrowser: async (url: string) => { opened.push(url) },
+    openPath: async () => { throw new Error('unexpected fallback') },
+  }
+
+  await openMessageLocalHtmlLink('预览%20%232.html', directory, windows)
+  await openMessageLocalHtmlLink(fileUrl + '?view=1&sort=2#details', undefined, windows)
+  await assert.rejects(openMessageLocalHtmlLink('missing.html', directory, windows))
+  assert.deepEqual(opened, [fileUrl, fileUrl + '?view=1&sort=2#details'])
+})
+
+test('Windows fallback uses the real path only for plain HTML and surfaces launch errors', async (t) => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'chill-vibe-html-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const file = path.join(directory, '页面.html')
+  await writeFile(file, '')
+  const paths: string[] = []
+  const windows = {
+    openExternal: async () => { throw new Error('Failed to open: (0x2)') },
+    openBrowser: async () => { throw new Error('browser unavailable') },
+    openPath: async (target: string) => { paths.push(target); return '' },
+  }
+  await openMessageLocalHtmlLink(file, undefined, windows)
+  await assert.rejects(openMessageLocalHtmlLink(file + '#details', undefined, windows), /browser unavailable/)
+  assert.deepEqual(paths, [await realpath(file)])
+  await assert.rejects(openMessageLocalHtmlLink(file, undefined, {
+    ...windows, openPath: async () => 'no association',
+  }), /no association/)
+})

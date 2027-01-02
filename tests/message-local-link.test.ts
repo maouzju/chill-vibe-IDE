@@ -9,6 +9,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 
 import { createMessage } from '../shared/default-state.ts'
 import { openMessageLocalLink } from '../src/api.ts'
+import { resolveMessageLinkAction } from '../src/components/message-file-reference.ts'
 import {
   getStreamingLabel,
   handleMessageLinkClick,
@@ -91,6 +92,56 @@ test('renders Windows backslash file destinations as local message links', () =>
   )
   assert.doesNotMatch(markup, /href=""/)
   assert.doesNotMatch(markup, /target="_blank"/)
+})
+
+const renderChatLink = (markdown: string) => renderToStaticMarkup(
+  React.createElement(React.Fragment, null, renderMarkdown(markdown, 'D:/文档')),
+)
+
+test('Windows paths with spaces stay clickable, including parentheses, titles and page anchors', () => {
+  for (const markdown of [
+    '[查看](D:/文档/审核 页面/关卡 (2).html?view=all#细节 "说明")',
+    '[查看](D:\\文档\\审核 页面\\关卡 (2).html?view=all#细节 "说明")',
+    '[查看][页]\n\n[页]: D:/文档/审核 页面/关卡 (2).html?view=all#细节 "说明"',
+  ]) {
+    const markup = renderChatLink(markdown)
+    assert.equal(decodeURIComponent(markup.match(/href="([^"]+)"/)?.[1] ?? ''),
+      'D:/文档/审核 页面/关卡 (2).html?view=all#细节')
+    assert.match(markup, /title="说明"/)
+  }
+  const titled = renderChatLink('[查看](D:/notes/a.html (说明))')
+  assert.match(titled, /href="D:\/notes\/a.html"/)
+  assert.match(titled, /title="说明"/)
+})
+
+test('preserves literal Windows HTML filename hashes without changing anchors, examples or external URLs', () => {
+  const markup = renderChatLink('[查看](D:/notes/card#2.html?view=all#details)')
+  assert.match(markup, /href="D:\/notes\/card%232.html\?view=all#details"/)
+  for (const link of ['D:/notes/card.html#next.html', 'D:/notes/launch.cmd#preview.html', 'https://example.com/card#2.html']) {
+    assert.ok(renderChatLink('[查看](' + link + ')').includes('href="' + link + '"'))
+  }
+  assert.match(renderChatLink('`[查看](D:/notes/card #2.html)`'), /card #2\.html/)
+})
+
+test('a percent-encoded leading hash resolves as a local filename, while a literal hash starts a fragment', async (t) => {
+  const workspace = await mkdtemp(path.join(tmpdir(), 'chill-vibe-html-'))
+  t.after(() => rm(workspace, { recursive: true, force: true }))
+  const file = path.join(workspace, '#清单.html')
+  await writeFile(file, '')
+  const opened: string[] = []
+  await openMessageLocalHtmlLink('%23清单.html#section', workspace, {
+    openExternal: async (url) => { opened.push(url) },
+  })
+  assert.deepEqual(opened, [pathToFileURL(await realpath(file)).href + '#section'])
+  assert.equal(resolveMessageLocalLinkTarget('#清单.html', workspace), null)
+})
+
+test('file URLs resolve to the same filename for the browser and the file context menu', () => {
+  const href = 'file:///D:/notes/100%25%20%232%2520.html#section'
+  const action = resolveMessageLinkAction({ href, workspacePath: 'D:/notes', canOpenInEditor: true })
+  assert.equal(action.kind, 'open-html')
+  assert.equal(action.openPath, '100% #2%20.html')
+  assert.equal(resolveMessageLocalLinkTarget(action.fileHref), path.win32.normalize('D:/notes/' + action.openPath))
 })
 
 test('leaves Windows-looking links inside Markdown code unchanged', () => {

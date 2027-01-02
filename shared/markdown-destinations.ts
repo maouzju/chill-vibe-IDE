@@ -90,30 +90,37 @@ export const transformMarkdownOutsideCode = (
 // destinations to forward slashes before parsing; path.win32 resolution in the
 // main process accepts both separators.
 const MARKDOWN_REFERENCE_LINK_PREFIX_PATTERN = /^(\s{0,3}\[[^\]\n]+\]:\s*)/
+const windowsDrive = /^\/?[a-z]:[\\/]/i
+
+const encodeWindowsPath = (path: string) => {
+  const encoded = path.replaceAll(' ', '%20')
+  const hash = encoded.search(/[?#]/)
+  if (hash < 0 || encoded[hash] !== '#') return encoded
+
+  // A raw Windows filename may contain '#'. Preserve anchors after an existing
+  // extension (including non-pages) and never look for a page in the query.
+  const before = encoded.slice(0, hash)
+  if (before.slice(before.lastIndexOf('/') + 1).includes('.')) return encoded
+  const page = /\.html?(?=[?#]|$)/i.exec(encoded.split('?', 1)[0]!)
+  if (!page) return encoded
+  return encoded.slice(0, page.index).replaceAll('#', '%23') + encoded.slice(page.index)
+}
 
 const normalizeWindowsLinkDestination = (destination: string) => {
   const isAngleWrapped = destination.startsWith('<') && destination.endsWith('>')
   const pathValue = isAngleWrapped ? destination.slice(1, -1) : destination
 
-  if (
-    !pathValue.includes('\\')
-    || pathValue.startsWith('#')
-    || pathValue.startsWith('?')
-  ) {
+  const isDrive = windowsDrive.test(pathValue)
+  if (!isDrive && (!pathValue.includes('\\') || /^(?:[#?]|[a-z][a-z\d+.-]*:)/i.test(pathValue))) {
     return destination
   }
 
-  const isWindowsDrivePath = /^[a-z]:\\/i.test(pathValue)
-  const hasExplicitScheme = /^[a-z][a-z\d+.-]*:/i.test(pathValue)
-  if (!isWindowsDrivePath && hasExplicitScheme) {
-    return destination
-  }
-
-  const normalizedPath = pathValue.replace(/\\/g, '/')
+  const path = pathValue.replaceAll('\\', '/')
+  const normalizedPath = isDrive ? encodeWindowsPath(path) : path
   return isAngleWrapped ? `<${normalizedPath}>` : normalizedPath
 }
 
-type InlineMarkdownDestination = {
+type MarkdownDestination = {
   destinationEnd: number
   closingParenIndex: number
 }
@@ -126,75 +133,64 @@ const findLineClosingParen = (segment: string, searchFrom: number) => {
     : -1
 }
 
-const findInlineMarkdownDestination = (
+const findMarkdownDestination = (
   segment: string,
   destinationStart: number,
-): InlineMarkdownDestination | null => {
+  kind: 'inline' | 'reference',
+): MarkdownDestination | null => {
+  const reference = kind === 'reference'
   if (segment[destinationStart] === '<') {
     const angleEnd = segment.indexOf('>', destinationStart + 1)
     if (angleEnd < 0 || segment.slice(destinationStart, angleEnd).includes('\n')) {
       return null
     }
+    if (reference) return { destinationEnd: angleEnd + 1, closingParenIndex: -1 }
     const closingParenIndex = findLineClosingParen(segment, angleEnd + 1)
     return closingParenIndex < 0
       ? null
       : { destinationEnd: angleEnd + 1, closingParenIndex }
   }
 
+  const isDrive = windowsDrive.test(segment.slice(destinationStart, destinationStart + 4))
   let nestedParenDepth = 0
+  // "(2)" in "report (2).html" belongs to the path. Only a trailing group
+  // separated by whitespace can be a Markdown title, as in "report.html (2)".
+  let possibleTitle = -1
+  const endAt = (index: number) => {
+    if (possibleTitle >= 0) index = possibleTitle
+    while (index > destinationStart && segment[index - 1] === ' ') index--
+    return index
+  }
   for (let index = destinationStart; index < segment.length; index += 1) {
     const char = segment[index]!
     if (char === '\n') {
       return null
     }
+    if (isDrive && nestedParenDepth === 0 && char !== ' ' && char !== ')') {
+      possibleTitle = char === '(' && segment[index - 1] === ' ' ? index - 1 : -1
+    }
     if (char === '(') {
       nestedParenDepth += 1
       continue
     }
     if (char === ')') {
       if (nestedParenDepth === 0) {
-        return { destinationEnd: index, closingParenIndex: index }
+        return { destinationEnd: endAt(index), closingParenIndex: index }
       }
       nestedParenDepth -= 1
       continue
     }
     if (/\s/u.test(char) && nestedParenDepth === 0) {
+      if (isDrive && char === ' ' && segment[index + 1] !== '"' && segment[index + 1] !== "'") continue
+      if (reference) return { destinationEnd: endAt(index), closingParenIndex: -1 }
       const closingParenIndex = findLineClosingParen(segment, index)
       return closingParenIndex < 0
         ? null
-        : { destinationEnd: index, closingParenIndex }
+        : { destinationEnd: endAt(index), closingParenIndex }
     }
   }
 
-  return null
-}
-
-const findReferenceMarkdownDestinationEnd = (segment: string, destinationStart: number) => {
-  if (segment[destinationStart] === '<') {
-    const angleEnd = segment.indexOf('>', destinationStart + 1)
-    return angleEnd < 0 ? null : angleEnd + 1
-  }
-
-  let nestedParenDepth = 0
-  for (let index = destinationStart; index < segment.length; index += 1) {
-    const char = segment[index]!
-    if (char === '(') {
-      nestedParenDepth += 1
-      continue
-    }
-    if (char === ')') {
-      if (nestedParenDepth === 0) {
-        return index
-      }
-      nestedParenDepth -= 1
-      continue
-    }
-    if (/\s/u.test(char) && nestedParenDepth === 0) {
-      return index
-    }
-  }
-
-  return segment.length
+  return reference ? { destinationEnd: endAt(segment.length), closingParenIndex: -1 } : null
 }
 
 const normalizeWindowsLinkPathsInSegment = (segment: string) => {
@@ -220,7 +216,7 @@ const normalizeWindowsLinkPathsInSegment = (segment: string) => {
     while (destinationStart < segment.length && /\s/u.test(segment[destinationStart]!)) {
       destinationStart += 1
     }
-    const parsed = findInlineMarkdownDestination(segment, destinationStart)
+    const parsed = findMarkdownDestination(segment, destinationStart, 'inline')
     if (!parsed) {
       searchFrom = labelEnd + 2
       continue
@@ -243,10 +239,11 @@ const normalizeWindowsLinkPathsInSegment = (segment: string) => {
     return normalized
   }
   const destinationStart = referenceMatch[0].length
-  const destinationEnd = findReferenceMarkdownDestinationEnd(normalized, destinationStart)
-  if (destinationEnd === null) {
+  const parsed = findMarkdownDestination(normalized, destinationStart, 'reference')
+  if (!parsed) {
     return normalized
   }
+  const { destinationEnd } = parsed
   const destination = normalized.slice(destinationStart, destinationEnd)
   const nextDestination = normalizeWindowsLinkDestination(destination)
   return nextDestination === destination
@@ -255,7 +252,7 @@ const normalizeWindowsLinkPathsInSegment = (segment: string) => {
 }
 
 export const normalizeWindowsLinkPaths = (content: string) =>
-  content.includes('\\')
+  content.includes('\\') || /\][(:][ \t]*<?\/?[a-z]:\//i.test(content)
     ? transformMarkdownOutsideCode(content, normalizeWindowsLinkPathsInSegment)
     : content
 

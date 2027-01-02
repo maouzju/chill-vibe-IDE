@@ -90,6 +90,8 @@ Electron 主窗口同时兜底拦截 renderer 的 `window.open` / `target=_blank
 
 Windows 上，主进程向系统查询 HTTPS 默认浏览器，将上述 URL 作为单个参数直接交给浏览器进程。这样中文文件名、空格和页面锚点都能保留。浏览器无法启动时，仅无参数、无锚点的页面可以用系统文件关联打开真实路径。其他平台继续通过 `shell.openExternal` 打开 URL。
 
+Markdown 解析前沿用共享的 Windows 路径扫描器。盘符路径中的空格可属于文件名，已成对的标题和括号须保留。仅在能辨认出 Windows 本地 HTML 文件名时编码文件名内的井号，已有文件扩展名后的锚点、查询参数和 URL 保持原义。解析后只解码一次路径，`file:` 先解析 URL 再解码其 pathname。
+
 ## M4 — `code` 组件（行内代码可点）
 
 react-markdown v10 不再给 `code` 传 `inline`，因此用一个局部 Context 判断是否在 `<pre>` 内：

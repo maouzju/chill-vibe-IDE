@@ -47,6 +47,9 @@ const normalizeMessageLocalHref = (href: string) => {
   const withoutFileAnchor = href.replace(fileLineAnchorPattern, '')
   const decodedHref = decodeLocalPathHref(withoutFileAnchor)
 
+  // An encoded leading '#' is part of a relative filename, not a fragment.
+  if (decodedHref.startsWith('#') && !href.startsWith('#')) return './' + decodedHref
+
   if (slashPrefixedWindowsDrivePathPattern.test(decodedHref)) {
     return decodedHref.slice(1)
   }

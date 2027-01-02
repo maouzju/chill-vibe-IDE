@@ -155,7 +155,9 @@ const resolveMessageLinkFileTargetInternal = (
   raw: string,
 ): MessageFileTarget | null => {
   const href = raw.trim()
-  const trimmed = decodeHrefPath(splitLocalHtmlLink(href)?.fileHref ?? href)
+  const fileHref = splitLocalHtmlLink(href)?.fileHref ?? href
+  // resolveOpenableFilePath parses file URLs and decodes their pathname once.
+  const trimmed = FILE_URL.test(fileHref) ? fileHref : decodeHrefPath(fileHref)
 
   if (!trimmed || trimmed.length > 1024 || trimmed.endsWith('/') || trimmed.endsWith('\\')) {
     return null

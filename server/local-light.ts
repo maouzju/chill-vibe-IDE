@@ -7,7 +7,8 @@ import type { StreamSink } from './providers.js'
 export function launchLightCli(command: string, entry: LocalModelEntry, request: ChatRequest, sink: StreamSink) {
   const child = spawn(command, [fileURLToPath(new URL('./local-light-cli.mjs', import.meta.url))], {
     cwd: request.workspacePath, windowsHide: true,
-    env: { ELECTRON_RUN_AS_NODE: '1', SystemRoot: process.env.SystemRoot, PATH: process.env.PATH },
+    env: { ELECTRON_RUN_AS_NODE: '1', OLLAMA_CONTEXT_LENGTH: process.env.OLLAMA_CONTEXT_LENGTH,
+      SystemRoot: process.env.SystemRoot, PATH: process.env.PATH },
   })
   const en = request.language === 'en'
   let settled = false

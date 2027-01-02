@@ -22,9 +22,10 @@ export function LocalDriverFields({ entry, update, english, label }: {
     {entry.harness === 'light' && <>
       <label className="settings-field">
         <span>{english ? 'Context budget (tokens)' : '上下文预算（token）'}</span>
-        <select className="control settings-input" value={entry.contextSize ?? 8192}
-          onChange={event => update({ contextSize: Number(event.target.value) })}>
-          {[...new Set([2048, 4096, 8192, 16384, 32768, 65536, 131072, entry.contextSize ?? 8192])]
+        <select className="control settings-input" value={entry.contextSize ?? 'auto'}
+          onChange={event => update({ contextSize: event.target.value === 'auto' ? undefined : Number(event.target.value) })}>
+          <option value="auto">{english ? 'Auto · Follow model' : '自动跟随模型'}</option>
+          {[...new Set([2048, 4096, 8192, 16384, 32768, 65536, 131072, ...(entry.contextSize ? [entry.contextSize] : [])])]
             .sort((a,b) => a-b).map(size => <option key={size} value={size}>{size.toLocaleString('en-US')}</option>)}
         </select>
       </label>
@@ -37,8 +38,8 @@ export function LocalDriverFields({ entry, update, english, label }: {
         </select>
       </label>
       <p className="settings-note">{english
-        ? 'Set the budget within the server’s context window. The model can drop individual messages. Your chat stays intact. Supports text and read-only project files.'
-        : '预算别超过推理服务的上下文长度。模型也能主动裁剪单条消息，聊天记录会保留。支持文字对话和只读查阅项目文件。'}</p>
+        ? 'Auto uses the loaded model’s window first. The model can drop individual messages. Your chat stays intact. Supports text and read-only project files.'
+        : '自动模式优先使用模型实际加载的窗口。模型也能主动裁剪单条消息，聊天记录会保留。支持文字对话和只读查阅项目文件。'}</p>
       <label>
         <input type="checkbox" checked={entry.webEnabled ?? false}
           onChange={event => update({ webEnabled: event.target.checked })} />

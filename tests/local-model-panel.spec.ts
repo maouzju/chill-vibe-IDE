@@ -80,6 +80,7 @@ test('local model section lives in the settings panel, even without Ollama', asy
   }
   await capture('0')
   await draft.getByLabel(harnessFieldPattern).selectOption('light')
+  await expect(draft.getByLabel(/上下文预算|Context budget/)).toHaveValue('auto')
   await capture('1')
   await draft.getByLabel(/上下文预算|Context budget/).selectOption('4096')
   await draft.getByLabel(/上下文快满时|When context fills up/).selectOption('trim')
@@ -93,6 +94,8 @@ test('local model section lives in the settings panel, even without Ollama', asy
   await expect(saved.getByLabel(/上下文预算|Context budget/)).toHaveValue('4096')
   await expect(saved.getByLabel(/上下文快满时|When context fills up/)).toHaveValue('trim')
   await expect(saved.getByRole('checkbox')).toBeChecked()
+  await saved.getByLabel(/上下文预算|Context budget/).selectOption('auto')
+  await expect(saved.getByLabel(/上下文预算|Context budget/)).toHaveValue('auto')
   await page.setViewportSize({ width: 660, height: 760 })
   await expect(saved.getByLabel(harnessFieldPattern)).toBeVisible()
   expect(await saved.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)

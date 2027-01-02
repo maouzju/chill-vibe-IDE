@@ -16,11 +16,18 @@ test('light settings survive schema, restore and picker', () => {
   assert.equal(buildLocalModelOptions([entry])[0]?.provider, 'codex')
 })
 
-async function runLight(t: TestContext, replies: (string | number)[], mode: 'summary' | 'trim' = 'summary') {
+async function runLight(t: TestContext, replies: (string | number)[], mode: 'summary' | 'trim' = 'summary',
+  metadata?: Record<string, unknown>) {
   const requests: string[] = []
   const server = createServer(async (req, res) => {
     let body = ''
     for await (const part of req) body += part
+    if (req.url !== '/v1/chat/completions') {
+      assert.ok(metadata, 'manual selection should not probe')
+      assert.equal(req.headers.authorization, 'Bearer own')
+      res.end(JSON.stringify(metadata[req.url!] ?? {}))
+      return
+    }
     requests.push([req.url, req.headers.authorization, body].join(' '))
     const reply = replies.shift()
     if (typeof reply === 'number') res.writeHead(reply).end('context too long')
@@ -31,7 +38,7 @@ async function runLight(t: TestContext, replies: (string | number)[], mode: 'sum
   t.after(() => { server.close(); setProviderRuntimeSettingsOverride(null) })
   const address = server.address()
   assert.ok(address && typeof address === 'object')
-  const local = createLocalModelEntry({ ...entry, contextMode: mode, baseUrl: 'http://127.0.0.1:' + address.port })
+  const local = createLocalModelEntry({ ...entry, contextSize: metadata ? undefined : entry.contextSize, contextMode: mode, baseUrl: 'http://127.0.0.1:' + address.port })
   assert.equal(local.harness, 'light')
   setProviderRuntimeSettingsOverride({ ...createDefaultSettings(), localModelEntries: [local] })
   const request = chatRequestSchema.parse({ provider: 'codex', workspacePath: process.cwd(),
@@ -48,7 +55,7 @@ async function runLight(t: TestContext, replies: (string | number)[], mode: 'sum
 
   for (const body of requests) {
     assert.match(body, /^\/v1\/chat\/completions Bearer own .*"model":"small"/)
-    assert.doesNotMatch(body, /web_search|旧{2000}/)
+    if (!metadata) assert.doesNotMatch(body, /web_search|旧{2000}/)
   }
   return requests
 }
@@ -96,4 +103,56 @@ test('light history keeps the latest dialogue in order, excluding hidden reasoni
     createMessage('assistant', 'answer'),
   ])
   assert.deepEqual(history, [{ role: 'user', content: 'task' }, { role: 'assistant', content: 'answer' }])
+})
+
+test('automatic budget uses the loaded Ollama model, including the implicit latest tag', async t => {
+  const requests = await runLight(t, ['finished'], 'trim', {
+    '/api/ps': { models: [{ name: 'other', context_length: 2048 }, { name: 'small:latest', context_length: 65536 }] },
+  })
+  assert.match(requests[0]!, /旧{9000}/)
+})
+
+test('automatic budget respects an actual window smaller than the model maximum', async t => {
+  const requests = await runLight(t, ['finished'], 'trim', {
+    '/api/v1/models': { models: [{ key: 'small', max_context_length: 131072,
+      loaded_instances: [{ id: 'small', config: { context_length: 4096 } }] }] },
+  })
+  assert.match(requests[0]!, /"max_tokens":1024/)
+})
+
+test('unloaded Ollama model respects its configured num_ctx', async t => {
+  const requests = await runLight(t, ['finished'], 'trim', {
+    '/api/ps': { models: [] },
+    '/api/show': { parameters: 'num_ctx 12288', model_info: { 'test.context_length': 131072 } },
+  })
+  assert.match(requests[0]!, /"max_tokens":3072/)
+})
+
+test('compatible endpoint uses only the selected model metadata', async t => {
+  const requests = await runLight(t, ['finished'], 'trim', {
+    '/v1/models': { data: [{ id: 'other', max_model_len: 4096 }, { id: 'small', max_model_len: 32768 }] },
+  })
+  assert.match(requests[0]!, /旧{9000}/)
+})
+
+test('unreported window adapts to the request and reduces history on overflow', async t => {
+  const requests = await runLight(t, [400, 'finished'], 'trim', {})
+  assert.match(requests[0]!, /旧{9000}/)
+  assert.doesNotMatch(requests[1]!, /旧/)
+  assert.match(requests[1]!, /recent.*CURRENT/)
+})
+
+test('local Ollama setting is bounded by the selected model capacity', async t => {
+  const previous = process.env.OLLAMA_CONTEXT_LENGTH
+  t.after(() => {
+    if (previous === undefined) delete process.env.OLLAMA_CONTEXT_LENGTH
+    else process.env.OLLAMA_CONTEXT_LENGTH = previous
+  })
+  process.env.OLLAMA_CONTEXT_LENGTH = '65536'
+  const requests = await runLight(t, ['finished'], 'trim', {
+    '/api/ps': { models: [] },
+    '/api/show': { model_info: { 'test.context_length': 8192 } },
+  })
+  assert.match(requests[0]!, /"max_tokens":2048/)
+  assert.doesNotMatch(requests[0]!, /旧/)
 })

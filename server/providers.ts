@@ -898,7 +898,7 @@ const resolveSiblingProviderEnv = async (
   return env
 }
 
-type RuntimeRoute = { onAccount?: StreamSink['onAccount']; agentEngine?: ChatRequest['agentEngine']; localModelId?: string; model?: string; profileId?: string; requireProfile?: boolean }
+type RuntimeRoute = { expectedEntry?: LocalModelEntry; onAccount?: StreamSink['onAccount']; agentEngine?: ChatRequest['agentEngine']; localModelId?: string; model?: string; profileId?: string; requireProfile?: boolean }
 
 export const resolveProviderRuntime = async (
   provider: Provider,
@@ -978,6 +978,14 @@ const resolveProviderRuntimeCore = async (
       ? settings.localModelEntries.find((entry) => entry.id === options.localModelId)
       : undefined
 
+    // Resolving the profile awaits settings again. A deletion or edit in between must
+    // never send local history to another endpoint or to the default CLI account.
+    const expected = options.expectedEntry
+    if (expected && (!localEntry || expected.id !== localEntry.id || expected.model !== localEntry.model ||
+      expected.harness !== localEntry.harness || expected.baseUrl !== localEntry.baseUrl ||
+      expected.apiKey !== localEntry.apiKey || settings.localModelEntries.filter(row => row.id === expected.id).length !== 1)) {
+      throw new Error('Local model unavailable')
+    }
     if (options.agentEngine && options.localModelId && (!localEntry || localEntry.harness !== provider ||
         localEntry.model !== options.model || settings.localModelEntries.filter(e => e.id === options.localModelId).length !== 1)) {
       throw new Error('Pi local model unavailable')
@@ -1051,9 +1059,11 @@ const resolveProviderRuntimeCore = async (
     //   于是"留空"会变成"地址静默失效"，是本功能最容易踩的坑。
     if (localEntry?.harness === 'light') {
       if (options.agentEngine || provider !== 'codex') throw new Error('Incompatible lightweight route')
+      const base = (localEntry.baseUrl.trim() || resolveLocalModelDefaultBaseUrl('codex')).replace(/\/+$/, '')
       return { args: [], env: {}, lightRoute: {
         ...localEntry, apiKey: localEntry.apiKey.trim() || localModelFallbackApiKey,
-        baseUrl: normalizeLocalModelBaseUrl('codex', localEntry.baseUrl || resolveLocalModelDefaultBaseUrl('codex')),
+        baseUrl: /\/chat\/completions$/i.test(base) ? base.replace(/\/chat\/completions$/i, '')
+          : normalizeLocalModelBaseUrl('codex', base),
       } }
     }
     const activeProfile = localEntry
@@ -1216,6 +1226,7 @@ const resolveProviderRuntimeCore = async (
       },
     }
   } catch (error) {
+    if (options.expectedEntry) throw new Error('Local model unavailable')
     if (error instanceof PiMembershipError) throw error
     if (error instanceof AccountUnavailable || isProviderAccount(options.profileId)) throw new AccountUnavailable()
     // A profile may disappear between batch validation and CLI startup. Ordinary
@@ -4131,16 +4142,21 @@ export const launchProviderRun = async (
   const id = parseLocalModelToken(request.model)
   if (id) {
     const entry = await resolveLocalModelEntry(request.model)
-    if (entry?.harness === 'light' || request.localHistory) {
+    if (!entry) {
+      sink.onError(request.language === 'en' ? 'Local model unavailable. Select another model.' :
+        '找不到本地模型，请重新选择模型。', undefined, { recoverable: false })
+      return null
+    }
+    if (entry.harness === 'light' || request.localHistory) {
       const en = request.language === 'en'
       if (entry?.harness !== 'light' || request.agentEngine || request.provider !== 'codex' || request.attachments.length) {
         sink.onError(en ? 'Select the lightweight model on a native text card.' : '请用原生引擎选择轻量模型，并移除附件。', undefined, { recoverable: false })
         return null
       }
-      const { lightRoute } = await resolveProviderRuntime('codex', { localModelId: id, model: entry.model })
+      const lightRoute = await resolveProviderRuntime('codex', { localModelId: id, model: entry.model, expectedEntry: entry })
+        .then(runtime => runtime.lightRoute, () => undefined)
       const command = await resolveCommand('light')
-      const baseUrl = normalizeLocalModelBaseUrl('codex', entry.baseUrl || resolveLocalModelDefaultBaseUrl('codex'))
-      if (!command || !lightRoute || lightRoute.model !== entry.model || lightRoute.baseUrl !== baseUrl) {
+      if (!command || !lightRoute?.model.trim()) {
         sink.onError(en ? 'Local model unavailable.' : '本地模型配置已变化，请重新选择。', undefined, { recoverable: false })
         return null
       }
@@ -4255,14 +4271,18 @@ const launchProviderCore = async (
   }
   // 本地模型条目：在这里把令牌翻成真实模型名，并让端点跟着条目走而不是全局 active
   // profile。翻译只做这一次 —— 下游 argv 构造与流解析器看到的就是一个普通模型名。
-  // 条目查不到（被删了）时把 model 清空，让 CLI 回落到它自己的默认模型，而不是把
-  // `__local__:xxx` 当模型名发出去。
+  // Settings can change during preparation. Never turn a stale local token into a cloud request.
   const localModelEntry = await resolveLocalModelEntry(currentRequest.model)
   const requestedLocalModelId = parseLocalModelToken(currentRequest.model)
   if (requestedLocalModelId) {
+    if (!localModelEntry || localModelEntry.harness !== currentRequest.provider || !localModelEntry.model.trim()) {
+      sink.onError(language === 'en' ? 'Local model unavailable. Select another model.' :
+        '本地模型配置已变化，请重新选择模型。', undefined, { recoverable: false })
+      return null
+    }
     currentRequest = {
       ...currentRequest,
-      model: localModelEntry?.model ?? '',
+      model: localModelEntry.model,
     }
   }
   let runtime: ProviderRuntime
@@ -4270,12 +4290,18 @@ const launchProviderCore = async (
     runtime = await resolveProviderRuntime(currentRequest.provider, {
       agentEngine: currentRequest.agentEngine,
       localModelId: requestedLocalModelId ?? undefined,
+      expectedEntry: localModelEntry ?? undefined,
       model: currentRequest.model,
       onAccount: sink.onAccount,
       profileId: currentRequest.profileId,
       requireProfile,
     })
   } catch (error) {
+    if (requestedLocalModelId) {
+      sink.onError(language === 'en' ? 'Local model unavailable. Select another model.' :
+        '本地模型配置已变化，请重新选择模型。', undefined, { recoverable: false })
+      return null
+    }
     if (error instanceof AccountUnavailable) {
       const lang = language === 'en' ? 'en' : 'zh-CN'
       sink.onError(providerAccountCopy[lang].unavailable(getProviderLabel(lang, currentRequest.provider)), 'switch-config', { recoverable: false })

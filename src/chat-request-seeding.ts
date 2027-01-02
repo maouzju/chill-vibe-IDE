@@ -539,15 +539,23 @@ export const collectSeededChatAttachments = ({
 
 export const lightChatHistory = (messages: ChatMessage[]) => {
   const history: NonNullable<ChatRequest['localHistory']> = []
-  let remaining = 262144
-  for (let i = messages.length - 1; i >= 0 && remaining > 0 && history.length < 200; i--) {
+  const first = messages.findIndex(message => message.role === 'user' && isReplayableMessage(message) && !!message.content.trim())
+  const opening = first < 0 ? '' : messages[first]!.content
+  const reserved = Math.min(8192, opening.length)
+  let remaining = 262144 - reserved
+  let i = messages.length - 1
+  for (; i >= 0 && remaining > 8 && history.length < 199; i--) {
     const message = messages[i]!
     if (message.meta?.kind === 'reasoning' || !isReplayableMessage(message)) continue
-    const content = message.content.slice(-Math.min(remaining, 16384))
+    if (i === first) remaining += reserved
+    const half = Math.floor((remaining - 3) / 2)
+    const content = message.content.length <= remaining ? message.content
+      : message.content.slice(0, half) + '\n…\n' + message.content.slice(-half)
     if (!content.trim()) continue
     history.push({ role: message.role === 'user' ? 'user' : 'assistant', content })
     remaining -= content.length
   }
+  if (first >= 0 && i >= first) history.push({ role: 'user', content: opening.slice(0, reserved) })
   return history.reverse()
 }
 

@@ -27,10 +27,11 @@ export function launchLightCli(command: string, entry: LocalModelEntry, request:
       const event = JSON.parse(line)
       if (event.log) sink.onLog(event.log)
       if (event.error) fail(event.error)
-      if (event.answer) {
-        sink.onDelta(event.answer)
+      if (event.delta) sink.onDelta(event.delta)
+      if (event.usage) sink.onContextUsage?.(event.usage)
+      if (event.done) {
         settled = true
-        sink.onDone()
+        sink.onDone({ turnStopReason: event.reason })
       }
     } catch {
       fail(failed)

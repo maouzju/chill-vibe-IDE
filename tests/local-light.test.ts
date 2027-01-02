@@ -6,7 +6,7 @@ import { lightChatHistory } from '../src/chat-request-seeding.ts'
 import { createDefaultSettings, createLocalModelEntry, createMessage } from '../shared/default-state.ts'
 import { chatRequestSchema, localModelEntrySchema } from '../shared/schema.ts'
 import { buildLocalModelOptions } from '../shared/models.ts'
-import { launchProviderRun, setProviderRuntimeSettingsOverride } from '../server/providers.ts'
+import { launchProviderRun, resolveProviderRuntime, setProviderRuntimeSettingsOverride } from '../server/providers.ts'
 
 const entry = { id: 'light', model: 'small', harness: 'light' as const, contextSize: 2048,
   contextMode: 'summary' as const, webEnabled: true, baseUrl: '', apiKey: 'own', label: '' }
@@ -16,7 +16,7 @@ test('light settings survive schema, restore and picker', () => {
   assert.equal(buildLocalModelOptions([entry])[0]?.provider, 'codex')
 })
 
-async function runLight(t: TestContext, replies: (string | number)[], mode: 'summary' | 'trim' = 'summary',
+async function runLight(t: TestContext, replies: (string | number | { tool: string; arg: string })[], mode: 'summary' | 'trim' = 'summary',
   metadata?: Record<string, unknown>) {
   const requests: string[] = []
   const server = createServer(async (req, res) => {
@@ -31,6 +31,10 @@ async function runLight(t: TestContext, replies: (string | number)[], mode: 'sum
     requests.push([req.url, req.headers.authorization, body].join(' '))
     const reply = replies.shift()
     if (typeof reply === 'number') res.writeHead(reply).end('context too long')
+    else if (typeof reply === 'object') res.end(JSON.stringify({ choices: [{ finish_reason: 'tool_calls',
+      message: { tool_calls: [{ id: 'call-' + requests.length, type: 'function', function: {
+        name: reply.tool, arguments: JSON.stringify({ arg: reply.arg }),
+      } }] } }] }))
     else res.end(JSON.stringify({ choices: [{ message: { content: reply } }] }))
   })
   server.listen(0, '127.0.0.1')
@@ -61,8 +65,8 @@ async function runLight(t: TestContext, replies: (string | number)[], mode: 'sum
 }
 
 test('light CLI summarizes, reads, prunes selected context and continues on the same endpoint', async t => {
-  const requests = await runLight(t, ['old decision', '{"tool":"read","arg":"package.json"}',
-    '{"tool":"prune","arg":"1"}', 'finished'])
+  const requests = await runLight(t, ['old decision', { tool: 'read', arg: 'package.json' },
+    { tool: 'prune', arg: '1' }, 'finished'])
   assert.equal(requests.length, 4)
   assert.match(requests[1]!, /old decision/)
   assert.match(requests[2]!, /chill-vibe/)
@@ -71,10 +75,11 @@ test('light CLI summarizes, reads, prunes selected context and continues on the 
 })
 
 test('trim avoids summary requests and compact replaces only the working memory', async t => {
-  const requests = await runLight(t, ['{"tool":"compact","arg":"carry forward"}', 'finished'], 'trim')
+  const requests = await runLight(t, [{ tool: 'compact', arg: 'carry forward' }, 'finished'], 'trim')
   assert.equal(requests.length, 2)
   assert.match(requests[0]!, /recent/)
-  assert.doesNotMatch(requests[0]!, /旧/)
+  assert.match(requests[0]!, /Original task: 旧/)
+  assert.doesNotMatch(requests[0]!, /旧{2000}/)
   assert.match(requests[1]!, /PINNED.*carry forward.*CURRENT/)
   assert.doesNotMatch(requests[1]!, /recent/)
 })
@@ -89,8 +94,8 @@ test('failed summary and a smaller actual server window leave the question intac
 
 test('tools reject traversal, hidden files and web actions when network is disabled', async t => {
   const requests = await runLight(t, [
-    '{"tool":"read","arg":"../package.json"}', '{"tool":"read","arg":".git/config"}',
-    '{"tool":"web_read","arg":"https://example.org/"}', 'finished',
+    { tool: 'read', arg: '../package.json' }, { tool: 'read', arg: '.git/config' },
+    { tool: 'web_read', arg: 'https://example.org/' }, 'finished',
   ], 'trim')
   assert.equal(requests[3]!.match(/Tool failed or denied/g)?.length, 3)
 })
@@ -154,5 +159,46 @@ test('local Ollama setting is bounded by the selected model capacity', async t =
     '/api/show': { model_info: { 'test.context_length': 8192 } },
   })
   assert.match(requests[0]!, /"max_tokens":2048/)
-  assert.doesNotMatch(requests[0]!, /旧/)
+  assert.match(requests[0]!, /Original task: 旧/)
+  assert.doesNotMatch(requests[0]!, /旧{2000}/)
+})
+
+test('missing local model stops before handing off to a native account', async t => {
+  setProviderRuntimeSettingsOverride(createDefaultSettings())
+  t.after(() => setProviderRuntimeSettingsOverride(null))
+  let failure = ''
+  const request = chatRequestSchema.parse({ provider: 'codex', workspacePath: process.cwd(), language: 'en',
+    model: '__local__:removed', prompt: 'local only', disableSubagents: true, crossProviderSkillReuseEnabled: false,
+    attachments: [{ id: 'fixture.wav', fileName: 'fixture.wav', mimeType: 'audio/wav', sizeBytes: 1 }] })
+  const child = await launchProviderRun(request, {
+    onError: s => { failure = s }, onDone() {}, onDelta() {}, onLog() {}, onSession() {}, onActivity() {}, onAssistantMessage() {},
+  })
+  assert.equal(child, null)
+  assert.match(failure, /local model unavailable/i)
+})
+
+test('local runtime cannot switch endpoints after a turn has selected its route', async t => {
+  const selected = createLocalModelEntry({ ...entry, harness: 'codex', baseUrl: 'http://127.0.0.1:8000/v1' })
+  const options = { localModelId: selected.id, model: selected.model, expectedEntry: selected }
+  t.after(() => setProviderRuntimeSettingsOverride(null))
+  for (const localModelEntries of [[], [{ ...selected, baseUrl: 'http://127.0.0.1:8080/v1' }]]) {
+    setProviderRuntimeSettingsOverride({ ...createDefaultSettings(), localModelEntries })
+    await assert.rejects(resolveProviderRuntime('codex', options), /Local model unavailable/)
+  }
+})
+
+test('single model server prefers its runtime n_ctx over advertised training capacity', async t => {
+  const requests = await runLight(t, ['finished'], 'trim', {
+    '/v1/models': { data: [{ id: 'small', context_length: 131072 }] },
+    '/props': { default_generation_settings: { n_ctx: 4096 } },
+  })
+  assert.match(requests[0]!, /"max_tokens":1024/)
+})
+
+test('a copied Chat Completions URL is not doubled by the lightweight route', async t => {
+  const selected = createLocalModelEntry({ ...entry, baseUrl: 'http://127.0.0.1:8000/v1/chat/completions/' })
+  setProviderRuntimeSettingsOverride({ ...createDefaultSettings(), localModelEntries: [selected] })
+  t.after(() => setProviderRuntimeSettingsOverride(null))
+  const route = await resolveProviderRuntime('codex', { localModelId: selected.id, expectedEntry: selected })
+  assert.equal(route.lightRoute?.baseUrl, 'http://127.0.0.1:8000/v1')
 })

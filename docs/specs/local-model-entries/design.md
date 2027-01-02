@@ -61,7 +61,7 @@ export const buildLocalModelOptions = (entries: LocalModelEntry[]): ModelOption[
 2. `resolveProviderRuntime(provider, entry)` —— 给它加**可选第二参数**：传了 entry 就用 `entry.baseUrl` / `entry.apiKey`，不传则走原来的 `getActiveProviderProfile` 全局逻辑（其它不带条目的调用点保持原行为）；
 3. 把 `request.model` 替换成 `entry.model`（真实模型名）后再往下走 —— `buildClaudeArgs` / `buildCodexArgs` / 流解析器**完全不需要改**，它们看到的就是一个普通模型名。
 
-条目查不到（被删了）时：不注入端点，`request.model` 回落到 `getDefaultModel(provider)`，并 `onLog` 一句提示，避免卡片卡死在无效模型上（requirements #5）。
+本地令牌失效时停止发送并提示重新选择，防止本地历史静默传给默认云端账户。
 
 ⚠️ `resolveProviderRuntime` 里 `if (!apiKey) return baseEnv` 这条短路必须保留；本地条目在后端先用占位串 `local`，因此 UI 可让 apiKey 留空。
 
@@ -69,7 +69,7 @@ export const buildLocalModelOptions = (entries: LocalModelEntry[]): ModelOption[
 
 - `src/components/ChatCard.tsx（模型选项构造处）`：`base` 前面并入 `buildLocalModelOptions(settings.localModelEntries)`。本地条目排在最前，便于识别。
 - `src/components/ChatCard.tsx（模型合法性判断处）`（`MODEL_OPTIONS.some(...)` 判断模型是否属于该 provider）需要把本地令牌也算作合法，否则切换时会被判为非法模型。
-- 条目被删除后，仍指向它的卡片：`selectOptions.find(...) ?? selectOptions[0]`（模型选择兜底处）已有兜底，配合后端回落即可，无需额外状态迁移。
+- 条目删除后保留卡片历史，发送前必须重新选择有效模型。
 - `AutomationBoardCard.tsx（模型选项消费处）` 也消费 `MODEL_OPTIONS`；本次**不改**（看板模板另有语义，超出需求范围），在 tasks 里记为已知不覆盖面。
 
 ## 设置 UI（src/App.tsx）

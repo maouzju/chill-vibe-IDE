@@ -47,14 +47,14 @@ export async function modelWindow({ model, apiKey, baseUrl, contextSize }) {
   if (loaded) return { tokens: loaded, source: 'LM Studio' }
   const list = await metadata('/v1/models')
   const row = rows(list?.data).find(item => item?.id === model)
-  const limit = size(row?.max_model_len) ?? size(row?.context_length) ?? size(row?.context_window) ??
-    size(row?.max_context_length) ?? size(row?.contextWindow) ?? size(row?.max_input_tokens)
-  if (limit) return { tokens: limit, source: '/v1/models' }
-  if (size(lm?.max_context_length)) return { tokens: lm.max_context_length, source: 'LM Studio max' }
   if (row && list.data.length === 1) {
     const props = await metadata('/props')
     const tokens = size(props?.default_generation_settings?.n_ctx)
     if (tokens) return { tokens, source: 'llama.cpp' }
   }
+  const limit = size(row?.max_model_len) ?? size(row?.context_length) ?? size(row?.context_window) ??
+    size(row?.max_context_length) ?? size(row?.contextWindow) ?? size(row?.max_input_tokens)
+  if (limit) return { tokens: limit, source: '/v1/models' }
+  if (size(lm?.max_context_length)) return { tokens: lm.max_context_length, source: 'LM Studio max' }
   return {}
 }

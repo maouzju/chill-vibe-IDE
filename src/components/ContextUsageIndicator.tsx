@@ -20,6 +20,7 @@ export type ContextUsageIndicatorProps = {
   streaming: boolean
   /** 这张卡还连着一个 CLI 会话。会话没了，记在对话里的旧数字就不再代表什么。 */
   sessionId?: string
+  lightModel?: string
   language: AppLanguage
   autoCompactEnabled: boolean
   autoCompactThresholdPercent?: number
@@ -40,6 +41,7 @@ export const ContextUsageIndicator = memo(function ContextUsageIndicator({
   provider,
   streaming,
   sessionId,
+  lightModel,
   language,
   autoCompactEnabled,
   autoCompactThresholdPercent,
@@ -57,14 +59,16 @@ export const ContextUsageIndicator = memo(function ContextUsageIndicator({
   const supported = supportsContextUsage(provider)
 
   const display = useMemo(() => {
-    if (!supported || (!streaming && !sessionId) || (liveForTurn?.sessionId && liveForTurn.sessionId !== sessionId)) {
+    if (!supported || (!streaming && !sessionId && !lightModel) || (liveForTurn?.sessionId && liveForTurn.sessionId !== sessionId)) {
       return undefined
     }
 
+    const snapshot = liveForTurn ?? readPersistedContextUsage(messages, provider, sessionId, lightModel)
+    if (snapshot?.lightModel !== lightModel) return undefined
     return describeContextUsage({
-      snapshot: liveForTurn ?? readPersistedContextUsage(messages, provider, sessionId),
+      snapshot,
       language,
-      autoCompactEnabled: autoCompactEnabled && supportsAutoCompact(provider),
+      autoCompactEnabled: !lightModel && autoCompactEnabled && supportsAutoCompact(provider),
       autoCompactThresholdPercent,
       cacheHit: readRecentCacheHitRate(messages, provider),
       waste: describeTurnWaste(summarizeConversationWaste(messages, pendingWaste), language),
@@ -73,6 +77,7 @@ export const ContextUsageIndicator = memo(function ContextUsageIndicator({
     supported,
     streaming,
     sessionId,
+    lightModel,
     liveForTurn,
     pendingWaste,
     messages,

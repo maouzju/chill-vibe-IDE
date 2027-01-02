@@ -3,7 +3,7 @@ import test, { type TestContext } from 'node:test'
 import { createServer, type ServerResponse } from 'node:http'
 import { once } from 'node:events'
 import { createLocalModelEntry, createMessage } from '../shared/default-state.ts'
-import { chatRequestSchema, type ChatRequest } from '../shared/schema.ts'
+import { chatRequestSchema, type ChatRequest, type StreamActivity } from '../shared/schema.ts'
 import { launchLightCli } from '../server/local-light.ts'
 import { lightChatHistory } from '../src/chat-request-seeding.ts'
 import type { StreamSink } from '../server/providers.ts'
@@ -27,6 +27,7 @@ async function start(t: TestContext, respond: (res: ServerResponse, body: Body, 
   overrides: Partial<ChatRequest> = {}, window: number | 'auto' = 8192) {
   const bodies: Body[] = []
   const logs: string[] = []
+  const activities: StreamActivity[] = []
   const deltas: string[] = []
   const readings: unknown[] = []
   const server = createServer(async (req, res) => {
@@ -51,28 +52,58 @@ async function start(t: TestContext, respond: (res: ServerResponse, body: Body, 
   type Result = { error?: string; reason?: string }
   let resolve!: (result: Result) => void
   const done = new Promise<Result>(finish => { resolve = finish })
-  const sink: StreamSink = { onLog: s => logs.push(s), onSession() {}, onActivity() {}, onAssistantMessage() {},
+  const sink: StreamSink = { onLog: s => logs.push(s), onSession() {}, onActivity: e => activities.push(e), onAssistantMessage() {},
     onDelta: s => deltas.push(s), onContextUsage: e => readings.push(e),
     onError: error => resolve({ error }), onDone: value => resolve({ reason: value?.turnStopReason }) }
   const child = launchLightCli(process.execPath, entry, request, sink)
   t.after(() => { if (child.exitCode === null) child.kill(); server.closeAllConnections(); server.close() })
-  return { child, bodies, logs, deltas, readings, done }
+  return { child, bodies, activities, logs, deltas, readings, done }
 }
 
 const askList = (res: ServerResponse) => res.end(JSON.stringify({ choices: [
   { message: { tool_calls: [call('list', '.')] }, finish_reason: 'tool_calls' },
 ] }))
 
+test('auto sends capacity only to usage and emits native Read with a path, never a byte offset as a line', async t => {
+  const stream = await start(t, (res, _, i) => {
+    if (i) return reply(res, 'done')
+    const read = call('read', 'package.json')
+    read.function.arguments = JSON.stringify({ arg: 'package.json', offset: 128 })
+    res.end(JSON.stringify({ choices: [{ message: { tool_calls: [read] }, finish_reason: 'tool_calls' }] }))
+  }, { language: 'zh-CN' }, 'auto')
+  assert.equal((await stream.done).reason, 'end_turn')
+  assert.deepEqual(stream.logs, [])
+  assert.deepEqual(stream.readings[0], { size: 65536 })
+  const tool = stream.activities[0]
+  assert.ok(tool?.kind === 'tool')
+  assert.equal(tool.toolName, 'Read')
+  assert.match(tool.summary, /读取 package.json/)
+  assert.deepEqual(tool.toolInput, { file_path: 'package.json' })
+  assert.doesNotMatch(JSON.stringify(tool), /chill-vibe-ide|第 129 行/)
+})
+
+test('failed reads and compaction never publish file contents or summaries as tool arguments', async t => {
+  const stream = await start(t, (res, _, i) => {
+    if (i > 1) return reply(res, 'ok')
+    const tool = i ? call('compact', 'private text') : call('read', '../forbidden')
+    res.end(JSON.stringify({ choices: [{ message: { tool_calls: [tool] }, finish_reason: 'tool_calls' }] }))
+  }, { language: 'zh-CN' })
+  assert.equal((await stream.done).reason, 'end_turn')
+  assert.match(JSON.stringify(stream.activities[0] ?? {}), /失败/)
+  assert.equal(new Set(stream.activities.map(a => a.itemId)).size, 2)
+  assert.doesNotMatch(JSON.stringify(stream.activities), /private text|forbidden/)
+})
+
 test('a repeated call finishes with the existing evidence and cannot run again', async t => {
   const stream = await start(t, (res, body) => body.tools ? askList(res) : reply(res, 'done'))
   assert.equal((await stream.done).reason, 'end_turn')
   assert.equal(stream.bodies.length, 3)
   assert.match(JSON.stringify(stream.bodies.at(-1)?.messages), /package.json/)
-  assert.equal(stream.logs.filter(s => s.includes('list')).length, 1)
+  assert.equal(stream.activities.filter(a => a.kind === 'tool' && a.toolName === 'List').length, 1)
   const stubborn = await start(t, askList)
   assert.ok((await stubborn.done).error)
   assert.equal(stubborn.bodies.length, 3)
-  assert.equal(stubborn.logs.filter(s => s.includes('list')).length, 1)
+  assert.equal(stubborn.activities.filter(a => a.kind === 'tool' && a.toolName === 'List').length, 1)
 })
 
 test('a stream window rejection shrinks the request without consuming a tool round', async t => {
@@ -369,4 +400,14 @@ test('auto corrects a reported window after a numeric service rejection', async 
   assert.equal((await stream.done).reason, 'end_turn')
   assert.ok(stream.bodies[1]!.max_tokens <= 1024)
   assert.deepEqual(stream.readings.at(-1), { used: 512, size: 4096 })
+})
+
+test('legacy light budget notices stay out of the transcript and only marked tool logs change', async () => {
+  const { buildRenderableMessages } = await import('../src/components/chat-card-parsing.ts')
+  const log = (s: string) => createMessage('system', s, { kind: 'log', driver: 'light' })
+  const user = createMessage('user', '上下文预算：131,072 token (/v1/models)')
+  const items = buildRenderableMessages([user, log(user.content), log('工具 · read'), log('Context budget: 8,192 token')])
+  assert.equal(items.length, 2)
+  assert.equal(items[0]?.type, 'message')
+  assert.equal(items[1]?.type, 'tool-group')
 })

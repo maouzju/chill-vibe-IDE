@@ -99,3 +99,16 @@ describe('输入框旁的上下文占用指示', () => {
     assert.equal(render({ streaming: true, sessionId: undefined }), '')
   })
 })
+
+it('light usage survives the turn without a session and stays scoped to the selected local entry', () => {
+  const lightModel = '__local__:one'
+  const props = { provider: 'codex' as const, sessionId: undefined, lightModel }
+  const messages = [attachContextUsageMeta(recorded(15), { lightModel, size: 8192, used: 2048 }, 'codex')]
+  assert.match(render({ ...props, messages }), />25%<\/span>/)
+  assert.equal(render({ ...props, messages, lightModel: '__local__:other' }), '')
+  assert.equal(render({ ...props, messages, lightModel: undefined, sessionId: 'native' }), '')
+  const capacity = [attachContextUsageMeta(recorded(15), { lightModel, size: 8192 }, 'codex')]
+  const html = render({ ...props, messages: capacity })
+  assert.match(html, /上下文预算：8,192 token/)
+  assert.doesNotMatch(html, /0%/)
+})

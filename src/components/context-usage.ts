@@ -1,5 +1,5 @@
 import { contextUsageReading, contextUsageWholePercent, isContextUsageDrop } from '../../shared/context-usage'
-import { getLocaleText } from '../../shared/i18n'
+import { getLocaleText, localLightText } from '../../shared/i18n'
 import type { AppLanguage, ChatMessage, ContextCompactionReason, ContextUsageReading, Provider, StreamContextUsageEvent } from '../../shared/schema'
 import { readTurnTelemetry } from '../../shared/turn-telemetry-summary'
 import {
@@ -31,6 +31,8 @@ export type ContextUsageSnapshot = {
   awaitingBaseline?: true
   /** 原生会话身份，只用于拒绝与别的会话比较。 */
   sessionId?: string
+  /** Lightweight cards share a provider slot but have no native session to identify the reading. */
+  lightModel?: string
   comparison?: ContextUsageComparison
 }
 
@@ -146,6 +148,7 @@ export const reduceContextUsage = (
     ...(baselineUsed !== undefined ? { baselineUsed } : {}),
     ...(awaitingBaseline ? { awaitingBaseline: true as const } : {}),
     ...(base.sessionId ? { sessionId: base.sessionId } : {}),
+    ...(base.lightModel ? { lightModel: base.lightModel } : {}),
     ...(comparison ? { comparison } : {}),
   }
 }
@@ -306,6 +309,10 @@ export const describeContextUsage = ({
   }
 
   if (used === undefined) {
+    if (snapshot?.lightModel && snapshot.size) {
+      const summary = localLightText[language === 'en' ? 'en' : 'zh'].window + snapshot.size.toLocaleString('en-US') + ' token'
+      return { valueLabel: '—', level: 'normal', summary, tooltip: summary, hasWaste: false }
+    }
     return comparisonLine && !comparison?.after
       ? { valueLabel: '—', level: 'normal', summary: text.contextUsageAwaitingReading, tooltip: text.contextUsageAwaitingReading, comparison: comparisonLine, hasWaste: false }
       : undefined
@@ -372,6 +379,7 @@ const baselineMetaKey = 'contextUsageBaseline'
 const awaitingBaselineMetaKey = 'contextUsageAwaitingBaseline'
 const providerMetaKey = 'contextUsageProvider'
 const sessionMetaKey = 'contextUsageSessionId'
+const lightModelKey = 'contextUsageLightModel'
 const comparisonBeforeKey = 'contextUsageBefore'
 const comparisonBeforeSizeKey = 'contextUsageBeforeSize'
 const comparisonAfterKey = 'contextUsageAfter'
@@ -401,6 +409,7 @@ const contextUsageMetaKeys = [
   awaitingBaselineMetaKey,
   providerMetaKey,
   sessionMetaKey,
+  lightModelKey,
   comparisonBeforeKey,
   comparisonBeforeSizeKey,
   comparisonAfterKey,
@@ -465,6 +474,7 @@ export const attachContextUsageMeta = (
   }
 
   additions[providerMetaKey] = provider
+  if (snapshot.lightModel) additions[lightModelKey] = snapshot.lightModel
 
   const previousMeta = message.meta
 
@@ -497,6 +507,7 @@ export const readPersistedContextUsage = (
   messages: readonly ChatMessage[],
   provider: Provider,
   sessionId?: string,
+  lightModel?: string,
 ): ContextUsageSnapshot | undefined => {
   let compacted = false
 
@@ -505,6 +516,7 @@ export const readPersistedContextUsage = (
     const meta = message.meta
 
     if (hasContextUsageMeta(meta)) {
+      if (meta[lightModelKey] !== lightModel) return undefined
       const recordedProvider = meta[providerMetaKey]
 
       if (recordedProvider !== undefined && recordedProvider !== provider) {
@@ -545,6 +557,7 @@ export const readPersistedContextUsage = (
         ...(baselineUsed !== undefined ? { baselineUsed } : {}),
         ...(awaitingBaseline ? { awaitingBaseline: true as const } : {}),
         ...(recordedSession ? { sessionId: recordedSession } : {}),
+        ...(lightModel ? { lightModel } : {}),
         ...(comparison ? { comparison } : {}),
       }
     }

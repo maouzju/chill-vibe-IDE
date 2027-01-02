@@ -11,6 +11,8 @@ export type CliCommand = z.infer<typeof cliCompatProviderSchema>
 // version = 推荐版本（一键下载装它，也是兼容区间上限）；minVersion = 仍保证可用的最老版本。
 // 区间 [minVersion, version] 内的 CLI 仍可用（不报错），但低于推荐版本时健康卡/横幅会建议对齐推荐版。
 // 抬 version 时 minVersion 默认不动；只有当新代码真的依赖了新 CLI 才有的能力（参数/协议/工具）时才抬它。
+// 2027-01-02: probe-local-native.mts --pool --pi verified Codex 0.177.3, Claude 2.1.358
+// and Pi 1.12.0 against one local model, including resume and window limits. No new flags.
 // 2026-12-24 claude 2.1.322→2.1.358：2.1.354 起 Opus 5.6 / Sonnet 5.6 成为官方默认模型（官方建议 2.1.354+），
 //   minVersion 随之抬到 2.1.354。2.1.357/2.1.358 实测：--help 只增 --allow-account-switch（83→84），用到的参数全在；
 //   stream-json 单发 + stream-json 输入常驻两轮、--resume、签名回传、Stop 钩子（background_tasks/session_crons）全通；

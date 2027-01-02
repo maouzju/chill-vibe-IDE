@@ -245,16 +245,17 @@ export const readCodexModel = async (id: string, env: NodeJS.ProcessEnv) => {
 
 export const codexMaximum = (model: Record<string, unknown> | undefined) => positive(model?.max_context_window)
 
+export const readConfiguredCodexWindow = async (env: NodeJS.ProcessEnv) => {
+  const config = await readFile(path.join(codexHome(env), 'config.toml'), 'utf8').catch(() => '')
+  const top = config.split(/^\s*\[/m, 1)[0]
+  return positive(Number(/^\s*model_context_window\s*=\s*([\d_]+)\s*(?:#.*)?$/m.exec(top)?.[1]?.replaceAll('_', '')))
+}
+
 export const readCodexWindow = async (
   id: string, env: NodeJS.ProcessEnv,
   { fallbackBase, customRoute = Boolean(env.OPENAI_BASE_URL?.trim()) }: { fallbackBase?: number; customRoute?: boolean } = {},
 ) => {
-  const [model, config] = await Promise.all([
-    readCodexModel(id, env),
-    readFile(path.join(codexHome(env), 'config.toml'), 'utf8').catch(() => ''),
-  ])
-  const top = config.split(/^\s*\[/m, 1)[0]
-  const configured = positive(Number(/^\s*model_context_window\s*=\s*([\d_]+)\s*(?:#.*)?$/m.exec(top)?.[1]?.replaceAll('_', '')))
+  const [model, configured] = await Promise.all([readCodexModel(id, env), readConfiguredCodexWindow(env)])
   if (!model) return
   const base = positive(model.context_window) ?? fallbackBase
   if (!base) return
@@ -266,14 +267,15 @@ export const readCodexWindow = async (
   return fallbackBase === undefined ? positive(effective) : effective
 }
 
-const readBudget = async (request: ChatRequest, env: NodeJS.ProcessEnv, piWindow?: number) => {
+const readBudget = async (request: ChatRequest, env: NodeJS.ProcessEnv, launchWindow?: number) => {
   const reserve = Buffer.byteLength(request.systemPrompt) + request.attachments.length * imageReserve
   const prior = request.sessionId ? request.modelTransfer?.priorUsage : undefined
   const available = (size: number) => Math.floor(size * 0.8) - reserve - (prior?.used ?? 0)
   const remaining = (size: number) => available(Math.min(prior?.size ?? size, size))
   // A parked Pi session may predate a window change. Its usage is still relevant,
   // but the old capacity cannot override the window registered for this turn.
-  if (request.agentEngine) return piWindow ? available(piWindow) : remaining(128_000)
+  if (request.agentEngine) return launchWindow ? available(launchWindow) : remaining(128_000)
+  if (launchWindow) return Math.min(inputCharacterLimit, remaining(launchWindow))
   if (request.provider === 'gemini') return remaining(GEMINI_CLI_TOKEN_LIMIT)
   if (request.provider === 'claude') {
     // 200k 只作为完全未知时的保守发送预算，不能封顶已知的大窗口或写回占用读数。
@@ -375,7 +377,7 @@ const pack = (entries: Entry[], budget: number, request: ChatRequest) => {
   return { transcript: parts.join('\n\n'), images, overflow }
 }
 
-export const prepareModelTransfer = async (request: ChatRequest, env: NodeJS.ProcessEnv = process.env, piWindow?: number) => {
+export const prepareModelTransfer = async (request: ChatRequest, env: NodeJS.ProcessEnv = process.env, launchWindow?: number) => {
   const transfer = request.modelTransfer
   if (!transfer || Boolean(request.sessionId) !== Boolean(transfer.after)) return
   const earlier = await loadCompactedCardHistorySnapshot(getAppDataDir(), request.archiveRecallCardId ?? request.cardId)
@@ -389,7 +391,7 @@ export const prepareModelTransfer = async (request: ChatRequest, env: NodeJS.Pro
   if (!messages.length) return
   const [evidence, budget] = await Promise.all([
     readEvidence(transfer, messages, request, env),
-    readBudget(request, env, piWindow),
+    readBudget(request, env, launchWindow),
   ])
   const entries = messages.map(m => formatEntry(m, evidence.get(m.meta?.provider + ':' + toolId(m))))
   const wrap = (text: string) => (request.prompt.startsWith('/persistent ') ? '/persistent ' : '') +

@@ -1,4 +1,5 @@
 import fs from 'fs'
+import { basename, isAbsolute } from 'node:path'
 import { piAnswerEnded, piSessionFile } from './pi-sessions.js'
 
 import { accountHome } from './provider-accounts.js'
@@ -40,11 +41,11 @@ const DEFAULT_MAX_TAIL_WINDOW_BYTES = 8 * 1024 * 1024
 // 是惰性的；② 即便丢掉的是一条完整行也不会错判：classify 倒序返回第一条实质
 // 条目，窗口里任何更靠后的行有结论就早已返回，丢掉最靠前那行只可能把结论降级成
 // 'unknown'，而 'unknown' 会触发扩窗重读，绝不会把结论翻成另一个值。
-const readNativeSessionTailVerdict = async (
+const readNativeSessionTailVerdict = async <T>(
   sourcePath: string,
-  classify: (sourceContent: string) => NativeTurnCompletion,
+  classify: (sourceContent: string) => T,
   options: NativeTailReadOptions,
-): Promise<NativeTurnCompletion> => {
+): Promise<T> => {
   const initialWindowBytes = Math.max(
     1,
     Math.floor(options.initialWindowBytes ?? DEFAULT_INITIAL_TAIL_WINDOW_BYTES),
@@ -260,6 +261,59 @@ export const getCodexNativeTurnCompletion = async (
   } catch {
     return 'unknown'
   }
+}
+
+export const localPolicyDenialLimit = 5
+
+function deniedTool(output: unknown) {
+  if (typeof output === 'string' &&
+      ((output.startsWith('exec_command failed: CreateProcess { message: "Rejected(') &&
+        output.includes('rejected: blocked by policy')) ||
+       output.startsWith('approval policy is Never; reject command'))) return 'shell'
+  if (Array.isArray(output) && output.length === 2 &&
+      output[0]?.type === 'input_text' && /^Wall time: [\d.]+ seconds\nOutput:$/.test(output[0]?.text) &&
+      output[1]?.type === 'input_text' &&
+      output[1].text === 'MCP tool call requires approval, but approval policy is never') return 'mcp'
+}
+
+// Codex 0.177.3 (2027-01-02) sends no command activity for pre-execution
+// policy denials. Check a single bounded tail for distinct, sequential pairs.
+// A parallel batch, a different turn or an ordinary command failure breaks the chain.
+export async function hasCodexPolicyLoop(file: string, threadId: string, turnId: string) {
+  if (!isAbsolute(file) || !basename(file).startsWith('rollout-') || !file.endsWith('-' + threadId + '.jsonl')) return false
+  return readNativeSessionTailVerdict(file, tail => {
+    const calls = new Set<string>()
+    let result: { id: string; tool: 'shell' | 'mcp' } | undefined
+    let nextSample = true
+    for (const line of tail.trimEnd().split('\n').reverse()) {
+      const row = tryParseJson(line)
+      if (!isRecord(row)) return false
+      if (row.type === 'event_msg' && isRecord(row.payload)) {
+        if (row.payload.type === 'token_count') nextSample = true
+        if (['task_complete', 'task_interrupted', 'task_started', 'user_message'].includes(String(row.payload.type))) return false
+      }
+      if (row.type !== 'response_item') continue
+      const item = row.payload
+      if (!isRecord(item)) return false
+      if (item.type === 'reasoning') continue
+      const meta = item.internal_chat_message_metadata_passthrough
+      if (!isRecord(meta) || meta.turn_id !== turnId || typeof item.call_id !== 'string' || !item.call_id) return false
+      if (!result) {
+        const tool = deniedTool(item.output)
+        if (!nextSample || item.type !== 'function_call_output' || !tool) return false
+        result = { id: item.call_id, tool }
+      } else {
+        const matches = result.tool === 'shell' ? item.name === 'exec_command' :
+          typeof item.namespace === 'string' && item.namespace.startsWith('mcp__')
+        if (item.type !== 'function_call' || !matches || item.call_id !== result.id || calls.has(result.id)) return false
+        calls.add(result.id)
+        if (calls.size >= localPolicyDenialLimit) return true
+        result = undefined
+        nextSample = false
+      }
+    }
+    return false
+  }, { maxWindowBytes: DEFAULT_INITIAL_TAIL_WINDOW_BYTES }).catch(() => false)
 }
 
 const classifyPiTail = (text: string): NativeTurnCompletion => {

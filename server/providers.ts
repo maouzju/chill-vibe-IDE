@@ -1,4 +1,6 @@
 import { launchLightCli } from './local-light.js'
+import { modelWindow } from './local-light-context.mjs'
+import { withLocalClaudeEndpoint } from './local-claude.js'
 import { localLightText, providerAccountCopy, engineText } from '../shared/i18n.js'
 import type { ChildProcess } from 'node:child_process'
 import { spawn } from 'node:child_process'
@@ -6,6 +8,7 @@ import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
+import { isIP } from 'node:net'
 import os from 'node:os'
 import {
   basename,
@@ -144,7 +147,7 @@ import {
 } from './provider-stream-recovery.js'
 import { readStringPreserveWhitespace } from './provider-stream-text.js'
 import { findCodexRolloutFile } from './session-fork.js'
-import { getCodexNativeTurnCompletion } from './native-turn-completion.js'
+import { getCodexNativeTurnCompletion, hasCodexPolicyLoop, localPolicyDenialLimit } from './native-turn-completion.js'
 import { findClaudeSessionFile, forkClaudeFailedContinuation } from './session-fork.js'
 import { createCodexSilenceTimer, isCodexGenerationProgress, observeCodexTurn } from './codex-silence.js'
 import {
@@ -196,7 +199,7 @@ import {
   createArchiveRecallRuntimeOverrides, getArchiveRecallInstruction, launchWithTransferArchive,
   type ArchiveRecallRuntimeOverrides,
 } from './archive-recall.js'
-import { prepareModelTransfer, readCodexWindow } from './model-transfer.js'
+import { prepareModelTransfer, readCodexWindow, readConfiguredCodexWindow } from './model-transfer.js'
 import { applyClaudeWindowEnv, claudeCliModel, claudeLaunchModel, inferClaudeWindow } from './claude-context-window.js'
 import { createWorkspaceAdminRuntime } from './automation-board-session.js'
 import { createComputerUseRuntime } from './computer-use-runtime.js'
@@ -309,6 +312,9 @@ class PiMembershipError extends Error {
 
 export type ProviderRuntime = {
   lightRoute?: LocalModelEntry
+  localInference?: boolean
+  localWindow?: number
+  piMessagesEndpoint?: string
   accountId?: string
   piRoute?: {
     api: 'openai-codex-responses'
@@ -612,8 +618,10 @@ const isLoopbackBaseUrl = (baseUrl: string) => {
 // 认不出来按远端处理，与 isLoopbackBaseUrl 同一取向。
 const isLocalNetworkBaseUrl = (baseUrl: string) => {
   try {
-    const hostname = new URL(baseUrl).hostname.replace(/^\[|\]$/g, '').toLowerCase()
-    if (isLoopbackHostname(hostname)) {
+    const url = new URL(baseUrl)
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return false
+    const hostname = url.hostname.replace(/^\[|\]$/g, '').toLowerCase()
+    if (isIP(hostname) && isLoopbackHostname(hostname)) {
       return true
     }
     if (hostname.includes(':')) {
@@ -900,13 +908,24 @@ const resolveSiblingProviderEnv = async (
 
 type RuntimeRoute = { expectedEntry?: LocalModelEntry; onAccount?: StreamSink['onAccount']; agentEngine?: ChatRequest['agentEngine']; localModelId?: string; model?: string; profileId?: string; requireProfile?: boolean }
 
+function assertLocalRoute(settings: AppSettings, expected: LocalModelEntry) {
+  const matches = settings.localModelEntries.filter(row => row.id === expected.id)
+  const [entry] = matches
+  if (matches.length !== 1 || !entry || expected.model !== entry.model || expected.harness !== entry.harness ||
+      expected.baseUrl !== entry.baseUrl || expected.apiKey !== entry.apiKey) throw new Error('Local model unavailable')
+}
+
 export const resolveProviderRuntime = async (
   provider: Provider,
   options: RuntimeRoute = {},
 ): Promise<ProviderRuntime> => {
   const runtime = await resolveProviderRuntimeCore(provider, options)
-  if (options.agentEngine || runtime.lightRoute) return runtime
-  const siblingEnv = await resolveSiblingProviderEnv(provider).catch(() => ({}) as NodeJS.ProcessEnv)
+  const siblingEnv = options.agentEngine || runtime.lightRoute ? {} :
+    await resolveSiblingProviderEnv(provider).catch(() => ({}) as NodeJS.ProcessEnv)
+  if (runtime.localInference && options.expectedEntry) {
+    // Settings can change during the metadata lookup, even when the id stays the same.
+    assertLocalRoute(providerRuntimeSettingsOverride ?? (await loadStateForRenderer()).state.settings, options.expectedEntry)
+  }
   return Object.keys(siblingEnv).length > 0
     ? { ...runtime, env: { ...runtime.env, ...siblingEnv } }
     : runtime
@@ -981,10 +1000,9 @@ const resolveProviderRuntimeCore = async (
     // Resolving the profile awaits settings again. A deletion or edit in between must
     // never send local history to another endpoint or to the default CLI account.
     const expected = options.expectedEntry
-    if (expected && (!localEntry || expected.id !== localEntry.id || expected.model !== localEntry.model ||
-      expected.harness !== localEntry.harness || expected.baseUrl !== localEntry.baseUrl ||
-      expected.apiKey !== localEntry.apiKey || settings.localModelEntries.filter(row => row.id === expected.id).length !== 1)) {
-      throw new Error('Local model unavailable')
+    if (expected) {
+      if (expected.id !== options.localModelId) throw new Error('Local model unavailable')
+      assertLocalRoute(settings, expected)
     }
     if (options.agentEngine && options.localModelId && (!localEntry || localEntry.harness !== provider ||
         localEntry.model !== options.model || settings.localModelEntries.filter(e => e.id === options.localModelId).length !== 1)) {
@@ -1059,11 +1077,9 @@ const resolveProviderRuntimeCore = async (
     //   于是"留空"会变成"地址静默失效"，是本功能最容易踩的坑。
     if (localEntry?.harness === 'light') {
       if (options.agentEngine || provider !== 'codex') throw new Error('Incompatible lightweight route')
-      const base = (localEntry.baseUrl.trim() || resolveLocalModelDefaultBaseUrl('codex')).replace(/\/+$/, '')
       return { args: [], env: {}, lightRoute: {
         ...localEntry, apiKey: localEntry.apiKey.trim() || localModelFallbackApiKey,
-        baseUrl: /\/chat\/completions$/i.test(base) ? base.replace(/\/chat\/completions$/i, '')
-          : normalizeLocalModelBaseUrl('codex', base),
+        baseUrl: normalizeLocalModelBaseUrl('light', localEntry.baseUrl.trim() || resolveOllamaBaseUrl()),
       } }
     }
     const activeProfile = localEntry
@@ -1072,10 +1088,21 @@ const resolveProviderRuntimeCore = async (
           apiKey: localEntry.apiKey.trim() || localModelFallbackApiKey,
           baseUrl: normalizeLocalModelBaseUrl(
             localEntry.harness,
-            localEntry.baseUrl.trim() || resolveLocalModelDefaultBaseUrl(localEntry.harness),
+            localEntry.baseUrl.trim() || resolveOllamaBaseUrl(),
           ),
         }
       : (boundProfile ?? getActiveProviderProfile(settings, provider))
+
+    // 2027-01-02: the same 131072-token local model reported 258400 through
+    // Codex and 1M through Claude. Limit the actual CLI and handoff, not just
+    // the meter. Only a validated local launch may request endpoint metadata.
+    const localInference = Boolean(localEntry && activeProfile && isLocalNetworkBaseUrl(activeProfile.baseUrl))
+    const servedWindow = localInference && expected && activeProfile
+      ? await modelWindow({
+          baseUrl: activeProfile.baseUrl, apiKey: activeProfile.apiKey,
+          model: expected.model, anthropic: provider === 'claude',
+        }).then(value => value.tokens, () => undefined)
+      : undefined
 
     if (options.agentEngine) {
       const apiKey = activeProfile?.apiKey.trim()
@@ -1084,9 +1111,9 @@ const resolveProviderRuntimeCore = async (
       if (!apiKey || /^[!$]/.test(apiKey) || !/^https?:\/\//i.test(baseUrl)) throw new Error('Invalid Pi profile')
       const api = provider === 'claude' ? 'anthropic-messages' : provider === 'gemini' ? 'google-generative-ai'
         : options.agentEngine === 'pi-chat' ? 'openai-completions' : 'openai-responses'
-      return { args: [], env: baseEnv, piRoute: { api, apiKey, baseUrl } }
+      return { args: [], env: baseEnv, piRoute: { api, apiKey, baseUrl }, localWindow: servedWindow, localInference }
     }
-    if (provider === 'claude' && options.model) await applyClaudeWindowEnv(baseEnv, options.model, activeProfile)
+    if (provider === 'claude' && options.model) await applyClaudeWindowEnv(baseEnv, options.model, activeProfile, servedWindow)
 
     const membership = boundProfile ?? getActiveProviderProfile(settings, provider)
     if (!localEntry && isProviderAccount(membership?.id) && !isCliLoginProfile(membership)) throw new AccountUnavailable()
@@ -1121,7 +1148,7 @@ const resolveProviderRuntimeCore = async (
     const useResilientProxy =
       provider !== 'gemini' &&
       Boolean(settings.resilientProxyEnabled) &&
-      !(localEntry ? isLocalNetworkBaseUrl(baseUrl) : isLoopbackBaseUrl(baseUrl))
+      !(localEntry ? localInference : isLoopbackBaseUrl(baseUrl))
     const transportFloor = timing.codexTimeouts?.transportMs ?? 0
     const runtimeBaseUrl = await maybeResolveProxyBaseUrl(
       provider,
@@ -1191,11 +1218,18 @@ const resolveProviderRuntimeCore = async (
         ANTHROPIC_API_KEY: apiKey,
         ANTHROPIC_AUTH_TOKEN: apiKey,
         ANTHROPIC_BASE_URL: runtimeBaseUrl,
+        ...(servedWindow ? {
+          CLAUDE_CODE_MAX_CONTEXT_TOKENS: baseEnv.CLAUDE_CODE_MAX_CONTEXT_TOKENS ?? String(servedWindow),
+          ...(baseEnv.CLAUDE_CODE_AUTO_COMPACT_WINDOW
+            ? { CLAUDE_CODE_AUTO_COMPACT_WINDOW: baseEnv.CLAUDE_CODE_AUTO_COMPACT_WINDOW } : {}),
+        } : {}),
         ...aliasPins,
       }
 
       return {
         args: [],
+        localInference,
+        localWindow: servedWindow ? Number(claudeSettingsEnv.CLAUDE_CODE_MAX_CONTEXT_TOKENS) : undefined,
         env: {
           ...baseEnv,
           ...claudeSettingsEnv,
@@ -1204,6 +1238,9 @@ const resolveProviderRuntimeCore = async (
       }
     }
 
+    const localWindow = servedWindow
+      ? Math.min(servedWindow, await readConfiguredCodexWindow(baseEnv) ?? servedWindow)
+      : undefined
     // 不要在这里加 `wire_api = "chat"` 来迁就只支持 chat/completions 的本地推理服务。
     // 2026-08-23 实测（codex CLI 当日版本）：该值已被移除，启动直接死在配置解析上——
     // "`wire_api = \"chat\"` is no longer supported. How to fix: set `wire_api = \"responses\"`"。
@@ -1211,7 +1248,10 @@ const resolveProviderRuntimeCore = async (
     // 服务请改用 Claude harness（它们多半也提供 Anthropic 兼容的 /v1/messages）。
     return {
       ...timing,
+      localInference,
+      localWindow,
       args: [
+        ...(localWindow ? ['-c', 'model_context_window=' + localWindow] : []),
         '-c',
         `model_providers.${codexSwitchProviderName}={ name = ${formatTomlString(
           activeProfile?.name.trim() || 'Chill Vibe Switch',
@@ -1286,10 +1326,8 @@ const localModelFallbackApiKey = 'local'
 
 // Codex CLI 的默认 base_url 就带 /v1（https://api.openai.com/v1），它在此之后直接拼
 // `/responses`；Claude CLI 则自己补 `/v1/messages`，只需要主机根。
-export const resolveLocalModelDefaultBaseUrl = (harness: Provider) => {
-  const base = resolveOllamaBaseUrl()
-  return harness === 'codex' ? `${base}/v1` : base
-}
+export const resolveLocalModelDefaultBaseUrl = (harness: Provider) =>
+  normalizeLocalModelBaseUrl(harness, resolveOllamaBaseUrl())
 
 // 症状：把条目的 harness 切到 codex 后，卡片一发消息就 `404 page not found, url: /responses`。
 // 根因：上面那个补 /v1 的回落只在 baseUrl **留空**时才走到。用户手填 `http://127.0.0.1:11434`
@@ -1299,11 +1337,26 @@ export const resolveLocalModelDefaultBaseUrl = (harness: Provider) => {
 //   而且绕不开手填这条路径。兜在拼 env 的地方才是唯一的收口。
 // 必须幂等：已经带 /v1 的地址不能被补成 /v1/v1。claude 则相反 —— CLI 自己补 `/v1/messages`，
 //   替它加 /v1 会打成 `/v1/v1/messages`，所以这个规则严格按 harness 分岔。
-export const normalizeLocalModelBaseUrl = (harness: Provider, baseUrl: string) => {
+export const normalizeLocalModelBaseUrl = (harness: Provider | 'light', baseUrl: string) => {
   const trimmed = baseUrl.trim().replace(/\/+$/g, '')
-  if (harness !== 'codex' || !trimmed) {
-    return trimmed
+  if (!trimmed || harness === 'gemini') return trimmed
+  // A pasted operation URL belongs to the saved endpoint, not to the next driver.
+  // Only strip path segments. Single-label hosts (including "v1") are valid on a LAN.
+  if (isLocalNetworkBaseUrl(trimmed)) {
+    const url = new URL(trimmed)
+    if (!url.username && !url.password && !url.hash && (!url.search || url.search === '?beta=true')) {
+      const path = url.pathname.replace(/\/+$/, '')
+      const prefix = path.replace(/\/(?:responses|messages|chat\/completions)$/i, '')
+      const root = url.origin + prefix.replace(/\/v1$/i, '')
+      if (harness === 'claude') return root
+      if (harness === 'light' && /\/chat\/completions$/i.test(path)) {
+        return url.origin + prefix
+      }
+      return root + '/v1'
+    }
   }
+  if (harness === 'claude') return trimmed
+  if (harness === 'light' && /\/chat\/completions$/i.test(trimmed)) return trimmed.replace(/\/chat\/completions$/i, '')
   return /\/v1$/i.test(trimmed) ? trimmed : `${trimmed}/v1`
 }
 
@@ -2920,6 +2973,8 @@ const launchCodexAppServerRun = async (
   const manualCompactRequest = isManualCodexCompactRequest(request)
   const compactionActivityDeduper = createCodexCompactionActivityDeduper()
   let rolloutPath: string | undefined
+  let localSamples = 0
+  let policyStop: string | undefined
   const askUserActivityDeduper = createCodexAskUserActivityDeduper()
   const bufferedStructuredAgentMessageDeltas = new Map<string, string>()
   const transientPlaceholderCandidateContentByItemId = new Map<string, string>()
@@ -3013,11 +3068,13 @@ const launchCodexAppServerRun = async (
   }
 
   const markVisibleStreamProgress = () => {
+    localSamples = 0
     sawVisibleStreamOutput = true
     scheduleLocalStreamStallTimer()
   }
 
   const markProviderWorkStarted = (itemId: string) => {
+    localSamples = 0
     openProviderWorkItemIds.add(itemId)
     sawVisibleStreamOutput = true
     scheduleLocalStreamStallTimer()
@@ -3171,6 +3228,11 @@ const launchCodexAppServerRun = async (
       return
     }
 
+    if (policyStop) {
+      finishWithError(policyStop, undefined, { recoverable: false })
+      return
+    }
+
     if (hasTransientPlaceholderWithoutDurableAssistantContent()) {
       finishWithError(transientOnlyCompletionMessage)
       return
@@ -3294,6 +3356,7 @@ const launchCodexAppServerRun = async (
   }
 
   const beginRootTurn = (turnId: string) => {
+    localSamples = 0
     const interruptContinuation = continuationStarting && codexInterruptRequested
     continuationStarting = false
     completedRoot = undefined
@@ -3324,6 +3387,7 @@ const launchCodexAppServerRun = async (
       try {
         // 不设确认超时。回执慢不代表被拒，重发会重复投递。
         await sendRequest('turn/steer', { threadId: emittedSessionId, expectedTurnId, input })
+        localSamples = 0
         return true
       } catch (error) {
         // 2026-12-27 复现：steer 写入和 CLI 拒收之间根回合已结束。
@@ -3795,6 +3859,20 @@ const launchCodexAppServerRun = async (
             used: contextUsage.used,
             ...(contextUsage.size !== undefined ? { size: contextUsage.size } : {}),
           })
+          if (runtime.localInference && rolloutPath && sourceThread && sourceThread === emittedSessionId &&
+              sourceTurn && sourceTurn === activeTurnId && !codexInterruptRequested && !hasOpenAgentWork &&
+              !openProviderWorkItemIds.size && ++localSamples >= localPolicyDenialLimit) {
+            const sample = localSamples
+            void hasCodexPolicyLoop(rolloutPath, sourceThread, sourceTurn).then(blocked => {
+              if (!blocked || finished || codexInterruptRequested || activeTurnId !== sourceTurn ||
+                  sample !== localSamples || hasOpenAgentWork || openProviderWorkItemIds.size) return
+              if (tryInterruptProviderTurn(child)) {
+                policyStop = language === 'en'
+                  ? 'Codex policy blocked repeated tool calls. Stopped this turn.'
+                  : 'Codex 连续拒绝了工具调用，已停止本轮。'
+              }
+            })
+          }
         }
       }
 
@@ -3957,6 +4035,7 @@ const launchCodexAppServerRun = async (
     if (pendingLine) await pendingLine
     void cleanupArchiveRecall()
 
+    if (!finished && policyStop) return finishWithDone()
     if (finished) {
       return
     }
@@ -4376,7 +4455,8 @@ const launchProviderCore = async (
   // Resolve once for handoff and CLI compaction. Local names and Chat routes can alias unrelated models.
   const piWindow = currentRequest.agentEngine === 'pi' && currentRequest.provider === 'codex' && !requestedLocalModelId
     ? await readCodexWindow(currentRequest.model.trim(), runtime.env, { customRoute: runtime.piRoute?.api !== 'openai-codex-responses' }) : undefined
-  const transfer = await prepareModelTransfer(currentRequest, runtime.env, piWindow)
+  const launchWindow = runtime.localWindow ?? piWindow
+  const transfer = await prepareModelTransfer(currentRequest, runtime.env, launchWindow)
   try {
     archiveRecallRuntime = await createArchiveRecallRuntimeOverrides(currentRequest, transfer?.overflow)
   } catch (error) {
@@ -4411,14 +4491,16 @@ const launchProviderCore = async (
       ...getTurnInstructions(prepared),
       ...shellInstructions(process.platform),
     ].join('\n')
-    return launchWithTransferArchive(archiveRecallRuntime, sink, target => launchPiRun(prepared, target, {
-      command, runtime, instructions, attachmentPaths, piWindow,
+    const startPi = (target: StreamSink, launch: ProviderRuntime) => launchPiRun(prepared, target, {
+      command, runtime: launch, instructions, attachmentPaths, piWindow: launchWindow,
       mcpConfigs: [
         adminRuntime?.claudeMcpConfig, computerUseRuntime?.claudeMcpConfig,
         desktopControlRuntime?.claudeMcpConfig, jevRuntime?.claudeMcpConfig, archiveRecallRuntime?.claudeMcpConfig,
         cross && {mcpServers:{chill_vibe_agents:{url:cross.url,headers:{Authorization:'Bearer '+cross.env.CHILL_VIBE_AGENT_TOKEN}}}},
       ],
-    }))
+    })
+    return launchWithTransferArchive(archiveRecallRuntime, sink, target =>
+      withLocalClaudeEndpoint(runtime, launch => startPi(target, launch)))
   }
   if (currentRequest.provider === 'gemini') {
     return launchWithTransferArchive(archiveRecallRuntime, sink, target => launchGeminiRun(
@@ -5597,6 +5679,40 @@ const launchGeminiRun = async (
   return started ? managedChild.handle : null
 }
 
+const spawnClaudeProvider = async (
+  request: ChatRequest,
+  route: ProviderRuntime,
+  attachmentPaths: string[],
+  sink: StreamSink,
+  language: AppLanguage,
+  isCancelled: () => boolean,
+  cross: CrossProviderRuntime | undefined,
+  options: NonNullable<Parameters<typeof buildClaudeArgs>[2]>,
+) => {
+  if (isCancelled()) return null
+  // Only a new child needs session repair. Reusing an idle child never rereads the file.
+  if (request.sessionId) {
+    await repairClaudeSessionForResume(request.sessionId, id => findClaudeSessionFile(id, route.env.CLAUDE_CONFIG_DIR))
+  }
+  return withLocalClaudeEndpoint(route, async runtime => {
+    const args = [
+      ...runtime.args,
+      ...buildClaudeArgs(request, attachmentPaths, {
+        ...options,
+        env: runtime.env,
+        agentMcpConfig: cross?.claudeConfig,
+        settingsEnvOverride: runtime.claudeSettingsEnv,
+      }),
+    ]
+    if (!options.streamingInput) reportUnsupportedClaudeFlags(args, runtime.env)
+    return spawnProvider(
+      request.provider, args, request.workspacePath, sink, language,
+      cross ? { ...runtime.env, ...cross.env } : runtime.env,
+      { stdin: options.streamingInput ? 'pipe' : 'ignore', isCancelled },
+    )
+  })
+}
+
 const launchClaudeSingleShotRun = async (
   request: ChatRequest,
   sink: StreamSink,
@@ -5614,37 +5730,9 @@ const launchClaudeSingleShotRun = async (
   let staleSessionFallbackAttempted = false
 
   const startClaudeAttempt = async (includeEffort: boolean) => {
-    const args = [
-      ...runtime.args,
-      ...buildClaudeArgs(currentRequest, attachmentPaths, {
-        env: runtime.env,
-        includeEffort,
-        safetyHookCommand,
-        workspaceAdminMcpConfig,
-        computerUseMcpConfig,
-        agentMcpConfig: cross?.claudeConfig,
-        settingsEnvOverride: runtime.claudeSettingsEnv,
-      }),
-    ]
-
-    reportUnsupportedClaudeFlags(args, runtime.env)
-    // 自动重试的空窗里被停止过就不再起进程（见 createManagedChildHandle 的 stopped）。
-    // 首次尝试时 handle 还没交给调用方，这里恒为 false。
-    if (managedChild.isStopped()) {
-      return false
-    }
-    if (currentRequest.sessionId) {
-      await repairClaudeSessionForResume(currentRequest.sessionId, id => findClaudeSessionFile(id, runtime.env.CLAUDE_CONFIG_DIR))
-    }
-
-    const child = await spawnProvider(
-      currentRequest.provider,
-      args,
-      currentRequest.workspacePath,
-      sink,
-      language,
-      cross ? { ...runtime.env, ...cross.env } : runtime.env,
-      { isCancelled: managedChild.isStopped },
+    const child = await spawnClaudeProvider(
+      currentRequest, runtime, attachmentPaths, sink, language, managedChild.isStopped, cross,
+      { includeEffort, safetyHookCommand, workspaceAdminMcpConfig, computerUseMcpConfig },
     )
 
     if (!child) {
@@ -5937,34 +6025,10 @@ const launchClaudeKeepaliveRun = async (
       signature,
       sessionId: currentRequest.sessionId,
       spawn: async () => {
-        const args = [
-          ...runtime.args,
-          ...buildClaudeArgs(currentRequest, attachmentPaths, {
-            env: runtime.env,
-            includeEffort,
-            streamingInput: true,
-            safetyHookCommand,
-            completionBoundaryHook,
-            batchHoldHook,
-            workspaceAdminMcpConfig,
-            computerUseMcpConfig,
-            agentMcpConfig: cross?.claudeConfig,
-            settingsEnvOverride: runtime.claudeSettingsEnv,
-          }),
-        ]
-
-        // 进程池只在这里新起进程；复用的常驻进程不重读存档，不需要修。
-        if (currentRequest.sessionId) {
-          await repairClaudeSessionForResume(currentRequest.sessionId, id => findClaudeSessionFile(id, runtime.env.CLAUDE_CONFIG_DIR))
-        }
-        const spawned = await spawnProvider(
-          currentRequest.provider,
-          args,
-          currentRequest.workspacePath,
-          sink,
-          language,
-          cross ? { ...runtime.env, ...cross.env } : runtime.env,
-          { stdin: 'pipe', isCancelled: managedChild.isStopped },
+        const spawned = await spawnClaudeProvider(
+          currentRequest, runtime, attachmentPaths, sink, language, managedChild.isStopped, cross,
+          { includeEffort, streamingInput: true, safetyHookCommand, completionBoundaryHook, batchHoldHook,
+            workspaceAdminMcpConfig, computerUseMcpConfig },
         )
 
         if (spawned && (!spawned.stdout || !spawned.stderr || !spawned.stdin)) {

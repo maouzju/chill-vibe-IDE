@@ -839,3 +839,6 @@ A living list of traps that have wasted time before. **When you hit a new pitfal
 - **流式上翻时正文倒退（2027-01-02）** 即使暂停贴底，长会话和命令组也会从头部移除旧行，实测一条消息让正文反跳约 50px。上翻时保留历史窗口起点和当时末组工具的可见范围，延后这组的自动折叠，回到底部或发送后恢复。tests/chat-scroll.spec.ts 用真实滚轮检查屏幕中间同一条消息的坐标、跨过第 20 条命令和完成后的可见性，仅检查 scrollTop 会漏报。
 
 - **轻量读取刷出大日志、结束后用量圈消失（2027-01-02）** 工具经普通日志只剩名称，预算混入对话，指示器还依赖原生会话编号。复用工具活动与 context_usage，轻量读数按本地模型令牌隔离。read 的偏移是字节，不能当作行号。守卫见 local-light-runtime、local-model-panel 和 context-usage-indicator。
+
+- **594 · 本地模型切驱动 404、容量虚高（2027-01-02）** Claude Code 2.1.358 和 Pi 1.12.0 自加 `/v1/messages?beta=true`，严格路径服务连查询串也不接受。按驱动归一地址，按进程转发本地 Messages，绑定保留真实端点。服务窗口 131072 时 Codex 与 Claude 默认报告 258400 和 1000000，启动和交接都要按同模型元数据限制。守卫见 local-native、model-transfer 和 probe-local-native。
+- **595 · 本地 Codex 连续被拒仍在推理（2027-01-02）** 0.177.3 拦截命令时可能没有命令开始事件。只检查本线程本轮有序配对的原生结果，连续五次拒绝后软中断，不按用量次数直接判失败。守卫见 native-turn-completion 和 provider-system-prompt。

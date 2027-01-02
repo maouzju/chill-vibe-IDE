@@ -109,3 +109,5 @@ CLI / 版本 / 路径：
 ```
 
 Pi：准备 PATH 上的 Pi 1.12.0 后运行 `node --import tsx scripts/probe-pi-harness.mts`；配齐原生 CLI 可加 `--compare` 比较同一输入首个请求体的 UTF-8 字节，不代表实际账单。构建后用 `node --import tsx scripts/probe-pi-desktop.mts` 验证隐藏窗口发送和冷重启续聊。
+
+本地多协议服务用 `node --import tsx scripts/probe-local-native.mts http://127.0.0.1:端口/v1 模型名 --pool --pi`。先在 PATH 选好 CLI，去掉 `--pool` 可验证 Claude 单发，去掉 `--pi` 可跳过可选引擎。使用隔离目录和测试代号，Codex 只读沙箱的工具限制另用定向回归验证。

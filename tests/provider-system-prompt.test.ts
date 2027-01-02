@@ -7814,3 +7814,58 @@ test('codex native retry after partial output stays a transport failure even wit
     previousAttempt: 1, madeMeaningfulProgress: true, message: outcome.message,
   }), 1, outcome.message)
 })
+
+
+test('local Codex interrupts repeated policy denials without retrying or losing the native session', async () => {
+  const fake = `
+    const fs = require('node:fs')
+    const file = require('node:path').join(process.cwd(), 'rollout-local-thread.jsonl')
+    const threadId = 'thread', turnId = 'turn'
+    const reply = msg => console.log(JSON.stringify(msg))
+    const send = (method, params) => reply({method,params:{threadId,turnId,...params}})
+    require('node:readline').createInterface({input:process.stdin}).on('line', line => {
+      const { id, method } = JSON.parse(line)
+      if (!id) return
+      if (method === 'config/read') return reply({id,result:{config:{}}})
+      if (method === 'thread/start') return reply({id,result:{thread:{id:threadId,path:file}}})
+      reply({id,result:{}})
+      if (method === 'turn/start') {
+        send('turn/started', {turn:{id:turnId}})
+        const record = payload => JSON.stringify({type:'response_item',payload:{...payload,
+          internal_chat_message_metadata_passthrough:{turn_id:turnId}}})
+        for(let i=0;i<6;i++) {
+          fs.appendFileSync(file,[
+            record({type:'function_call',name:'exec_command',call_id:'id'+i}),
+            record({type:'function_call_output',call_id:'id'+i,output:'exec_command failed: CreateProcess { message: "Rejected(read rejected: blocked by policy)" }'}),
+            JSON.stringify({type:'event_msg',payload:{type:'token_count'}}),
+          ].join('\\n')+'\\n')
+          send('thread/tokenUsage/updated',{tokenUsage:{last:{totalTokens:100+i}}})
+        }
+        setTimeout(()=>send('turn/completed',{turn:{id:turnId,status:'completed'}}), 600)
+      }
+      if (method === 'turn/interrupt') {
+        fs.writeFileSync('interrupted','yes')
+        send('turn/completed',{turn:{id:turnId,status:'interrupted'}})
+      }
+    })
+  `
+  await withFakeProviderCommand('codex', fake, async workspacePath => {
+    const settings = createDefaultState('').settings
+    settings.localModelEntries = [{ id: 'small', label: '', model: 'small', harness: 'codex', baseUrl: 'http://127.0.0.1:1', apiKey: '' }]
+    setProviderRuntimeSettingsOverride(settings)
+    const request = createRequest({ workspacePath, model: '__local__:small', language: 'en', disableSubagents: true })
+    let session = ''
+    await new Promise<void>((resolve, reject) => {
+      void launchProviderRun(request, {
+        onSession: id => { session = id }, onLog() {}, onActivity() {}, onDelta() {}, onAssistantMessage() {},
+        onDone: () => reject(new Error('loop silently completed')),
+        onError: (message, _, recovery) => {
+          if (recovery?.recoverable !== false || !/policy/i.test(message)) reject(new Error(message))
+          else resolve()
+        },
+      }).catch(reject)
+    })
+    assert.equal(session, 'thread')
+    assert.equal(await readFile(path.join(workspacePath, 'interrupted'), 'utf8'), 'yes')
+  })
+})

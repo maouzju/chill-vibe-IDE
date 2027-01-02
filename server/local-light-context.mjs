@@ -5,7 +5,7 @@ const minimum = (...values) => {
   return valid.length ? Math.min(...valid) : undefined
 }
 
-export async function modelWindow({ model, apiKey, baseUrl, contextSize }) {
+export async function modelWindow({ model, apiKey, baseUrl, contextSize, anthropic = false }) {
   if (contextSize) return { tokens: contextSize, source: 'manual' }
   const root = baseUrl.replace(/\/v1$/i, '')
   const local = ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(root).hostname)
@@ -14,12 +14,13 @@ export async function modelWindow({ model, apiKey, baseUrl, contextSize }) {
     try {
       const response = await fetch(root + path, {
         signal: AbortSignal.any([deadline, AbortSignal.timeout(900)]), redirect: 'error',
-        headers: { Authorization: 'Bearer ' + apiKey, 'Content-Type': 'application/json' },
+        headers: { Authorization: 'Bearer ' + apiKey, 'Content-Type': 'application/json',
+          ...(anthropic ? { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' } : {}) },
         ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}),
       })
       if (response.ok) return await response.json()
       await response.body?.cancel()
-    } catch { /* Metadata is optional for Chat Completions. */ }
+    } catch { /* Model metadata is optional. */ }
   }
 
   // A model's advertised maximum may greatly exceed the KV cache loaded on this GPU.

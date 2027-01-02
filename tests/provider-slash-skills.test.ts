@@ -307,6 +307,14 @@ test('an oversized skill falls back to the path plus an explicit UTF-8 read inst
       assert.ok(prepared.prompt.includes(skillPath))
       assert.match(prepared.prompt, /UTF-8/)
       assert.match(prepared.prompt, /-Encoding UTF8/)
+
+      const native = await prepareProviderSkillReuse({
+        provider: 'codex', workspacePath, language: 'en', prompt: '/huge-skill',
+        crossProviderSkillReuseEnabled: false,
+      })
+      assert.ok(native.prompt.includes('$huge-skill'))
+      assert.ok(native.prompt.includes(skillPath))
+      assert.doesNotMatch(native.prompt, /去重复的正文段落/)
     })
   } finally {
     await rm(workspacePath, { recursive: true, force: true })
@@ -537,6 +545,35 @@ test('project skill roots and user junctions resolve without duplicate or broken
       })
       for (const name of ['local-case', 'agent-case', 'linked-case']) {
         assert.equal(list.filter(s => s.name === name).length, 1)
+      }
+    })
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('Codex inline slash requests carry the selected file without asking Codex to inject it again', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'chill-vibe-inline-once-'))
+  try {
+    const workspacePath = path.join(root, 'project')
+    await withTemporarySkillHome(root, async () => {
+      await writeSkill(root, 'codex', 'paint', 'Home workflow')
+      const selected = await writeSkill(workspacePath, 'codex', 'paint', '项目专用流程')
+      const imported = await writeSkill(workspacePath, 'claude', 'sketch', '外部流程')
+      for (const language of ['zh-CN', 'en'] as const) {
+        for (const [name, file, body] of [
+          ['paint', selected, '项目专用流程'],
+          ['sketch', imported, '外部流程'],
+        ]) {
+          const prepared = await prepareProviderSkillReuse({
+            provider: 'codex', workspacePath, language, prompt: '/' + name + ' 保留 $other',
+          })
+          assert.ok(prepared.prompt.includes(file))
+          assert.equal(prepared.prompt.split(body).length, 2)
+          assert.ok(prepared.prompt.endsWith('保留 $other'))
+          assert.ok(!prepared.prompt.includes('$' + name), prepared.prompt)
+          assert.doesNotMatch(prepared.prompt, /Home workflow/)
+        }
       }
     })
   } finally {

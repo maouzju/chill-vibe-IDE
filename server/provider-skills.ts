@@ -414,7 +414,7 @@ const getSkillUtf8ReadInstruction = (language: ChatRequest['language']) =>
     : '这个 SKILL.md 太长没有内联，需要你自己读取，但必须按 UTF-8 解码：优先用原生读文件工具；若走 PowerShell，请用 Get-Content -Encoding UTF8 或 [System.IO.File]::ReadAllText($path, [System.Text.UTF8Encoding]::new($false))，否则中文会变成乱码。'
 
 export const buildSkillSlashPrompt = (
-  request: Pick<ChatRequest, 'provider' | 'prompt' | 'language'>,
+  request: Pick<ChatRequest, 'provider' | 'prompt' | 'language' | 'agentEngine'>,
   skill: DiscoveredProviderSkill,
   inlinedDocument: string | null = null,
 ) => {
@@ -423,6 +423,11 @@ export const buildSkillSlashPrompt = (
     return request.prompt
   }
 
+  // Codex 0.177.3 expands $name even when the full file follows (2027-01-02).
+  // Keep the selected file: native discovery can miss it or resolve a different
+  // same-name skill. Only suppress our own redundant trigger for inline calls.
+  const reference =
+    request.provider === 'codex' && !request.agentEngine && inlinedDocument ? skill.name : `$${skill.name}`
   const description = skill.description && !inlinedDocument?.includes(skill.description) ? `\nDescription: ${skill.description}` : ''
   const userPrompt = parsed.args.trim()
   const body = inlinedDocument
@@ -433,13 +438,13 @@ export const buildSkillSlashPrompt = (
   const instruction =
     request.language === 'en'
       ? [
-          `Use $${skill.name} at ${skill.skillPath} while handling this request.`,
+          `Use ${reference} at ${skill.skillPath} while handling this request.`,
           `Reusing the skill does not switch provider CLIs; this run stays on ${request.provider}.`,
           `Skill source: ${skill.skillProvider}.${description}`,
           body,
         ].join('\n')
       : [
-          `使用 $${skill.name}（路径：${skill.skillPath}）来处理这次请求。`,
+          `使用 ${reference}（路径：${skill.skillPath}）来处理这次请求。`,
           `复用 skill 不代表切换 CLI；本次运行仍使用当前 Provider。`,
           `Skill 来源：${skill.skillProvider}。${description}`,
           body,

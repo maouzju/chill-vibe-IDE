@@ -9,6 +9,20 @@ if (process.argv.includes('--shared-scroll-paint')) {
   }, { once: true })
 }
 
+// Electron 36.9.5 实测，activeElement 可以仍是 textarea，但页面没有键盘焦点。
+// 此时重复 textarea.focus() 无效。等原生点击处理完再检查，避免干预正常切窗。
+document.addEventListener('pointerdown', (event) => {
+  const target = event.target
+  if (!event.isTrusted || event.button !== 0 || !(target instanceof HTMLTextAreaElement) ||
+      !target.closest('.composer')) return
+
+  window.setTimeout(() => {
+    if (document.activeElement === target && !document.hasFocus()) {
+      ipcRenderer.send('window:restore-composer-focus')
+    }
+  }, 60)
+}, true)
+
 ipcRenderer.on('chat:stream-event', (_event, payload) => {
   // 主进程按 16ms 窗口把流式事件合并成数组投递（见 electron/chat-stream-batcher.ts）。
   // 仍接受单条对象：任何未经批处理的直发路径都不能被静默丢掉。

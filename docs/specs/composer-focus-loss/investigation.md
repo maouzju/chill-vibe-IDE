@@ -164,3 +164,11 @@ tab 按钮 `draggable`，Chromium ~4px 即触发原生 dragstart（吞掉后续 
 - **处置**（pitfall #129C）：①每次真正应用的修复发 `hit-test-repair:<scope>` 取证事件，纯悬停失效也能自动 dump；②新增 `src/components/window-hit-test-rebuild.ts`：同一 15s 观察窗内多张卡误路由、或面板重建后同一张卡仍误路由，才经 `diagnostics:rebuild-window-hit-test` 请主进程执行 `electron/window-hit-test-rebuild.ts` 的 1px 抖动（最大化态还原再最大化），60s 冷却，动作写入 main.log。
 - **下次复现的判据**：main.log 有 `window hit-test rebuild requested` 且随后恢复 = 几何类实锤；有但没恢复 = 不是几何类；没有 = 判定没触发，要 Ctrl+Shift+F9 dump 看 `rescueEventTimesMs` 与 `appliedActions`。另问用户"故障态按住输入框拖动窗口会不会动"，会动 = 拖拽区缓存陈旧。
 - **验证载体**：`tests/window-hit-test-nudge.test.ts`、`tests/window-hit-test-rebuild.test.ts`（主进程动作与判定纯函数）；`tests/card-title-editing.spec.ts` 新增"面板重建后仍误路由 → 请求窗口重建"与"同一张卡 tab 切走再切回不算两张卡"两组用例（tracker 的卡 key 是 `card.id`，不是 DOM 元素——重挂载换了 shell 不能算多卡）。
+
+## 2027-01-02 多会话同时无法聚焦，缩小窗口再打开恢复
+
+当天运行包 release-20270102-002245 有调用栈采集，16:02 前 main.log 无无响应、帧停摆或窗口命中重建，未生成当天的 dump。无法反推现场触发源。
+
+独立复现了旧检查漏掉的一种状态。Electron 36.9.5 隐藏窗口中，点中输入框且 activeElement 已是 textarea，重复 textarea.focus() 后 document.hasFocus() 仍为 false。只在用户实际左键按下聊天输入框、正常聚焦有机会完成后仍处于上述状态时，请主进程恢复当前网页焦点。仅允许发送请求的前台可用窗口处理，后台、最小化、原生模态框和开发者工具不抢焦点。记录窗口 ID，不记录输入。无指针事件的故障不在此路径覆盖范围内。
+
+回归用 tests/fixtures/composer-focus.mjs 加载真实主进程与 preload，窗口保持隐藏，仅模拟前台标志。Playwright 会模拟页面焦点，必须从独立 Electron 进程验证。

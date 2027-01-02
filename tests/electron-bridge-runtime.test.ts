@@ -1,3 +1,6 @@
+import { execFile } from 'node:child_process'
+import { createRequire } from 'node:module'
+import { promisify } from 'node:util'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
@@ -148,4 +151,18 @@ test('Electron runtime can close while a chat stream subscription is active', as
     false,
     mainErrors.join(''),
   )
+})
+
+test('Electron restores composer keyboard focus only for a foreground window after a real press', async () => {
+  await ensureElectronRuntimeBuild()
+  // Playwright emulates page focus even for hidden windows, masking this fault.
+  const executable = createRequire(import.meta.url)('electron') as string
+  const result = await promisify(execFile)(executable, ['tests/fixtures/composer-focus.mjs'], {
+    timeout: 20000,
+    env: createHeadlessElectronRuntimeEnv({
+      VITE_DEV_SERVER_URL: 'data:text/html,<div class="composer"><textarea autofocus></textarea></div>',
+      CHILL_VIBE_DISABLE_SINGLE_INSTANCE_LOCK: '1',
+    }),
+  })
+  assert.match(result.stdout, /composer keyboard focus restored/)
 })

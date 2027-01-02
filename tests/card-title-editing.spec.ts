@@ -379,6 +379,31 @@ for (const theme of ['dark', 'light'] as const) {
       .toBeTruthy()
   })
 
+  test(`clicks on a native modal backdrop above the composer do not trigger window repair in ${theme} theme`, async ({ page }) => {
+    await installMockApis(page, theme)
+    await page.goto(appUrl)
+    const composer = page.locator('.pane-tab-panel.is-active .composer textarea').first()
+    await expect(composer).toBeVisible()
+    const point = await composer.evaluate((node) => {
+      const rect = node.getBoundingClientRect()
+      const dialog = document.body.appendChild(document.createElement('dialog'))
+      dialog.textContent = 'Project settings'
+      dialog.showModal()
+      const x = rect.left + rect.width / 2
+      const y = rect.top + rect.height / 2
+      if (document.elementFromPoint(x, y) !== dialog) throw new Error('Expected native backdrop')
+      return { x, y }
+    })
+    await page.mouse.click(point.x, point.y)
+    await page.mouse.click(point.x, point.y)
+    await expect(page.locator('dialog')).toBeFocused()
+    expect(await composer.evaluate((node) =>
+      node.closest<HTMLElement>('.card-shell')?.dataset.hitTestRepairCount ?? '0')).toBe('0')
+    await page.keyboard.press('Escape')
+    await composer.click()
+    await expect(composer).toBeFocused()
+  })
+
   test(`composer focus rescue does not steal focus from a visible control above it in ${theme} theme`, async ({ page }) => {
     await installMockApis(page, theme)
     await page.goto(appUrl)

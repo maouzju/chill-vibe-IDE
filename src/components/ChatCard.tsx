@@ -735,6 +735,8 @@ const isCardHeaderControlTarget = (target: EventTarget | null) =>
   target instanceof Element && target.closest(cardHeaderControlSelector) !== null
 
 const composerFocusRescueIgnoredSelector = [
+  // 2027-01-02 取证：原生弹窗的背景点击也命中 dialog。漏掉它会误触发整窗还原再最大化。
+  'dialog:modal',
   '[aria-modal="true"]',
   '[role="dialog"]',
   '.structured-preview-layer',

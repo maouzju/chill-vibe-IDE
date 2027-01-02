@@ -14,10 +14,10 @@ app.once('browser-window-created', (_, win) => {
         focus()
       }
       const state = () => wc.executeJavaScript('[document.activeElement.tagName,document.hasFocus()]')
-      const press = async () => {
-        wc.sendInputEvent({ type: 'mouseDown', button: 'left', x: 20, y: 20, clickCount: 1 })
-        wc.sendInputEvent({ type: 'mouseUp', button: 'left', x: 20, y: 20, clickCount: 1 })
-        await delay(250)
+      const press = async (x = 20) => {
+        wc.sendInputEvent({ type: 'mouseDown', button: 'left', x, y: 20, clickCount: 1 })
+        wc.sendInputEvent({ type: 'mouseUp', button: 'left', x, y: 20, clickCount: 1 })
+        await delay(350)
         return state()
       }
       assert.deepEqual(await state(), ['TEXTAREA', false])
@@ -33,7 +33,25 @@ app.once('browser-window-created', (_, win) => {
       await wc.executeJavaScript('document.querySelector("textarea").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }))')
       await delay(150)
       assert.equal(restores, 0)
-      assert.deepEqual(await press(), ['TEXTAREA', true])
+      if (process.argv.includes('row')) {
+        // ChatCard forwards a click on the blank part of the row to its textarea
+        // on the next frame. A busy completion can delay it past the first check.
+        await wc.executeJavaScript(`
+          const row = document.querySelector('.composer-input-row')
+          row.addEventListener('click', event => {
+            if (event.target === row) setTimeout(() => row.querySelector('textarea').focus(), 100)
+          })
+          row.querySelector('button').style.cssText = 'position:absolute;top:10px;left:320px'
+        `)
+        assert.deepEqual(await press(330), ['BUTTON', false])
+        await wc.executeJavaScript("document.querySelector('.composer-input-row').click()")
+        await delay(350)
+        assert.deepEqual(await state(), ['TEXTAREA', false])
+        assert.equal(restores, 0)
+        assert.deepEqual(await press(260), ['TEXTAREA', true])
+      } else {
+        assert.deepEqual(await press(), ['TEXTAREA', true])
+      }
       assert.deepEqual(await press(), ['TEXTAREA', true])
       assert.equal(restores, 1)
       wc.sendInputEvent({ type: 'char', keyCode: 'x' })

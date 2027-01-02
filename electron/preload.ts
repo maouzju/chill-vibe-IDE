@@ -9,18 +9,38 @@ if (process.argv.includes('--shared-scroll-paint')) {
   }, { once: true })
 }
 
-// Electron 36.9.5 实测，activeElement 可以仍是 textarea，但页面没有键盘焦点。
-// 此时重复 textarea.focus() 无效。等原生点击处理完再检查，避免干预正常切窗。
-document.addEventListener('pointerdown', (event) => {
-  const target = event.target
-  if (!event.isTrusted || event.button !== 0 || !(target instanceof HTMLTextAreaElement) ||
-      !target.closest('.composer')) return
-
-  window.setTimeout(() => {
-    if (document.activeElement === target && !document.hasFocus()) {
+// #129D：Electron 可以选中 textarea 却不给网页键盘焦点。2027-01-02 本机
+// Qwen 输出后，点输入行留白由 ChatCard 在下一帧转交焦点，单查按下目标会漏掉。
+// 只核对已获得 DOM 焦点的同一个输入框，不替用户选框，下一次按下取消旧检查。
+let composerFocusCheck: number | undefined
+const verifyComposerFocus = (textarea: HTMLTextAreaElement) => {
+  window.clearTimeout(composerFocusCheck)
+  const check = (retry: boolean) => {
+    if (!textarea.isConnected || document.hasFocus()) return
+    if (document.activeElement === textarea) {
       ipcRenderer.send('window:restore-composer-focus')
+    } else if (retry && document.activeElement === document.body) {
+      composerFocusCheck = window.setTimeout(() => check(false), 140)
     }
-  }, 60)
+  }
+  composerFocusCheck = window.setTimeout(() => check(true), 60)
+}
+
+document.addEventListener('pointerdown', (event) => {
+  if (!event.isTrusted) return
+  window.clearTimeout(composerFocusCheck)
+  const target = event.target
+  if (event.button !== 0 || !(target instanceof HTMLTextAreaElement) ||
+      !target.closest('.composer')) return
+  verifyComposerFocus(target)
+}, true)
+
+document.addEventListener('click', (event) => {
+  const target = event.target
+  if (!event.isTrusted || event.button !== 0 || !(target instanceof Element) ||
+      !target.matches('.composer .composer-input-row')) return
+  const textarea = target.querySelector(':scope > textarea')
+  if (textarea instanceof HTMLTextAreaElement) verifyComposerFocus(textarea)
 }, true)
 
 ipcRenderer.on('chat:stream-event', (_event, payload) => {

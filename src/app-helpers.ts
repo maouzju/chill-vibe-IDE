@@ -461,7 +461,7 @@ export const isFirstOpenState = (state: AppState) => {
   return matchesDefaultLayout && allCardsIdle
 }
 
-export const createLogMessages = (provider: Provider, message: string, messageId?: string) => {
+export const createLogMessages = (provider: Provider | 'light', message: string, messageId?: string) => {
   const normalized = message
     .split(/\r?\n/)
     .map((line) => line.trimEnd())
@@ -472,7 +472,9 @@ export const createLogMessages = (provider: Provider, message: string, messageId
     return []
   }
 
-  const log = createMessage('system', normalized, { kind: 'log', provider })
+  const log = createMessage('system', normalized, provider === 'light'
+    ? { kind: 'log', driver: 'light' }
+    : { kind: 'log', provider })
   if (messageId) log.id = messageId
   return [log]
 }

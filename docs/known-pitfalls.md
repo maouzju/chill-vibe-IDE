@@ -831,3 +831,6 @@ A living list of traps that have wasted time before. **When you hit a new pitfal
 - **退出独立账号误删会话（2027-01-02）** CLI 主目录同时保存凭据和会话。退出只处理明确的登录文件或字段，保留目录和接口 ID。独立缓存不可用也不能回退本机登录。守卫见 project-accounts 的重新登录与原生历史查找测试。
 
 - **主号看不到额度（2027-01-02）** 本机账号没有独立账号 ID，额度组件只挂在独立账号卡片上，主号就成了唯一查不到的账号。换号后登录位置可以复用，前端不能凭位置回显上次余量，后端只缓存成功结果以便立即重试。账号相关的新界面要同时覆盖 accountId 为空的情况。另外 CLI 查额度时会顺手续期令牌并重写登录文件，按文件版本丢弃结果后必须重读一次。守卫见 theme-check 的 multiple official accounts 和 provider-login 的令牌续期测试。
+
+- **轻量驱动能答却弹出安装 Codex（2027-01-02）** 卡片借用 Codex 模型槽，发送检查知道轻量驱动，输入框却直接检查了 Codex 的安装状态。聚焦与发送共用 `resolveCardProviderStatus`。守卫 `local-model-panel.spec.ts` 在双主题检查聚焦、首发、续聊与日志标签。
+- **轻量工具刚调用就结束（2027-01-02）** 窗口拒绝也占工具轮数，重复请求直接报错，2K 下并行调用的协议字段就能挤满窗口。重试单独计数，保留配对结果并留一次无工具回答。兼容服务可能在 HTTP 200 的首个流事件才报错，正文出现后禁止重放。守卫 `local-light-runtime.test.ts`。

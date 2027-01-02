@@ -24,7 +24,7 @@ const call = (name: string, arg: string, id = 'abc') =>
   ({ id, type: 'function', function: { name, arguments: JSON.stringify({ arg }) } })
 
 async function start(t: TestContext, respond: (res: ServerResponse, body: Body, index: number) => void,
-  overrides: Partial<ChatRequest> = {}, window = 8192) {
+  overrides: Partial<ChatRequest> = {}, window: number | 'auto' = 8192) {
   const bodies: Body[] = []
   const logs: string[] = []
   const deltas: string[] = []
@@ -32,16 +32,19 @@ async function start(t: TestContext, respond: (res: ServerResponse, body: Body, 
   const server = createServer(async (req, res) => {
     let data = ''
     for await (const part of req) data += part
+    if (window === 'auto' && req.url !== '/v1/chat/completions') {
+      return res.end(JSON.stringify(req.url === '/v1/models' ? { data: [{ id: 'small', max_context_length: 65536 }] } : {}))
+    }
     const body = JSON.parse(data)
     bodies.push(body)
-    if (bodies.length > 8) return res.writeHead(500).end()
+    if (bodies.length > 24) return res.writeHead(500).end()
     respond(res, body, bodies.length - 1)
   })
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
   const address = server.address()
   assert.ok(address && typeof address === 'object')
-  const entry = createLocalModelEntry({ harness: 'light', model: 'small', contextSize: window, apiKey: 'own',
+  const entry = createLocalModelEntry({ harness: 'light', model: 'small', contextSize: window === 'auto' ? undefined : window, apiKey: 'own',
     baseUrl: 'http://127.0.0.1:' + address.port + '/v1' })
   const request = chatRequestSchema.parse({ provider: 'codex', workspacePath: process.cwd(),
     prompt: 'CURRENT', systemPrompt: 'PINNED', model: '__local__:light', ...overrides })
@@ -55,6 +58,58 @@ async function start(t: TestContext, respond: (res: ServerResponse, body: Body, 
   t.after(() => { if (child.exitCode === null) child.kill(); server.closeAllConnections(); server.close() })
   return { child, bodies, logs, deltas, readings, done }
 }
+
+const askList = (res: ServerResponse) => res.end(JSON.stringify({ choices: [
+  { message: { tool_calls: [call('list', '.')] }, finish_reason: 'tool_calls' },
+] }))
+
+test('a repeated call finishes with the existing evidence and cannot run again', async t => {
+  const stream = await start(t, (res, body) => body.tools ? askList(res) : reply(res, 'done'))
+  assert.equal((await stream.done).reason, 'end_turn')
+  assert.equal(stream.bodies.length, 3)
+  assert.match(JSON.stringify(stream.bodies.at(-1)?.messages), /package.json/)
+  assert.equal(stream.logs.filter(s => s.includes('list')).length, 1)
+  const stubborn = await start(t, askList)
+  assert.ok((await stubborn.done).error)
+  assert.equal(stubborn.bodies.length, 3)
+  assert.equal(stubborn.logs.filter(s => s.includes('list')).length, 1)
+})
+
+test('a stream window rejection shrinks the request without consuming a tool round', async t => {
+  const stream = await start(t, (res, body, i) => {
+    if (!i) {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      return res.end('data: {"error":{"code":"context_length_exceeded"}}\n\n')
+    }
+    if (!body.tools) return reply(res, 'finished')
+    res.end(JSON.stringify({ choices: [{ message: { tool_calls: [call('find', 'absent' + i, 'id' + i)] }, finish_reason: 'tool_calls' }] }))
+  })
+  assert.equal((await stream.done).reason, 'end_turn')
+  assert.equal(stream.bodies.length, 18)
+  assert.ok(stream.bodies[1]!.max_tokens < stream.bodies[0]!.max_tokens)
+  assert.match(JSON.stringify(stream.bodies.at(-1)?.messages), /absent16/)
+  assert.equal(stream.deltas.join(''), 'finished')
+})
+
+test('context rejection after visible output is never retried', async t => {
+  const stream = await start(t, res => {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    res.end(event({ content: 'partial' }) + 'data: {"error":{"code":"context_length_exceeded"}}\n\n')
+  })
+  assert.ok((await stream.done).error)
+  assert.equal(stream.bodies.length, 1)
+})
+
+test('a smaller server can still accept a shortened last tool result', async t => {
+  const stream = await start(t, (res, body, i) => {
+    if (!i) return askList(res)
+    if (i === 1) return res.writeHead(400).end('request (56756 tokens) exceeds the available context size (8192 tokens), try increasing it')
+    return reply(res, 'done')
+  })
+  assert.equal((await stream.done).reason, 'end_turn')
+  assert.ok(stream.bodies[2]!.messages.at(-1)!.content.length < stream.bodies[1]!.messages.at(-1)!.content.length)
+  assert.equal(stream.bodies[2]!.messages.at(-1)!.tool_call_id, 'abc')
+})
 
 test('keeps chat roles and presents example JSON without executing it', async t => {
   const example = '{"tool":"read","arg":"package.json"}'
@@ -254,4 +309,64 @@ test('server overflow retry keeps the opening goal', async t => {
   })
   assert.equal((await stream.done).error, undefined)
   assert.match(JSON.stringify(stream.bodies[1]?.messages), /Opening goal/)
+})
+
+test('history contains clean chat text instead of synthetic answer numbers', async t => {
+  const stream = await start(t, res => reply(res, 'ok'), {
+    localHistory: [{ role: 'user', content: 'question' }, { role: 'assistant', content: 'answer' }],
+  })
+  assert.equal((await stream.done).reason, 'end_turn')
+  assert.deepEqual(stream.bodies[0]!.messages.slice(1).map(m => m.content), ['question', 'answer', 'CURRENT'])
+})
+
+test('a long question can fit a small window without the optional tools', async t => {
+  const prompt = 'Question '.repeat(310)
+  const stream = await start(t, res => reply(res, 'answer'), { prompt }, 2048)
+  assert.equal((await stream.done).reason, 'end_turn')
+  assert.equal(stream.bodies[0]!.tools, undefined)
+  assert.equal(stream.bodies[0]!.messages.at(-1)?.content, prompt)
+})
+
+test('small window keeps usable paired evidence when parallel tools would overflow', async t => {
+  const stream = await start(t, (res, _, i) => {
+    if (i) return reply(res, 'answer')
+    res.end(JSON.stringify({ choices: [{ message: { tool_calls: Array.from({ length: 8 }, (_, index) =>
+      call('read', 'package.json', 'call-' + index)) }, finish_reason: 'tool_calls' }] }))
+  }, { systemPrompt: 'Use files. '.repeat(45) }, 2048)
+  assert.equal((await stream.done).reason, 'end_turn')
+  const messages = stream.bodies[1]!.messages
+  assert.match(JSON.stringify(messages), /chill-vibe/)
+  const ids = messages.flatMap(m => m.tool_calls ?? []).map(c => (c as { id: string }).id)
+  assert.ok(ids.length)
+  assert.deepEqual(messages.filter(m => m.role === 'tool').map(m => m.tool_call_id), ids)
+})
+
+test('a first streamed rejection of native tools switches to text without leaking the error', async t => {
+  const stream = await start(t, (res, body) => {
+    if (!body.tools) return reply(res, 'answer')
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    res.end('data: {"error":{"code":"invalid_request_error","message":"model does not support tools"}}\n\n')
+  })
+  assert.equal((await stream.done).reason, 'end_turn')
+  assert.deepEqual(stream.deltas, ['answer'])
+  assert.equal(stream.bodies.length, 2)
+})
+
+test('streamed errors cannot replay partial text even when tools are unsupported', async t => {
+  const stream = await start(t, res => {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    res.end(event({ content: 'partial' }) + 'data: {"error":{"message":"model does not support tools"}}\n\n')
+  })
+  assert.ok((await stream.done).error)
+  assert.equal(stream.bodies.length, 1)
+})
+
+test('auto corrects a reported window after a numeric service rejection', async t => {
+  const stream = await start(t, (res, _, i) => {
+    if (!i) return res.writeHead(400).end('request (11340 tokens) exceeds the available context size (4096 tokens), try increasing it')
+    res.end(JSON.stringify({ usage: { total_tokens: 512 }, choices: [{ message: { content: 'done' }, finish_reason: 'stop' }] }))
+  }, {}, 'auto')
+  assert.equal((await stream.done).reason, 'end_turn')
+  assert.ok(stream.bodies[1]!.max_tokens <= 1024)
+  assert.deepEqual(stream.readings.at(-1), { used: 512, size: 4096 })
 })

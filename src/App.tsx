@@ -292,6 +292,7 @@ import { useTopbarChipDensity } from './components/useTopbarDensity'
 import { DockedColumnChip } from './components/DockedColumnChip'
 import {
   isProviderStatusExplicitlyUnavailable,
+  resolveCardProviderStatus,
   startInitialAppLoad,
 } from './app-initial-load'
 import { getResolvedAppTheme, subscribeToSystemThemeChange } from './theme'
@@ -5012,10 +5013,7 @@ function App() {
     [providers],
   )
   const cardProviderStatus = useCallback((card: ChatCard): ProviderStatus | undefined => {
-    if (usesLightCli(card.model, appStateRef.current.settings.localModelEntries)) {
-      return { provider: card.provider, available: true, command: 'Chill Vibe' }
-    }
-    return card.agentEngine ? undefined : providerByName[card.provider]
+    return resolveCardProviderStatus(card, appStateRef.current.settings.localModelEntries, providerByName[card.provider])
   }, [providerByName])
   const sessionHistoryByWorkspacePath = useMemo(() => {
     const grouped = new Map<string, SessionHistoryEntry[]>()
@@ -6534,7 +6532,8 @@ function App() {
             return
           }
 
-          const messages = createLogMessages(card.provider, message, messageId)
+          const driver = usesLightCli(card.model, appStateRef.current.settings.localModelEntries) ? 'light' : card.provider
+          const messages = createLogMessages(driver, message, messageId)
           if (messages.length === 0) {
             return
           }

@@ -226,3 +226,22 @@ test('changing a local driver updates live and archived cards in both directions
     }
   }
 })
+
+test('automatic budget prefers the smaller runtime context over a catalog maximum', async t => {
+  const requests = await runLight(t, ['finished'], 'trim', {
+    '/v1/models': { data: [{ id: 'small', max_model_len: 131072, context_length: 8192 }] },
+  })
+  assert.match(requests[0]!, /"max_tokens":2048/)
+  assert.doesNotMatch(requests[0]!, /旧{9000}/)
+})
+
+test('a cold Ollama training maximum is not a loaded window', async t => {
+  const previous = process.env.OLLAMA_CONTEXT_LENGTH
+  delete process.env.OLLAMA_CONTEXT_LENGTH
+  t.after(() => { if (previous !== undefined) process.env.OLLAMA_CONTEXT_LENGTH = previous })
+  const requests = await runLight(t, ['finished'], 'trim', {
+    '/api/ps': { models: [] }, '/api/show': { model_info: { 'test.context_length': 131072 } },
+  })
+  assert.ok(requests[0]!.includes('"max_tokens":2048'))
+  assert.ok(!requests[0]!.includes('旧'.repeat(9000)))
+})

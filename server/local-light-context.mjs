@@ -34,8 +34,10 @@ export async function modelWindow({ model, apiKey, baseUrl, contextSize }) {
     const ceiling = size(Object.entries(info?.model_info ?? {}).find(([key]) => key.endsWith('.context_length'))?.[1])
     const env = local ? size(Number(process.env.OLLAMA_CONTEXT_LENGTH)) : undefined
     const tokens = minimum(configured ?? env, ceiling)
-    if (tokens) return { tokens, source: 'Ollama ' + (tokens === configured ? 'num_ctx' :
+    // A cold model's training maximum does not tell us how much KV cache will be allocated.
+    if (tokens && (configured || env)) return { tokens, source: 'Ollama ' + (tokens === configured ? 'num_ctx' :
       tokens === env ? 'OLLAMA_CONTEXT_LENGTH' : 'model_info') }
+    return { ceiling }
   }
 
   const catalog = await metadata('/api/v1/models')
@@ -52,9 +54,8 @@ export async function modelWindow({ model, apiKey, baseUrl, contextSize }) {
     const tokens = size(props?.default_generation_settings?.n_ctx)
     if (tokens) return { tokens, source: 'llama.cpp' }
   }
-  const limit = size(row?.max_model_len) ?? size(row?.context_length) ?? size(row?.context_window) ??
-    size(row?.max_context_length) ?? size(row?.contextWindow) ?? size(row?.max_input_tokens)
-  if (limit) return { tokens: limit, source: '/v1/models' }
-  if (size(lm?.max_context_length)) return { tokens: lm.max_context_length, source: 'LM Studio max' }
+  const limit = minimum(row?.context_length, row?.context_window, row?.contextWindow,
+    row?.max_model_len, row?.max_context_length, row?.max_input_tokens, lm?.max_context_length)
+  if (limit) return { tokens: limit, source: limit === lm?.max_context_length ? 'LM Studio max' : '/v1/models' }
   return {}
 }

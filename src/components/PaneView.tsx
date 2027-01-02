@@ -36,7 +36,7 @@ import { clearDragPayload, readDragPayload, releaseDragPayloadIfStale, writeDrag
 import { resolvePaneTabTitle } from '../app-helpers'
 import { clampFilePathContextMenuPosition } from './file-path-context-menu'
 import { useComposerIme } from './useComposerIme'
-import { isProviderStatusExplicitlyUnavailable } from '../app-initial-load'
+import { isProviderStatusExplicitlyUnavailable, resolveCardProviderStatus } from '../app-initial-load'
 import type { CardRecoveryStatus } from '../stream-recovery-feedback'
 import {
   composerFocusRequestEventName,
@@ -1735,7 +1735,9 @@ const PaneViewView = ({
               {isActive || keepInactiveRuntime ? (
                 <ChatCard
                   card={card}
-                  providerReady={Boolean(card.agentEngine) || !isProviderStatusExplicitlyUnavailable(providers[card.provider])}
+                  providerReady={!isProviderStatusExplicitlyUnavailable(
+                    resolveCardProviderStatus(card, localModelEntries, providers[card.provider]),
+                  )}
                   workspacePath={column.workspacePath}
                   language={language}
                   systemPrompt={systemPrompt}

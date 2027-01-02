@@ -277,6 +277,12 @@ import { createWheelStepAccumulator, pickWheelPreviewToCommit } from './wheel-st
 // 名单只在 shared/models.ts 维护一份。
 const urgeExcludedToolModels = TOOL_CARD_MODELS
 
+type ReadingAnchor = {
+  cardId: string
+  startId?: string
+  tools?: { key: string; count: number }
+}
+
 const emptyCompactMessageWindow: CompactMessageWindow = {
   hiddenMessageCount: 0,
   compactMessageId: null,
@@ -1035,6 +1041,7 @@ type ChatTranscriptProps = {
   restoreBottomSpacerPx: number
   compactionBannerCopy: ReturnType<typeof getCompactionBannerCopy> | null
   collapsedGroups: Set<string>
+  readingTools?: ReadingAnchor['tools']
   showsWakeTimerStatus: boolean
   wakeTimerQueueLength: number
   wakeTimerConditionText: string
@@ -1094,6 +1101,7 @@ const ChatTranscript = memo(
     restoreBottomSpacerPx,
     compactionBannerCopy,
     collapsedGroups,
+    readingTools,
     showsWakeTimerStatus,
     wakeTimerQueueLength,
     wakeTimerConditionText,
@@ -1569,6 +1577,7 @@ const ChatTranscript = memo(
                     workspacePath={workspacePath}
                     items={entry.items}
                     collapsed={effectiveCollapsed}
+                    readingItemCount={readingTools?.key === groupKey ? readingTools.count : undefined}
                     onToggle={() => onToggleToolGroup(groupKey)}
                     onOpenFile={onOpenFile}
                     skillPaths={skillPaths}
@@ -1987,6 +1996,11 @@ const ChatCardView = ({
     maxWidth: number
     maxHeight: number
   } | null>(null)
+  // 2027-01-02: dropping a single old row moved the text by 50px at constant scrollTop.
+  // Preserve both rolling windows while reading, without overriding native wheel movement.
+  const readingCandidate = useRef<ReadingAnchor | null>(null)
+  const [readingAnchor, setReadingAnchor] = useState<ReadingAnchor | null>(null)
+  const reading = readingAnchor?.cardId === card.id ? readingAnchor : null
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set())
   const historyFocus = useMemo(() => getHistoryFocus(card.messages), [card.messages])
   const [revealedCompactedHistoryCount, setRevealedCompactedHistoryCount] = useState(() => {
@@ -3085,17 +3099,24 @@ const ChatCardView = ({
     // 2026-12-31：wheel 到原生 scroll 之间一次输出可把正文下推 522px。
     // 提前暂停跟随，位移仍交给浏览器，避免重复滚动（Known Pitfalls 588）。
     const pauseFollowing = (event: WheelEvent) => {
-      if (!shouldAutoScrollRef.current || event.defaultPrevented || event.ctrlKey || event.shiftKey ||
+      if (event.defaultPrevented || event.ctrlKey || event.shiftKey ||
           event.deltaY >= 0 || Math.abs(event.deltaX) > -event.deltaY || list.scrollTop <= 0) return
       for (const target of event.composedPath()) {
         if (target === list) break
         if (target instanceof HTMLElement && canConsumeVerticalWheel(target, event.deltaY)) return
       }
       shouldAutoScrollRef.current = false
+      if (!reading) setReadingAnchor(readingCandidate.current)
     }
     list.addEventListener('wheel', pauseFollowing, { passive: true })
     return () => list.removeEventListener('wheel', pauseFollowing)
-  }, [card.id, isToolCard, suspendPaneRuntimeEffects])
+  }, [card.id, isToolCard, reading, suspendPaneRuntimeEffects])
+
+  const applyObservedFollow = useCallback((follow: boolean) => {
+    if (follow === shouldAutoScrollRef.current) return
+    shouldAutoScrollRef.current = follow
+    setReadingAnchor(follow ? null : readingCandidate.current)
+  }, [])
 
   const syncAutoScrollPreference = useCallback(() => {
     if (suspendPaneRuntimeEffects) {
@@ -3116,7 +3137,7 @@ const ChatCardView = ({
         Math.max(0, node.scrollHeight - node.clientHeight),
       )
 
-      shouldAutoScrollRef.current = next.shouldAutoScroll
+      applyObservedFollow(next.shouldAutoScroll)
       lastScrollTopRef.current = next.lastScrollTop
       lastMessageListMetricsRef.current = {
         scrollHeight: node.scrollHeight,
@@ -3160,12 +3181,12 @@ const ChatCardView = ({
       setRestoredScrollSpacerPx(0)
     }
     lastScrollTopRef.current = next.lastScrollTop
-    shouldAutoScrollRef.current = next.shouldAutoScroll
+    applyObservedFollow(next.shouldAutoScroll)
     lastMessageListMetricsRef.current = {
       scrollHeight: node.scrollHeight,
       clientHeight: node.clientHeight,
     }
-  }, [restoredScrollSpacerPx, suspendPaneRuntimeEffects])
+  }, [applyObservedFollow, restoredScrollSpacerPx, suspendPaneRuntimeEffects])
 
   const scrollMessageListTo = useCallback((targetScrollTop: number, behavior: ScrollBehavior = 'instant') => {
     const el = messageListRef.current
@@ -3211,7 +3232,7 @@ const ChatCardView = ({
     if (restoredScrollSpacerPx > 0) {
       setRestoredScrollSpacerPx(0)
     }
-    shouldAutoScrollRef.current = true
+    applyObservedFollow(true)
 
     const el = messageListRef.current
     if (!el) {
@@ -3225,7 +3246,7 @@ const ChatCardView = ({
       }),
       behavior,
     )
-  }, [restoredScrollSpacerPx, scrollMessageListTo])
+  }, [applyObservedFollow, restoredScrollSpacerPx, scrollMessageListTo])
 
   const keepMessageListPinnedToBottom = useCallback(function keepPinnedToBottom(
     behavior: ScrollBehavior,
@@ -3422,7 +3443,7 @@ const ChatCardView = ({
       el && Math.abs(el.scrollTop - lastScrollTopRef.current) > programmaticScrollInterruptTolerancePx
 
     if (externalScrollOverride && observedScroll) {
-      shouldAutoScrollRef.current = observedScroll.shouldAutoScroll
+      applyObservedFollow(observedScroll.shouldAutoScroll)
       lastScrollTopRef.current = el.scrollTop
       lastMessageListMetricsRef.current = {
         scrollHeight: el.scrollHeight,
@@ -3437,7 +3458,7 @@ const ChatCardView = ({
       // collapse reflows.
       keepMessageListPinnedToBottom('instant', card.status === 'streaming' ? 6 : 0)
     }
-  }, [card.id, card.messages, card.status, collapsedGroups, keepMessageListPinnedToBottom, isRestored, suspendPaneRuntimeEffects])
+  }, [applyObservedFollow, card.id, card.messages, card.status, collapsedGroups, reading, keepMessageListPinnedToBottom, isRestored, suspendPaneRuntimeEffects])
 
   useEffect(() => () => {
     if (autoScrollFrameRef.current !== null) {
@@ -4358,6 +4379,7 @@ const ChatCardView = ({
       deferInactivePaneChatBody
         ? emptyCompactMessageWindow
         : getCompactMessageWindow(displayMessages, card.provider, card.status, {
+            readingStartId: reading?.startId,
             revealedHiddenMessageCount: revealedCompactedHistoryCount,
             archivedHiddenMessageCount: mergedDisplayHistory.prependedMessageCount,
           }),
@@ -4368,12 +4390,23 @@ const ChatCardView = ({
       displayMessages,
       mergedDisplayHistory.prependedMessageCount,
       revealedCompactedHistoryCount,
+      reading?.startId,
     ],
   )
   const renderableMessages = useMemo(
     () => (deferInactivePaneChatBody ? [] : buildRenderableMessages(compactMessageWindow.visibleMessages)),
     [compactMessageWindow.visibleMessages, deferInactivePaneChatBody],
   )
+  useLayoutEffect(() => {
+    const tail = renderableMessages.at(-1)
+    readingCandidate.current = {
+      cardId: card.id,
+      startId: compactMessageWindow.compactMessageId ?? displayMessages[0]?.id,
+      tools: card.status === 'streaming' && tail?.type === 'tool-group'
+        ? { key: getToolGroupKey(tail.items), count: tail.items.length }
+        : undefined,
+    }
+  }, [card.id, card.status, compactMessageWindow, displayMessages, renderableMessages])
   const jumpedToHistory = useRef(false)
   useLayoutEffect(() => {
     if (!historyFocus || suspendPaneRuntimeEffects) return
@@ -4675,14 +4708,14 @@ const ChatCardView = ({
       const next = new Set(prev)
       let changed = false
       for (const key of autoCollapsedKeys) {
-        if (!userExpandedRef.current.has(key) && !next.has(key)) {
+        if (key !== reading?.tools?.key && !userExpandedRef.current.has(key) && !next.has(key)) {
           next.add(key)
           changed = true
         }
       }
       return changed ? next : prev
     })
-  }, [autoCollapsedKeys, deferInactivePaneChatBody])
+  }, [autoCollapsedKeys, deferInactivePaneChatBody, reading?.tools?.key])
 
   // Layer 2: collapse all tool-groups when streaming ends
   const prevStatusRef = useRef(card.status)
@@ -4700,7 +4733,7 @@ const ChatCardView = ({
         for (const entry of renderableMessages) {
           if (entry.type === 'tool-group') {
             const key = getToolGroupKey(entry.items)
-            if (!userExpandedRef.current.has(key)) {
+            if (key !== reading?.tools?.key && !userExpandedRef.current.has(key)) {
               allKeys.add(key)
             }
           }
@@ -4708,7 +4741,7 @@ const ChatCardView = ({
         return allKeys
       })
     }
-  }, [card.status, deferInactivePaneChatBody, renderableMessages])
+  }, [card.status, deferInactivePaneChatBody, renderableMessages, reading?.tools?.key])
   const slashMenuOpen = !hasPendingAttachments && slashQuery !== null && !slashMenuDismissed
   useLayoutEffect(() => {
     if (!slashMenuOpen) {
@@ -5457,6 +5490,7 @@ const ChatCardView = ({
                 restoreBottomSpacerPx={restoredScrollSpacerPx}
                 compactionBannerCopy={compactionBannerCopy}
                 collapsedGroups={collapsedGroups}
+                readingTools={reading?.tools}
                 showsWakeTimerStatus={showsWakeTimerEmptyState}
                 wakeTimerQueueLength={wakeTimerQueue.length}
                 wakeTimerConditionText={wakeTimerConditionText}

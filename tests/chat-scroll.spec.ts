@@ -21,7 +21,7 @@ const createHistoryMessage = (index: number): ChatMessage => ({
   meta: index % 2 === 0 ? { provider: 'codex' } : undefined,
 })
 
-const createState = (theme: ThemeName): AppState => createPlaywrightState({
+const createState = (theme: ThemeName, historySize = 28): AppState => createPlaywrightState({
   version: 1,
   settings: {
     language: 'en',
@@ -81,7 +81,7 @@ const createState = (theme: ThemeName): AppState => createPlaywrightState({
           model: 'gpt-5.5',
           reasoningEffort: 'medium',
           draft: '',
-          messages: Array.from({ length: 28 }, (_, index) => createHistoryMessage(index)),
+          messages: Array.from({ length: historySize }, (_, index) => createHistoryMessage(index)),
         },
       ],
     },
@@ -145,7 +145,7 @@ const installMockApis = async (page: Page, theme: ThemeName) => {
   }
 }
 
-const installMockStreamingApis = async (page: Page, theme: ThemeName) => {
+const installMockStreamingApis = async (page: Page, theme: ThemeName, historySize = 28) => {
   await page.addInitScript(() => {
     class MockEventSource {
       static instances = []
@@ -211,7 +211,7 @@ const installMockStreamingApis = async (page: Page, theme: ThemeName) => {
 
   await installMockElectronBridge(page)
 
-  let state = createState(theme)
+  let state = createState(theme, historySize)
   let chatRequestCount = 0
 
   await page.route('**/api/state', async (route) => {
@@ -321,6 +321,82 @@ const emitMockStreamEvent = async (
 }
 
 for (const theme of ['dark', 'light'] as const) {
+  test(`streaming preserves the row under the wheel in a windowed chat in ${theme} theme`, async ({ page }) => {
+    await installMockStreamingApis(page, theme, 1204)
+    await page.goto(appUrl)
+    const list = getActivePaneMessageList(page)
+    const composer = getActiveComposerTextarea(page)
+    await composer.fill('Continue this conversation')
+    await page.getByRole('button', { name: /send/i }).click()
+    await expect.poll(() => readMockStreamSourceCount(page)).toBe(1)
+    await emitMockStreamEvent(page, 'assistant_message', { itemId: 'first', content: 'Starting work' })
+    await expect(list).toContainText('Starting work')
+    await page.evaluate(() => document.documentElement.setAttribute('data-shared-scroll-paint', ''))
+    await composer.focus()
+    await list.hover()
+    const before = await readScrollMetrics(page)
+    await page.mouse.wheel(0, -400)
+    await expect.poll(async () => (await readScrollMetrics(page)).scrollTop).toBeCloseTo(before.scrollTop - 400, 0)
+    const id = await list.evaluate(node => {
+      const middle = node.getBoundingClientRect().top + node.clientHeight / 2
+      return Array.from(node.querySelectorAll<HTMLElement>('[data-renderable-id]'))
+        .find(entry => entry.getBoundingClientRect().bottom > middle)?.dataset.renderableId
+    })
+    const row = list.locator(`[data-renderable-id="${id}"]`)
+    await expect(row).toBeInViewport()
+    const top = await row.evaluate(el => el.getBoundingClientRect().top)
+    await emitMockStreamEvent(page, 'activity', {
+      itemId: 'check', kind: 'command', status: 'completed', command: 'git status', output: 'clean', exitCode: 0,
+    })
+    await expect(list).toContainText('git status')
+    expect(await row.evaluate(el => el.getBoundingClientRect().top)).toBeCloseTo(top, 0)
+    await page.mouse.wheel(0, -100)
+    await expect.poll(() => row.evaluate(el => el.getBoundingClientRect().top)).toBeCloseTo(top + 100, 0)
+    await emitMockStreamEvent(page, 'assistant_message', { itemId: 'next', content: 'Still working' })
+    await expect(list).toContainText('Still working')
+    expect(await row.evaluate(el => el.getBoundingClientRect().top)).toBeCloseTo(top + 100, 0)
+    await page.mouse.wheel(0, 5000)
+    await expect.poll(async () => (await readScrollMetrics(page)).distanceToBottom).toBeLessThanOrEqual(1)
+    await emitMockStreamEvent(page, 'delta', { content: 'Following again '.repeat(250) })
+    await expect(list).toContainText('Following again')
+    await expect.poll(async () => (await readScrollMetrics(page)).distanceToBottom).toBeLessThanOrEqual(1)
+  })
+
+  test(`streaming leaves tools open while reading them in ${theme} theme`, async ({ page }) => {
+    await installMockStreamingApis(page, theme)
+    await page.goto(appUrl)
+    const list = getActivePaneMessageList(page)
+    await getActiveComposerTextarea(page).fill('Check files')
+    await page.getByRole('button', { name: /send/i }).click()
+    await expect.poll(() => readMockStreamSourceCount(page)).toBe(1)
+    for (let i = 0; i < 20; i++) {
+      await emitMockStreamEvent(page, 'activity', {
+        itemId: `check-${i}`, kind: 'command', status: 'completed', command: `git show file-${i}`, output: 'clean', exitCode: 0,
+      })
+    }
+    const stack = list.locator('.structured-command-stack')
+    await expect(stack).toContainText('file-19')
+    await list.hover()
+    await page.mouse.wheel(0, -100)
+    await expect.poll(async () => (await readScrollMetrics(page)).distanceToBottom).toBeGreaterThan(90)
+    await expect(stack).toBeInViewport()
+    const first = stack.locator('.structured-command-inline-row').first()
+    const firstText = await first.textContent()
+    await emitMockStreamEvent(page, 'activity', {
+      itemId: 'more', kind: 'command', status: 'completed', command: 'git show extra', output: 'clean', exitCode: 0,
+    })
+    await expect(stack).toContainText('git show extra')
+    expect(await first.textContent()).toBe(firstText)
+    await emitMockStreamEvent(page, 'assistant_message', { itemId: 'reply', content: 'Finished checking' })
+    await expect(list).toContainText('Finished checking')
+    await emitMockStreamEvent(page, 'done', {})
+    await expect(page.locator('.card-shell.is-streaming')).toHaveCount(0)
+    await expect(stack).toBeInViewport()
+    await page.mouse.wheel(0, 3000)
+    await expect(stack).toHaveCount(0)
+    await expect.poll(async () => (await readScrollMetrics(page)).distanceToBottom).toBeLessThanOrEqual(1)
+  })
+
   test(`wheel up takes priority before native scroll lands during output in ${theme} theme`, async ({ page }) => {
     await installMockStreamingApis(page, theme)
     await page.goto(appUrl)

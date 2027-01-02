@@ -67,4 +67,4 @@ modelPickerCustomModels: z.array(modelPickerCustomModelSchema).default([])
 
 ## 官号额度
 
-菜单展开时复用登录检测。Codex 通过只读 IPC 和官方 CLI account/rateLimits/read 取数，不发聊天、不传令牌。按登录文件变更隔离短缓存。查询失败仍可打开官方用量页。异步更新时重算菜单位置。
+菜单展开时复用登录检测。Codex 与 Claude 共用只读 IPC，分别走官方 CLI 的 account/rateLimits/read 和 get_usage 控制请求，不发聊天、不传令牌。查询途中登录文件变化时丢弃旧结果并重读一次。界面先显示上次结果再更新，避免跳动。按登录文件变更隔离短缓存。查询失败仍可打开官方用量页。异步更新时重算菜单位置。

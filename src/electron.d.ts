@@ -4,7 +4,7 @@ import type {
   Provider,
   ClearAccountResult,
   ProviderLoginRun,
-  CodexQuota,
+  AccountQuota,
   ProviderLoginStatus,
   AppSettings,
   AppState,
@@ -147,7 +147,7 @@ declare global {
       captureRendererCrash?: (request: RendererCrashCaptureRequest) => Promise<RecentCrashRecovery | null>
       dismissRecentCrashRecovery?: () => Promise<void>
       fetchProviders?: () => Promise<ProviderStatus[]>
-      readCodexQuota?: (accountId?: string) => Promise<CodexQuota>
+      readAccountQuota?: (provider: 'claude' | 'codex', accountId?: string) => Promise<AccountQuota>
       providerLoginStatus?: (provider: Provider, accountId?: string) => Promise<ProviderLoginStatus>
       startProviderLogin?: (provider: Provider, accountId?: string) => Promise<ProviderLoginRun>
       signOutProviderAccount?: (provider: Provider, accountId: string) => Promise<ClearAccountResult>

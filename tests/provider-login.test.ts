@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
-import { parseCodexQuota, readCodexQuota } from '../server/codex-quota.ts'
+import { parseClaudeQuota, parseCodexQuota, readAccountQuota } from '../server/account-quota.ts'
 import {
   inspectProviderLogin,
   isStaleLoginRun,
@@ -246,7 +246,7 @@ describe('official model picker quota', () => {
     try {
       const auth = path.join(home, 'auth.json')
       await writeFile(auth, JSON.stringify({ tokens: { id_token: 'one' } }))
-      const result = await readCodexQuota(home, async () => {
+      const result = await readAccountQuota('codex', home, async () => {
         await writeFile(auth, JSON.stringify({ tokens: { id_token: 'another' } }))
         return { rateLimits: { primary: { usedPercent: 99, windowDurationMins: 300 } } }
       })
@@ -256,10 +256,44 @@ describe('official model picker quota', () => {
     }
   })
 
+  it('reads Claude plan windows and ignores API sessions without plan limits', () => {
+    const resets = '2027-01-02T06:50:00+00:00'
+    assert.deepEqual(parseClaudeQuota({ rate_limits_available: true, rate_limits: {
+      five_hour: { utilization: 74, utilization_precise: 73.4, resets_at: resets },
+      seven_day: { utilization: 120, resets_at: null },
+      seven_day_opus: { utilization: 30, resets_at: resets },
+      seven_day_sonnet: null,
+    } }), [
+      { minutes: 300, remaining: 26.6, resetAt: Date.parse(resets) },
+      { minutes: 10080, remaining: 0, resetAt: null },
+      { minutes: 10080, remaining: 70, resetAt: Date.parse(resets), label: 'Opus' },
+    ])
+    assert.deepEqual(parseClaudeQuota({ rate_limits_available: false, rate_limits: null }), [])
+    assert.deepEqual(parseClaudeQuota(null), [])
+  })
+
+  it('keeps the quota when the CLI refreshes its own token during the first read', async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), 'quota-'))
+    try {
+      const auth = path.join(home, '.credentials.json')
+      const save = (accessToken: string) => writeFile(auth, JSON.stringify({ claudeAiOauth: { accessToken } }))
+      await save('expired')
+      let calls = 0
+      const windows = await readAccountQuota('claude', home, async () => {
+        if (++calls === 1) await save('refreshed-token')
+        return { rate_limits: { five_hour: { utilization: 10, resets_at: null } } }
+      })
+      assert.equal(windows[0]?.remaining, 90)
+      assert.equal(calls, 2)
+    } finally {
+      await rm(home, { recursive: true, force: true })
+    }
+  })
+
   it('coalesces reads and hides cached quota after switching to an API key', async () => {
     const home = await mkdtemp(path.join(os.tmpdir(), 'quota-'))
     let calls = 0
-    const read = () => readCodexQuota(home, async () => {
+    const read = () => readAccountQuota('codex', home, async () => {
       calls++
       return { rateLimits: { primary: { usedPercent: 21, windowDurationMins: 300 } } }
     })

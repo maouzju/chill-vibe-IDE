@@ -12916,7 +12916,7 @@ for (const theme of ['dark', 'light'] as const) {
         login: { provider, supported: true, loggedIn: provider === 'codex', mode: provider === 'codex' ? 'chatgpt' : 'none', checkedAt: '', message: '' },
         run: { state: 'idle' },
       })
-      window.electronAPI!.readCodexQuota = async () => [
+      window.electronAPI!.readAccountQuota = async () => [
         { minutes: 300, remaining: 82, resetAt: new Date(2030, 0, 2, 18, 30).getTime() },
         { minutes: 10080, remaining: 36, resetAt: new Date(2030, 0, 5, 9, 0).getTime() },
       ]
@@ -12929,14 +12929,18 @@ for (const theme of ['dark', 'light'] as const) {
     await expect(quota).toHaveScreenshot(`model-quota-${theme}.png`)
     await page.keyboard.press('Escape')
     await expect(quota).toHaveCount(0)
-    await page.evaluate(() => { window.electronAPI!.readCodexQuota = async () => { throw Error('offline') } })
+    await page.evaluate(() => { window.electronAPI!.readAccountQuota = async () => { throw Error('offline') } })
     await select.click()
     await expect(quota).toContainText('暂时查不到额度')
-    await expect(quota.getByRole('button')).toBeEnabled()
+    await page.evaluate(() => {
+      window.electronAPI!.readAccountQuota = async () => [{ minutes: 300, remaining: 61, resetAt: null }]
+    })
+    await quota.getByRole('button', { name: '重试' }).click()
+    await expect(quota).toContainText('61%')
     await page.evaluate(() => {
       window.electronAPI!.openExternalLink = async url => { document.title = url }
     })
-    await quota.getByRole('button').click()
+    await quota.getByRole('button', { name: 'Codex 用量详情' }).click()
     await expect(page).toHaveTitle('https://chatgpt.com/codex/settings/usage')
     await expect(quota).toBeVisible()
     await page.keyboard.press('Escape')
@@ -12947,7 +12951,8 @@ for (const theme of ['dark', 'light'] as const) {
       })
     })
     await select.click()
-    await expect(quota).toContainText('Claude')
+    await expect(quota).toContainText('Claude 剩余额度')
+    await expect(quota).toContainText('61%')
     await expect(quota).toContainText('/stats model')
     await expect(quota).not.toContainText('Codex')
     await page.locator('.model-dropdown-option').first().click()
@@ -13050,7 +13055,7 @@ for (const theme of ['light','dark'] as const) {
           run:loggedIn ? {state:'success',startedAt:id} : {state:'idle'},
         }
       }
-      api.readCodexQuota = async id => [{minutes:300,remaining:signed[0] === id ? 83 : 42,resetAt:null}]
+      api.readAccountQuota = async (_,id) => [{minutes:300,remaining:signed[0] === id ? 83 : 42,resetAt:null}]
     })
     await page.locator('#app-tab-routing').click()
     const add = page.getByRole('button',{name:'添加 Codex 账号'})
@@ -13138,6 +13143,42 @@ for (const theme of ['light','dark'] as const) {
 }
 
 for (const theme of ['dark','light'] as const) {
+  test('interface picker shows what each official account has left ' + theme, async ({page}) => {
+    const state = createMockState()
+    state.settings.theme = theme
+    state.settings.language = 'zh-CN'
+    const second = 'codex-account-11111111-1111-4111-8111-111111111111'
+    state.settings.providerProfiles.codex = { activeProfileId:'main', profiles:[
+      {id:'main',name:'官方账号',apiKey:'',baseUrl:'',authMode:'cli-login'},
+      {id:second,name:'备用号',apiKey:'',baseUrl:'',authMode:'cli-login'},
+      {id:'relay',name:'中转站',apiKey:'test-key',baseUrl:'https://relay.example.com/v1'},
+    ]}
+    await mockAppApis(page,{state})
+    await page.setViewportSize({width:theme === 'dark' ? 390 : 1280,height:900})
+    await page.goto(appUrl)
+    await page.evaluate(() => {
+      const api = window.electronAPI!
+      api.providerLoginStatus = async provider => ({
+        login:{provider,supported:true,loggedIn:provider !== 'gemini',mode:provider === 'gemini' ? 'none' : 'oauth',checkedAt:'',message:''},
+        run:{state:'idle'},
+      })
+      const at = (day: number, hour: number) => new Date(2030, 0, day, hour).getTime()
+      api.readAccountQuota = async (provider,id) => provider === 'claude'
+        ? [{minutes:300,remaining:26.6,resetAt:at(2,18)},{minutes:10080,remaining:15.7,resetAt:at(5,9)}]
+        : [{minutes:10080,remaining:id ? 98 : 50,resetAt:at(5,9)}]
+    })
+    await page.locator('.pane-tab-panel.is-active .composer-input-row .model-select').first().click()
+    const menu = page.locator('.model-dropdown-menu')
+    await expect(menu.getByRole('option',{name:/^官方账号/})).toContainText('每周剩 50%')
+    await expect(menu.getByRole('option',{name:/^备用号/})).toContainText('每周剩 98%')
+    await expect(menu.getByRole('option',{name:'中转站',exact:true})).toBeVisible()
+    await expect(menu.locator('.model-quota-row strong')).toHaveText(['Codex 剩余额度','Claude 剩余额度'])
+    await expect(menu).toBeInViewport({ratio:1})
+    await expect(menu).toHaveScreenshot('model-menu-accounts-'+theme+'.png')
+  })
+}
+
+for (const theme of ['dark','light'] as const) {
   test('multiple official accounts by provider ' + theme, async ({page}) => {
     const state = createMockState()
     state.settings.theme = theme
@@ -13161,12 +13202,20 @@ for (const theme of ['dark','light'] as const) {
           run:loggedIn && id ? {state:'success',startedAt:id} : {state:'idle'},
         }
       }
-      api.readCodexQuota = async id => { if(id) throw Error('Wrong provider'); return [] }
+      const at = (day: number, hour: number) => new Date(2030, 0, day, hour).getTime()
+      api.readAccountQuota = async (provider,id) => {
+        if (id && !id.startsWith(provider + '-account-')) throw Error('Wrong provider')
+        if (provider === 'codex') return [{ minutes:10080, remaining:50, resetAt:at(5,9) }]
+        return [{ minutes:300, remaining:id ? 91 : 26.6, resetAt:at(2,18) }, { minutes:10080, remaining:id ? 64 : 15.7, resetAt:at(5,9) }]
+      }
     })
     await page.locator('#app-tab-routing').click()
     const group = page.locator('.provider-account-group')
     const ids: string[] = []
     await expect(group.locator('.account-count')).toHaveText(['已登录 1 个账号','已登录 1 个账号','已登录 0 个账号'])
+    // 主号没有接口 ID，曾经只有独立账号才显示额度。
+    await expect(group.locator('[data-account-group=claude]')).toContainText('26.6%')
+    await expect(group.locator('[data-account-group=codex]')).toContainText('50%')
     for (const [provider,label,local] of [['claude','Claude',1],['gemini','Gemini',0]] as const) {
       const panel = group.locator('[data-account-group='+provider+']')
       const add = panel.getByRole('button',{name:'添加 '+label+' 账号'})
@@ -13178,7 +13227,7 @@ for (const theme of ['dark','light'] as const) {
       }
       const cards = page.locator('[data-provider-profile-card^="'+provider+'-account-"]')
       await expect(cards).toHaveCount(2)
-      await expect(cards.locator('.model-quota-track')).toHaveCount(0)
+      await expect(cards.locator('.model-quota-track')).toHaveCount(provider === 'claude' ? 4 : 0)
       ids.push((await cards.nth(1).getAttribute('data-provider-profile-card'))!)
       await panel.getByRole('button',{name:'管理'}).nth(1).click()
       await expect(cards.nth(1).locator('input').first()).toBeFocused()

@@ -21192,6 +21192,13 @@ body.is-col-resizing .automation-board-lane-resize-handle::after {
   font-variant-numeric: tabular-nums;
 }
 
+.provider-account .model-quota {
+  flex: 1 0 100%;
+  padding: 0;
+  margin: 0;
+  border: none;
+}
+
 .model-quota-row {
   display: flex;
   align-items: baseline;

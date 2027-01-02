@@ -144,7 +144,7 @@ type Attempt = {
   timer?: ReturnType<typeof setTimeout>
 }
 
-const stopChild = (child?: ChildProcess) => {
+export const stopChild = (child?: ChildProcess) => {
   if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return
   // Windows npm shims leave the callback port occupied if only the parent exits.
   if (process.platform === 'win32' && child.pid) {

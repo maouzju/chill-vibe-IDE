@@ -1,5 +1,5 @@
 import { BRAINSTORM_TOOL_MODEL, GIT_TOOL_MODEL } from '../shared/models.ts'
-import { readCodexQuota } from '../server/codex-quota.ts'
+import { readAccountQuota } from '../server/account-quota.ts'
 import { inspectProviderLogin } from '../server/provider-login.ts'
 import { projectChatSettings, buildCodexChatRequestOverrides } from '../shared/codex-chat-settings.ts'
 import test from 'node:test'
@@ -123,7 +123,7 @@ test('alternating quotas reuse only their own reads and return a masked hint', a
       await writeFile(path.join(dir,id,'auth.json'),JSON.stringify({tokens:{id_token:'test.'+payload+'.test'}}))
     }
     let calls = 0
-    const read = (id:string) => readCodexQuota(path.join(dir,id), async () => {
+    const read = (id:string) => readAccountQuota('codex', path.join(dir,id), async () => {
       calls++
       return { rateLimits:{primary:{usedPercent:id===a?10:80,windowDurationMins:300}} }
     })
@@ -195,7 +195,7 @@ test('official login and quota subprocesses use the matching folder end to end',
         await new Promise(resolve => setTimeout(resolve,50))
       assert.equal(manager.getRun('codex',id).state,'success')
     }
-    const windows = await Promise.all([a,b].map(id => readCodexQuota(path.join(dir,'codex-accounts',id))))
+    const windows = await Promise.all([a,b].map(id => readAccountQuota('codex', path.join(dir,'codex-accounts',id))))
     assert.deepEqual(windows.map(v => v[0]?.remaining),[94,18])
     assert.equal((await inspectProviderLogin('codex')).loggedIn,false)
   } finally {

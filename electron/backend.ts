@@ -57,7 +57,7 @@ import {
   validateWorkspacePath,
 } from '../server/providers.ts'
 import { accountHome } from '../server/provider-accounts.ts'
-import { drainCodexQuota, readCodexQuota } from '../server/codex-quota.ts'
+import { drainAccountQuota, readAccountQuota, type QuotaProvider } from '../server/account-quota.ts'
 import { inspectProviderLogin, ProviderLoginManager } from '../server/provider-login.ts'
 import { proxyStats } from '../server/proxy-stats-store.ts'
 import { turnWasteLedger } from '../server/turn-waste-ledger.ts'
@@ -491,7 +491,7 @@ export const createDesktopBackend = (deps: DesktopBackendDependencies = {}) => {
     async fetchProviders() {
       return getProviderStatuses()
     },
-    readCodexQuota: (accountId?: string) => readCodexQuota(accountHome('codex', accountId)),
+    readAccountQuota: (provider: QuotaProvider, accountId?: string) => readAccountQuota(provider, accountHome(provider, accountId)),
     async providerLoginStatus(provider: 'claude' | 'codex' | 'gemini', accountId?: string) {
       return {
         login: await inspectProviderLogin(provider, { accountId }),
@@ -504,7 +504,7 @@ export const createDesktopBackend = (deps: DesktopBackendDependencies = {}) => {
     async signOutProviderAccount(provider: 'claude' | 'codex' | 'gemini', accountId: string) {
       return getProviderLoginManager().clearAccount(provider, accountId, async home => {
         if (chatManager && !await chatManager.releaseAccount?.(accountId, home)) return false
-        if (provider === 'codex') await drainCodexQuota(home)
+        if (provider !== 'gemini') await drainAccountQuota(provider, home)
         return true
       })
     },

@@ -5,7 +5,7 @@ import { z } from 'zod'
 import {
   clearAccountResultSchema,
   providerLoginRunSchema,
-  codexQuotaSchema,
+  accountQuotaSchema,
   providerLoginStatusSchema,
   type ProviderLoginRun,
   type ProviderLoginStatus,
@@ -527,8 +527,8 @@ export const openExternalLink = async (href: string) => {
 export const fetchProviders = async (): Promise<ProviderStatus[]> =>
   readDesktop(requireDesktopAction(getDesktopApi()?.fetchProviders), providerStatusSchema.array())
 
-export const fetchCodexQuota = async (accountId?: string) =>
-  readDesktop(() => requireDesktopAction(getDesktopApi()?.readCodexQuota)(accountId), codexQuotaSchema)
+export const fetchAccountQuota = async (provider: 'claude' | 'codex', accountId?: string) =>
+  readDesktop(() => requireDesktopAction(getDesktopApi()?.readAccountQuota)(provider, accountId), accountQuotaSchema)
 
 export const fetchProviderLoginStatus = async (provider: Provider, accountId?: string): Promise<ProviderLoginStatus> =>
   readDesktop(

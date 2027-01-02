@@ -219,7 +219,7 @@ test('desktop backend reports completed native Codex turns instead of discarding
 })
 
 test('desktop cleanup drains a quota refresh so a late write cannot recreate an account', async () => {
-  const { readCodexQuota } = await import('../server/codex-quota.ts')
+  const { readAccountQuota } = await import('../server/account-quota.ts')
   const previous = process.env.CHILL_VIBE_DATA_DIR
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cleanup-quota-'))
   process.env.CHILL_VIBE_DATA_DIR = root
@@ -234,7 +234,7 @@ test('desktop cleanup drains a quota refresh so a late write cannot recreate an 
     write()
     let started!: () => void
     const ready = new Promise<void>(resolve => { started = resolve })
-    const quota = readCodexQuota(home, async () => {
+    const quota = readAccountQuota('codex', home, async () => {
       started()
       await new Promise(resolve => setTimeout(resolve, 150))
       write()

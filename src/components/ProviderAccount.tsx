@@ -9,8 +9,9 @@ import { AppButton } from './AppButton'
 
 const accounts = { claude: 'Claude', codex: 'ChatGPT', gemini: 'Google' }
 
-export const ProviderAccount = ({ account, language, disabled = false, openSetup, countLabel, linked, localLabel }: {
+export const ProviderAccount = ({ account, language, disabled = false, openSetup, countLabel, linked, localLabel, children }: {
   account: AccountLogin
+  children?: React.ReactNode
   countLabel?: string
   linked?: boolean
   localLabel?: string
@@ -90,6 +91,7 @@ export const ProviderAccount = ({ account, language, disabled = false, openSetup
         )}
       </div>
       {error && <span role="alert">{messages[run.reason ?? 'failed']}</span>}
+      {children}
       {pending && linkError && <span role="alert">{text.linkError}</span>}
     </div>
   )
@@ -125,7 +127,10 @@ export function ProviderAccounts({ settings, local, draft, summaries, openSetup 
   return (
     <div className="provider-accounts" data-account-group={provider}>
       <ProviderAccount language={language} account={draft} countLabel={title} openSetup={openSetup} disabled={local.pending || profiles.some(p => summaries[p.id]?.pending)} />
-      <ProviderAccount language={language} account={local} disabled={draft.pending} openSetup={openSetup} localLabel={copy.local} />
+      <ProviderAccount language={language} account={local} disabled={draft.pending} openSetup={openSetup} localLabel={copy.local}>
+        {provider !== 'gemini' && local.login?.loggedIn && !local.pending &&
+          <AccountQuota provider={provider} refreshKey={local.login.checkedAt} en={language === 'en'} />}
+      </ProviderAccount>
       {profiles.map(profile => {
         const account = summaries[profile.id]
         const status = statusOf(account)
@@ -144,6 +149,8 @@ export function ProviderAccounts({ settings, local, draft, summaries, openSetup 
               card?.scrollIntoView({ block: 'center' })
               card?.querySelector('input')?.focus({ preventScroll: true })
             }}>{copy.manage}</AppButton>
+            {provider !== 'gemini' && signed && !account?.pending &&
+              <AccountQuota provider={provider} accountId={profile.id} refreshKey={account?.login?.checkedAt} en={language === 'en'} />}
           </div>
         )
       })}
@@ -170,7 +177,7 @@ export function LinkedProviderAccount({provider, settings, accountId, onActivate
   return <>
     <ProviderAccount account={{ ...account, enable: onActivate }} language={settings.language} linked />
     {account.login?.loggedIn && !account.pending &&
-      <AccountQuota provider={provider} accountId={accountId} en={settings.language === 'en'} />}
+      <AccountQuota provider={provider} accountId={accountId} refreshKey={account.login.checkedAt} en={settings.language === 'en'} />}
   </>
 }
 

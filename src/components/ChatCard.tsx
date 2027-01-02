@@ -1,6 +1,6 @@
 import { projectChatSettings, projectPreferencesFor } from '../../shared/codex-chat-settings'
-import { isProviderAccount } from '../../shared/schema'
-import { ModelQuota } from './ModelQuota'
+import { isCliLoginProfile, isProviderAccount } from '../../shared/schema'
+import { ModelQuota, ProfileQuotaHint } from './ModelQuota'
 import { canInterpretAssistantMarkers, splitReplySuggestion } from '../../shared/assistant-control-markers'
 import type { QuickMessage } from '../../shared/schema'
 import { engineText, reflectionCopy } from '../../shared/i18n'
@@ -5125,7 +5125,7 @@ const ChatCardView = ({
               }
             >
               <ModelQuota english={language === 'en'} onResize={updateModelMenuPosition}
-                accountIds={accountIds}
+                accountIds={accountIds} provider={effectiveProvider}
                 key={[accountIds.claude, accountIds.codex, accountIds.gemini].join('|')} />
               {selectOptions.map((option) => {
                 const value = `${option.provider}:${option.model}`
@@ -5155,8 +5155,8 @@ const ChatCardView = ({
                   {[
                     { id: '', label: text.cardProfileFollowGlobal, detail: getProviderProfileLabel(
                       cardProviderProfiles.find((profile) => profile.id === activeProviderProfileId) ?? { name: '', baseUrl: '' },
-                    ) },
-                    ...cardProviderProfiles.map((profile) => ({ id: profile.id, label: getProviderProfileLabel(profile), detail: '' })),
+                    ), official: false },
+                    ...cardProviderProfiles.map((profile) => ({ id: profile.id, label: getProviderProfileLabel(profile), detail: '', official: isCliLoginProfile(profile) })),
                   ].map((entry) => {
                     const selected = (card.profileId ?? '') === entry.id
                     return (
@@ -5175,6 +5175,10 @@ const ChatCardView = ({
                       >
                         <span>{entry.label}</span>
                         {entry.detail ? <span className="model-dropdown-option-detail">{entry.detail}</span> : null}
+                        {entry.official && effectiveProvider !== 'gemini' ? (
+                          <ProfileQuotaHint provider={effectiveProvider} en={language === 'en'} onResize={updateModelMenuPosition}
+                            accountId={isProviderAccount(entry.id) ? entry.id : undefined} />
+                        ) : null}
                       </button>
                     )
                   })}

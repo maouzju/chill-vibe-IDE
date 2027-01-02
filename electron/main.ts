@@ -1430,7 +1430,7 @@ function registerDesktopHandlers() {
     desktopBackend.dismissRecentCrashRecovery(),
   )
   ipcMain.handle('desktop:fetch-providers', () => desktopBackend.fetchProviders())
-  ipcMain.handle('desktop:codex-quota', (_event, accountId) => desktopBackend.readCodexQuota(accountId))
+  ipcMain.handle('desktop:account-quota', (_event, provider, accountId) => desktopBackend.readAccountQuota(provider, accountId))
   ipcMain.handle('desktop:provider-login-status', (_event, provider, accountId) =>
     desktopBackend.providerLoginStatus(provider as 'claude' | 'codex' | 'gemini', accountId),
   )

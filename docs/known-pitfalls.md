@@ -827,3 +827,5 @@ A living list of traps that have wasted time before. **When you hit a new pitfal
 - **清除后账号目录重新出现（2027-01-02）** Codex 额度请求可能晚于清理写回登录文件，缓存失效也不代表旧请求已结束。按账号阻止新请求并等所有在途查询结束后再删除。守卫见 desktop-backend 的延迟写入测试。
 
 - **退出独立账号误删会话（2027-01-02）** CLI 主目录同时保存凭据和会话。退出只处理明确的登录文件或字段，保留目录和接口 ID。独立缓存不可用也不能回退本机登录。守卫见 project-accounts 的重新登录与原生历史查找测试。
+
+- **主号看不到额度（2027-01-02）** 本机账号没有独立账号 ID，额度组件只挂在独立账号卡片上，主号就成了唯一查不到的账号。账号相关的新界面要同时覆盖 accountId 为空的情况。另外 CLI 查额度时会顺手续期令牌并重写登录文件，按文件版本丢弃结果后必须重读一次。守卫见 theme-check 的 multiple official accounts 和 provider-login 的令牌续期测试。

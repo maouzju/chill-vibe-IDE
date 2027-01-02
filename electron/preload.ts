@@ -145,7 +145,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   dismissRecentCrashRecovery: () =>
     ipcRenderer.invoke('desktop:dismiss-recent-crash-recovery'),
   fetchProviders: () => ipcRenderer.invoke('desktop:fetch-providers'),
-  readCodexQuota: (accountId?: string) => ipcRenderer.invoke('desktop:codex-quota', accountId),
+  readAccountQuota: (provider: 'claude' | 'codex', accountId?: string) => ipcRenderer.invoke('desktop:account-quota', provider, accountId),
   providerLoginStatus: (provider: 'claude' | 'codex' | 'gemini', accountId?: string) =>
     ipcRenderer.invoke('desktop:provider-login-status', provider, accountId),
   startProviderLogin: (provider: 'claude' | 'codex' | 'gemini', accountId?: string) =>

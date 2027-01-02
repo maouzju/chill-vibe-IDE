@@ -668,8 +668,9 @@ test('repo ships a local full-regression skill for future risky changes', async 
   const skillBody = await readFile(skillPath, 'utf8')
 
   assert.match(skillBody, /^---[\s\S]*name:\s*chill-vibe-full-regression/m)
-  assert.match(skillBody, /After each risky change,\s+run `pnpm test:risk`/i)
-  assert.match(skillBody, /Before handoff,\s+run `pnpm test:release`/i)
+  assert.match(skillBody, /For routine changes,\s+run the narrow proving tests/i)
+  assert.match(skillBody, /A risk label alone does not trigger a full sweep/i)
+  assert.match(skillBody, /`pnpm test:release` only when the user asks/i)
   assert.match(skillBody, /For Git-related UI work, include the switch flow/i)
 })
 

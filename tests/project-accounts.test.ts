@@ -159,7 +159,8 @@ test('official login and quota subprocesses use the matching folder end to end',
     process.env.CHILL_VIBE_DATA_DIR = dir
     process.env.CODEX_HOME = path.join(dir,'host')
     process.env.OPENAI_API_KEY = 'unrelated'
-    process.env.PATH = [dir,path.dirname(process.execPath),(env.SystemRoot || '/') + '/System32'].join(path.delimiter)
+    // 复制出的 env 对象大小写敏感，Windows 上键名可能是 SYSTEMROOT，必须直接读 process.env。
+    process.env.PATH = [dir,path.dirname(process.execPath),(process.env.SystemRoot || '/') + '/System32'].join(path.delimiter)
     const win = process.platform === 'win32'
     const executable = path.join(dir,win?'codex.cmd':'codex')
     const script = win ? path.join(dir,'cli.cjs') : executable
@@ -331,7 +332,7 @@ test('simultaneous Claude and Gemini authorization processes write only to their
   const manager = new ProviderLoginManager()
   try {
     process.env.CHILL_VIBE_DATA_DIR = dir
-    process.env.PATH = [dir,path.dirname(process.execPath),(prev.SystemRoot || '/') + '/System32'].join(path.delimiter)
+    process.env.PATH = [dir,path.dirname(process.execPath),(process.env.SystemRoot || '/') + '/System32'].join(path.delimiter)
     process.env.CLAUDE_CODE_OAUTH_TOKEN = 'unrelated'
     process.env.GOOGLE_CLOUD_ACCESS_TOKEN = 'unrelated'
     const providers = ['claude','gemini'] as const

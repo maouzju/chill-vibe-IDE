@@ -4,7 +4,8 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 
-import { createDefaultState } from '../shared/default-state.ts'
+import { createDefaultSettings, createDefaultState, createLocalModelEntry } from '../shared/default-state.ts'
+import { buildLocalModelToken } from '../shared/models.ts'
 import { chatRequestSchema, type ChatRequest, type StreamActivity, type StreamErrorEvent } from '../shared/schema.ts'
 import { defaultSystemPrompt } from '../shared/system-prompt.ts'
 import {
@@ -7868,4 +7869,75 @@ test('local Codex interrupts repeated policy denials without retrying or losing 
     assert.equal(session, 'thread')
     assert.equal(await readFile(path.join(workspacePath, 'interrupted'), 'utf8'), 'yes')
   })
+})
+
+// 2027-01-02 红灯：带思考输出的本地 Codex 每个采样都会发 reasoning 活动。
+// 策略拒绝熔断若被这些活动清零，循环永远到不了阈值，回合会一直转下去。
+const buildFakeCodexPolicyLoopWithReasoningScript = (rollout: string) => {
+  const rejectedText = 'exec_command failed: CreateProcess { message: "Rejected(\\"read rejected: blocked by policy\\")" }'
+  return [
+    "const fs = require('node:fs')",
+    "const readline = require('node:readline')",
+    `const rollout = ${JSON.stringify(rollout)}`,
+    `const rejected = ${JSON.stringify(rejectedText)}`,
+    "const reply = (message) => process.stdout.write(`${JSON.stringify(message)}\\n`)",
+    "const record = (payload) => JSON.stringify({ type: 'response_item', payload: { internal_chat_message_metadata_passthrough: { turn_id: 'turn-root' }, ...payload } })",
+    "const rows = []",
+    "for (let i = 1; i <= 5; i++) rows.push(record({ type: 'function_call', name: 'exec_command', call_id: String(i) }), record({ type: 'function_call_output', call_id: String(i), output: rejected }), JSON.stringify({ type: 'event_msg', payload: { type: 'token_count' } }))",
+    "fs.writeFileSync(rollout, rows.join('\\n') + '\\n')",
+    "let samples = 0",
+    "let stopped = false",
+    "const turnCompleted = (status) => reply({ method: 'turn/completed', params: { threadId: 'thread-root', turn: { id: 'turn-root', status, items: [] } } })",
+    "const sample = () => {",
+    "  if (stopped) return",
+    "  if (samples >= 40) { turnCompleted('completed'); return }",
+    "  samples += 1",
+    "  reply({ method: 'item/completed', params: { threadId: 'thread-root', turnId: 'turn-root', item: { id: `reasoning-${samples}`, type: 'reasoning', text: `thinking ${samples}` } } })",
+    "  reply({ method: 'thread/tokenUsage/updated', params: { threadId: 'thread-root', turnId: 'turn-root', tokenUsage: { last: { totalTokens: 1000 + samples }, modelContextWindow: 8192 } } })",
+    "  setTimeout(sample, 20)",
+    "}",
+    "readline.createInterface({ input: process.stdin, crlfDelay: Infinity }).on('line', (line) => {",
+    "  if (!line.trim()) return",
+    "  const request = JSON.parse(line)",
+    "  if (request.method === 'initialize' && request.id) { reply({ id: request.id, result: {} }); return }",
+    "  if (request.method === 'thread/start' && request.id) { reply({ id: request.id, result: { thread: { id: 'thread-root', path: rollout, parentThreadId: null, status: { type: 'active' } } } }); return }",
+    "  if (request.method === 'turn/start' && request.id) { reply({ id: request.id, result: { turn: { id: 'turn-root', status: 'inProgress', items: [] } } }); reply({ method: 'turn/started', params: { threadId: 'thread-root', turn: { id: 'turn-root', status: 'inProgress', items: [] } } }); sample(); return }",
+    "  if (request.method === 'turn/interrupt') { stopped = true; fs.writeFileSync(rollout + '.interrupted', String(samples)); if (request.id) reply({ id: request.id, result: {} }); turnCompleted('interrupted'); return }",
+    "})",
+    "setInterval(() => {}, 1000)",
+  ].join('\n')
+}
+
+test('local codex policy breaker still fires when every sample carries reasoning', async (t) => {
+  // 会话文件名必须是 rollout-*-<threadId>.jsonl，熔断判定才会读取它。
+  const dir = path.join(os.tmpdir(), `chill-vibe-policy-loop-${Date.now()}-${Math.random().toString(36).slice(2)}`)
+  const rollout = path.join(dir, 'rollout-2027-01-02T00-00-00-thread-root.jsonl')
+  await mkdir(dir, { recursive: true })
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const entry = createLocalModelEntry({
+    id: 'policy-loop-local', harness: 'codex', model: 'tiny', baseUrl: 'http://127.0.0.1:9', apiKey: 'test-token', contextSize: 8192,
+  })
+  setProviderRuntimeSettingsOverride({
+    ...createDefaultSettings(), localModelEntries: [entry], cliRoutingEnabled: false, resilientProxyEnabled: false,
+  })
+  t.after(() => setProviderRuntimeSettingsOverride(null))
+  await withFakeProviderCommand('codex', buildFakeCodexPolicyLoopWithReasoningScript(rollout), async (workspacePath) => {
+    const streamId = 'codex-policy-loop-reasoning'
+    const manager = new ChatManager({
+      workspaceSnapshotter: async () => null,
+      workspaceDiffer: async () => ({ files: [] }),
+      providerLauncher: launchProviderRun,
+    })
+    t.after(() => manager.closeAll())
+    manager.createStream(createRequest({ provider: 'codex', workspacePath, streamId, model: buildLocalModelToken(entry.id) }))
+    // 熔断生效时假 CLI 会收到 turn/interrupt 并写下标记；没生效则回合跑满 40 个采样后正常结束，标记不存在。
+    const deadline = Date.now() + 10000
+    while (Date.now() < deadline && !(await readFile(rollout + '.interrupted', 'utf8').catch(() => null))) {
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    manager.closeAll()
+  })
+  const marker = await readFile(rollout + '.interrupted', 'utf8').catch(() => null)
+  assert.notEqual(marker, null, 'the policy breaker must interrupt the looping local turn')
+  assert.ok(Number(marker) <= 12, `breaker fired too late, after ${marker} samples`)
 })

@@ -6,7 +6,7 @@ import tseslint from 'typescript-eslint'
 import { defineConfig, globalIgnores } from 'eslint/config'
 
 export default defineConfig([
-  globalIgnores(['dist', '_scaffold', '.chill-vibe']),
+  globalIgnores(['dist', '_scaffold', '.chill-vibe', '.codex-artifacts']),
   {
     files: ['src/**/*.{ts,tsx}', 'shared/**/*.{ts,tsx}'],
     extends: [

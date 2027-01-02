@@ -3073,6 +3073,12 @@ const launchCodexAppServerRun = async (
     scheduleLocalStreamStallTimer()
   }
 
+  // 思考文本只说明模型还在想，不算可见产出：否则带 reasoning 的本地模型每个采样都会清零策略拒绝计数，熔断永远到不了阈值。
+  const markReasoningStreamProgress = () => {
+    sawVisibleStreamOutput = true
+    scheduleLocalStreamStallTimer()
+  }
+
   const markProviderWorkStarted = (itemId: string) => {
     localSamples = 0
     openProviderWorkItemIds.add(itemId)
@@ -3731,6 +3737,8 @@ const launchCodexAppServerRun = async (
         markProviderWorkStarted(activity.itemId)
       } else if (activity.kind === 'command') {
         markProviderWorkSettled(activity.itemId)
+      } else if (activity.kind === 'reasoning') {
+        markReasoningStreamProgress()
       } else {
         markVisibleStreamProgress()
       }

@@ -2394,7 +2394,9 @@ export type StreamReasoningActivity = z.infer<typeof streamReasoningActivitySche
 export const streamToolActivitySchema = z.object({
   itemId: z.string().min(1),
   kind: z.literal('tool'),
-  status: z.literal('completed'),
+  status: z.enum(['completed', 'failed']),
+  /** A standalone call can show its tool row directly, without a count-only disclosure. */
+  inline: z.boolean().optional(),
   toolName: z.string().min(1),
   summary: z.string(),
   toolInput: z.record(z.string(), z.string()).optional(),

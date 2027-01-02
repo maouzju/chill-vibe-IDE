@@ -54,7 +54,7 @@ import {
   isCodexNoneEffortUnsupportedModel,
   normalizeStoredModel,
   stepModelPickerOption,
-  usesLightCli,
+  lightUsageKey,
   type ModelOption,
   type ModelPickerCustomization,
 } from '../../shared/models'
@@ -5696,7 +5696,7 @@ const ChatCardView = ({
                     provider={card.provider}
                     streaming={card.status === 'streaming'}
                     sessionId={card.sessionId}
-                    lightModel={usesLightCli(card.model, localModelEntries) ? card.model : undefined}
+                    lightModel={lightUsageKey(card.model, localModelEntries)}
                     language={language}
                     autoCompactEnabled={autoCompactEnabled}
                     autoCompactThresholdPercent={autoCompactThresholdPercent}

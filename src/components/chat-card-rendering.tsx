@@ -1727,6 +1727,7 @@ export const buildToolGroupSummary = (
 
   let commandCount = 0
   let toolCount = 0
+  let failedTools = 0
   let editsFileCount = 0
 
   for (const item of items) {
@@ -1736,6 +1737,7 @@ export const buildToolGroupSummary = (
         break
       case 'tool':
         toolCount++
+        if (item.data.status === 'failed') failedTools++
         break
       case 'edits':
         editsFileCount += item.data.files.length
@@ -1747,6 +1749,7 @@ export const buildToolGroupSummary = (
   if (commandCount > 0) fragments.push(labels.ranCommands(commandCount))
   if (editsFileCount > 0) fragments.push(labels.changedFiles(editsFileCount))
   if (toolCount > 0) fragments.push(labels.usedTools(toolCount))
+  if (failedTools) fragments.push(language === 'en' ? `${failedTools} failed` : `${failedTools} 次失败`)
 
   return fragments.join(language === 'en' ? ', ' : '\uFF0C')
 }

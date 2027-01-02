@@ -4615,6 +4615,7 @@ button.idle-archive-row:focus-visible {
   align-self: stretch;
 }
 
+.message-driver-note,
 .message-run-duration {
   padding: 0.08rem 0.9rem 0.34rem;
   color: var(--ink-3);
@@ -6922,7 +6923,8 @@ button.idle-archive-row:focus-visible {
   min-height: 1.5rem;
 }
 
-.structured-group-summary-row.is-agents.is-failed .structured-group-summary-text {
+.structured-tool-card.is-failed .structured-command-text,
+.structured-group-summary-row.is-failed .structured-group-summary-text {
   color: var(--danger);
 }
 
@@ -7288,6 +7290,17 @@ button.idle-archive-row:focus-visible {
   border: none;
   border-radius: 0;
   background: transparent;
+}
+
+.structured-tool-card.is-inline .structured-command-label {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.structured-tool-card.is-inline .structured-command-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .structured-tool-card .structured-tool-detail-row {

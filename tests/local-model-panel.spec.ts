@@ -193,6 +193,7 @@ const mockSeededApis = async (page: Page, light = false, theme: 'light' | 'dark'
   await page.route('**/api/ollama/**', async (route) => {
     await route.fulfill({ status: 500, json: { error: 'ollama not installed' } })
   })
+  return () => state
 }
 
 // 存进设置只是第一步 —— 条目要真能用，必须一路走到卡片的模型选择器里。这条测试钉住
@@ -219,7 +220,7 @@ for (const theme of ['light', 'dark'] as const) test('lightweight card sends wit
   await page.route('**/api/chat/message', route => route.fulfill({ json: { streamId: 'light-' + ++counter } }))
   await page.route('**/api/chat/stream/*', route => route.fulfill({
     contentType: 'text/event-stream',
-    body: 'event: context_usage\ndata: {"size":8192,"used":2048}\n\nevent: activity\ndata: {"kind":"tool","itemId":"a1","status":"completed","toolName":"Read","summary":"读取 note.txt","toolInput":{"file_path":"docs/note.txt"}}\n\nevent: delta\ndata: {"content":"got it"}\n\nevent: done\ndata: {"completion":"terminal"}\n\n',
+    body: 'event: context_usage\ndata: {"size":8192,"used":2048}\n\nevent: activity\ndata: {"kind":"tool","inline":true,"itemId":"a1","status":"completed","toolName":"Read","summary":"读取 note.txt","toolInput":{"file_path":"docs/note.txt"}}\n\nevent: delta\ndata: {"content":"got it"}\n\nevent: done\ndata: {"completion":"terminal"}\n\n',
   }))
   await page.goto(appUrl)
   await page.locator('.model-select').first().click()
@@ -239,9 +240,10 @@ for (const theme of ['light', 'dark'] as const) test('lightweight card sends wit
   await expect(usage).toHaveText('25%')
   await expect(page.locator('.message-log-text')).toHaveCount(0)
   const row = page.locator('.structured-tool-card .structured-command-inline-row').first()
-  if (!await row.isVisible()) await page.locator('.structured-group-summary-row').first().click()
+  await expect(page.locator('.structured-group-summary-row')).toHaveCount(0)
+  await expect(row).toBeVisible()
   await expect(row).toContainText('读取 note.txt')
-  await row.click()
+  await row.press('Enter')
   await expect(page.locator('[data-open-file-path="docs/note.txt"]').first()).toBeVisible()
   await expect(usage).toHaveText('25%')
   await input.fill('follow-up')
@@ -251,4 +253,52 @@ for (const theme of ['light', 'dark'] as const) test('lightweight card sends wit
     { role: 'user', content: 'hello' }, { role: 'assistant', content: 'got it' },
   ])
   await expect(page.locator('#cli-missing-title')).toHaveCount(0)
+})
+
+test('an edited local route cannot inherit the previous usage after reload', async ({ page }) => {
+  const state = await mockSeededApis(page, true)
+  await page.route('**/api/chat/message', route => route.fulfill({ json: { streamId: 'usage' } }))
+  await page.route('**/api/chat/stream/*', route => route.fulfill({
+    contentType: 'text/event-stream',
+    body: 'event: context_usage\ndata: {"size":8192,"used":2048}\n\nevent: delta\ndata: {"content":"saved"}\n\nevent: done\ndata: {"completion":"terminal"}\n\n',
+  }))
+  await page.goto(appUrl)
+  await page.locator('.model-select').first().click()
+  await page.getByRole('option', { name: localModelLabel }).click()
+  const input = page.locator('.composer textarea').first()
+  await input.fill('hello')
+  await input.press('Enter')
+  const usage = page.locator('.composer-context-usage')
+  await expect.poll(() => JSON.stringify(state()).includes('contextUsageLightModel')).toBe(true)
+  await page.reload()
+  await expect(usage).toHaveText('25%')
+  state().settings.localModelEntries[0]!.model = 'replacement'
+  await page.reload()
+  await expect(page.locator('.message-assistant').last()).toContainText('saved')
+  await expect(usage).toHaveCount(0)
+})
+
+test('light diagnostics are quiet notes and a failed tool is visible before expanding the group', async ({ page }) => {
+  await mockSeededApis(page, true)
+  await page.route('**/api/chat/message', route => route.fulfill({ json: { streamId: 'failure' } }))
+  const data = [
+    ['log', { message: '服务端窗口已满，缩减请求后重试。' }],
+    ['activity', { kind: 'tool', itemId: 'a1', inline: true, status: 'completed', toolName: 'List', summary: '列出目录 .' }],
+    ['activity', { kind: 'tool', itemId: 'a2', inline: true, status: 'failed', toolName: 'Read', summary: '读取失败' }],
+    ['delta', { content: 'finished' }], ['done', { completion: 'terminal' }],
+  ]
+  await page.route('**/api/chat/stream/*', route => route.fulfill({
+    contentType: 'text/event-stream',
+    body: data.map(([event, payload]) => 'event: ' + event + '\ndata: ' + JSON.stringify(payload) + '\n\n').join(''),
+  }))
+  await page.goto(appUrl)
+  await page.locator('.model-select').first().click()
+  await page.getByRole('option', { name: localModelLabel }).click()
+  const input = page.locator('.composer textarea').first()
+  await input.fill('hello')
+  await input.press('Enter')
+  await expect(page.locator('.message-assistant').last()).toContainText('finished')
+  await expect(page.locator('.structured-group-summary-row')).toContainText('1 次失败')
+  await expect(page.locator('.message-log-text')).toHaveCount(0)
+  await expect(page.getByRole('note').filter({ hasText: '缩减请求' })).toBeVisible()
 })

@@ -68,6 +68,7 @@ import {
   TEXTEDITOR_TOOL_MODEL,
   findModelUpgradeSuggestions,
   usesLightCli,
+  lightUsageKey,
   getModelLabel,
   getModelOptions,
   getModelPickerOptionKey,
@@ -8933,7 +8934,8 @@ function App() {
       return
     }
 
-    const light = usesLightCli(resolvedModel, appStateRef.current.settings.localModelEntries)
+    const lightModel = lightUsageKey(resolvedModel, appStateRef.current.settings.localModelEntries)
+    const light = Boolean(lightModel)
     let resumeSessionId = light ? undefined : getResumeSessionIdForModel(card, resolvedModel)
     // 症状（2026-12-10 现场）：Gemini 卡点「继续」后模型说没承接到上文，用户一轮需求白丢。
     // 根因：上一轮只跑了 2 秒就被停掉（`[chat-stop] ageMs=1987`），CLI 还没把会话写盘，
@@ -9209,7 +9211,7 @@ function App() {
     }
     // 每个回合开始时把实时占用对齐到落盘值：接着同一个 CLI 会话聊就沿用上一回合记下的数，
     // 另开会话（换模型、带着历史重发）就是「还不知道」，免得指示器顶着旧会话的数字跑一整轮。
-    seedContextUsage(cardId, light ? { lightModel: resolvedModel }
+    seedContextUsage(cardId, lightModel ? { lightModel }
       : resumeSessionId && !seedsTranscript ? { ...usageBeforeSend, sessionId: resumeSessionId } : undefined)
     // 断线恢复清掉的会话还没接上，这条消息又要带着整段历史重开：记一次「会话清空后带摘要重开」。
     // 用户自己换模型的重开（shouldStartFreshForModelChange）不算；接回会话后的普通发送清掉标记。

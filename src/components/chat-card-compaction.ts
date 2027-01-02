@@ -14,6 +14,7 @@ export type CompactMessageWindow = {
 
 type CompactMessageWindowOptions = {
   revealedHiddenMessageCount?: number
+  readingStartId?: string
   allowPerformanceWindowing?: boolean
   archivedHiddenMessageCount?: number
 }
@@ -521,11 +522,18 @@ export const getCompactMessageWindow = (
     })
   }
 
-  if (compactBoundary === null || compactBoundary <= 0) {
-    const performanceHiddenMessageCount = allowPerformanceWindowing
-      ? getPerformanceHiddenMessageCount(messages)
+  // Only hold the performance window. A real compact boundary still takes precedence.
+  const readingStart = options?.readingStartId
+    ? messages.findIndex(message => message.id === options.readingStartId)
+    : -1
+  const boundary = Math.max(0, compactBoundary ?? 0)
+  const performanceHiddenMessageCount = readingStart >= boundary
+    ? readingStart
+    : allowPerformanceWindowing
+      ? boundary + getPerformanceHiddenMessageCount(boundary ? messages.slice(boundary) : messages)
       : 0
 
+  if (compactBoundary === null || compactBoundary <= 0) {
     if (performanceHiddenMessageCount <= 0) {
       return {
         hiddenMessageCount: 0,
@@ -544,10 +552,6 @@ export const getCompactMessageWindow = (
       revealedHiddenMessageCount,
     })
   }
-
-  const performanceHiddenMessageCount = allowPerformanceWindowing
-    ? compactBoundary + getPerformanceHiddenMessageCount(messages.slice(compactBoundary))
-    : 0
 
   if (performanceHiddenMessageCount > compactBoundary) {
     return buildCompactMessageWindow({

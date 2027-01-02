@@ -705,6 +705,7 @@ const StructuredToolGroupCardView = ({
   language,
   items,
   collapsed: groupCollapsed,
+  readingItemCount,
   onToggle: toggleGroup,
   entryId,
   entryRef,
@@ -714,6 +715,7 @@ const StructuredToolGroupCardView = ({
 }: {
   language: AppLanguage
   items: StructuredToolGroupItem[]
+  readingItemCount?: number
   collapsed: boolean
   onToggle: () => void
   entryId?: string
@@ -733,7 +735,7 @@ const StructuredToolGroupCardView = ({
   const [revealedOlderItemCount, setRevealedOlderItemCount] = useState(0)
   const { hiddenItemCount, visibleItems } = getStructuredToolGroupRenderWindow(
     items,
-    revealedOlderItemCount,
+    revealedOlderItemCount + Math.max(0, items.length - (readingItemCount ?? items.length)),
   )
   const nextRevealCount = Math.min(structuredToolGroupRevealBatchCount, hiddenItemCount)
 
@@ -1005,6 +1007,7 @@ const areStructuredToolGroupCardPropsEqual = (
   if (
     previous.language !== next.language ||
     previous.collapsed !== next.collapsed ||
+    previous.readingItemCount !== next.readingItemCount ||
     previous.entryId !== next.entryId ||
     previous.workspacePath !== next.workspacePath ||
     previous.skillPaths !== next.skillPaths ||

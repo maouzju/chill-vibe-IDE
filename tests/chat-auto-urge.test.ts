@@ -754,6 +754,9 @@ test('reflection uses the actual model, never a prompt keyword or the previous t
   const messages = [createUserMessage('GPT'), createAssistantMessage('YES')]
   const card = { ...createCard(), model: 'GPT-6.3-astra', reflectionModel: 'GPT-6.3-astra', messages }
   assert.ok(planReflection(card, settings, true).length)
+  // Switching to automatic while a manual quick message is running must not chain another send.
+  const followUp = [...messages, { ...createUserMessage('review'), meta: { sendOrigin: 'reflection' } }, createAssistantMessage('done')]
+  assert.deepEqual(planReflection({ ...card, messages: followUp }, settings, true), [])
   const manual = { ...settings, reflectionEnabled: 'manual' as const }
   assert.deepEqual(planReflection(card, manual, true), [])
   assert.deepEqual(planReflection(card, manual, true, 'manual'), [])

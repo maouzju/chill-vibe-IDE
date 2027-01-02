@@ -1,6 +1,6 @@
 import type { AppSettings, ChatCard } from '../../shared/schema'
 import { isToolCardModel } from '../../shared/models'
-import { beforeReflection, isAgentSession } from '../../shared/reflection'
+import { beforeReflection, isAgentSession, isReflectionPrompt } from '../../shared/reflection'
 import { assistantBody, canInterpretAssistantMarkers } from '../../shared/assistant-control-markers'
 import type {
   AutoUrgeJudgeMode,
@@ -142,6 +142,8 @@ export const planReflection = (
   const model = trigger === 'manual' ? card?.manualReflectionModel : card?.reflectionModel
   const enabled = settings.reflectionEnabled === (trigger === 'manual' ? 'manual' : true)
   if (!enabled || !isSessionTab || !card || !model ||
+      // 手动快捷消息答完可再次点击，但等待期间切到自动也不能追加发送。
+      (trigger === 'auto' && isReflectionPrompt(card.messages[findLastUserMessageIndex(card.messages)])) ||
       (trigger === 'manual' && (card.status !== 'idle' || card.backgroundWorkPending || card.streamId)) ||
       isAgentSession(card) || model !== card.model ||
       isToolCardModel(card.model) || card.queuedSends.length || card.wakeTimerQueuedSends?.length ||

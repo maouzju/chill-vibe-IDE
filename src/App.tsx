@@ -9238,7 +9238,7 @@ function App() {
         patch: {
           model: resolvedModel,
           manualReflectionModel: undefined,
-          reflectionModel: sendOrigin === 'user' || sendOrigin === 'wake-timer-release'
+          reflectionModel: sendOrigin === 'user' || sendOrigin === 'wake-timer-release' || options.manualReflectionTailId
             ? (isManualCodexCompactRequest ? undefined : resolvedModel)
             : sendOrigin === 'agent-pending-checkin' ? card.reflectionModel : undefined,
           reasoningEffort: resolvedReasoningEffort,

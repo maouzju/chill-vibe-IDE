@@ -45,11 +45,13 @@ async function check(harness: LocalModelEntry['harness'], agentEngine?: AgentEng
   const tag = 'TEST-' + randomUUID().slice(0, 6)
   await writeFile(path.join(workspacePath, 'note.txt'), tag)
   const turns = [
-    ['请记住代号' + memory + '，只回复“收到”，不用工具。', '收到'],
-    ['我刚才说的代号是什么？只回复代号。', memory],
+    ['请记住完整代号「' + memory + '」，只回复“收到”，不用工具。', '收到'],
+    ['上一条消息里「」中的完整代号是什么？原样回答，保留开头的汉字。', memory],
   ]
   // Codex shell commands can require approval on Windows even for a read.
-  if (harness !== 'codex' || agentEngine) turns.push(['请用工具读取工作区 note.txt，只回复文件里的编号。', tag])
+  if (harness !== 'codex' || agentEngine) {
+    turns.push(['请用工具读取工作区 note.txt，原样回复文件中的完整一行，保留前缀和连字符。', tag])
+  }
   for (const [prompt, expected] of turns) {
     const request = chatRequestSchema.parse({
       provider, cardId, workspacePath, sessionId, prompt, model: '__local__:test', agentEngine,
@@ -80,7 +82,7 @@ async function check(harness: LocalModelEntry['harness'], agentEngine?: AgentEng
     }
     const content = final || delta
     console.log({ harness, agentEngine, content: content.slice(-100), tools, size, resumed: !!previous })
-    assert.ok(content.includes(expected))
+    assert.ok(content.includes(expected), 'Expected ' + expected + ', received ' + content.slice(-100))
     if (expected === tag) assert.ok(tools, 'Missing actual read activity')
     if (previous) assert.equal(sessionId, previous)
     if (harness !== 'light') assert.ok(sessionId)

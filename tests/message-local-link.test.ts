@@ -95,32 +95,32 @@ test('renders Windows backslash file destinations as local message links', () =>
 })
 
 const renderChatLink = (markdown: string) => renderToStaticMarkup(
-  React.createElement(React.Fragment, null, renderMarkdown(markdown, 'D:/文档')),
+  React.createElement(React.Fragment, null, renderMarkdown(markdown, 'C:/Users/demo/文档')),
 )
 
 test('Windows paths with spaces stay clickable, including parentheses, titles and page anchors', () => {
   for (const markdown of [
-    '[查看](D:/文档/审核 页面/关卡 (2).html?view=all#细节 "说明")',
-    '[查看](D:\\文档\\审核 页面\\关卡 (2).html?view=all#细节 "说明")',
-    '[查看][页]\n\n[页]: D:/文档/审核 页面/关卡 (2).html?view=all#细节 "说明"',
+    '[查看](C:/Users/demo/文档/审核 页面/关卡 (2).html?view=all#细节 "说明")',
+    '[查看](C:\\Users\\demo\\文档\\审核 页面\\关卡 (2).html?view=all#细节 "说明")',
+    '[查看][页]\n\n[页]: C:/Users/demo/文档/审核 页面/关卡 (2).html?view=all#细节 "说明"',
   ]) {
     const markup = renderChatLink(markdown)
     assert.equal(decodeURIComponent(markup.match(/href="([^"]+)"/)?.[1] ?? ''),
-      'D:/文档/审核 页面/关卡 (2).html?view=all#细节')
+      'C:/Users/demo/文档/审核 页面/关卡 (2).html?view=all#细节')
     assert.match(markup, /title="说明"/)
   }
-  const titled = renderChatLink('[查看](D:/notes/a.html (说明))')
-  assert.match(titled, /href="D:\/notes\/a.html"/)
+  const titled = renderChatLink('[查看](C:/Users/demo/notes/a.html (说明))')
+  assert.match(titled, /href="C:\/Users\/demo\/notes\/a.html"/)
   assert.match(titled, /title="说明"/)
 })
 
 test('preserves literal Windows HTML filename hashes without changing anchors, examples or external URLs', () => {
-  const markup = renderChatLink('[查看](D:/notes/card#2.html?view=all#details)')
-  assert.match(markup, /href="D:\/notes\/card%232.html\?view=all#details"/)
-  for (const link of ['D:/notes/card.html#next.html', 'D:/notes/launch.cmd#preview.html', 'https://example.com/card#2.html']) {
+  const markup = renderChatLink('[查看](C:/Users/demo/notes/card#2.html?view=all#details)')
+  assert.match(markup, /href="C:\/Users\/demo\/notes\/card%232.html\?view=all#details"/)
+  for (const link of ['C:/Users/demo/notes/card.html#next.html', 'C:/Users/demo/notes/launch.cmd#preview.html', 'https://example.com/card#2.html']) {
     assert.ok(renderChatLink('[查看](' + link + ')').includes('href="' + link + '"'))
   }
-  assert.match(renderChatLink('`[查看](D:/notes/card #2.html)`'), /card #2\.html/)
+  assert.match(renderChatLink('`[查看](C:/Users/demo/notes/card #2.html)`'), /card #2\.html/)
 })
 
 test('a percent-encoded leading hash resolves as a local filename, while a literal hash starts a fragment', async (t) => {
@@ -137,11 +137,11 @@ test('a percent-encoded leading hash resolves as a local filename, while a liter
 })
 
 test('file URLs resolve to the same filename for the browser and the file context menu', () => {
-  const href = 'file:///D:/notes/100%25%20%232%2520.html#section'
-  const action = resolveMessageLinkAction({ href, workspacePath: 'D:/notes', canOpenInEditor: true })
+  const href = 'file:///C:/Users/demo/notes/100%25%20%232%2520.html#section'
+  const action = resolveMessageLinkAction({ href, workspacePath: 'C:/Users/demo/notes', canOpenInEditor: true })
   assert.equal(action.kind, 'open-html')
   assert.equal(action.openPath, '100% #2%20.html')
-  assert.equal(resolveMessageLocalLinkTarget(action.fileHref), path.win32.normalize('D:/notes/' + action.openPath))
+  assert.equal(resolveMessageLocalLinkTarget(action.fileHref), path.win32.normalize('C:/Users/demo/notes/' + action.openPath))
 })
 
 test('leaves Windows-looking links inside Markdown code unchanged', () => {

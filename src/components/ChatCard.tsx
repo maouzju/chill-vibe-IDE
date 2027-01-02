@@ -4727,6 +4727,10 @@ const ChatCardView = ({
     }
 
     const wasStreaming = prevStatusRef.current === 'streaming'
+    // A system notice after the last command does not trigger Layer 1.
+    // Defer completion folding until the reader releases the group.
+    if (wasStreaming && card.status === 'idle' && reading?.tools) return
+
     prevStatusRef.current = card.status
     if (wasStreaming && card.status === 'idle') {
       setCollapsedGroups(() => {
@@ -4734,7 +4738,7 @@ const ChatCardView = ({
         for (const entry of renderableMessages) {
           if (entry.type === 'tool-group') {
             const key = getToolGroupKey(entry.items)
-            if (key !== reading?.tools?.key && !userExpandedRef.current.has(key)) {
+            if (!userExpandedRef.current.has(key)) {
               allKeys.add(key)
             }
           }
@@ -4742,7 +4746,7 @@ const ChatCardView = ({
         return allKeys
       })
     }
-  }, [card.status, deferInactivePaneChatBody, renderableMessages, reading?.tools?.key])
+  }, [card.status, deferInactivePaneChatBody, renderableMessages, reading?.tools])
   const slashMenuOpen = !hasPendingAttachments && slashQuery !== null && !slashMenuDismissed
   useLayoutEffect(() => {
     if (!slashMenuOpen) {

@@ -397,6 +397,38 @@ for (const theme of ['dark', 'light'] as const) {
     await expect.poll(async () => (await readScrollMetrics(page)).distanceToBottom).toBeLessThanOrEqual(1)
   })
 
+  test(`wheel and final command in one frame defer folding until bottom in ${theme} theme`, async ({ page }) => {
+    await installMockStreamingApis(page, theme)
+    await page.goto(appUrl)
+    const list = getActivePaneMessageList(page)
+    await getActiveComposerTextarea(page).fill('Run checks')
+    await page.getByRole('button', { name: /send/i }).click()
+    await expect.poll(() => readMockStreamSourceCount(page)).toBe(1)
+    await emitMockStreamEvent(page, 'activity', {
+      itemId: 'first', kind: 'command', status: 'completed', command: 'git status', exitCode: 0,
+    })
+    const stack = list.locator('.structured-command-stack')
+    await expect(stack).toContainText('git status')
+    await list.hover()
+    const before = await readScrollMetrics(page)
+    await list.evaluate(node => {
+      node.addEventListener('wheel', () => {
+        const stream = (window as typeof window & { __chatScrollTest: { emit: (name: string, data: unknown) => void } }).__chatScrollTest
+        stream.emit('activity', { itemId: 'last', kind: 'command', status: 'completed', command: 'git diff', exitCode: 0 })
+        stream.emit('done', {})
+      }, { once: true })
+    })
+    await page.mouse.wheel(0, -60)
+    await expect(page.locator('.card-shell.is-streaming')).toHaveCount(0)
+    await expect(stack).toContainText('git diff')
+    await expect.poll(async () => (await readScrollMetrics(page)).scrollTop).toBeCloseTo(before.scrollTop - 60, 0)
+    await page.mouse.wheel(0, 3000)
+    await expect.poll(async () => (await readScrollMetrics(page)).distanceToBottom).toBeLessThanOrEqual(1)
+    await expect(stack).toHaveCount(0)
+    await list.locator('.structured-group-summary-row').click()
+    await expect(stack).toContainText('git diff')
+  })
+
   test(`wheel up takes priority before native scroll lands during output in ${theme} theme`, async ({ page }) => {
     await installMockStreamingApis(page, theme)
     await page.goto(appUrl)

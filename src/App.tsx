@@ -1,3 +1,4 @@
+import { LocalDriverFields } from './components/LocalDriverFields'
 import { useIdleUpdate } from './use-idle-update'
 import { hasUnsavedCachedText } from './components/text-editor-model-cache'
 import { useAppUpdate } from './use-app-update'
@@ -66,6 +67,7 @@ import {
   MODEL_PICKER_HIDDEN_TOOL_MODELS,
   TEXTEDITOR_TOOL_MODEL,
   findModelUpgradeSuggestions,
+  usesLightCli,
   getModelLabel,
   getModelOptions,
   getModelPickerOptionKey,
@@ -488,6 +490,7 @@ import {
   registerTextEditorSettingsPatchHandler,
 } from './components/text-editor-settings'
 import {
+  lightChatHistory,
   resolveChatRequestPayloadForCard,
   resolveMissingSessionReplay,
   shouldProbeNativeSessionExists,
@@ -3474,6 +3477,7 @@ function App() {
     applyAction({
       type: 'upsertLocalModelEntry',
       entry: {
+        ...localModelDraft,
         id: crypto.randomUUID(),
         label: localModelDraft.label.trim(),
         harness: localModelDraft.harness,
@@ -5007,6 +5011,12 @@ function App() {
     () => Object.fromEntries(providers.map((provider) => [provider.provider, provider])),
     [providers],
   )
+  const cardProviderStatus = useCallback((card: ChatCard): ProviderStatus | undefined => {
+    if (usesLightCli(card.model, appStateRef.current.settings.localModelEntries)) {
+      return { provider: card.provider, available: true, command: 'Chill Vibe' }
+    }
+    return card.agentEngine ? undefined : providerByName[card.provider]
+  }, [providerByName])
   const sessionHistoryByWorkspacePath = useMemo(() => {
     const grouped = new Map<string, SessionHistoryEntry[]>()
 
@@ -8502,7 +8512,7 @@ function App() {
         return false
       }
 
-      const providerStatus = card.agentEngine ? undefined : providerByName[card.provider] as ProviderStatus | undefined
+      const providerStatus = cardProviderStatus(card)
       const language = appStateRef.current.settings.language
       const languageText = getLocaleText(language)
       const currentModel =
@@ -8651,7 +8661,7 @@ function App() {
           return false
       }
     },
-    [appendCardLogs, applyAction, applyActions, clearQueuedSends, closeStream, getColumn, persistAfterAction, persistAfterActions, providerByName],
+    [appendCardLogs, applyAction, applyActions, clearQueuedSends, closeStream, getColumn, persistAfterAction, persistAfterActions, cardProviderStatus],
   )
 
   const sendMessage = async (
@@ -8675,7 +8685,7 @@ function App() {
       !planReflection(card, appStateRef.current.settings, !!findPaneForTab(column.layout, cardId), 'manual')
         .some(rule => rule.id === options.quickMessageId && rule.prompt === prompt && rule.name === options.quickMessageName)
     )) return
-    const providerStatus = card.agentEngine ? undefined : providerByName[card.provider] as ProviderStatus | undefined
+    const providerStatus = cardProviderStatus(card)
     const resolvedModel = normalizeModel(
       card.provider,
       card.model || appStateRef.current.settings.requestModels[card.provider],
@@ -8924,7 +8934,8 @@ function App() {
       return
     }
 
-    let resumeSessionId = getResumeSessionIdForModel(card, resolvedModel)
+    const light = usesLightCli(resolvedModel, appStateRef.current.settings.localModelEntries)
+    let resumeSessionId = light ? undefined : getResumeSessionIdForModel(card, resolvedModel)
     // 症状（2026-12-10 现场）：Gemini 卡点「继续」后模型说没承接到上文，用户一轮需求白丢。
     // 根因：上一轮只跑了 2 秒就被停掉（`[chat-stop] ageMs=1987`），CLI 还没把会话写盘，
     //   但卡片已经认领了这个会话号；下一次 `--resume 死号` 报会话不存在，providers 的兜底
@@ -9044,13 +9055,13 @@ function App() {
       card.messages.length === 0 && !card.title
         ? titleFromPrompt(prompt)
         : card.title
-    const archiveRecall = buildArchiveRecallSnapshot({
+    const archiveRecall = light ? undefined : buildArchiveRecallSnapshot({
       messages: card.messages,
       provider: card.provider,
       status: card.status,
     })
     const isManualCodexCompactRequest =
-      card.provider === 'codex' &&
+      !light && card.provider === 'codex' &&
       attachments.length === 0 &&
       parsedSlashCommand?.name === 'compact' &&
       parsedSlashCommand.args.length === 0
@@ -9079,7 +9090,10 @@ function App() {
             createMessage('user', prompt, attachImagesToMessageMeta(attachments)),
           )
     const language = appStateRef.current.settings.language
-    const resolvedRequestPayload = resolveChatRequestPayloadForCard({
+    const resolvedRequestPayload = light ? {
+      prompt: prompt || (language === 'en' ? 'Please continue.' : '请继续。'),
+      attachments, seedsTranscript: card.messages.length > 0, modelTransfer: undefined,
+    } : resolveChatRequestPayloadForCard({
       card,
       model: resolvedModel,
       resumeSessionId,
@@ -9269,7 +9283,7 @@ function App() {
         cardId,
         prompt: requestPrompt,
         attachments: requestAttachments,
-        modelTransfer: resolvedRequestPayload.modelTransfer,
+        ...(light ? { localHistory: lightChatHistory(card.messages) } : { modelTransfer: resolvedRequestPayload.modelTransfer }),
         archiveRecall,
         ...getRepeatLoopRequestContext(card, appStateRef.current.settings.repeatLoopEnabled),
         // 超管权限判定放在这里，而不是让调用方带标记。
@@ -9528,7 +9542,7 @@ function App() {
       return
     }
 
-    const providerStatus = card.agentEngine ? undefined : providerByName[card.provider] as ProviderStatus | undefined
+    const providerStatus = cardProviderStatus(card)
 
     if (isProviderStatusExplicitlyUnavailable(providerStatus)) {
       dispatchCliMissing(card.provider, 'send')
@@ -9709,7 +9723,7 @@ function App() {
     scheduleFallbackRetry,
     persistAfterAction,
     persistAfterActions,
-    providerByName,
+    cardProviderStatus,
     cliMissingMessage,
     text.unexpectedError,
   ])
@@ -9739,7 +9753,7 @@ function App() {
       return false
     }
 
-    const providerStatus = card.agentEngine ? undefined : providerByName[card.provider] as ProviderStatus | undefined
+    const providerStatus = cardProviderStatus(card)
     const resolvedModel = normalizeModel(
       card.provider,
       card.model || appStateRef.current.settings.requestModels[card.provider],
@@ -10183,7 +10197,7 @@ function App() {
     getColumn,
     persistAfterAction,
     persistAfterActions,
-    providerByName,
+    cardProviderStatus,
     scheduleStableWakeTimerCompletion,
     cliMissingMessage,
     text.unexpectedError,
@@ -13812,21 +13826,8 @@ function App() {
               />
             </label>
 
-            <label className="settings-field">
-              <span>{panelText.localModelHarnessField}</span>
-              <select
-                className="control settings-input"
-                value={entry.harness}
-                onChange={(event) =>
-                  updateLocalModelEntry(entry.id, {
-                    harness: event.target.value === 'codex' ? 'codex' : 'claude',
-                  })
-                }
-              >
-                <option value="claude">Claude CLI</option>
-                <option value="codex">Codex CLI</option>
-              </select>
-            </label>
+            <LocalDriverFields entry={entry} label={panelText.localModelHarnessField}
+              english={appState.settings.language === 'en'} update={patch => updateLocalModelEntry(entry.id, patch)} />
 
             <label className="settings-field">
               <span>{panelText.localModelNameField}</span>
@@ -13850,7 +13851,7 @@ function App() {
                   className="control settings-input"
                   value={entry.baseUrl}
                   placeholder={
-                    entry.harness === 'codex'
+                    entry.harness !== 'claude'
                       ? 'http://127.0.0.1:11434/v1'
                       : panelText.localModelBaseUrlPlaceholder
                   }
@@ -13890,22 +13891,8 @@ function App() {
             （resolveLocalModelDefaultBaseUrl / 占位密钥），要连非默认端口或远程
             机器再展开"高级"。 */}
         <div className="provider-profile-card is-draft">
-          <label className="settings-field">
-            <span>{panelText.localModelHarnessField}</span>
-            <select
-              className="control settings-input"
-              value={localModelDraft.harness}
-              onChange={(event) =>
-                setLocalModelDraft((prev) => ({
-                  ...prev,
-                  harness: event.target.value === 'codex' ? 'codex' : 'claude',
-                }))
-              }
-            >
-              <option value="claude">Claude CLI</option>
-              <option value="codex">Codex CLI</option>
-            </select>
-          </label>
+          <LocalDriverFields entry={localModelDraft} label={panelText.localModelHarnessField}
+            english={appState.settings.language === 'en'} update={patch => setLocalModelDraft(prev => ({ ...prev, ...patch }))} />
 
           <label className="settings-field">
             <span>{panelText.localModelNameField}</span>
@@ -13955,7 +13942,7 @@ function App() {
                 className="control settings-input"
                 value={localModelDraft.baseUrl}
                 placeholder={
-                  localModelDraft.harness === 'codex'
+                  localModelDraft.harness !== 'claude'
                     ? 'http://127.0.0.1:11434/v1'
                     : panelText.localModelBaseUrlPlaceholder
                 }
@@ -13966,7 +13953,9 @@ function App() {
             </label>
 
             <p className="settings-note">
-              {localModelDraft.harness === 'codex'
+              {localModelDraft.harness === 'light'
+                ? (appState.settings.language === 'en' ? 'Requires /v1/chat/completions.' : '接口需支持 /v1/chat/completions。')
+                : localModelDraft.harness === 'codex'
                 ? panelText.localModelCodexBaseUrlNote
                 : panelText.localModelClaudeBaseUrlNote}
             </p>

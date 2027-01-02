@@ -1,5 +1,9 @@
 # 自定义本地模型条目 — 设计
 
+## 内置驱动补充
+
+新条目仍默认 Codex。选择 [Chill Vibe 轻量驱动](../local-light/design.md) 时用独立 CLI 和 Chat Completions，复用 Codex 卡片槽。以下两种原生 CLI 的配置和历史实测不适用于轻量驱动。
+
 ## 核心思路
 
 **不新增 provider，把本地模型伪装成一个"模型选项"。**

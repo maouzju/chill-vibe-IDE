@@ -508,7 +508,11 @@ export const createLocalModelEntry = (
   label: normalizeText(overrides.label),
   // 默认 codex：claude harness 连本机模型时开销大一个数量级，且关不掉思考。
   // 详见 localModelEntrySchema 的注释与 docs/specs/local-model-entries/design.md 的实测表。
-  harness: overrides.harness === 'claude' ? 'claude' : 'codex',
+  harness: overrides.harness === 'claude' || overrides.harness === 'light' ? overrides.harness : 'codex',
+  ...(Number.isInteger(overrides.contextSize) && overrides.contextSize! >= 2048 && overrides.contextSize! <= 131072
+    ? { contextSize: overrides.contextSize } : {}),
+  ...(overrides.contextMode === 'trim' || overrides.contextMode === 'summary' ? { contextMode: overrides.contextMode } : {}),
+  ...(typeof overrides.webEnabled === 'boolean' ? { webEnabled: overrides.webEnabled } : {}),
   baseUrl: normalizeBaseUrl(overrides.baseUrl),
   apiKey: normalizeText(overrides.apiKey),
   model: normalizeText(overrides.model),

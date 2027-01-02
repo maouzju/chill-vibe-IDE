@@ -9,7 +9,7 @@ Chill Vibe 目前只能用 `codex` / `claude` 两个 CLI 连各自的官方端�
 ## 需求
 
 1. **本地模型条目（新概念）**：用户可在设置里维护一组条目。**只有两项必填**：
-   - `harness`：这条用哪个 CLI 驱动，`claude` 或 `codex`（下拉选择）
+   - `harness`：选用 `codex`（默认）、`claude` 或[内置轻量驱动](../local-light/requirements.md)（`light`）
    - `model`：真实模型名，原样传给 CLI（例：`qwen3-coder:30b`）。本机已装的 Ollama 模型
      直接可选（复用已有的 `fetchOllamaStatus`），同时保留手输，以便接 LM Studio / vLLM 等
      不在 Ollama 列表里的服务。

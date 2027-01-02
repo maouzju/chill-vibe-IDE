@@ -1,3 +1,4 @@
+import { launchLightCli } from './local-light.js'
 import { providerAccountCopy, engineText } from '../shared/i18n.js'
 import type { ChildProcess } from 'node:child_process'
 import { spawn } from 'node:child_process'
@@ -307,6 +308,7 @@ class PiMembershipError extends Error {
 }
 
 export type ProviderRuntime = {
+  lightRoute?: LocalModelEntry
   accountId?: string
   piRoute?: {
     api: 'openai-codex-responses'
@@ -903,7 +905,7 @@ export const resolveProviderRuntime = async (
   options: RuntimeRoute = {},
 ): Promise<ProviderRuntime> => {
   const runtime = await resolveProviderRuntimeCore(provider, options)
-  if (options.agentEngine) return runtime
+  if (options.agentEngine || runtime.lightRoute) return runtime
   const siblingEnv = await resolveSiblingProviderEnv(provider).catch(() => ({}) as NodeJS.ProcessEnv)
   return Object.keys(siblingEnv).length > 0
     ? { ...runtime, env: { ...runtime.env, ...siblingEnv } }
@@ -1047,6 +1049,13 @@ const resolveProviderRuntimeCore = async (
     //   `404 page not found, url: .../responses`，光看报错根本看不出是少了 /v1。
     // · 密钥回落到占位串：本地服务不校验它，但下面 `if (!apiKey)` 会把整段注入短路掉，
     //   于是"留空"会变成"地址静默失效"，是本功能最容易踩的坑。
+    if (localEntry?.harness === 'light') {
+      if (options.agentEngine || provider !== 'codex') throw new Error('Incompatible lightweight route')
+      return { args: [], env: {}, lightRoute: {
+        ...localEntry, apiKey: localEntry.apiKey.trim() || localModelFallbackApiKey,
+        baseUrl: normalizeLocalModelBaseUrl('codex', localEntry.baseUrl || resolveLocalModelDefaultBaseUrl('codex')),
+      } }
+    }
     const activeProfile = localEntry
       ? {
           name: localEntry.label || localEntry.model,
@@ -1306,8 +1315,8 @@ export const resolveLocalModelEntry = async (
 }
 
 // 设置里「兼容版 CLI」激活时优先用它（server/cli-compat-manager.ts），否则走系统 PATH。
-export const resolveCommand = async (provider: CliCommand) =>
-  (await resolveCompatCommand(provider)) ?? (await resolveSystemCommand(provider))
+export const resolveCommand = async (provider: CliCommand | 'light') =>
+  provider === 'light' ? process.execPath : (await resolveCompatCommand(provider)) ?? (await resolveSystemCommand(provider))
 
 export const resolveSystemCommand = async (provider: CliCommand) => {
   const lookup = await new Promise<string[]>((resolve) => {
@@ -4118,6 +4127,26 @@ export const launchProviderRun = async (
     sink.onError(engineText(request.language === 'en').switchBack)
     return null
   }
+  // A light card has no native session. Never route its history to an account if settings changed.
+  const id = parseLocalModelToken(request.model)
+  if (id) {
+    const entry = await resolveLocalModelEntry(request.model)
+    if (entry?.harness === 'light' || request.localHistory) {
+      const en = request.language === 'en'
+      if (entry?.harness !== 'light' || request.agentEngine || request.provider !== 'codex' || request.attachments.length) {
+        sink.onError(en ? 'Select the lightweight model on a native text card.' : '请用原生引擎选择轻量模型，并移除附件。', undefined, { recoverable: false })
+        return null
+      }
+      const { lightRoute } = await resolveProviderRuntime('codex', { localModelId: id, model: entry.model })
+      const command = await resolveCommand('light')
+      const baseUrl = normalizeLocalModelBaseUrl('codex', entry.baseUrl || resolveLocalModelDefaultBaseUrl('codex'))
+      if (!command || !lightRoute || lightRoute.model !== entry.model || lightRoute.baseUrl !== baseUrl) {
+        sink.onError(en ? 'Local model unavailable.' : '本地模型配置已变化，请重新选择。', undefined, { recoverable: false })
+        return null
+      }
+      return launchLightCli(command, lightRoute, request, sink)
+    }
+  }
   let cross: CrossProviderRuntime | null = null
   if (canDelegate(request) && !isManualCodexCompactRequest(request)) {
     try {
@@ -4259,6 +4288,10 @@ const launchProviderCore = async (
     } else {
       sink.onError(messages.invalidProfile, 'switch-config', { recoverable: false })
     }
+    return null
+  }
+  if (runtime.lightRoute) {
+    sink.onError(language === 'en' ? 'Re-select the local model.' : '请重新选择本地模型。', undefined, { recoverable: false })
     return null
   }
   if (cross && !currentRequest.agentEngine && currentRequest.provider !== 'claude') {

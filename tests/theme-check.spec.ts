@@ -4336,6 +4336,14 @@ test('settings panel lands on the basics view with a left nav and a single colum
   await expect(settingsPanel.locator('details.settings-advanced')).not.toHaveAttribute('open', '')
   await revealSettingsItem(page, 'local-models')
   await expect(visibleGroups.getByRole('heading', { name: '本地模型', exact: true })).toBeVisible()
+  const draft = settingsPanel.locator('#settings-item-local-models .is-draft')
+  await draft.getByLabel('驱动方式').selectOption('light')
+  for (const theme of ['dark', 'light'] as const) {
+    await switchSettingsTheme(page, theme)
+    await revealSettingsItem(page, 'local-models')
+    await expect(draft).toHaveScreenshot('local-light-' + theme + '.png', { animations: 'disabled' })
+  }
+  await switchSettingsTheme(page, 'dark')
   await settingsPanel.locator('#settings-nav-agent').click()
   await expect(visibleGroups.getByRole('heading', { name: '上下文自动压缩', exact: true })).toBeVisible()
   await settingsPanel.locator('.settings-section-links').getByText('Agent 安全防护').click()

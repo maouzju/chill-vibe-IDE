@@ -1,0 +1,99 @@
+import assert from 'node:assert/strict'
+import test, { type TestContext } from 'node:test'
+import { createServer } from 'node:http'
+import { once } from 'node:events'
+import { lightChatHistory } from '../src/chat-request-seeding.ts'
+import { createDefaultSettings, createLocalModelEntry, createMessage } from '../shared/default-state.ts'
+import { chatRequestSchema, localModelEntrySchema } from '../shared/schema.ts'
+import { buildLocalModelOptions } from '../shared/models.ts'
+import { launchProviderRun, setProviderRuntimeSettingsOverride } from '../server/providers.ts'
+
+const entry = { id: 'light', model: 'small', harness: 'light' as const, contextSize: 2048,
+  contextMode: 'summary' as const, webEnabled: true, baseUrl: '', apiKey: 'own', label: '' }
+
+test('light settings survive schema, restore and picker', () => {
+  assert.deepEqual(createLocalModelEntry(localModelEntrySchema.parse(entry)), entry)
+  assert.equal(buildLocalModelOptions([entry])[0]?.provider, 'codex')
+})
+
+async function runLight(t: TestContext, replies: (string | number)[], mode: 'summary' | 'trim' = 'summary') {
+  const requests: string[] = []
+  const server = createServer(async (req, res) => {
+    let body = ''
+    for await (const part of req) body += part
+    requests.push([req.url, req.headers.authorization, body].join(' '))
+    const reply = replies.shift()
+    if (typeof reply === 'number') res.writeHead(reply).end('context too long')
+    else res.end(JSON.stringify({ choices: [{ message: { content: reply } }] }))
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => { server.close(); setProviderRuntimeSettingsOverride(null) })
+  const address = server.address()
+  assert.ok(address && typeof address === 'object')
+  const local = createLocalModelEntry({ ...entry, contextMode: mode, baseUrl: 'http://127.0.0.1:' + address.port })
+  assert.equal(local.harness, 'light')
+  setProviderRuntimeSettingsOverride({ ...createDefaultSettings(), localModelEntries: [local] })
+  const request = chatRequestSchema.parse({ provider: 'codex', workspacePath: process.cwd(),
+    model: '__local__:light', prompt: 'CURRENT', systemPrompt: 'PINNED', networkAccessEnabled: false,
+    localHistory: [{ role: 'user', content: '旧'.repeat(9000) }, { role: 'assistant', content: 'recent' }] })
+  let output = ''
+  await new Promise<void>((resolve, reject) => {
+    void launchProviderRun(request, {
+      onDelta: s => { output += s }, onDone: () => resolve(), onError: s => reject(new Error(s)),
+      onLog() {}, onSession() {}, onActivity() {}, onAssistantMessage() {},
+    }).catch(reject)
+  })
+  assert.equal(output, 'finished')
+
+  for (const body of requests) {
+    assert.match(body, /^\/v1\/chat\/completions Bearer own .*"model":"small"/)
+    assert.doesNotMatch(body, /web_search|旧{2000}/)
+  }
+  return requests
+}
+
+test('light CLI summarizes, reads, prunes selected context and continues on the same endpoint', async t => {
+  const requests = await runLight(t, ['old decision', '{"tool":"read","arg":"package.json"}',
+    '{"tool":"prune","arg":"1"}', 'finished'])
+  assert.equal(requests.length, 4)
+  assert.match(requests[1]!, /old decision/)
+  assert.match(requests[2]!, /chill-vibe/)
+  assert.doesNotMatch(requests[3]!, /old decision/)
+  assert.match(requests[3]!, /PINNED.*CURRENT/)
+})
+
+test('trim avoids summary requests and compact replaces only the working memory', async t => {
+  const requests = await runLight(t, ['{"tool":"compact","arg":"carry forward"}', 'finished'], 'trim')
+  assert.equal(requests.length, 2)
+  assert.match(requests[0]!, /recent/)
+  assert.doesNotMatch(requests[0]!, /旧/)
+  assert.match(requests[1]!, /PINNED.*carry forward.*CURRENT/)
+  assert.doesNotMatch(requests[1]!, /recent/)
+})
+
+test('failed summary and a smaller actual server window leave the question intact', async t => {
+  const requests = await runLight(t, [503, 400, 'finished'])
+  assert.equal(requests.length, 3)
+  assert.match(requests[1]!, /recent/)
+  assert.doesNotMatch(requests[2]!, /recent/)
+  assert.match(requests[2]!, /PINNED.*CURRENT/)
+})
+
+test('tools reject traversal, hidden files and web actions when network is disabled', async t => {
+  const requests = await runLight(t, [
+    '{"tool":"read","arg":"../package.json"}', '{"tool":"read","arg":".git/config"}',
+    '{"tool":"web_read","arg":"https://example.org/"}', 'finished',
+  ], 'trim')
+  assert.equal(requests[3]!.match(/Tool failed or denied/g)?.length, 3)
+})
+
+test('light history keeps the latest dialogue in order, excluding hidden reasoning and logs', () => {
+  const history = lightChatHistory([
+    createMessage('user', 'task'),
+    createMessage('assistant', 'reason', { kind: 'reasoning' }),
+    createMessage('system', 'status'),
+    createMessage('assistant', 'answer'),
+  ])
+  assert.deepEqual(history, [{ role: 'user', content: 'task' }, { role: 'assistant', content: 'answer' }])
+})

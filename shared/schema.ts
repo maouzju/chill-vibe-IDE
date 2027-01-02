@@ -9,11 +9,10 @@ import { DEFAULT_CLAUDE_MODEL, DEFAULT_CODEX_MODEL, DEFAULT_GEMINI_MODEL, DEFAUL
 import { defaultSystemPrompt } from './system-prompt.js'
 
 export const providerSchema = z.enum(['codex', 'claude', 'gemini'])
-// 本地模型条目只能挂在 codex/claude 两个 harness 上（Gemini CLI 不走本地推理路径）。
 // Only non-native choices are persisted. A missing field keeps old cards on their own CLI.
 export const agentEngineSchema = z.enum(['pi', 'pi-chat'])
 export type AgentEngine = z.infer<typeof agentEngineSchema>
-export const localModelHarnessSchema = z.enum(['codex', 'claude'])
+export const localModelHarnessSchema = z.enum(['codex', 'claude', 'light'])
 export type Provider = z.infer<typeof providerSchema>
 
 // Reserve even malformed IDs so a missing or invalid pin never falls through to another login.
@@ -617,18 +616,14 @@ export const providerProfilesSchema = z.object({
 })
 export type ProviderProfiles = z.infer<typeof providerProfilesSchema>
 
-// 本地模型条目：把「本机推理服务 + 用哪个 CLI 当 harness」打包成一个可在模型选择器里
-// 直接选中的选项。刻意复用 providerSchema 当 harness 而不是新增第三个 provider —— 本仓库
-// 的 provider 差异散落在 30+ 文件的分支与 Record<Provider,X> 表里，新增枚举值的成本远高于
-// 复用现有 CLI（两个 harness 都能连本机 Ollama，差别只在协议：codex 走 /v1/responses，
-// claude 走 /v1/messages）。
-// 默认值是 codex 而不是 claude：同机同模型实测一句「OK」，claude harness 吃 27k token / 299s，
-// codex 只要 9k；且 Claude CLI 没有关思考的开关，IDE 的「关闭思考」对本地模型形同虚设。
-// 完整实测数据与被否决的替代方案见 docs/specs/local-model-entries/design.md。
+// 轻量 CLI 复用 Codex 卡片槽，不需要 Codex 登录或原生会话。
 export const localModelEntrySchema = z.object({
   id: z.string().min(1),
   label: z.string().default(''),
   harness: localModelHarnessSchema.default('codex'),
+  contextSize: z.number().int().min(2048).max(131072).optional(),
+  contextMode: z.enum(['trim', 'summary']).optional(),
+  webEnabled: z.boolean().optional(),
   baseUrl: z.string().default(''),
   apiKey: z.string().default(''),
   model: z.string().default(''),
@@ -1771,6 +1766,7 @@ export const chatRequestSchema = z.object({
   crossProviderSkillReuseEnabled: z.boolean().default(true),
   prompt: z.string().default(''),
   attachments: z.array(imageAttachmentSchema).default([]),
+  localHistory: z.array(z.object({ role: z.enum(['user', 'assistant']), content: z.string() })).optional(),
   archiveRecallCardId: z.string().min(1).optional(),
   repeatLoopRound: z.object({
     run: z.number().int().positive(),

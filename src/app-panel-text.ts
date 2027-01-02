@@ -38,7 +38,7 @@ export const getPanelText = (language: AppState['settings']['language']) =>
         localModelNamePlaceholder: 'qwen3-coder:30b',
         localModelBaseUrlPlaceholder: 'http://127.0.0.1:11434',
         localModelApiKeyNote:
-          'Local servers usually ignore the key, but it must not be empty — a blank key silently disables the base URL.',
+          'Leave the key blank if your server does not require one.',
         localModelAdvanced: 'Advanced (endpoint & key)',
         localModelApiKeyPlaceholder: 'local (filled in automatically)',
         localModelOllamaOffline:
@@ -207,7 +207,7 @@ export const getPanelText = (language: AppState['settings']['language']) =>
         localModelNameField: '模型名',
         localModelNamePlaceholder: 'qwen3-coder:30b',
         localModelBaseUrlPlaceholder: 'http://127.0.0.1:11434',
-        localModelApiKeyNote: '本地服务通常不校验密钥，但这里不能留空——留空会让地址静默失效。',
+        localModelApiKeyNote: '本地服务不需要密钥时可留空。',
         localModelAdvanced: '高级（地址与密钥）',
         localModelApiKeyPlaceholder: 'local（留空自动填）',
         localModelOllamaOffline:

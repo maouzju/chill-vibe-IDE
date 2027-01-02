@@ -537,6 +537,20 @@ export const collectSeededChatAttachments = ({
   return merged
 }
 
+export const lightChatHistory = (messages: ChatMessage[]) => {
+  const history: NonNullable<ChatRequest['localHistory']> = []
+  let remaining = 262144
+  for (let i = messages.length - 1; i >= 0 && remaining > 0 && history.length < 200; i--) {
+    const message = messages[i]!
+    if (message.meta?.kind === 'reasoning' || !isReplayableMessage(message)) continue
+    const content = message.content.slice(-Math.min(remaining, 16384))
+    if (!content.trim()) continue
+    history.push({ role: message.role === 'user' ? 'user' : 'assistant', content })
+    remaining -= content.length
+  }
+  return history.reverse()
+}
+
 export const hasSeededChatTranscript = ({
   sessionId,
   messages,

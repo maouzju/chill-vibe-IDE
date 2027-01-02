@@ -74,6 +74,28 @@ test('local model section lives in the settings panel, even without Ollama', asy
   // 地址与密钥收在折叠区里，默认不占版面
   await expect(group.getByText(/高级|Advanced/).first()).toBeVisible()
 
+  const draft = group.locator('.is-draft')
+  const capture = async (name: string) => {
+    if (process.env.CV_CAPTURE_LIGHT) await draft.screenshot({ path: '.tmp/light/' + name + '.png' })
+  }
+  await capture('0')
+  await draft.getByLabel(harnessFieldPattern).selectOption('light')
+  await capture('1')
+  await draft.getByLabel(/上下文预算|Context budget/).selectOption('4096')
+  await draft.getByLabel(/上下文快满时|When context fills up/).selectOption('trim')
+  await capture('2')
+  await draft.getByRole('checkbox').check()
+  await capture('3')
+  await draft.getByLabel(modelFieldPattern).fill('small-test')
+  await draft.getByRole('button', { name: /添加本地模型|Add local model/ }).click()
+  const saved = group.locator('.provider-profile-card:not(.is-draft)').first()
+  await expect(saved.getByLabel(harnessFieldPattern)).toHaveValue('light')
+  await expect(saved.getByLabel(/上下文预算|Context budget/)).toHaveValue('4096')
+  await expect(saved.getByLabel(/上下文快满时|When context fills up/)).toHaveValue('trim')
+  await expect(saved.getByRole('checkbox')).toBeChecked()
+  await page.setViewportSize({ width: 660, height: 760 })
+  await expect(saved.getByLabel(harnessFieldPattern)).toBeVisible()
+  expect(await saved.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
   // 「接口」页不该再有一份
   await expect(page.locator('#app-panel-routing')).toBeHidden()
 })
@@ -123,10 +145,14 @@ const createSeededState = () =>
     ],
   })
 
-const mockSeededApis = async (page: Page) => {
+const mockSeededApis = async (page: Page, light = false) => {
   await installMockElectronBridge(page)
 
   let state = createSeededState()
+  if (light) {
+    state.settings.localModelEntries[0]!.harness = 'light'
+    await page.addInitScript(() => window.localStorage.setItem('chill-vibe:onboarding:v1', 'done'))
+  }
 
   await page.route('**/api/state', async (route) => {
     if (route.request().method() === 'GET') {
@@ -159,6 +185,10 @@ const mockSeededApis = async (page: Page) => {
     await route.fulfill({ json: { state: 'idle', logs: [] } })
   })
 
+  if (light) await page.route('**/api/providers', route => route.fulfill({
+    json: [{ provider: 'codex', available: false }, { provider: 'claude', available: true }],
+  }))
+
   await page.route('**/api/slash-commands', async (route) => {
     await route.fulfill({ json: [] })
   })
@@ -184,4 +214,19 @@ test('a saved local model entry reaches the card model picker', async ({ page })
   const menu = page.locator('.model-dropdown-menu')
   await expect(menu).toBeVisible()
   await expect(menu.getByRole('option', { name: localModelLabel })).toBeVisible()
+})
+
+test('lightweight card sends without Codex installed', async ({ page }) => {
+  await mockSeededApis(page, true)
+  await page.route('**/api/chat/message', route => route.fulfill({ json: { streamId: 'light' } }))
+  await page.goto(appUrl)
+  await page.locator('.model-select').first().click()
+  await page.getByRole('option', { name: localModelLabel }).click()
+  const input = page.locator('.composer textarea').first()
+  await input.fill('hello')
+  const pending = page.waitForRequest('**/api/chat/message', { timeout: 7000 })
+  await input.press('Enter')
+  expect((await pending).postDataJSON()).toMatchObject({
+    model: '__local__:local-qwen', prompt: 'hello', localHistory: [],
+  })
 })

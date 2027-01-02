@@ -707,10 +707,15 @@ export const parseLocalModelToken = (model?: string | null): string | null => {
 
 export const isLocalModelToken = (model?: string | null) => parseLocalModelToken(model) !== null
 
+export const usesLightCli = (model: string, entries: LocalModelEntry[]) => {
+  const id = parseLocalModelToken(model)
+  return id !== null && entries.find(entry => entry.id === id)?.harness === 'light'
+}
+
 export const buildLocalModelOptions = (entries: LocalModelEntry[]): ModelOption[] =>
   entries.map((entry) => ({
     label: entry.label || entry.model,
-    provider: entry.harness,
+    provider: entry.harness === 'light' ? 'codex' : entry.harness,
     model: buildLocalModelToken(entry.id),
   }))
 

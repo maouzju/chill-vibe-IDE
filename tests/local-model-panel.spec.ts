@@ -219,7 +219,7 @@ for (const theme of ['light', 'dark'] as const) test('lightweight card sends wit
   await page.route('**/api/chat/message', route => route.fulfill({ json: { streamId: 'light-' + ++counter } }))
   await page.route('**/api/chat/stream/*', route => route.fulfill({
     contentType: 'text/event-stream',
-    body: 'event: log\ndata: {"message":"tool status"}\n\nevent: delta\ndata: {"content":"got it"}\n\nevent: done\ndata: {"completion":"terminal"}\n\n',
+    body: 'event: context_usage\ndata: {"size":8192,"used":2048}\n\nevent: activity\ndata: {"kind":"tool","itemId":"a1","status":"completed","toolName":"Read","summary":"读取 note.txt","toolInput":{"file_path":"docs/note.txt"}}\n\nevent: delta\ndata: {"content":"got it"}\n\nevent: done\ndata: {"completion":"terminal"}\n\n',
   }))
   await page.goto(appUrl)
   await page.locator('.model-select').first().click()
@@ -235,7 +235,15 @@ for (const theme of ['light', 'dark'] as const) test('lightweight card sends wit
     model: '__local__:local-qwen', prompt: 'hello', localHistory: [],
   })
   await expect(page.locator('.message-assistant').last()).toContainText('got it')
-  await expect(page.locator('.message-role').filter({ hasText: /轻量驱动/ }).first()).toBeVisible()
+  const usage = page.locator('.composer-context-usage')
+  await expect(usage).toHaveText('25%')
+  await expect(page.locator('.message-log-text')).toHaveCount(0)
+  const row = page.locator('.structured-tool-card .structured-command-inline-row').first()
+  if (!await row.isVisible()) await page.locator('.structured-group-summary-row').first().click()
+  await expect(row).toContainText('读取 note.txt')
+  await row.click()
+  await expect(page.locator('[data-open-file-path="docs/note.txt"]').first()).toBeVisible()
+  await expect(usage).toHaveText('25%')
   await input.fill('follow-up')
   const next = page.waitForRequest('**/api/chat/message', { timeout: 7000 })
   await input.press('Enter')

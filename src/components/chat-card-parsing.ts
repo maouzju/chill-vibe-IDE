@@ -1,3 +1,4 @@
+import { localLightText } from '../../shared/i18n'
 import { isReflectionPrompt } from '../../shared/reflection'
 import {
   streamAgentStatusSchema,
@@ -1379,13 +1380,34 @@ const getToolGroupItem = memoizeMessage((message): StructuredToolGroupItem | nul
   return edits ? { kind: 'edits', message, data: edits } : null
 })
 
+// Older lightweight logs have a tool name but no path. Keep display conversion
+// local to these tagged records, without rewriting history or matching user text.
+function legacyLightTool(message: ChatMessage): StructuredToolGroupItem | null {
+  const copy = [localLightText.zh, localLightText.en].find(c => message.content.startsWith(c.tool))
+  if (!copy) return null
+  const name = message.content.slice(copy.tool.length)
+  const names: Record<string, [string, string, string]> = {
+    read: ['Read', '读取文件', 'Read file'], list: ['List', '列出目录', 'List directory'],
+    find: ['Glob', '搜索文件', 'Search files'], web_read: ['WebFetch', '读取网页', 'Read web page'],
+    web_search: ['WebSearch', '搜索网页', 'Search the web'], prune: ['Context', '裁剪旧消息', 'Trim history'],
+    compact: ['Context', '总结旧消息', 'Summarize history'],
+  }
+  if (!Object.hasOwn(names, name)) return null
+  const [toolName, zh, en] = names[name]!
+  return { kind: 'tool', message, data: { itemId: message.id, status: 'completed', toolName,
+    summary: copy === localLightText.zh ? zh : en } }
+}
+
 export const buildRenderableMessages = (messages: ChatMessage[]): RenderableMessage[] => {
   const items: RenderableMessage[] = []
   let group: StructuredToolGroupItem[] | null = null
 
   for (let index = 0; index < messages.length; index++) {
     const raw = messages[index]!
-    const tool = getToolGroupItem(raw)
+    const legacy = raw.meta?.kind === 'log' && raw.meta.driver === 'light'
+    if (legacy && [localLightText.zh, localLightText.en].some(copy =>
+      raw.content.startsWith(copy.window) || raw.content === copy.unknown)) continue
+    const tool = legacy ? legacyLightTool(raw) : getToolGroupItem(raw)
     if (tool) {
       if (!group || group[0]?.kind === 'agents') {
         group = []

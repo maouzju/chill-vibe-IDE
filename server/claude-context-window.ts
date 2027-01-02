@@ -40,6 +40,7 @@ export const claudeCliModel = (model: string, env: NodeJS.ProcessEnv) =>
 // 容量，避免例如 custom-512k 影响 Opus 子代理的启动参数。
 export const applyClaudeWindowEnv = async (
   env: NodeJS.ProcessEnv, model: string, profile?: Pick<ProviderProfile, 'baseUrl' | 'apiKey' | 'authMode'> | null,
+  servedWindow?: number,
 ) => {
   const pick = await readClaudeUserEnv()
   for (const name of ['CLAUDE_CODE_DISABLE_1M_CONTEXT', 'CLAUDE_CODE_MAX_CONTEXT_TOKENS']) {
@@ -54,12 +55,16 @@ export const applyClaudeWindowEnv = async (
   for (const [name, id] of Object.entries(buildClaudeAgentAliasModelEnv())) {
     if (!pick(name) && inferClaudeWindow(id, env, lookup(id)) === million) env[name] = id + '[1m]'
   }
-  const discovered = lookup(model)
-  const size = inferClaudeWindow(model, env, discovered)
+  const discovered = servedWindow ?? lookup(model)
+  const inferred = inferClaudeWindow(model, env, discovered)
+  const size = servedWindow ? Math.min(inferred ?? servedWindow, servedWindow) : inferred
   // 2.1.357 实测：[1m] 只选容量，原生压缩仍按 400k。让 CLI 自留输出余量，
   // 用启动环境而非 --autocompact，避免旧 CLI 因未知参数拒绝续聊。最低支持 100k。
   const compact = pick('CLAUDE_CODE_AUTO_COMPACT_WINDOW')
-  if (compact) env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = compact
+  if (servedWindow && size && Number(compact) > size) {
+    if (size >= 100_000) env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = String(size)
+    else delete env.CLAUDE_CODE_AUTO_COMPACT_WINDOW
+  } else if (compact) env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = compact
   else if (size && size >= 100_000) env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = String(size)
   if (size && (size !== million || discovered)) env.CLAUDE_CODE_MAX_CONTEXT_TOKENS = String(size)
 }

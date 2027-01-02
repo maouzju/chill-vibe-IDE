@@ -68,11 +68,11 @@ test('claude --settings omits env entirely when nothing was injected', () => {
 
 // 上面两条只证明「buildClaudeArgs 收到 settingsEnvOverride 时会正确落到 --settings」，
 // 下面那条只证明「resolveProviderRuntime 把注入暴露了出来」—— 中间那截把两者接起来的
-// 接线（launchClaudeSingleShotRun / launchClaudeKeepaliveRun 里的
-// `settingsEnvOverride: runtime.claudeSettingsEnv`）却没有任何断言看着：把这两行删掉，
+// 接线（单发和常驻共用 spawnClaudeProvider 里的
+// `settingsEnvOverride: runtime.claudeSettingsEnv`）却没有任何断言看着：把这行删掉，
 // 全套 Node 测试依然 100% 绿，而 120s 超时 / 401 的 bug 会原样回来。
 //
-// 所以这里钉的是**每一个** buildClaudeArgs 调用点，而不是那两行的字面量：将来新增一条
+// 所以这里钉的是**每一个** buildClaudeArgs 调用点：将来新增一条
 // 启动路径却忘了透传，同样会红。手法与 tests/updater.test.ts 里
 // 「hands the sentinel writer to installUpdate」同构 —— 真实 launcher 需要活的 CLI 进程，
 // 只能靠读源码来钉接线。
@@ -101,10 +101,8 @@ test('every buildClaudeArgs launch site forwards the runtime env injection', asy
     .filter((index) => !/export const buildClaudeArgs/.test(source.slice(Math.max(0, index - 60), index)))
     .map((index) => ({ index, call: extractCall(index) }))
 
-  assert.ok(
-    callSites.length >= 2,
-    `预期至少两个 buildClaudeArgs 调用点（单发与 keepalive），实际 ${callSites.length} 个 —— 启动路径可能被重构了，请同步这条断言。`,
-  )
+  assert.ok(callSites.length > 0)
+  assert.equal([...source.matchAll(/await spawnClaudeProvider\(/g)].length, 2, '单发与常驻共用一个启动入口')
 
   for (const { index, call } of callSites) {
     const line = source.slice(0, index).split('\n').length

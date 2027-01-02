@@ -503,3 +503,44 @@ describe('getNativeTurnCompletion', () => {
     assert.equal(await getNativeTurnCompletion('gemini', 'any-session'), 'unknown')
   })
 })
+
+
+describe('local Codex policy denials', () => {
+  it('requires five serial rejected command pairs from the same active turn', async () => {
+    const { hasCodexPolicyLoop } = await import('../server/native-turn-completion.ts')
+    const file = path.join(tmpDir, 'rollout-local-' + sessionId + '.jsonl')
+    const rejected = 'exec_command failed: CreateProcess { message: "Rejected(\\"read rejected: blocked by policy\\")" }'
+    const record = (payload: object) => JSON.stringify({ type: 'response_item', payload: {
+      internal_chat_message_metadata_passthrough: { turn_id: 'current' }, ...payload,
+    } })
+    const pair = (index: number, output = rejected) => [
+      record({ type: 'function_call', name: 'exec_command', call_id: String(index) }),
+      record({ type: 'function_call_output', call_id: String(index), output }),
+      JSON.stringify({ type: 'event_msg', payload: { type: 'token_count' } }),
+    ]
+    const detect = async (...rows: string[]) => {
+      fs.writeFileSync(file, rows.join('\n') + '\n')
+      return hasCodexPolicyLoop(file, sessionId, 'current')
+    }
+    const four = [1,2,3,4].flatMap(id => pair(id))
+    assert.equal(await detect(...four), false)
+    assert.equal(await detect(...four, ...pair(5)), true)
+    const mcp = (id: string, text: string) => [
+      record({ type: 'function_call', name: 'lookup', namespace: 'mcp__example', call_id: id }),
+      record({ type: 'function_call_output', call_id: id, output: [
+        { type: 'input_text', text: 'Wall time: 0.0153 seconds\nOutput:' }, { type: 'input_text', text },
+      ] }),
+    ]
+    const approval = 'MCP tool call requires approval, but approval policy is never'
+    assert.equal(await detect(...four, ...mcp('5', 'Documentation: ' + approval)), false)
+    assert.equal(await detect(...four, ...mcp('5', approval)), true)
+    assert.equal(await hasCodexPolicyLoop(file, sessionId, 'other'), false)
+    assert.equal(await hasCodexPolicyLoop(file, 'other', 'current'), false)
+    assert.equal(await detect(...four, ...pair(4)), false)
+    assert.equal(await detect(...four, ...pair(5, 'exit code 1: ' + rejected)), false)
+    assert.equal(await detect(...four, ...pair(5), record({ type:'message', role:'user', content:'try another file' })), false)
+    assert.equal(await detect(...four, ...pair(5), ...pair(6, 'ok')), false)
+    assert.equal(await detect(...four, ...pair(5), '{'), false)
+    assert.equal(await detect(...[1,2,3,4,5].map(id => pair(id)[0]!), ...[1,2,3,4,5].map(id => pair(id)[1]!)), false)
+  })
+})

@@ -534,3 +534,17 @@ test('handoff reads only the parked Claude account when a local session id colli
   assert.ok(prepared?.prompt.includes('CORRECT-ACCOUNT'))
   assert.ok(!prepared?.prompt.includes('WRONG-ACCOUNT'))
 })
+
+
+test('native local transfers use the destination window and archive excess evidence even without a cloud catalog', async () => {
+  const request = requestFor([goal, command('large', 'x'.repeat(32_000) + 'LOCAL-TAIL'), answer])
+  for (const provider of ['codex', 'claude'] as const) {
+    const local = { ...request, provider, model: 'local-small' }
+    const prepared = await prepareModelTransfer(local, env, 8192)
+    assert.ok(prepared?.prompt.includes('OPENING-GOAL'))
+    assert.ok(prepared?.prompt.includes('LATEST-REQUEST'))
+    assert.ok(!prepared?.prompt.includes('LOCAL-TAIL'))
+    assert.ok(prepared?.overflow.some(item => item.content.includes('LOCAL-TAIL')))
+    assert.ok((await prepareModelTransfer(local, env, 65536))?.prompt.includes('LOCAL-TAIL'))
+  }
+})

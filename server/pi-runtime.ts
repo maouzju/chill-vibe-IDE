@@ -228,6 +228,9 @@ export async function launchPiRun(request: ChatRequest, sink: StreamSink, option
     const binding = createHash('sha256')
       .update(JSON.stringify([id, route.api, route.baseUrl, identity]))
       .digest('hex')
+    // The local Messages listener changes on each launch. Bind the session to
+    // the saved endpoint above, then use the listener only for this process.
+    if (runtime.piMessagesEndpoint && route.api === 'anthropic-messages') route.baseUrl = runtime.piMessagesEndpoint
     const env = launchEnv(safety.env, {
       route,
       model,

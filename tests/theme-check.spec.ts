@@ -13072,11 +13072,11 @@ for (const theme of ['light','dark'] as const) {
     expect(selected).not.toBe(await linked.first().getAttribute('data-provider-profile-card'))
     await linked.first().scrollIntoViewIfNeeded()
     await page.mouse.move(0,0)
-    const clear = linked.first().getByRole('button',{name:'退出并清除本地数据'})
+    const clear = linked.first().getByRole('button',{name:'退出登录'})
     await expect(clear).toBeEnabled()
     await expect(linked.first()).toHaveScreenshot('linked-account-'+theme+'.png')
     await page.evaluate(() => {
-      window.electronAPI!.clearProviderAccount = async (provider,id) => {
+      window.electronAPI!.signOutProviderAccount = async (provider,id) => {
         if (provider !== 'codex' || document.querySelector('[data-provider-profile-card^="codex-account-"]')?.getAttribute('data-provider-profile-card') !== id) throw Error('wrong account')
         return 'busy'
       }
@@ -13086,16 +13086,19 @@ for (const theme of ['light','dark'] as const) {
     await expect(linked).toHaveCount(2)
     await page.setViewportSize({width:390,height:740})
     await clear.click()
-    const confirm = linked.first().getByRole('button',{name:'确认清除'})
+    const confirm = linked.first().getByRole('button',{name:'确认退出'})
     await confirm.scrollIntoViewIfNeeded()
     await expect(linked.first()).toContainText('al***@example.com')
     await expect(linked.first()).toHaveScreenshot('clear-account-'+theme+'.png')
     await confirm.click()
     await expect(linked.first().getByRole('alert')).toContainText('正在使用')
-    await page.evaluate(() => { window.electronAPI!.clearProviderAccount = async () => 'cleared' })
+    await page.evaluate(() => { window.electronAPI!.signOutProviderAccount = async () => 'cleared' })
     await confirm.click()
-    await expect(linked).toHaveCount(1)
-    await expect(linked.first()).toHaveAttribute('data-provider-profile-card',selected!)
+    await expect(linked).toHaveCount(2)
+    await expect(linked.first()).not.toContainText('al***@example.com')
+    await expect(linked.first()).not.toContainText('83%')
+    await expect(clear).toHaveCount(0)
+    await expect(linked.nth(1)).toHaveAttribute('data-provider-profile-card',selected!)
     await expect(summary).toContainText('已登录 1 个账号')
     await page.setViewportSize({width:1360,height:960})
     await page.locator('#app-tab-ambience').click()
@@ -13203,29 +13206,24 @@ for (const theme of ['dark','light'] as const) {
       await expect(choice).toHaveValue(ids[i]!)
     }
     await page.keyboard.press('Escape')
+    await page.evaluate(expected => {
+      window.electronAPI!.signOutProviderAccount = async (provider,id) =>
+        expected.includes(id) && id.startsWith(provider + '-account-') ? 'cleared' : 'failed'
+    },ids)
+    await page.locator('#app-tab-routing').click()
+    for (const id of ids) {
+      const card = page.locator('[data-provider-profile-card="'+id+'"]')
+      await card.getByRole('button',{name:'退出登录'}).click()
+      await card.getByRole('button',{name:'确认退出'}).click()
+      await expect(card.getByRole('button',{name:'确认退出'})).toHaveCount(0)
+      await expect(card).toHaveCount(1)
+    }
+    await expect(page.locator('[data-provider-profile-card^="gemini-account-"]')).toHaveCount(2)
+    await page.locator('#app-tab-ambience').click()
     await page.reload()
     await page.getByRole('button',{name:/项目设置 · 计划任务/}).first().click()
     for (const [i,name] of ['Claude','Gemini'].entries()) {
       await expect(page.locator('.project-schedules').getByLabel(name+' 默认接口')).toHaveValue(ids[i]!)
-    }
-    await page.keyboard.press('Escape')
-    await page.locator('#app-tab-routing').click()
-    await page.evaluate(expected => {
-      window.electronAPI!.clearProviderAccount = async (provider,id) =>
-        expected.includes(id) && id.startsWith(provider + '-account-') ? 'cleared' : 'failed'
-    },ids)
-    for (const id of ids) {
-      const card = page.locator('[data-provider-profile-card="'+id+'"]')
-      await card.getByRole('button',{name:'退出并清除本地数据'}).click()
-      await card.getByRole('button',{name:'确认清除'}).click()
-      await expect(card).toHaveCount(0)
-    }
-    await expect(page.locator('[data-provider-profile-card^="gemini-account-"]')).toHaveCount(1)
-    await page.locator('#app-tab-ambience').click()
-    await page.reload()
-    await page.getByRole('button',{name:/项目设置 · 计划任务/}).first().click()
-    for (const name of ['Claude','Gemini']) {
-      await expect(page.locator('.project-schedules').getByLabel(name+' 默认接口')).toHaveValue('')
     }
   })
 }

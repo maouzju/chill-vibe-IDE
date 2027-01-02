@@ -825,3 +825,5 @@ A living list of traps that have wasted time before. **When you hit a new pitfal
 - **多账号切换后沿用旧登录（2027-01-01）** Claude 后台子任务可以延后应用普通设置，但账号目录变化时必须换进程。Gemini 旧进程刷新旧文件后，时间更新、长度相同都不能证明授权属于当前登录。派生目录按账号和原文件身份隔离。守卫见 claude-session-pool、gemini-home-overlay 和 project-accounts 测试。
 
 - **清除后账号目录重新出现（2027-01-02）** Codex 额度请求可能晚于清理写回登录文件，缓存失效也不代表旧请求已结束。按账号阻止新请求并等所有在途查询结束后再删除。守卫见 desktop-backend 的延迟写入测试。
+
+- **退出独立账号误删会话（2027-01-02）** CLI 主目录同时保存凭据和会话。退出只处理明确的登录文件或字段，保留目录和接口 ID。独立缓存不可用也不能回退本机登录。守卫见 project-accounts 的重新登录与原生历史查找测试。

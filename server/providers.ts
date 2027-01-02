@@ -26,7 +26,7 @@ import {
   getProviderLabel,
   normalizeLanguage,
 } from '../shared/i18n.js'
-import { accountHome, useAccountHome } from './provider-accounts.js'
+import { accountHome, prepareAccountHome } from './provider-accounts.js'
 import { inspectProviderLogin, isAccountClearing } from './provider-login.js'
 import { isProviderAccount } from '../shared/schema.js'
 import {
@@ -933,7 +933,7 @@ async function membershipRuntime(provider: Provider, env: NodeJS.ProcessEnv, id?
   const home = accountHome(provider, id)
   if (!home) throw new AccountUnavailable()
   runtime.accountId = id
-  useAccountHome(provider, runtime, home)
+  await prepareAccountHome(provider, runtime, home).catch(() => { throw new AccountUnavailable() })
   return runtime
 }
 

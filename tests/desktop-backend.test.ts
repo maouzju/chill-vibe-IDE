@@ -241,9 +241,10 @@ test('desktop cleanup drains a quota refresh so a late write cannot recreate an 
       return null
     })
     await ready
-    assert.equal(await backend.clearProviderAccount('codex',id),'cleared')
+    assert.equal(await backend.signOutProviderAccount('codex',id),'cleared')
     await quota
-    assert.equal(fs.existsSync(home), false)
+    assert.equal(fs.existsSync(home), true)
+    assert.equal(fs.existsSync(path.join(home,'auth.json')), false)
   } finally {
     await backend.dispose()
     if (previous === undefined) delete process.env.CHILL_VIBE_DATA_DIR

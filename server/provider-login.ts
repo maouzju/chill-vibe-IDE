@@ -1,8 +1,8 @@
 import { spawn, type ChildProcess } from 'node:child_process'
-import { accountHome, useAccountHome } from './provider-accounts.js'
+import { accountHome, prepareAccountHome, signOutLocally } from './provider-accounts.js'
 import { readCachedCliVersion } from './cli-compat-manager.js'
 import { shouldUseGeminiHomeOverlayForVersion } from './gemini-home-overlay.js'
-import { lstat, mkdir, readFile, rm } from 'node:fs/promises'
+import { readFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { createInterface } from 'node:readline'
@@ -122,8 +122,7 @@ const resolveLoginLaunch = async (provider: Provider, accountId?: string): Promi
   const { args, env, claudeSettingsEnv } = resolveCliLoginRuntime(provider, process.env)
   const home = accountHome(provider, accountId)
   if (home) {
-    await mkdir(home, { recursive: true, mode: 0o700 })
-    useAccountHome(provider, { env, args }, home)
+    await prepareAccountHome(provider, { env, args }, home)
   }
   if (provider === 'claude') {
     args.push('--settings', JSON.stringify({ env: claudeSettingsEnv }), 'auth', 'login', '--claudeai')
@@ -202,14 +201,7 @@ export class ProviderLoginManager {
     clearing.add(accountId)
     try {
       if (!await release(home)) return 'busy'
-      // A valid slot ID still must not allow a provider directory junction to redirect deletion.
-      for (const dir of [path.dirname(home), home]) {
-        const info = await lstat(dir).catch((error: NodeJS.ErrnoException) => {
-          if (error.code !== 'ENOENT') throw error
-        })
-        if (info && (!info.isDirectory() || info.isSymbolicLink())) return 'failed'
-      }
-      await rm(home, { recursive: true, force: true, maxRetries: 3 })
+      await signOutLocally(provider, accountId)
       if (this.attempts.get(provider)?.accountId === accountId) this.attempts.delete(provider)
       return 'cleared'
     } catch {

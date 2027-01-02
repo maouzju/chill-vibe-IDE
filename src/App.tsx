@@ -12759,17 +12759,7 @@ function App() {
                     )}
                     {isProviderAccount(profile.id) ? (
                       <ClearAccountAction provider={provider} accountId={profile.id} name={profile.name}
-                        summary={summaries[profile.id]} en={appState.settings.language === 'en'}
-                        onCleared={() => {
-                          const settings = appStateRef.current.settings
-                          const actions: IdeAction[] = [{ type: 'removeProviderProfile', provider, profileId: profile.id }]
-                          if (settings.projectProfiles?.some(item => item.profileId === profile.id)) {
-                            actions.push({ type: 'updateSettings', patch: {
-                              projectProfiles: settings.projectProfiles.filter(item => item.profileId !== profile.id),
-                            } })
-                          }
-                          persistImmediately(applyActions(actions))
-                        }}>
+                        summary={summaries[profile.id]} en={appState.settings.language === 'en'}>
                         {remove}
                       </ClearAccountAction>
                     ) : remove}

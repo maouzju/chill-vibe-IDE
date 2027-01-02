@@ -86,6 +86,8 @@ test('parallel official runtimes use their own home even with routing off, and r
     const [one,two] = await Promise.all([run(a),run(b)])
     for (const [runtime,id] of [[one,a],[two,b]] as const) {
       assert.equal(runtime.env.CODEX_HOME,path.join(dir,'codex-accounts',id))
+      assert.equal(runtime.env.TEMP,path.join(runtime.env.CODEX_HOME!,'runtime-tmp'))
+      assert.equal(runtime.env.XDG_CACHE_HOME,path.join(runtime.env.CODEX_HOME!,'runtime-cache'))
       assert.equal(runtime.env.OPENAI_API_KEY,undefined)
       assert.match(runtime.args.join(' '),/cli_auth_credentials_store/)
     }
@@ -300,6 +302,8 @@ for (const provider of ['claude','gemini'] as const) {
       const runtimes = await Promise.all(ids.map(run))
       for (const [index,runtime] of runtimes.entries()) {
         assert.equal(runtime.env[homeKey],homes[index])
+        assert.equal(runtime.env.TEMP,path.join(homes[index]!,'runtime-tmp'))
+        assert.equal(runtime.env.XDG_CACHE_HOME,path.join(homes[index]!,'runtime-cache'))
         assert.equal(runtime.env[provider === 'claude' ? 'ANTHROPIC_API_KEY' : 'GEMINI_API_KEY'],undefined)
         const status = await inspectProviderLogin(provider,{accountId:ids[index]})
         assert.equal(status.accountHint,'u'+index+'***@example.org')
@@ -472,7 +476,7 @@ test('a tool transition cannot carry a pin to another provider or lose the origi
   assert.equal(select('codex', 'gpt-5.5'), b)
 })
 
-test('clear only the selected independent account, including nested caches, without following links', async t => {
+test('clear only the selected independent account, preserving sessions and caches, without following links', async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'account-clean-'))
   const old = process.env.CHILL_VIBE_DATA_DIR
   process.env.CHILL_VIBE_DATA_DIR = root
@@ -491,7 +495,19 @@ test('clear only the selected independent account, including nested caches, with
     const id = provider+'-account-'+crypto.randomUUID()
     const dir = path.join(root, provider+'-accounts',id)
     await mkdir(path.join(dir,'cache'), {recursive:true})
-    await writeFile(path.join(dir,'cache','test'), 'remove')
+    const base = provider === 'gemini' ? path.join(dir,'.gemini') : dir
+    await mkdir(path.join(base,'sessions'),{recursive:true})
+    const history = path.join(base,'sessions','history.jsonl')
+    await writeFile(history,'retain')
+    const files = provider === 'codex' ? ['auth.json','installation_id'] :
+      provider === 'gemini' ? ['oauth_creds.json','google_accounts.json','installation_id'] : ['.credentials.json']
+    const overlay = path.join(dir,'gemini-home-overlay','abcd1234abcd1234','.gemini')
+    if (provider === 'gemini') await mkdir(overlay,{recursive:true})
+    for (const file of files) {
+      await writeFile(path.join(base,file),JSON.stringify({claudeAiOauth:{accessToken:'fake'}}))
+      if (provider === 'gemini') await writeFile(path.join(overlay,file),'fake')
+    }
+    if (provider === 'claude') await writeFile(path.join(dir,'.claude.json'),JSON.stringify({userID:'id',oauthAccount:{},projects:{keep:true}}))
     await symlink(other,path.join(dir,'link'),'junction')
     assert.equal(await manager.clearAccount(provider,id,()=>false),'busy')
     assert.ok(await stat(dir))
@@ -499,12 +515,33 @@ test('clear only the selected independent account, including nested caches, with
     assert.equal(await manager.clearAccount(provider,id,()=>true),'busy')
     assert.equal((await manager.start(provider,id)).state,'error')
     assert.equal(await clearing,'cleared')
-    await assert.rejects(stat(dir),{code:'ENOENT'})
+    assert.equal(await readFile(history,'utf8'),'retain')
+    for (const file of files) {
+      await assert.rejects(stat(path.join(base,file)),{code:'ENOENT'})
+      if (provider === 'gemini') await assert.rejects(stat(path.join(overlay,file)),{code:'ENOENT'})
+    }
+    if (provider === 'claude') assert.deepEqual(JSON.parse(await readFile(path.join(dir,'.claude.json'),'utf8')), {projects:{keep:true}})
     assert.equal(await manager.clearAccount(provider,id,()=>true),'cleared')
+    await rm(dir,{recursive:true})
     await symlink(other,dir,'junction')
     assert.equal(await manager.clearAccount(provider,id,()=>true),'failed')
     assert.equal(await readFile(sentinel,'utf8'),'keep')
   }
+  // A nested junction must be rejected before touching any of the other login files.
+  const linkedId = 'gemini-account-'+crypto.randomUUID()
+  const slot = path.join(root,'gemini-accounts',linkedId)
+  await mkdir(slot,{recursive:true})
+  await writeFile(path.join(other,'oauth_creds.json'),'unrelated')
+  await symlink(other,path.join(slot,'.gemini'),'junction')
+  assert.equal(await manager.clearAccount('gemini',linkedId,()=>true),'failed')
+  assert.equal(await readFile(path.join(other,'oauth_creds.json'),'utf8'),'unrelated')
+  const claudeId = 'claude-account-'+crypto.randomUUID()
+  const claudeHome = path.join(root,'claude-accounts',claudeId)
+  await mkdir(claudeHome,{recursive:true})
+  const creds = path.join(claudeHome,'.credentials.json')
+  await writeFile(creds,JSON.stringify({claudeAiOauth:{accessToken:'fake'},mcpOAuth:{keep:true}}))
+  assert.equal(await manager.clearAccount('claude',claudeId,()=>true),'cleared')
+  assert.deepEqual(JSON.parse(await readFile(creds,'utf8')),{mcpOAuth:{keep:true}})
   const nested = path.join(root, 'nested')
   await mkdir(nested)
   await symlink(path.dirname(other),path.join(nested,'codex-accounts'),'junction')
@@ -514,4 +551,49 @@ test('clear only the selected independent account, including nested caches, with
   for (const id of ['', '../', 'default', 'codex-account-..', b, undefined]) {
     assert.equal(await manager.clearAccount('claude', id!,()=>true),'failed')
   }
+})
+
+test('Codex logout keeps native history discoverable on re-login and never substitutes another global login', async t => {
+  const { readFile } = await import('node:fs/promises')
+  const { findCodexRolloutFile } = await import('../server/session-fork.ts')
+  const root = await mkdtemp(path.join(os.tmpdir(),'cv-relogin-'))
+  const old = process.env.CHILL_VIBE_DATA_DIR
+  process.env.CHILL_VIBE_DATA_DIR = root
+  t.after(async () => {
+    setProviderRuntimeSettingsOverride(null)
+    if (old === undefined) delete process.env.CHILL_VIBE_DATA_DIR
+    else process.env.CHILL_VIBE_DATA_DIR = old
+    await rm(root,{recursive:true,force:true})
+  })
+  const { settings } = create()
+  settings.cliRoutingEnabled = true
+  settings.providerProfiles.codex.activeProfileId = a
+  setProviderRuntimeSettingsOverride(settings)
+  const home = (id:string) => path.join(root,'codex-accounts',id)
+  const login = (id:string) => writeFile(path.join(home(id),'auth.json'),JSON.stringify({tokens:{access_token:'fake'}}))
+  for (const id of [a,b]) {
+    await mkdir(home(id),{recursive:true})
+    await login(id)
+    await writeFile(path.join(home(id),'installation_id'),id)
+  }
+  const session = crypto.randomUUID()
+  const dir = path.join(home(a),'sessions','2027','01','02')
+  await mkdir(dir,{recursive:true})
+  const history = path.join(dir,'rollout-test-'+session+'.jsonl')
+  await writeFile(history,'original conversation')
+  const keep = ['config.toml','state_5.sqlite','auth.json.lock','unrelated.txt']
+  for (const file of keep) await writeFile(path.join(home(a),file),file)
+  assert.equal(await new ProviderLoginManager().clearAccount('codex',a,()=>true),'cleared')
+  await assert.rejects(resolveProviderRuntime('codex'))
+  assert.equal((await resolveProviderRuntime('codex',{profileId:b})).accountId,b)
+  assert.equal(await readFile(path.join(home(b),'installation_id'),'utf8'),b)
+  await login(a)
+  const runtime = await resolveProviderRuntime('codex')
+  assert.equal(findCodexRolloutFile(session,runtime.env.CODEX_HOME),history)
+  assert.equal(await readFile(history,'utf8'),'original conversation')
+  for (const file of keep) assert.equal(await readFile(path.join(home(a),file),'utf8'),file)
+  // A bad private cache must never silently switch this account to the machine login.
+  await rm(path.join(home(a),'runtime-cache'),{recursive:true})
+  await writeFile(path.join(home(a),'runtime-cache'),'collision')
+  await assert.rejects(resolveProviderRuntime('codex'))
 })

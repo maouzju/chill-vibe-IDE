@@ -1437,8 +1437,8 @@ function registerDesktopHandlers() {
   ipcMain.handle('desktop:start-provider-login', (_event, provider, accountId) =>
     desktopBackend.startProviderLogin(provider as 'claude' | 'codex' | 'gemini', accountId),
   )
-  ipcMain.handle('desktop:clear-provider-account', (_event, provider, accountId) =>
-    desktopBackend.clearProviderAccount(provider, accountId),
+  ipcMain.handle('desktop:sign-out-provider-account', (_event, provider, accountId) =>
+    desktopBackend.signOutProviderAccount(provider, accountId),
   )
   ipcMain.handle('desktop:cancel-provider-login', (_event, provider, startedAt, accountId) =>
     desktopBackend.cancelProviderLogin(provider, startedAt, accountId),

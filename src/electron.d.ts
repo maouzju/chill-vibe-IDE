@@ -150,7 +150,7 @@ declare global {
       readCodexQuota?: (accountId?: string) => Promise<CodexQuota>
       providerLoginStatus?: (provider: Provider, accountId?: string) => Promise<ProviderLoginStatus>
       startProviderLogin?: (provider: Provider, accountId?: string) => Promise<ProviderLoginRun>
-      clearProviderAccount?: (provider: Provider, accountId: string) => Promise<ClearAccountResult>
+      signOutProviderAccount?: (provider: Provider, accountId: string) => Promise<ClearAccountResult>
       cancelProviderLogin?: (provider: Provider, startedAt: string, accountId?: string) => Promise<ProviderLoginRun>
       fetchCodexManagementPolicy?: () => Promise<{
         supported: boolean

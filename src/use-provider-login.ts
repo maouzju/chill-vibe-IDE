@@ -70,6 +70,15 @@ export const useProviderLogin = (
     }
   }, [accountId, activate, busy, pending, provider, selection, visible])
 
+  const signedOut = useCallback(() => {
+    generation.current++
+    intent.current = null
+    setTransportError(false)
+    setUnavailable(false)
+    setRun({state:'idle'})
+    setLogin({provider, supported:true, loggedIn:false, mode:'none', message:'', checkedAt:new Date().toISOString()})
+  }, [provider])
+
   const start = async () => {
     if (busy || pending) return
     generation.current++
@@ -103,7 +112,7 @@ export const useProviderLogin = (
   }
 
   return {
-    provider, login, run, busy, pending, unavailable, active, start, cancel, transportError,
+    provider, login, run, busy, pending, unavailable, active, start, cancel, signedOut, transportError,
     enable: () => activate(provider),
   }
 }

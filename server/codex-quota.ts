@@ -1,4 +1,4 @@
-import { useAccountHome } from './provider-accounts.js'
+import { prepareAccountHome } from './provider-accounts.js'
 import { stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -35,7 +35,7 @@ async function queryQuota(home: string) {
   if (!command) return null
   const runtime = resolveCliLoginRuntime('codex', process.env)
   runtime.env.CODEX_HOME = home
-  if (home !== (process.env.CODEX_HOME?.trim() || path.join(os.homedir(), '.codex'))) useAccountHome('codex', runtime, home)
+  if (home !== (process.env.CODEX_HOME?.trim() || path.join(os.homedir(), '.codex'))) await prepareAccountHome('codex', runtime, home)
   return readCodexStartupValue(command, runtime, {
     method: 'account/rateLimits/read',
   })

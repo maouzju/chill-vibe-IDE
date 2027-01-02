@@ -501,7 +501,7 @@ export const createDesktopBackend = (deps: DesktopBackendDependencies = {}) => {
     async startProviderLogin(provider: 'claude' | 'codex' | 'gemini', accountId?: string) {
       return getProviderLoginManager().start(provider, accountId)
     },
-    async clearProviderAccount(provider: 'claude' | 'codex' | 'gemini', accountId: string) {
+    async signOutProviderAccount(provider: 'claude' | 'codex' | 'gemini', accountId: string) {
       return getProviderLoginManager().clearAccount(provider, accountId, async home => {
         if (chatManager && !await chatManager.releaseAccount?.(accountId, home)) return false
         if (provider === 'codex') await drainCodexQuota(home)

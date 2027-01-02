@@ -542,9 +542,9 @@ export const startProviderLogin = async (provider: Provider, accountId?: string)
     providerLoginRunSchema,
   )
 
-export const clearProviderAccount = (provider: Provider, accountId: string) =>
+export const signOutProviderAccount = (provider: Provider, accountId: string) =>
   readDesktop(
-    () => requireDesktopAction(getDesktopApi()?.clearProviderAccount)(provider, accountId),
+    () => requireDesktopAction(getDesktopApi()?.signOutProviderAccount)(provider, accountId),
     clearAccountResultSchema,
   )
 

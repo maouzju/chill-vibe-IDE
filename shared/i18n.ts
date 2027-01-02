@@ -2862,6 +2862,7 @@ export const getMessageLabel = (language: AppLanguage, message: ChatMessage) => 
   const text = getLocaleText(language)
 
   if (message.meta?.kind === 'log') {
+    if (message.meta.driver === 'light') return text.logWithProvider(localLightText[language === 'en' ? 'en' : 'zh'].driver)
     const provider = message.meta.provider as Provider | undefined
     return provider ? text.logWithProvider(getProviderLabel(language, provider)) : text.log
   }
@@ -3353,15 +3354,17 @@ export const localLightText = {
     window: 'Context budget: ',
     unknown: 'Window unknown. Adapting to the server response.',
     shorten: 'Shorten the prompt or increase the context budget.',
+    textOnly: 'There is only enough space for a text reply. Tools are off for this turn.',
     results: 'Tool results exceed the context budget.',
     summarized: 'Summarized older messages.',
     noSummary: 'Summary unavailable. Trimming history.',
     trimmed: 'Trimmed older messages.',
     retry: 'Server context full. Retrying with a smaller budget.',
     limit: 'Output limit reached.',
-    repeated: 'Repeated tool request.',
+    repeated: 'The model repeated a tool request. Asking for an answer from existing results.',
+    noAnswer: 'The model kept requesting tools without answering.',
     tool: 'Tool · ',
-    steps: 'Stopped after 16 steps.',
+    steps: 'Completed 16 tool rounds. Asking for an answer from existing results.',
     failure: 'Check the local service and Chat Completions endpoint.',
     keyNote: 'Leave the key blank if your server does not require one.',
     'Incomplete model stream': 'Incomplete model stream',
@@ -3397,15 +3400,17 @@ export const localLightText = {
     window: '上下文预算：',
     unknown: '服务未提供窗口大小，将按请求内容和服务反馈调整。',
     shorten: '当前问题和系统提示太长，请缩短内容或调高上下文预算。',
+    textOnly: '剩余上下文只够文字回答，本轮已关闭工具。',
     results: '工具结果超过上下文预算，请增加预算。',
     summarized: '已总结旧消息，继续处理。',
     noSummary: '摘要失败，改为裁剪旧消息。',
     trimmed: '已裁剪旧消息。',
     retry: '服务端窗口已满，缩减请求后重试。',
     limit: '已达到输出上限。',
-    repeated: '模型重复请求同一工具，已停止。',
+    repeated: '模型重复调用了同一工具，正让它根据已有结果回答。',
+    noAnswer: '模型仍在请求工具，未能给出回答。',
     tool: '工具 · ',
-    steps: '已达到 16 步上限，请缩小任务范围。',
+    steps: '已完成 16 轮工具调用，正让模型根据已有结果回答。',
     failure: '无法连接或解析模型回复，请检查服务和接口地址。',
     keyNote: '本地服务不需要密钥时可留空。',
     'Incomplete model stream': '模型回复中断，已保留收到的内容。',

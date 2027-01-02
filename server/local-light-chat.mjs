@@ -8,7 +8,7 @@ export function functions(web) {
     list: 'Relative directory, . for root',
     find: 'Filename substring',
     read: 'Relative file path; offset in bytes',
-    prune: 'Comma-separated history IDs to forget',
+    prune: 'Forget earlier messages by position, oldest first (1,2,...)',
     compact: 'Summary replacing history, keeping the request',
     ...(web && { web_search: 'Public search terms', web_read: 'Public HTTPS URL; offset in characters' }),
   }
@@ -47,13 +47,19 @@ async function* events(response) {
   }
 }
 
+class StreamRejection extends Error {}
+const overflow = /context (?:length|window|size|overflow|too long)|too many tokens|exceeds? (?:the )?context|context_length_exceeded/i
 const prefix = 'CV_TOOL '
 async function parse(response, delta, fallback) {
   let text = '', finish, usage, visible = false
   let pending = '', start = true, thinking = false
   const calls = new Map()
   for await (const frame of events(response)) {
-    if (frame.error) throw new ModelError('Model stream error')
+    if (frame.error) {
+      // Some local gateways have already sent HTTP 200 before the model rejects the prompt.
+      if (!visible && !calls.size && !text.trim()) throw new StreamRejection(JSON.stringify(frame.error))
+      throw new ModelError('Model stream error')
+    }
     usage = frame.usage ?? usage
     const choice = frame.choices?.[0]
     if (!choice) continue
@@ -126,25 +132,36 @@ export function chat(entry, thinking, tools, emit, copy) {
   const fallback = '\nTo call a tool, reply only CV_TOOL {"tool":"NAME","arg":"VALUE","offset":0}. Tools: ' +
     tools.map(t => t.function.name + ': ' + t.function.description).join('; ')
 
-  return async function complete(messages, max_tokens, summary = false) {
+  return async function complete(messages, max_tokens, summary = false, final = false) {
     for (;;) {
       const body = { model: entry.model, messages, max_tokens, stream: stream && !summary, ...options }
-      if (!summary && native) body.tools = tools
-      if (!summary && !native) body.messages = [{ role: 'system', content: messages[0].content + fallback }, ...messages.slice(1)]
+      if (final) body.messages = [{ role: 'system', content: messages[0].content +
+        '\nNo more tools. Answer now using available evidence. Explain any missing information.' }, ...messages.slice(1)]
+      else if (!summary && native) body.tools = tools
+      else if (!summary && !native) body.messages = [{ role: 'system', content: messages[0].content + fallback }, ...messages.slice(1)]
       const response = await fetch(entry.baseUrl + '/chat/completions', {
         method: 'POST', redirect: 'error', signal: AbortSignal.timeout(600000),
         headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + entry.apiKey },
         body: JSON.stringify(body),
       })
+      let detail
       if (response.ok) {
-        const result = await parse(response, text => { if (!summary) emit({ delta: text }) }, !native && !summary)
-        return { ...result, native }
-      }
-      const detail = await response.text()
+        try {
+          const result = await parse(response, text => { if (!summary) emit({ delta: text }) }, !native && !summary)
+          return { ...result, native }
+        } catch (error) {
+          if (!(error instanceof StreamRejection)) throw error
+          detail = error.message
+        }
+      } else detail = await response.text()
       if (response.status === 413) throw new ModelError('context overflow')
-      if ([400, 422].includes(response.status)) {
-        if (/context (?:length|window|size|overflow|too long)|too many tokens|exceeds? (?:the )?context|context_length_exceeded/i.test(detail))
-          throw new ModelError('context overflow')
+      if (response.ok || [400, 422].includes(response.status)) {
+        if (overflow.test(detail)) {
+          const error = new ModelError('context overflow')
+          const limit = /available context size\s*\(([\d,]+) tokens?\)|maximum context length is\s*([\d,]+)|"n_ctx"\s*:\s*(\d+)/i.exec(detail)
+          if (limit) error.window = Number((limit[1] ?? limit[2] ?? limit[3]).replaceAll(',', ''))
+          throw error
+        }
         // Never replay partial output, authorization errors or an arbitrary backend failure.
         if (/unsupported|not supported|does not support|unknown|unexpected|extra_forbidden|not permitted|invalid|requires?/i.test(detail)) {
           const option = Object.keys(options).find(key => detail.includes(key))
@@ -164,6 +181,7 @@ export function chat(entry, thinking, tools, emit, copy) {
           }
         }
       }
+      if (response.ok) throw new ModelError('Model stream error')
       const hint = {
         401: copy.key,
         403: copy.access,

@@ -141,11 +141,12 @@ const createSeededState = () =>
     ],
   })
 
-const mockSeededApis = async (page: Page, light = false) => {
+const mockSeededApis = async (page: Page, light = false, theme: 'light' | 'dark' = 'dark') => {
   await installMockElectronBridge(page)
 
   let state = createSeededState()
   if (light) {
+    state.settings.theme = theme
     state.settings.localModelEntries[0]!.harness = 'light'
     await page.addInitScript(() => window.localStorage.setItem('chill-vibe:onboarding:v1', 'done'))
   }
@@ -212,17 +213,34 @@ test('a saved local model entry reaches the card model picker', async ({ page })
   await expect(menu.getByRole('option', { name: localModelLabel })).toBeVisible()
 })
 
-test('lightweight card sends without Codex installed', async ({ page }) => {
-  await mockSeededApis(page, true)
-  await page.route('**/api/chat/message', route => route.fulfill({ json: { streamId: 'light' } }))
+for (const theme of ['light', 'dark'] as const) test('lightweight card sends without Codex installed in ' + theme, async ({ page }) => {
+  await mockSeededApis(page, true, theme)
+  let counter = 0
+  await page.route('**/api/chat/message', route => route.fulfill({ json: { streamId: 'light-' + ++counter } }))
+  await page.route('**/api/chat/stream/*', route => route.fulfill({
+    contentType: 'text/event-stream',
+    body: 'event: log\ndata: {"message":"tool status"}\n\nevent: delta\ndata: {"content":"got it"}\n\nevent: done\ndata: {"completion":"terminal"}\n\n',
+  }))
   await page.goto(appUrl)
   await page.locator('.model-select').first().click()
   await page.getByRole('option', { name: localModelLabel }).click()
   const input = page.locator('.composer textarea').first()
+  await input.focus()
+  await expect(page.locator('#cli-missing-title')).toHaveCount(0)
+  await expect(input).not.toHaveAttribute('placeholder', /Codex/)
   await input.fill('hello')
   const pending = page.waitForRequest('**/api/chat/message', { timeout: 7000 })
   await input.press('Enter')
   expect((await pending).postDataJSON()).toMatchObject({
     model: '__local__:local-qwen', prompt: 'hello', localHistory: [],
   })
+  await expect(page.locator('.message-assistant').last()).toContainText('got it')
+  await expect(page.locator('.message-role').filter({ hasText: /轻量驱动/ }).first()).toBeVisible()
+  await input.fill('follow-up')
+  const next = page.waitForRequest('**/api/chat/message', { timeout: 7000 })
+  await input.press('Enter')
+  expect((await next).postDataJSON().localHistory).toEqual([
+    { role: 'user', content: 'hello' }, { role: 'assistant', content: 'got it' },
+  ])
+  await expect(page.locator('#cli-missing-title')).toHaveCount(0)
 })

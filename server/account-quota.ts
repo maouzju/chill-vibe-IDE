@@ -174,7 +174,7 @@ async function loadQuota(provider: QuotaProvider, home: string, query: () => Pro
     const windows = await result
     if (cache.get(file) === entry) {
       entry.until = Math.min(entry.until, ...windows.map(w => w.resetAt ?? Infinity))
-      if (!windows.length) entry.until = Date.now() + 3000
+      if (!windows.length) cache.delete(file)
     }
     return windows
   } catch {

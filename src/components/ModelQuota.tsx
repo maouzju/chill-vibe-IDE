@@ -21,34 +21,25 @@ function resetTime(value: number) {
   return `${time.getMonth() + 1}/${time.getDate()} ${String(time.getHours()).padStart(2, '0')}:${String(time.getMinutes()).padStart(2, '0')}`
 }
 
-// A read starts the official CLI and takes seconds. Show the last result while it runs,
-// so reopening a menu or panel neither blinks nor changes height.
-const last = new Map<string, Quota>()
-
+// Local and linked slots can both be reused after sign-in. Only the backend
+// can validate cached results against the current login file.
 function useAccountQuota(provider: QuotaProvider, accountId?: string, refreshKey?: string) {
-  const key = provider + ':' + (accountId ?? '')
-  const [result, setResult] = useState<{ key: string; quota: Quota }>()
   const [attempt, setAttempt] = useState(0)
+  const retry = useCallback(() => setAttempt(value => value + 1), [])
+  const key = JSON.stringify([provider, accountId, refreshKey, attempt])
+  const [result, setResult] = useState<{ key: string; quota: Quota }>()
   useEffect(() => {
     let closed = false
-    const load = () => void fetchAccountQuota(provider, accountId).catch(() => []).then(quota => {
-      if (closed) return
-      last.set(key, quota)
-      setResult({ key, quota })
+    void fetchAccountQuota(provider, accountId).catch(() => []).then(quota => {
+      if (!closed) setResult({ key, quota })
     })
-    load()
-    window.addEventListener('focus', load)
+    window.addEventListener('focus', retry)
     return () => {
       closed = true
-      window.removeEventListener('focus', load)
+      window.removeEventListener('focus', retry)
     }
-  }, [accountId, attempt, key, provider, refreshKey])
-  const retry = useCallback(() => {
-    last.delete(key)
-    setResult(undefined)
-    setAttempt(value => value + 1)
-  }, [key])
-  return { quota: result?.key === key ? result.quota : last.get(key), retry }
+  }, [accountId, key, provider, retry])
+  return { quota: result?.key === key ? result.quota : undefined, retry }
 }
 
 export function ModelQuota({ english: en, onResize, accountIds, provider: current }: {
@@ -143,7 +134,8 @@ export function ProfileQuotaHint({ provider, en, accountId, onResize }: {
   if (!quota?.length) return null
   const { minutes, remaining, label } = quota.reduce((a, b) => b.remaining < a.remaining ? b : a)
   const name = label ?? period(minutes, en)
+  const percent = Number(remaining.toFixed(1))
   return <span className="model-dropdown-option-detail">
-    {en ? `${name} ${Math.floor(remaining)}% left` : `${name}剩 ${Math.floor(remaining)}%`}
+    {en ? `${name} ${percent}% left` : `${name}剩 ${percent}%`}
   </span>
 }

@@ -290,6 +290,20 @@ describe('official model picker quota', () => {
     }
   })
 
+  it('allows immediate retry after a failed quota read', async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), 'quota-'))
+    try {
+      await writeFile(path.join(home, 'auth.json'), JSON.stringify({ tokens: { id_token: 'mock' } }))
+      assert.deepEqual(await readAccountQuota('codex', home, async () => null), [])
+      const recovered = await readAccountQuota('codex', home, async () => ({
+        rateLimits: { primary: { usedPercent: 23, windowDurationMins: 300 } },
+      }))
+      assert.equal(recovered[0]?.remaining, 77)
+    } finally {
+      await rm(home, { recursive: true, force: true })
+    }
+  })
+
   it('coalesces reads and hides cached quota after switching to an API key', async () => {
     const home = await mkdtemp(path.join(os.tmpdir(), 'quota-'))
     let calls = 0

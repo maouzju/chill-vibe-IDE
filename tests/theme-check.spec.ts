@@ -13175,6 +13175,25 @@ for (const theme of ['dark','light'] as const) {
     await expect(menu.locator('.model-quota-row strong')).toHaveText(['Codex 剩余额度','Claude 剩余额度'])
     await expect(menu).toBeInViewport({ratio:1})
     await expect(menu).toHaveScreenshot('model-menu-accounts-'+theme+'.png')
+    const select = page.locator('.pane-tab-panel.is-active .composer-input-row .model-select').first()
+    await menu.getByRole('option',{name:/^备用号/}).click()
+    await select.click()
+    await expect(menu.locator('.model-quota-window b').first()).toHaveText('98%')
+    await menu.getByRole('option',{name:/^官方账号/}).click()
+    // A fresh login reuses the same local slot. Hold the new read open.
+    await page.evaluate(() => {
+      window.electronAPI!.readAccountQuota = async () => new Promise<[]>(() => {})
+    })
+    await select.click()
+    await expect(menu.locator('.model-quota-row strong').first()).toHaveText('Codex 剩余额度')
+    await expect(menu).not.toContainText('50%', {timeout:1000})
+    await expect(menu).not.toContainText('98%')
+    await page.evaluate(() => {
+      window.electronAPI!.readAccountQuota = async () => [{minutes:300,remaining:0.8,resetAt:null}]
+      window.dispatchEvent(new Event('focus'))
+    })
+    await expect(menu.locator('.model-quota-window b').first()).toHaveText('0.8%')
+    await expect(menu.getByRole('option',{name:/^官方账号/})).toContainText('剩 0.8%')
   })
 }
 

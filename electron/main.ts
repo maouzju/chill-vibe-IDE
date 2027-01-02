@@ -1273,6 +1273,18 @@ function registerDesktopHandlers() {
     // 无人处理的 rejection，而渲染端会以为镜像已经清掉了。
     desktopBackend.forgetWorkspaceSessionMirror(columnId),
   )
+  ipcMain.on('window:restore-composer-focus', (event) => {
+    // 延迟检查期间可能已切窗。禁止回退到其他窗口，也不能激活后台应用。
+    const contents = event.sender
+    const win = BrowserWindow.fromWebContents(contents)
+    if (!win || win.isDestroyed() || win.webContents !== contents ||
+        !win.isVisible() || win.isMinimized() || !win.isFocused() || !win.isEnabled() ||
+        contents.isDevToolsFocused()) return
+
+    contents.focus()
+    log.warn('[main] Restoring page focus after composer press.', { windowId: win.id })
+  })
+
   ipcMain.handle('window:minimize', (event) => {
     const win = getEventWindow(event)
     win?.minimize()

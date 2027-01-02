@@ -101,7 +101,7 @@ test('context rejection after visible output is never retried', async t => {
 })
 
 test('a smaller server can still accept a shortened last tool result', async t => {
-  const stream = await start(t, (res, body, i) => {
+  const stream = await start(t, (res, _, i) => {
     if (!i) return askList(res)
     if (i === 1) return res.writeHead(400).end('request (56756 tokens) exceeds the available context size (8192 tokens), try increasing it')
     return reply(res, 'done')

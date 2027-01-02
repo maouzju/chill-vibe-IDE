@@ -1,3 +1,4 @@
+import { localLightText } from '../shared/i18n.js'
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
@@ -17,7 +18,7 @@ export function launchLightCli(command: string, entry: LocalModelEntry, request:
     settled = true
     sink.onError(reason, undefined, { recoverable: false })
   }
-  const failed = en ? 'Lightweight CLI stopped.' : '轻量驱动已停止。'
+  const failed = localLightText[en ? 'en' : 'zh'].stopped
   child.on('error', () => fail(failed))
   child.stdin.on('error', () => fail(failed))
   child.stderr.resume()
@@ -42,7 +43,7 @@ export function launchLightCli(command: string, entry: LocalModelEntry, request:
   child.stdin.end(JSON.stringify({
     entry: { ...entry, webEnabled: entry.webEnabled && request.networkAccessEnabled !== false },
     system: request.systemPrompt, prompt: request.prompt, history: request.localHistory ?? [],
-    thinking: request.thinkingEnabled, en,
+    thinking: request.thinkingEnabled, copy: localLightText[en ? 'en' : 'zh'],
   }))
   return child
 }

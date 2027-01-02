@@ -18,7 +18,10 @@
 export const localModelEntrySchema = z.object({
   id: z.string().min(1),
   label: z.string().default(''),
-  harness: providerSchema.default('codex'),    // 复用 'codex' | 'claude'，不新增 provider
+  harness: localModelHarnessSchema.default('codex'),
+  contextSize: z.number().int().min(2048).max(131072).optional(),
+  contextMode: z.enum(['trim', 'summary']).optional(),
+  webEnabled: z.boolean().optional(),
   baseUrl: z.string().default(''),
   apiKey: z.string().default(''),
   model: z.string().default(''),
@@ -49,7 +52,7 @@ export const buildLocalModelOptions = (entries: LocalModelEntry[]): ModelOption[
 1. 与既有工具卡令牌（`__git_tool__` 等，`shared/models.ts:177`）风格一致，一眼可辨非真实模型名。
 2. `resolveSlashModelInput` 的 `customModelNamePattern = /^[A-Za-z0-9][\w.:+\-/]{1,63}$/` **要求首字符是字母数字**，下划线开头天然落选 —— 用户无法通过 `/model __local__:xxx` 手打出一个指向不存在条目的令牌。这是白捡的护栏，不要改成 `local:`。
 
-`buildLocalModelOptions` 产出 `{ label: entry.label || entry.model, provider: entry.harness, model: buildLocalModelToken(entry.id) }`。
+`buildLocalModelOptions` 产出 `{ label: entry.label || entry.model, provider: localModelProvider(entry), model: buildLocalModelToken(entry.id) }`。
 
 ## 后端路由（server/providers.ts）
 
@@ -79,7 +82,7 @@ export const buildLocalModelOptions = (entries: LocalModelEntry[]): ModelOption[
 - 每行：显示名、harness 下拉（Claude CLI / Codex CLI）、Base URL、API Key、模型名、删除按钮
 - 新建草稿区 + 「添加」按钮
 - **apiKey 可留空**，后端统一补为 `local` —— 避免把本地服务不需要的密钥变成保存门槛
-- `cliRoutingEnabled` 关闭时，本小节顶部显示一条警告（本地条目同样不会生效）
+- 关闭全局路由不影响本地条目。
 
 i18n 文案加进 `src/app-panel-text.ts`（中英两套，:1-30 的 `getPanelText` 结构）。
 

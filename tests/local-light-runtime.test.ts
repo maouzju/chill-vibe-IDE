@@ -233,3 +233,25 @@ test('transport budget counts separators and never truncates a single fitting me
   const rows = lightChatHistory([createMessage('user', task), createMessage('assistant', 'a'.repeat(500000))])
   assert.ok(rows.reduce((sum, row) => sum + row.content.length, 0) <= 262144)
 })
+
+for (const finish of [null, 'length', 'stop']) {
+  test('fallback tool requires completion: ' + finish, async t => {
+    const stream = await start(t, (res, body, i) => {
+      if (body.tools) return res.writeHead(400).end('tools are not supported')
+      if (i > 1) return reply(res, 'done')
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      res.end(event({ content: 'CV_TOOL {"tool":"list","arg":"."}' }, finish) + 'data: [DONE]\n\n')
+    })
+    assert.equal(Boolean((await stream.done).error), finish !== 'stop')
+    assert.equal(stream.bodies.length, finish === 'stop' ? 3 : 2)
+    assert.doesNotMatch(stream.deltas.join(''), /CV_TOOL/)
+  })
+}
+
+test('server overflow retry keeps the opening goal', async t => {
+  const stream = await start(t, (res, _, i) => i ? reply(res, 'done') : res.writeHead(400).end('context too long'), {
+    localHistory: [{ role: 'user', content: 'Opening goal' }, { role: 'assistant', content: 'next?' }],
+  })
+  assert.equal((await stream.done).error, undefined)
+  assert.match(JSON.stringify(stream.bodies[1]?.messages), /Opening goal/)
+})

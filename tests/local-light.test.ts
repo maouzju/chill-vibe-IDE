@@ -143,7 +143,8 @@ test('compatible endpoint uses only the selected model metadata', async t => {
 test('unreported window adapts to the request and reduces history on overflow', async t => {
   const requests = await runLight(t, [400, 'finished'], 'trim', {})
   assert.match(requests[0]!, /旧{9000}/)
-  assert.doesNotMatch(requests[1]!, /旧/)
+  assert.match(requests[1]!, /Original task: 旧{1,171}…/)
+  assert.doesNotMatch(requests[1]!, /旧{172}/)
   assert.match(requests[1]!, /recent.*CURRENT/)
 })
 
@@ -201,4 +202,27 @@ test('a copied Chat Completions URL is not doubled by the lightweight route', as
   t.after(() => setProviderRuntimeSettingsOverride(null))
   const route = await resolveProviderRuntime('codex', { localModelId: selected.id, expectedEntry: selected })
   assert.equal(route.lightRoute?.baseUrl, 'http://127.0.0.1:8000/v1')
+})
+
+test('changing a local driver updates live and archived cards in both directions', async () => {
+  const { createDefaultState, createSessionHistoryEntry, getFirstPane } = await import('../shared/default-state.ts')
+  const { ideReducer } = await import('../src/state.ts')
+  let state = createDefaultState(process.cwd())
+  const column = state.columns[0]!
+  const cardId = getFirstPane(column.layout).activeTabId
+  const card = () => state.columns[0]!.cards[cardId]!
+  state.settings.localModelEntries = [{ ...entry, harness: 'claude' }]
+  const model = buildLocalModelOptions([entry])[0]!.model
+  state = ideReducer(state, { type: 'selectCardModel', columnId: column.id, cardId, provider: 'claude', model })
+  card().messages = [createMessage('user', 'keep')]
+  card().sessionId = 'old'
+  state.sessionHistory = [createSessionHistoryEntry(card(), column.workspacePath)!]
+  for (const harness of ['light', 'claude'] as const) {
+    state = ideReducer(state, { type: 'upsertLocalModelEntry', entry: { ...entry, harness } })
+    for (const row of [card(), state.sessionHistory[0]!]) {
+      assert.equal(row.provider, harness === 'light' ? 'codex' : 'claude')
+      assert.equal(row.sessionId, undefined)
+      assert.equal(row.messages[0]?.content, 'keep')
+    }
+  }
 })

@@ -2,7 +2,7 @@ import { LocalDriverFields } from './components/LocalDriverFields'
 import { useIdleUpdate } from './use-idle-update'
 import { hasUnsavedCachedText } from './components/text-editor-model-cache'
 import { useAppUpdate } from './use-app-update'
-import { archiveCopy, reflectionCopy } from '../shared/i18n'
+import { localLightText, archiveCopy, reflectionCopy } from '../shared/i18n'
 import { applyClaudeAgentStatusPush } from '../shared/claude-agent-push'
 import { SetupHelp } from './components/SetupHelp'
 import { CLI_MISSING_EVENT, dispatchCliMissing, getCliMissingCopy, shouldPromptCliMissing, type CliMissingEventDetail } from './cli-missing-prompt'
@@ -9091,7 +9091,7 @@ function App() {
           )
     const language = appStateRef.current.settings.language
     const resolvedRequestPayload = light ? {
-      prompt: prompt || (language === 'en' ? 'Please continue.' : '请继续。'),
+      prompt: prompt || (localLightText[language === 'en' ? 'en' : 'zh'].continuePrompt),
       attachments, seedsTranscript: card.messages.length > 0, modelTransfer: undefined,
     } : resolveChatRequestPayloadForCard({
       card,
@@ -9969,7 +9969,7 @@ function App() {
           card,
           resumeSessionId: undefined,
           language,
-          prompt: language === 'en' ? 'Please continue.' : '请继续。',
+          prompt: localLightText[language === 'en' ? 'en' : 'zh'].continuePrompt,
           attachments: [],
         })
       : undefined
@@ -13954,7 +13954,7 @@ function App() {
 
             <p className="settings-note">
               {localModelDraft.harness === 'light'
-                ? (appState.settings.language === 'en' ? 'Requires /v1/chat/completions.' : '接口需支持 /v1/chat/completions。')
+                ? (localLightText[appState.settings.language === 'en' ? 'en' : 'zh'].endpoint)
                 : localModelDraft.harness === 'codex'
                 ? panelText.localModelCodexBaseUrlNote
                 : panelText.localModelClaudeBaseUrlNote}

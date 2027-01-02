@@ -712,10 +712,12 @@ export const usesLightCli = (model: string, entries: LocalModelEntry[]) => {
   return id !== null && entries.find(entry => entry.id === id)?.harness === 'light'
 }
 
+export const localModelProvider = (entry: LocalModelEntry) => entry.harness === 'light' ? 'codex' : entry.harness
+
 export const buildLocalModelOptions = (entries: LocalModelEntry[]): ModelOption[] =>
   entries.map((entry) => ({
     label: entry.label || entry.model,
-    provider: entry.harness === 'light' ? 'codex' : entry.harness,
+    provider: localModelProvider(entry),
     model: buildLocalModelToken(entry.id),
   }))
 

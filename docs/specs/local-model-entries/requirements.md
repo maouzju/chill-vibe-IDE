@@ -34,12 +34,12 @@ Chill Vibe 目前只能用 `codex` / `claude` 两个 CLI 连各自的官方端�
 
 ## 非目标
 
-- 不新增第三个 provider（不动 `providerSchema`），不写新的流解析器。
-- 不做模型能力探测、不校验 `baseUrl` 是否可达、不校验模型名是否存在（与现有「自定义模型名不校验」的既定策略一致，见 `shared/models.ts` 里关于中转站的说明）。
+- 不新增第三个 provider（不动 `providerSchema`），原生驱动沿用各自的流解析器。
+- 原生驱动不做模型能力探测、不校验 `baseUrl` 是否可达、不校验模型名是否存在（与现有「自定义模型名不校验」的既定策略一致，见 `shared/models.ts` 里关于中转站的说明）。
 - 不接管 Ollama 的安装/拉取（那已由 `server/ollama-manager.ts` 覆盖，且服务于鞭策判官，与本需求无关）。
 - 不解决本地推理本身的性能问题（无 prompt caching、小模型工具调用不可靠等）——那是模型与推理服务侧的事。
 
 ## 已知约束（实测）
 
 - `server/providers.ts` 中 `if (!apiKey) return baseEnv`：**apiKey 为空会让 baseUrl 静默失效，后端会先补占位串 `local`**。本地条目在到达这行之前就把空值换成占位串，所以用户可以留空。
-- `settings.cliRoutingEnabled` 关闭时整段 env 注入被跳过，本地条目同样不生效——需要在 UI 上提示，而不是让用户困惑。
+- 关闭全局路由后，本地条目仍使用自己的接口设置。

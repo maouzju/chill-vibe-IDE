@@ -1,3 +1,4 @@
+import { localLightText } from '../shared/i18n.js'
 import type { AppState } from '../shared/schema'
 
 export const getPanelText = (language: AppState['settings']['language']) =>
@@ -37,8 +38,7 @@ export const getPanelText = (language: AppState['settings']['language']) =>
         localModelNameField: 'Model name',
         localModelNamePlaceholder: 'qwen3-coder:30b',
         localModelBaseUrlPlaceholder: 'http://127.0.0.1:11434',
-        localModelApiKeyNote:
-          'Leave the key blank if your server does not require one.',
+        localModelApiKeyNote: localLightText.en.keyNote,
         localModelAdvanced: 'Advanced (endpoint & key)',
         localModelApiKeyPlaceholder: 'local (filled in automatically)',
         localModelOllamaOffline:
@@ -207,7 +207,7 @@ export const getPanelText = (language: AppState['settings']['language']) =>
         localModelNameField: '模型名',
         localModelNamePlaceholder: 'qwen3-coder:30b',
         localModelBaseUrlPlaceholder: 'http://127.0.0.1:11434',
-        localModelApiKeyNote: '本地服务不需要密钥时可留空。',
+        localModelApiKeyNote: localLightText.zh.keyNote,
         localModelAdvanced: '高级（地址与密钥）',
         localModelApiKeyPlaceholder: 'local（留空自动填）',
         localModelOllamaOffline:

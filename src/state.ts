@@ -49,6 +49,7 @@ import { getDuplicateColumnTitle, getForkConversationTitle, getLocaleText, getWo
 import {
   AUTOMATIONBOARD_TOOL_MODEL,
   buildLocalModelToken,
+  localModelProvider,
   IMAGEEDITOR_TOOL_MODEL,
   isLocalModelToken,
   normalizeStoredModel,
@@ -445,27 +446,30 @@ const switchProviderNativeSessions = (
 // 条目是逐卡生效的，误清同 provider 的云端卡等于白丢一份上下文。
 const clearLocalModelEntrySessions = (state: AppState, entryId: string): AppState => {
   const token = buildLocalModelToken(entryId)
+  const entry = state.settings.localModelEntries.find(item => item.id === entryId)
+  const provider = entry && localModelProvider(entry)
+  const reset = <T extends ChatCard | SessionHistoryEntry>(row: T) => {
+    if (row.model !== token) return row
+    return {
+      ...row,
+      ...(provider && provider !== row.provider ? {
+        provider,
+        profileId: undefined,
+        reasoningEffort: getPreferredReasoningEffort(state.settings, provider, token),
+      } : {}),
+      sessionId: undefined,
+      sessionModel: undefined,
+      providerSessions: {},
+      contextTransfer: undefined,
+    }
+  }
 
   return {
     ...state,
-    columns: state.columns.map((column) => ({
+    sessionHistory: state.sessionHistory.map(row => reset(row)),
+    columns: state.columns.map(column => ({
       ...column,
-      cards: Object.fromEntries(
-        Object.entries(column.cards).map(([cardId, card]) =>
-          card.model === token
-            ? [
-                cardId,
-                {
-                  ...card,
-                  sessionId: undefined,
-                  sessionModel: undefined,
-                  providerSessions: {},
-                  contextTransfer: undefined,
-                },
-              ]
-            : [cardId, card],
-        ),
-      ),
+      cards: Object.fromEntries(Object.entries(column.cards).map(([id, card]) => [id, reset(card)])),
     })),
   }
 }

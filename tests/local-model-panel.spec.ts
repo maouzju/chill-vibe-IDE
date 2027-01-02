@@ -75,18 +75,11 @@ test('local model section lives in the settings panel, even without Ollama', asy
   await expect(group.getByText(/高级|Advanced/).first()).toBeVisible()
 
   const draft = group.locator('.is-draft')
-  const capture = async (name: string) => {
-    if (process.env.CV_CAPTURE_LIGHT) await draft.screenshot({ path: '.tmp/light/' + name + '.png' })
-  }
-  await capture('0')
   await draft.getByLabel(harnessFieldPattern).selectOption('light')
   await expect(draft.getByLabel(/上下文预算|Context budget/)).toHaveValue('auto')
-  await capture('1')
   await draft.getByLabel(/上下文预算|Context budget/).selectOption('4096')
   await draft.getByLabel(/上下文快满时|When context fills up/).selectOption('trim')
-  await capture('2')
   await draft.getByRole('checkbox').check()
-  await capture('3')
   await draft.getByLabel(modelFieldPattern).fill('small-test')
   await draft.getByRole('button', { name: /添加本地模型|Add local model/ }).click()
   const saved = group.locator('.provider-profile-card:not(.is-draft)').first()

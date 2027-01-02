@@ -100,9 +100,10 @@ async function parse(response, delta, fallback) {
     }
   }
   if (start && pending.trim() && !pending.trimStart().startsWith('<think>')) text = pending
-  if (calls.size && !['stop', 'tool_calls'].includes(finish)) throw new ModelError('Incomplete tool call')
+  const textCall = fallback && text.trimStart().startsWith(prefix)
+  if ((calls.size || textCall) && !['stop', 'tool_calls'].includes(finish)) throw new ModelError('Incomplete tool call')
   if (finish === 'content_filter') throw new ModelError('Content filtered')
-  if (fallback && text.trimStart().startsWith(prefix) && finish !== 'length') {
+  if (textCall) {
     const { tool, arg, offset } = JSON.parse(text.trimStart().slice(prefix.length))
     calls.set(0, { type: 'function', function: { name: tool, arguments: JSON.stringify({ arg, offset }) } })
     text = ''
@@ -118,7 +119,7 @@ async function parse(response, delta, fallback) {
   return { text, calls: [...calls.values()], finish, usage }
 }
 
-export function chat(entry, thinking, tools, emit, en) {
+export function chat(entry, thinking, tools, emit, copy) {
   let stream = true
   let native = true
   const options = thinking ? {} : { reasoning_effort: 'none', chat_template_kwargs: { enable_thinking: false } }
@@ -149,12 +150,12 @@ export function chat(entry, thinking, tools, emit, en) {
           const option = Object.keys(options).find(key => detail.includes(key))
           if (option) {
             delete options[option]
-            if (!Object.keys(options).length) emit({ log: en ? 'Server controls thinking.' : '服务不支持关闭思考，已沿用服务端设置。' })
+            if (!Object.keys(options).length) emit({ log: copy.thinking })
             continue
           }
           if (body.tools && /\btools?\b|tool_choice|tool.call/i.test(detail) && !messages.some(m => m.role === 'tool')) {
             native = false
-            emit({ log: en ? 'Using text tool protocol.' : '模型不支持原生工具，已使用文本调用。' })
+            emit({ log: copy.fallback })
             continue
           }
           if (body.stream && /\bstream(ing)?\b/i.test(detail)) {
@@ -164,10 +165,10 @@ export function chat(entry, thinking, tools, emit, en) {
         }
       }
       const hint = {
-        401: en ? 'Check the API key.' : '请检查本地模型的接口密钥。',
-        403: en ? 'Check model access.' : '请检查该接口是否允许访问这个模型。',
-        404: en ? 'Check the model name and endpoint.' : '请检查模型名和接口地址，确认服务已加载该模型。',
-        429: en ? 'Server busy. Try again later.' : '服务繁忙，请稍后再试。',
+        401: copy.key,
+        403: copy.access,
+        404: copy.model,
+        429: copy.busy,
       }[response.status]
       throw new ModelError('Chat Completions HTTP ' + response.status + (hint ? ' · ' + hint : ''))
     }

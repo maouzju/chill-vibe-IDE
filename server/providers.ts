@@ -1,5 +1,5 @@
 import { launchLightCli } from './local-light.js'
-import { providerAccountCopy, engineText } from '../shared/i18n.js'
+import { localLightText, providerAccountCopy, engineText } from '../shared/i18n.js'
 import type { ChildProcess } from 'node:child_process'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -4143,21 +4143,20 @@ export const launchProviderRun = async (
   if (id) {
     const entry = await resolveLocalModelEntry(request.model)
     if (!entry) {
-      sink.onError(request.language === 'en' ? 'Local model unavailable. Select another model.' :
-        '找不到本地模型，请重新选择模型。', undefined, { recoverable: false })
+      sink.onError(localLightText[request.language === 'en' ? 'en' : 'zh'].missing, undefined, { recoverable: false })
       return null
     }
     if (entry.harness === 'light' || request.localHistory) {
       const en = request.language === 'en'
       if (entry?.harness !== 'light' || request.agentEngine || request.provider !== 'codex' || request.attachments.length) {
-        sink.onError(en ? 'Select the lightweight model on a native text card.' : '请用原生引擎选择轻量模型，并移除附件。', undefined, { recoverable: false })
+        sink.onError(localLightText[en ? 'en' : 'zh'].native, undefined, { recoverable: false })
         return null
       }
       const lightRoute = await resolveProviderRuntime('codex', { localModelId: id, model: entry.model, expectedEntry: entry })
         .then(runtime => runtime.lightRoute, () => undefined)
       const command = await resolveCommand('light')
       if (!command || !lightRoute?.model.trim()) {
-        sink.onError(en ? 'Local model unavailable.' : '本地模型配置已变化，请重新选择。', undefined, { recoverable: false })
+        sink.onError(localLightText[en ? 'en' : 'zh'].unavailable, undefined, { recoverable: false })
         return null
       }
       return launchLightCli(command, lightRoute, request, sink)
@@ -4276,8 +4275,7 @@ const launchProviderCore = async (
   const requestedLocalModelId = parseLocalModelToken(currentRequest.model)
   if (requestedLocalModelId) {
     if (!localModelEntry || localModelEntry.harness !== currentRequest.provider || !localModelEntry.model.trim()) {
-      sink.onError(language === 'en' ? 'Local model unavailable. Select another model.' :
-        '本地模型配置已变化，请重新选择模型。', undefined, { recoverable: false })
+      sink.onError(localLightText[language === 'en' ? 'en' : 'zh'].changed, undefined, { recoverable: false })
       return null
     }
     currentRequest = {
@@ -4298,8 +4296,7 @@ const launchProviderCore = async (
     })
   } catch (error) {
     if (requestedLocalModelId) {
-      sink.onError(language === 'en' ? 'Local model unavailable. Select another model.' :
-        '本地模型配置已变化，请重新选择模型。', undefined, { recoverable: false })
+      sink.onError(localLightText[language === 'en' ? 'en' : 'zh'].changed, undefined, { recoverable: false })
       return null
     }
     if (error instanceof AccountUnavailable) {
@@ -4317,7 +4314,7 @@ const launchProviderCore = async (
     return null
   }
   if (runtime.lightRoute) {
-    sink.onError(language === 'en' ? 'Re-select the local model.' : '请重新选择本地模型。', undefined, { recoverable: false })
+    sink.onError(localLightText[language === 'en' ? 'en' : 'zh'].select, undefined, { recoverable: false })
     return null
   }
   if (cross && !currentRequest.agentEngine && currentRequest.provider !== 'claude') {

@@ -1,0 +1,6 @@
+   - `gh run list --workflow release-zip.yml --limit 1 --json databaseId,status,conclusion` then `gh run watch <databaseId>` (expect ~3–4 minutes); if the host command timeout keeps cutting `gh run watch` off, poll `gh run view <id> --json status,conclusion,jobs,url` in a background loop instead — never restart or duplicate the server-side build
+   - the workflow itself verifies `assets[].state == 'uploaded'` and that the download URL returns HTTP 200, so a green run IS the asset verification
+   - confirm and record: `gh release view v<version> --json url,assets --jq '{url, assets: [.assets[] | {name, size, state}]}'`
+   - 6b. Fallback, ONLY if the workflow failed or never produced the asset:
+     - first try `gh workflow run release-zip.yml -f tag=v<version>` (server-side rebuild — preferred; it builds from the tag and self-verifies)
+     - only if server-side is unusable: build locally with `pnpm electron:build:zip`, take the newest `dist/release-*` zip, upload with the call-operator form `& gh release upload v<version> $zip --clobber`, then re-verify the asset list yourself

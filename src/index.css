@@ -6923,16 +6923,16 @@ button.idle-archive-row:focus-visible {
   min-height: 1.5rem;
 }
 
-.structured-tool-card.is-failed .structured-command-text,
-.structured-group-summary-row.is-failed .structured-group-summary-text {
-  color: var(--danger);
-}
-
 .structured-group-summary-row.is-agents .structured-group-summary-text {
   color: var(--ink-3);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.structured-tool-card.is-failed .structured-command-text,
+.structured-group-summary-row.is-failed .structured-group-summary-text {
+  color: var(--danger);
 }
 
 .structured-group-summary-count {
